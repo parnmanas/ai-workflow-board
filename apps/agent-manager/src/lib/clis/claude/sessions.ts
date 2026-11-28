@@ -105,13 +105,14 @@ export function claudeToolKind(name: string): string {
 async function claudeMeta(path: string, size: number): Promise<{ sessionId: string; cwd: string; title: string; createdAt: string | null } | null> {
   const headLen = Math.min(size, HEAD_BYTES);
   const head = parseLines(await readChunk(path, 0, headLen), false, size > headLen);
-  let sessionId = '';
+  // Claude resumes <id>.jsonl. Forks can begin with records copied from a parent session.
+  const sessionId = basename(path, '.jsonl');
+  if (!SESSION_ID_RE.test(sessionId)) return null;
   let cwd = '';
   let createdAt: string | null = null;
   let firstPrompt = '';
   let customTitle = '';
   const absorb = (rec: Record<string, any>) => {
-    if (!sessionId && typeof rec.sessionId === 'string') sessionId = rec.sessionId;
     if (!cwd && typeof rec.cwd === 'string') cwd = rec.cwd;
     if (!createdAt && typeof rec.timestamp === 'string') createdAt = rec.timestamp;
     if (rec.type === 'custom-title' && typeof rec.customTitle === 'string') customTitle = rec.customTitle;
@@ -127,8 +128,6 @@ async function claudeMeta(path: string, size: number): Promise<{ sessionId: stri
     const tail = parseLines(await readChunk(path, size - tailLen, tailLen), true, false);
     for (const rec of tail) absorb(rec);
   }
-  if (!sessionId) sessionId = basename(path, '.jsonl');
-  if (!SESSION_ID_RE.test(sessionId)) return null;
   if (!firstPrompt && !customTitle) return null; // 빈 세션(프롬프트 없음)
   return { sessionId, cwd, title: cleanTitle(customTitle || firstPrompt), createdAt };
 }

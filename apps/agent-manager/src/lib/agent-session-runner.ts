@@ -24,6 +24,7 @@ import { AgentSessionDelivery } from './agent-session-delivery.js';
 import { normalizeSessionUsage, usageEventPayload } from './session-usage.js';
 import { describeSessionFailure } from './session-failure.js';
 import { cliModulesWith, cliSessions, findCliModule } from './clis/index.js';
+import { watchClaudeSessionBinding } from './clis/claude/session-binding.js';
 import type { CliAsyncQuestion, CliAsyncQuestionWatcher, CliSessionWatcher } from './clis/cli-module.js';
 import { findOnPath } from './find-on-path.js';
 import { describeHolders, findLockHolders, killHolder, selectKillTargets, type LockHolder } from './file-lock-holders.js';
@@ -235,7 +236,8 @@ type PromptImageInput = { base64?: string; mime_type?: string };
 interface QueuedPrompt {
   turnId: string;
   text: string;
-  images?: PromptImageInput[] | null;
+  images?: PromptImageInput[];
+  request?: AgentSessionRequest;
 }
 
 interface LiveSession {
@@ -250,6 +252,7 @@ interface LiveSession {
   /** Only a newly created session may derive its initial title from a prompt. */
   allowPromptTitle: boolean;
   client: AcpClient;
+  claudeSessionChanged: (() => Promise<boolean>) | null;
   loadSupported: boolean;
   /** 어댑터가 `_session/steering` 을 광고했는가 — 그러면 턴 중에 온 프롬프트를 그 턴에 바로 넣는다. */
   steeringSupported: boolean;
@@ -654,7 +657,7 @@ export class AgentSessionRunner {
         case 'prompt': {
           if (!sessionId) return;
           const live = await this.#ensureLive(cli, sessionId, request.cwd || '', request.title || '', request);
-          await this.#runPrompt(live, request.turn_id || randomUUID(), request.text || '', request.images);
+          await this.#runPrompt(live, { turnId: request.turn_id || randomUUID(), text: request.text || '', images: request.images, request });
           return;
         }
         case 'permission':
@@ -959,25 +962,29 @@ export class AgentSessionRunner {
   // ─── 프로세스/세션 열기 ───────────────────────────────────────────────
 
   async #ensureLive(cli: string, sessionId: string, cwd: string, title: string, request: AgentSessionRequest): Promise<LiveSession> {
-    if (sessionId) {
-      const existing = this.#live.get(this.#key(cli, sessionId));
+    if (!sessionId) return this.#open(cli, sessionId, cwd, title, request);
+    const key = this.#key(cli, sessionId);
+    const inFlight = this.#opening.get(key);
+    const credentialId = request.credential_id || '';
+    if (inFlight) {
+      const live = await inFlight;
+      if (live.turn || live.credentialId === credentialId) return live;
+      return this.#ensureLive(cli, sessionId, cwd, title, request);
+    }
+    const opening = (async () => {
+      const existing = this.#live.get(key);
       if (existing && !existing.exited && !existing.closing) {
-        // CLI 설정이 바뀌었으면(credential 을 묶거나 풀었으면) 살아 있는 프로세스는 옛
-        // 인증으로 떠 있는 것이다 — 턴 중이 아니면 닫고 새 인증으로 다시 연다.
-        const wanted = request.credential_id || '';
-        if (existing.credentialId === wanted || existing.turn) return existing;
-        log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] credential binding changed (${existing.credentialId || 'operator-login'} → ${wanted || 'operator-login'}); reopening`);
-        await this.#closeLive(cli, sessionId, 'idle', 'credential_changed');
+        if (existing.turn) return existing;
+        const credentialChanged = existing.credentialId !== credentialId;
+        if (!credentialChanged && !(await existing.claudeSessionChanged?.())) return existing;
+        const reason = credentialChanged ? 'credential_changed' : 'native_session_changed';
+        log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] reopening: ${reason}`);
+        await this.#closeLive(cli, sessionId, 'idle', reason);
       }
-      const inFlight = this.#opening.get(this.#key(cli, sessionId));
-      if (inFlight) return inFlight;
-    }
-    const opening = this.#open(cli, sessionId, cwd, title, request);
-    if (sessionId) {
-      const key = this.#key(cli, sessionId);
-      this.#opening.set(key, opening);
-      opening.finally(() => { if (this.#opening.get(key) === opening) this.#opening.delete(key); }).catch(() => undefined);
-    }
+      return this.#open(cli, sessionId, cwd, title, request);
+    })();
+    this.#opening.set(key, opening);
+    opening.finally(() => { if (this.#opening.get(key) === opening) this.#opening.delete(key); }).catch(() => undefined);
     return opening;
   }
 
@@ -1093,6 +1100,7 @@ export class AgentSessionRunner {
         title,
         allowPromptTitle: !requestedSessionId,
         client,
+        claudeSessionChanged: null,
         loadSupported,
         steeringSupported: (initialized?._meta?.steering as { supported?: unknown } | undefined)?.supported === true,
         loading: false,
@@ -1171,6 +1179,9 @@ export class AgentSessionRunner {
         await this.#store.recordAwbSession({ cli, session_id: live.sessionId, cwd, title: live.title }).catch(() => undefined);
       }
       if (!live.sessionId) throw new Error('ACP adapter returned no session id.');
+      if (cli === 'claude' && client.process.pid) {
+        live.claudeSessionChanged = await watchClaudeSessionBinding(env.CLAUDE_CONFIG_DIR || this.#store.claudeHome, client.process.pid, live.sessionId);
+      }
       if (resumed && live.title) {
         await this.#store.touchAwbSession(cli, live.sessionId, { title: live.title }).catch(() => undefined);
       }
@@ -1184,7 +1195,8 @@ export class AgentSessionRunner {
           this.#enqueue(live, [{ type: 'usage_limits', payload: { ...limits } }]);
         }
       }).catch(() => null);
-      client.process.once('exit', (code, signal) => this.#onProcessExit(key, code, signal));
+      const opened = live;
+      client.process.once('exit', (code, signal) => this.#onProcessExit(key, opened, code, signal));
       if (live.preSessionEvents.length) {
         const buffered = live.preSessionEvents.splice(0);
         this.#enqueue(live, buffered);
@@ -1757,11 +1769,12 @@ export class AgentSessionRunner {
     return { blocks, validImages };
   }
 
-  async #runPrompt(live: LiveSession, turnId: string, text: string, images?: PromptImageInput[] | null): Promise<void> {
+  async #runPrompt(live: LiveSession, prompt: QueuedPrompt): Promise<void> {
     if (live.turn) {
-      await this.#promptDuringTurn(live, turnId, text, images);
+      await this.#promptDuringTurn(live, prompt);
       return;
     }
+    const { turnId, text, images, request } = prompt;
     // Native slash commands must remain unwrapped for adapter command dispatch.
     const instruction = text.trimStart().startsWith('/') ? '' : [
       DIRECT_WORK_POLICY,
@@ -1841,10 +1854,33 @@ export class AgentSessionRunner {
       // published when that batch starts, so heartbeat/history agree with it
       // even while its HTTP acknowledgement is still in flight.
       await live.postChain;
+      const rotated = !live.closing && !live.exited && await live.claudeSessionChanged?.();
       live.turn = null;
       this.#touch(live);
-      const next = live.queuedPrompts.shift();
-      if (next && !live.closing && !live.exited) await this.#runPrompt(live, next.turnId, next.text, next.images);
+      if (rotated && request && !live.closing && !live.exited) {
+        const queued = live.queuedPrompts.splice(0);
+        // Resume the addressed transcript before releasing any queued input.
+        // Other callers share #opening. A separate connection to the new ID keeps its own turn.
+        if (queued.length === 0) {
+          await this.#ensureLive(live.cli, live.sessionId, live.cwd, live.title, request);
+        } else {
+          for (const prompt of queued) {
+            await this.#dispatchDeferredPrompt(live, prompt, request);
+          }
+        }
+      } else {
+        const next = live.queuedPrompts.shift();
+        if (next && !live.closing && !live.exited) await this.#runPrompt(live, next);
+      }
+    }
+  }
+
+  async #dispatchDeferredPrompt(live: LiveSession, prompt: QueuedPrompt, fallback?: AgentSessionRequest): Promise<void> {
+    const request = prompt.request ?? fallback;
+    if (request) {
+      await this.handle({ ...request, op: 'prompt', turn_id: prompt.turnId, text: prompt.text, images: prompt.images });
+    } else {
+      await this.#runPrompt(live, prompt);
     }
   }
 
@@ -1856,9 +1892,9 @@ export class AgentSessionRunner {
    * 남은 출력만 흘려보내는 중)는 이 매니저가 들고 있다가 턴이 끝나는 즉시 새 턴으로 보낸다 — 화면이
    * 붙잡아 두지 않으므로 무엇이 어디서 기다리는지 전사에 남긴다.
    */
-  async #promptDuringTurn(live: LiveSession, turnId: string, text: string, images: PromptImageInput[] | null | undefined): Promise<void> {
+  async #promptDuringTurn(live: LiveSession, prompt: QueuedPrompt): Promise<void> {
+    const { turnId, text, images } = prompt;
     const turn = live.turn;
-    const prompt: QueuedPrompt = { turnId, text, images };
     if (!turn || turn.settled) {
       live.queuedPrompts.push(prompt);
       return;
@@ -1870,6 +1906,17 @@ export class AgentSessionRunner {
     // slash command 는 어댑터가 새 프롬프트로 받을 때만 명령으로 실행한다 — 턴에 끼워 넣으면 그냥 글자다.
     if (text.trimStart().startsWith('/')) {
       this.#queuePrompt(live, prompt, 'A slash command runs as its own turn');
+      return;
+    }
+    if (live.claudeSessionChanged && await live.claudeSessionChanged()) {
+      if (live.turn) this.#queuePrompt(live, prompt, 'Claude switched conversations during this turn');
+      else {
+        const key = this.#key(live.cli, live.sessionId);
+        const current = this.#live.get(key);
+        if (this.#opening.has(key) || (current && !current.closing && !current.exited)) {
+          await this.#dispatchDeferredPrompt(current ?? live, prompt);
+        }
+      }
       return;
     }
     const content = this.#promptContent(live, turnId, text, images, '');
@@ -1889,7 +1936,7 @@ export class AgentSessionRunner {
     if (outcome === 'promptRequired') {
       // 보내는 사이 턴이 끝났다(claude) — 어댑터가 돌려준 것을 새 턴으로 보낸다.
       if (live.turn) live.queuedPrompts.push(prompt);
-      else if (!live.closing && !live.exited) await this.#runPrompt(live, turnId, text, images);
+      else if (!live.closing && !live.exited) await this.#dispatchDeferredPrompt(live, prompt);
       return;
     }
     if (outcome !== 'injected' && outcome !== 'startedNewTurn') {
@@ -2337,7 +2384,7 @@ export class AgentSessionRunner {
         const answer = { turnId: randomUUID(), text };
         this.#enqueue(live, [{ type: 'user_prompt', payload: { text, queued: !!live.turn }, turn_id: answer.turnId }]);
         if (live.turn) live.queuedPrompts.push(answer);
-        else void this.#runPrompt(live, answer.turnId, answer.text);
+        else void this.#runPrompt(live, answer);
       }
       return;
     }
@@ -2654,9 +2701,8 @@ export class AgentSessionRunner {
     }
   }
 
-  #onProcessExit(key: string, code: number | null, signal: NodeJS.Signals | null): void {
-    const live = this.#live.get(key);
-    if (!live) return;
+  #onProcessExit(key: string, live: LiveSession, code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.#live.get(key) !== live) return;
     live.exited = true;
     this.#closeAsyncQuestions(live);
     this.#clearIdle(live);
@@ -2701,7 +2747,7 @@ export class AgentSessionRunner {
     if (live.turn) await live.client.cancel(live.sessionId).catch(() => undefined);
     this.#flushBuffers(live, live.turn?.turnId);
     if (!live.exited) await live.client.closeSession(live.sessionId).catch(() => undefined);
-    this.#live.delete(key);
+    if (this.#live.get(key) === live) this.#live.delete(key);
     const child = live.client.process;
     const pid = child?.pid;
     live.client.close();

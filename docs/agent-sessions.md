@@ -60,6 +60,7 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
   같은 id 가 둘 이상이면 409 `session_ambiguous` 로 후보를 알려 주고 `manager_id`·`cli` 를 받는다.
   Host 가 꺼져 있으면 AWB 가 저장한 것(실행 snapshot)만 `notes` 와 함께 돌려준다.
 - `status` 는 프로세스 상태(`starting`·`ready`·`busy`·`awaiting_*`)이거나, 프로세스가 없으면 `idle`/`not_running` 이다.
+  Claude에서는 매니저가 띄운 CLI 프로세스의 등록 파일로 네이티브 세션 ID를 확인한다. 그 프로세스가 다른 기록으로 전환하면 현재 턴이 끝난 뒤 원래 ID를 다시 열고 대기 중인 입력을 전달한다.
 - **모델·effort·모드의 출처**(칸마다 앞에서부터): 지금 돌고 있는 어댑터의 선택(`live`) → CLI 기록의 마지막 턴(`record`) →
   돌지 않는 세션의 마지막 라이브 상태 → AWB 가 다시 열 때 거는 실행 snapshot(`awb_launch`). `list_sessions` 는 기본으로
   `live`·`awb_launch` 만 보고, `details: true` 면 앞의 20개까지 기록도 읽는다.
@@ -872,8 +873,8 @@ cache_write` 로 계산한다.
 
 ## 운영 메모
 
-- 세션에서 `/`를 입력하면 현재 CLI와 AWB에서 실행할 수 있는 명령을 본다. 어댑터가 제공한 명령은 우선하며 `session/prompt`에 이름·인자를 그대로 보낸다.
-  어댑터에서 제공하지 않는 `/clear`와 `/new`는 Claude·Codex·OpenCode·Hermes에서 같은 호스트·CLI·작업 폴더에 빈 네이티브 세션을 연다. Claude와 Hermes에서는 `/reset`도 같은 동작이다. Codex는 `/clear 이름` 또는 `/new 이름`으로 새 대화의 제목을 지정할 수 있다.
+- 세션에서 `/`를 입력하면 현재 CLI와 AWB에서 실행할 수 있는 명령을 본다. Claude의 `/clear`·`/new`·`/reset`은 같은 호스트와 작업 폴더에 빈 네이티브 세션을 열고 화면을 그 세션으로 옮긴다. 이전 세션을 다시 열면 그 대화를 이어간다. 이렇게 각 세션의 입력과 Working·Ready 상태가 해당 기록에 연결된다.
+  그 밖의 명령은 어댑터가 제공하면 `session/prompt`에 이름·인자를 그대로 보낸다. Codex·OpenCode·Hermes에서도 어댑터가 제공하지 않는 `/clear`와 `/new`로 새 대화를 열 수 있다. Hermes는 `/reset`도 지원하며 Codex는 `/clear 이름` 또는 `/new 이름`으로 새 대화의 제목을 지정할 수 있다.
   기존 대화는 세션 목록에서 다시 열 수 있다. 새 대화는 원래 세션의 계정과 실행 설정(로그인·모델·권한·Git 작업 방식)을 이어받는다. 매니저는 `new_conversation` RPC에서 원래 폴더를 찾아 ACP `session/new`를 호출한다. 여러 세션이 같은 관리형 worktree를 쓸 때는 마지막 세션을 명시적으로 닫을 때 병합·정리 조건을 확인한다.
   어댑터가 해당 명령을 제공하지 않으면 `/help`는 명령 목록, `/resume`(OpenCode는 `/sessions`)은 호스트의 세션 목록을 연다.
   `session/load` 도중 오는 명령 목록도 제어 상태로 보존한다(과거 메시지 재생만 숨김). 이후 업데이트가 빈 목록이면 기존 목록을 지운다.

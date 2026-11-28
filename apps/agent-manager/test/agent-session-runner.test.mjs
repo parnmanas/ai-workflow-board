@@ -1693,6 +1693,83 @@ test('new_conversation starts an empty native thread in the recorded source dire
   assert.equal(server.rpc('missing-source').code, 'not_found');
 });
 
+test('Claude ID rotation keeps two sessions in the same directory independently addressable and reports the working one', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'awb-claude-binding-'));
+  const registry = join(home, 'sessions');
+  await mkdir(registry);
+  const { cwd, store, server, runner } = await harness(t, {}, {
+    CLAUDE_CONFIG_DIR: home, FAKE_ACP_CLAUDE_REGISTRY: registry, FAKE_ACP_FAST_PROMPT: '1', FAKE_ACP_STEERING: '1',
+  });
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const fresh = 'aaaaaaaa-2222-4333-8444-555555555555';
+  await writeFile(join(store.claudeHome, 'projects', '-work', `${fresh}.jsonl`), [
+    JSON.stringify({ sessionId: CLAUDE_ID, type: 'file-history-snapshot' }),
+    JSON.stringify({ sessionId: fresh, type: 'user', cwd, message: { content: 'fresh conversation' } }),
+  ].join('\n') + '\n');
+  const open = async (id, rpcId) => {
+    await runner.handle(request('open', { session_id: id, request_id: rpcId, cwd }));
+    assert.equal(server.rpc(rpcId).ok, true);
+  };
+  await open(CLAUDE_ID, 'original');
+  await open(fresh, 'other');
+  const pidOf = id => runner._snapshot().find(s => s.session_id === id).pid;
+  const originalPid = pidOf(CLAUDE_ID);
+  const freshPid = pidOf(fresh);
+  const rotate = async pid => {
+    const path = join(registry, `${pid}.json`);
+    const registration = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...registration, sessionId: fresh }));
+  };
+  const hold = (id, turn_id) => runner.handle(request('prompt', { session_id: id, turn_id, text: 'HOLD_TURN_TEST' }));
+  const working = (id, turn) => server.events(id).some(e => e.type === 'text' && e.turn_id === turn && e.payload.text.includes('working on it'));
+  const oldTurn = hold(CLAUDE_ID, 'old-turn');
+  const newTurn = hold(fresh, 'new-turn');
+  await waitFor(() => working(CLAUDE_ID, 'old-turn') && working(fresh, 'new-turn'), 'both workers started');
+  await rotate(originalPid);
+  await runner.handle(request('prompt', { session_id: CLAUDE_ID, text: 'queued for original', turn_id: 'queued' }));
+  await runner.handle(request('cancel', { session_id: CLAUDE_ID }));
+  await oldTurn;
+  assert.notEqual(pidOf(CLAUDE_ID), originalPid);
+  assert.equal(pidOf(fresh), freshPid, 'the unrelated live worker keeps its turn');
+  const observed = (await readFile(join(registry, 'received.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(observed.filter(row => row.text.includes('queued for original')).length, 1);
+  assert.ok(observed.every(row => row.sessionId === row.publicId), 'each prompt reached the intended native transcript');
+
+  const statuses = async (oldStatus, freshStatus, suffix) => {
+    const expected = [oldStatus, freshStatus];
+    const ids = [CLAUDE_ID, fresh];
+    const heartbeat = runner.liveStates();
+    assert.deepEqual(ids.map(id => heartbeat.find(s => s.session_id === id).status), expected);
+    await runner.handle(request('list', { request_id: 'list-' + suffix }));
+    const listed = server.rpc('list-' + suffix).result.sessions;
+    assert.deepEqual(ids.map(id => listed.find(s => s.session_id === id).live_status), expected);
+    for (const op of ['history', 'info']) {
+      for (const [i, id] of ids.entries()) {
+        const request_id = [op, id, suffix].join('-');
+        await runner.handle(request(op, { request_id, session_id: id }));
+        const { session, live } = server.rpc(request_id).result;
+        assert.equal(session.session_id, id);
+        assert.equal(live.status, expected[i]);
+      }
+    }
+  };
+  await statuses('ready', 'busy', 'fresh-working');
+  // Also repair an idle worker on reuse. Concurrent opens must share the reload.
+  const idlePid = pidOf(CLAUDE_ID);
+  await rotate(idlePid);
+  await Promise.all([open(CLAUDE_ID, 'reopen-1'), open(CLAUDE_ID, 'reopen-2')]);
+  assert.notEqual(pidOf(CLAUDE_ID), idlePid);
+  assert.equal(server.states(CLAUDE_ID).filter(s => s.reason === 'native_session_changed').length, 2);
+  await runner.handle(request('cancel', { session_id: fresh }));
+  await newTurn;
+  const resumed = hold(CLAUDE_ID, 'resumed');
+  await waitFor(() => working(CLAUDE_ID, 'resumed'), 'original worker started');
+  await statuses('busy', 'ready', 'original-working');
+  await runner.handle(request('cancel', { session_id: CLAUDE_ID }));
+  await resumed;
+  await statuses('ready', 'ready', 'settled');
+});
+
 for (const [cli, name] of [['claude', 'compact'], ['codex', 'review-branch'], ['opencode', 'init'], ['hermes', 'compress']]) {
   test(`${cli}: native slash commands survive reopen, execute verbatim, and follow live list updates`, async (t) => {
     const commands = [{ name, description: `${cli} command`, input: { hint: 'optional argument' } }];

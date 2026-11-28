@@ -246,7 +246,8 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
     setSending(true);
     setCommandError('');
     try {
-      const match = /^\/([\w-]+)(?:[ \t]+([^\r\n]*))?$/.exec(value.text);
+      const match = /^\/([\w-]+)(?:[ \t]+([^\r\n]*))?$/.exec(value.text)
+        ?? (cli === 'claude' ? /^\/(clear|new|reset)\s+([\s\S]*)$/i.exec(value.text) : null);
       const command = match && commands.find(c => c.name.toLowerCase() === match[1].toLowerCase());
       if (command?.action && onSessionCommand) {
         if (ready.length) { setCommandError(translate('Remove the attachments to run this command.')); return; }
@@ -270,7 +271,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
       submitting.current = false;
       setSending(false);
     }
-  }, [text, images, disabled, busy, stillReading, commands, onSend, onSessionCommand, revokeImages]);
+  }, [text, images, disabled, busy, stillReading, cli, commands, onSend, onSessionCommand, revokeImages]);
 
   const wake = voiceInput?.wake ?? null;
   const awake = !!wake?.awake;

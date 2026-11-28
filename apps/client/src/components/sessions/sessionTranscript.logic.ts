@@ -795,9 +795,11 @@ export function pendingInteraction(blocks: TranscriptBlock[]): PendingInteractio
 
 export type ComposerCommand = AgentSessionCommand & { action?: 'new_conversation' | 'sessions' | 'help' };
 
-/** Terminal navigation is a client action. An adapter-provided command of the same name takes priority. */
+/** Claude's reset commands rotate its native transcript behind the same ACP session ID. */
 export function sessionComposerCommands(cli: string, native: AgentSessionCommand[]): ComposerCommand[] {
-  const commands: ComposerCommand[] = [...native];
+  const commands: ComposerCommand[] = cli === 'claude'
+    ? native.filter(c => !['clear', 'new', 'reset'].includes(c.name.toLowerCase()))
+    : [...native];
   const add = (command: ComposerCommand) => {
     if (!commands.some(c => c.name.toLowerCase() === command.name)) commands.push(command);
   };

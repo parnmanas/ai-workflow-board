@@ -1647,6 +1647,11 @@ export class AgentSessionsService implements OnModuleDestroy {
     this.assertSessionId(sessionId);
     const text = typeof textInput === 'string' ? textInput : '';
     if (text.length > AGENT_SESSION_PROMPT_MAX_CHARS) throw new AgentSessionError(413, 'text_too_long');
+    // Older clients can send the command as a prompt. Claude then writes a new
+    // transcript while ACP keeps publishing turns under the original session ID.
+    if (cli === 'claude' && /^\/(?:clear|new|reset)(?:\s|$)/i.test(text.trimStart())) {
+      throw new AgentSessionError(409, 'new_conversation_required', 'Reload the session page and enter /clear to open a new conversation.');
+    }
     // prompt 첨부 이미지 — 미리보기 파이프라인과 같은 집합만 통과시킨다(SVG 제외).
     // 바이트는 저장하지 않고 이 요청에 실어 매니저로 흘려보낸다.
     const images: { base64: string; mime_type: string }[] = [];

@@ -177,6 +177,21 @@ test('native execution pins ownership, credential and runtime settings across am
     assert.deepEqual(JSON.parse(stored.runtime_profile), originalRuntime);
   });
 
+  await t.test('legacy Claude reset prompts cannot rotate a native ID or create a working turn', async () => {
+    const before = requests.length;
+    for (const text of ['/clear', ' /NEW', '/reset\nextra text']) {
+      const response = await call(`${base}${sessionPath}/prompt`, { method: 'POST', headers: headers(accountA.id),
+        body: JSON.stringify({ text }) });
+      assert.equal(response.status, 409, response.text);
+      assert.match(response.text, /new_conversation_required/);
+    }
+    assert.equal(requests.length, before);
+    for (const text of ['/clear/file', '[AWB session message]\n/clear']) {
+      assert.equal((await send('prompt', { text })).text, text);
+      await ready();
+    }
+  });
+
   await t.test('changed account defaults and an ambient account do not alter prompt; restart rebinds only the credential', async () => {
     await setDefaults(accountA.id, replacementCredential, replacementProfile, { model: 'model-replacement', reasoning: 'low', approvals: false });
     // Editing the catalog entry itself must also leave the execution unchanged.

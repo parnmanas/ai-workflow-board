@@ -1,4 +1,5 @@
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexAsyncForm } from './codex-async-elicitation.mjs';
 
@@ -320,6 +321,10 @@ rl.on('line', (line) => {
       break;
     }
     case 'session/load': {
+      if (process.env.FAKE_ACP_CLAUDE_REGISTRY) {
+        writeFileSync(join(process.env.FAKE_ACP_CLAUDE_REGISTRY, `${process.pid}.json`),
+          JSON.stringify({ pid: process.pid, startedAt: Date.now(), sessionId: message.params.sessionId, status: 'busy' }));
+      }
       loadedModel = configOptions[0].currentValue;
       const invalid = validateMcpServers(message.params?.mcpServers);
       if (invalid) {
@@ -381,6 +386,12 @@ rl.on('line', (line) => {
       result(message.id, lastPromptParams);
       break;
     case 'session/prompt':
+      if (process.env.FAKE_ACP_CLAUDE_REGISTRY) {
+        const dir = process.env.FAKE_ACP_CLAUDE_REGISTRY;
+        const { sessionId } = JSON.parse(readFileSync(join(dir, `${process.pid}.json`), 'utf8'));
+        const text = message.params.prompt.filter(block => block.type === 'text').map(block => block.text).join('\n');
+        appendFileSync(join(dir, 'received.jsonl'), JSON.stringify({ sessionId, publicId: message.params.sessionId, text }) + '\n');
+      }
       if (JSON.stringify(message.params.prompt).includes('ASYNC_QUESTION_TEST')) {
         heldPrompt = message.id;
         asyncQuestionSessionId = message.params.sessionId;

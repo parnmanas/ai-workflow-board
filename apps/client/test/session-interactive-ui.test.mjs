@@ -627,6 +627,22 @@ test('composer routes terminal navigation locally and gives advertised CLI comma
     assert.equal(prompts.at(-1), '/clear');
     assert.equal(actions.length, 3);
     native.unmount();
+    const aliases = ['clear', 'new', 'reset'];
+    const claude = mount(h(SessionComposer, { ...props, cli: 'claude',
+      commands: aliases.map(name => ({ name, description: 'Native reset', input_hint: '[args]' })) }));
+    const claudeArea = document.querySelector('textarea');
+    for (const alias of aliases) {
+      typeInto(claudeArea, '/' + alias);
+      await act(async () => { keydown('Enter', { target: claudeArea }); });
+    }
+    assert.deepEqual(actions.slice(3), aliases.map(() => ['new_conversation', '']));
+    typeInto(claudeArea, '/clear\nkeep this draft');
+    await act(async () => { keydown('Enter', { target: claudeArea }); });
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(claudeArea.value, '/clear\nkeep this draft');
+    assert.equal(prompts.at(-1), '/clear', 'only the earlier Codex command went to the adapter');
+    assert.equal(prompts.length, 3);
+    claude.unmount();
   } finally { dom.cleanup(); }
 });
 
