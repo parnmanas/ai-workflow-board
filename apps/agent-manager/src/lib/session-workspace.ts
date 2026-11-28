@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, unlink, appendFile, rename, realpath } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { mkdir, readFile, writeFile, unlink, appendFile, readdir, rename, realpath, rm, rmdir } from 'node:fs/promises';
+import { basename, join, relative } from 'node:path';
+import { FolderMutex } from './run-execution-lock.js';
 
 const exec = promisify(execFile);
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -21,6 +22,7 @@ export interface SessionWorkspace {
 
 /** Only directories and branches created by this manager are eligible for cleanup. */
 export class SessionWorkspaces {
+  private readonly worktreeLocks = new FolderMutex();
   constructor(private readonly stateDir: string) {}
 
   private file(cli: string, id: string): string {
@@ -35,6 +37,42 @@ export class SessionWorkspaces {
       await writeFile(temporary, JSON.stringify(workspace), { mode: 0o600 });
       await rename(temporary, target);
     } finally { await unlink(temporary).catch(() => undefined); }
+  }
+
+  lock(workspace: SessionWorkspace | null) {
+    return workspace?.root ? this.worktreeLocks.acquire(workspace.root) : null;
+  }
+
+  private holders(root: string): string {
+    return join(this.stateDir, createHash('sha256').update(root).digest('hex') + '.holders');
+  }
+
+  /** Called with the worktree lock held. Older bindings predate the per-session holder files. */
+  async bind(cli: string, id: string, workspace: SessionWorkspace, sourceId?: string): Promise<void> {
+    await this.save(cli, id, workspace);
+    if (!workspace.root) return;
+    const dir = this.holders(workspace.root);
+    const created = await mkdir(dir, { recursive: true });
+    if (created && sourceId) await writeFile(join(dir, basename(this.file(cli, sourceId))), '');
+    await writeFile(join(dir, basename(this.file(cli, id))), '');
+  }
+
+  async close(cli: string, id: string, workspace: SessionWorkspace): Promise<string> {
+    if (!workspace.root) return '';
+    const lock = await this.lock(workspace);
+    try {
+      const dir = this.holders(workspace.root);
+      await rm(join(dir, basename(this.file(cli, id))), { force: true });
+      const holders = await readdir(dir).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return [];
+        throw err;
+      });
+      if (holders.length) return 'Worktree retained for another session.';
+      const message = await this.cleanup(workspace);
+      await this.save(cli, id, workspace);
+      if (workspace.cleaned) await rmdir(dir).catch(() => undefined);
+      return message;
+    } finally { lock?.release(); }
   }
 
   async prepare(cli: string, id: string, cwd: string, workflow = 'main'): Promise<SessionWorkspace | null> {

@@ -1677,6 +1677,22 @@ test('native diagnostic failure cannot swallow the original provider error or le
   assert.equal(server.states(sessionId).find((s) => s.reason === 'turn_failed').status, 'error');
 });
 
+test('new_conversation starts an empty native thread in the recorded source directory without sending a prompt', async t => {
+  const { cwd, store, server, runner } = await harness(t);
+  const original = await store.readHistory('claude', CLAUDE_ID);
+  await runner.handle(request('new_conversation', { request_id: 'fresh', session_id: CLAUDE_ID, cwd: '/ignored', title: 'Fresh chat' }));
+  const reply = server.rpc('fresh');
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.notEqual(reply.result.session_id, CLAUDE_ID);
+  assert.equal(reply.result.cwd, cwd);
+  assert.equal(reply.result.title, 'Fresh chat');
+  assert.equal((await store.readHistory('claude', reply.result.session_id)).events.length, 0);
+  assert.deepEqual((await store.readHistory('claude', CLAUDE_ID)).events, original.events);
+  assert.ok(!server.events(reply.result.session_id).some(e => e.type === 'user_prompt' || e.type === 'turn'));
+  await runner.handle(request('new_conversation', { request_id: 'missing-source', session_id: 'missing', cwd }));
+  assert.equal(server.rpc('missing-source').code, 'not_found');
+});
+
 for (const [cli, name] of [['claude', 'compact'], ['codex', 'review-branch'], ['opencode', 'init'], ['hermes', 'compress']]) {
   test(`${cli}: native slash commands survive reopen, execute verbatim, and follow live list updates`, async (t) => {
     const commands = [{ name, description: `${cli} command`, input: { hint: 'optional argument' } }];

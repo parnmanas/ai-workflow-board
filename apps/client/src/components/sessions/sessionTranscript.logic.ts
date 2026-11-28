@@ -793,6 +793,27 @@ export function pendingInteraction(blocks: TranscriptBlock[]): PendingInteractio
   return null;
 }
 
+export type ComposerCommand = AgentSessionCommand & { action?: 'new_conversation' | 'sessions' | 'help' };
+
+/** Terminal navigation is a client action. An adapter-provided command of the same name takes priority. */
+export function sessionComposerCommands(cli: string, native: AgentSessionCommand[]): ComposerCommand[] {
+  const commands: ComposerCommand[] = [...native];
+  const add = (command: ComposerCommand) => {
+    if (!commands.some(c => c.name.toLowerCase() === command.name)) commands.push(command);
+  };
+  add({ name: 'help', action: 'help', description: translate('Show commands available in this session') });
+  if (!['claude', 'codex', 'hermes', 'opencode'].includes(cli)) return commands;
+  const fresh = (name: string) => add({
+    name, action: 'new_conversation', description: translate('Start an empty conversation in this working directory'),
+    ...(cli === 'codex' ? { input_hint: translate('[name]') } : {}),
+  });
+  fresh('clear');
+  fresh('new');
+  if (cli === 'claude' || cli === 'hermes') fresh('reset');
+  add({ name: cli === 'opencode' ? 'sessions' : 'resume', action: 'sessions', description: translate('Browse sessions on this host') });
+  return commands;
+}
+
 /**
  * 컴포저의 slash command 자동완성. 텍스트가 `/` 로 시작하고 아직 첫 토큰(명령 이름)을
  * 치는 중일 때만 활성이다 — 이름 뒤에 공백이 오면 인자 입력 중이므로 닫는다.

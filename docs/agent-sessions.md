@@ -16,7 +16,7 @@ Claude Code 는 `~/.claude/projects/<cwd>/<id>.jsonl`, Codex 는 `~/.codex/sessi
 사용자가 명시적으로 요청한 경우에만** 한다(하위·후속 티켓 포함). 구현·수정·조사·계획·운영 요청이나
 도구 부족을 티켓 생성 요청으로 해석하지 않고, 발견한 추가 작업과 막힌 이유는 답변으로 알린다.
 매니저는 이 지침을 매 일반 prompt에 전달한다. Git 저장소가 없는 폴더와 기존 네이티브 세션도
-동일하며, CLI slash command는 원문 그대로 보낸다. 기존 티켓 작업을 요청받으면 해당 티켓을 사용한다.
+동일하며, 어댑터로 전달하는 슬래시 명령에는 이 지침을 덧붙이지 않는다. 기존 티켓 작업을 요청받으면 해당 티켓을 사용한다.
 
 ## MCP에서 세션 열기
 
@@ -318,12 +318,12 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
 
 ## 상호작용 (모델 선택 · slash command · 질문/폼 · plan)
 
-ACP 가 규정한 상호작용을 그대로 옮긴다 — AWB 가 CLI 별 모델 목록이나 명령을 하드코딩하지 않고 **어댑터가 알려 준 것**을 보여 준다.
+모델과 명령 목록은 ACP 어댑터에서 가져온다. 터미널에서 대화를 열거나 전환하는 명령은 AWB 세션 화면에서도 실행할 수 있다.
 
 | ACP | AWB 상태/이벤트 | 사용자 조작 |
 |---|---|---|
 | `session/new`·`load` 응답의 `configOptions`, `config_option_update` | 스냅샷 `config_options[]` (`config_id, name, category, type: select\|boolean, current_value, options[]`) | 헤더의 Mode·Model·Effort 셀렉트, 그 밖의 것은 ☰ 메뉴의 셀렉트/체크박스 → `POST …/config-option {config_id, value}` → op `set_config_option` → `session/set_config_option` → 어댑터가 준 전체 목록으로 갱신 + system 행 |
-| `available_commands_update` | 스냅샷 `available_commands[]` (`name, description, input_hint?`) | 컴포저에서 `/` 를 치면 자동완성(↑/↓, Enter/Tab 선택, Esc). 선택은 텍스트만 채우고 전송하지 않는다. 명령은 프롬프트 텍스트로 그대로 간다 |
+| `available_commands_update` | 스냅샷 `available_commands[]` (`name, description, input_hint?`) | 컴포저에서 `/`로 검색하고 Tab으로 완성한다. 완성된 명령은 Enter로 실행한다. 어댑터가 제공한 명령에는 입력한 인자를 그대로 전달한다. |
 | `session/request_permission` (`title`/`description`/`toolCall`, claude 의 `_meta.permission`) | `permission_request` 행 + `awaiting_permission` | 권한 카드 → `POST …/permission` |
 | `elicitation/create` (form: JSON Schema, url) — claude 의 AskUserQuestion 등 | `elicitation_request` 행 + **`awaiting_input`** (form 만). url 은 링크 카드만 남기고 바로 accept, 완료는 `elicitation/complete` → `elicitation_decision{decided_by:'agent'}` | 폼 카드(문자열/숫자/불리언/단일·다중 선택, required 검사) → `POST …/elicitation {elicitation_id, action: accept\|decline\|cancel, content}` → op `elicitation` |
 | `_auth/status_update` (claude-agent-acp · codex-acp 공통 `_meta` 확장, push 전용) | 스냅샷 `auth` — 어댑터가 준 신원(`kind`/`label`/`detail`/`account`)에 매니저가 아는 **출처**(`source`: 계정 Credential 인지 장비 운영자 로그인인지)를 더한 것 | 세션 헤더 ☰ 메뉴의 Login 줄에 표시(🔑 = credential, 👤 = 운영자 로그인). 어댑터가 알려 주지 않으면 **아무것도 그리지 않는다** — "모른다" 와 "로그아웃(`kind:'none'`)" 은 다르다 |
@@ -872,11 +872,13 @@ cache_write` 로 계산한다.
 
 ## 운영 메모
 
-- 슬래시 명령은 각 CLI의 `available_commands_update` 목록으로 표시하고 `session/prompt`에 이름·인자를 그대로 보낸다.
-  Claude/Codex/OpenCode/Hermes 사이에 명령을 번역하거나 공통 목록을 하드코딩하지 않는다. 터미널 전용 명령까지 지원한다는 의미는 아니다.
+- 세션에서 `/`를 입력하면 현재 CLI와 AWB에서 실행할 수 있는 명령을 본다. 어댑터가 제공한 명령은 우선하며 `session/prompt`에 이름·인자를 그대로 보낸다.
+  어댑터에서 제공하지 않는 `/clear`와 `/new`는 Claude·Codex·OpenCode·Hermes에서 같은 호스트·CLI·작업 폴더에 빈 네이티브 세션을 연다. Claude와 Hermes에서는 `/reset`도 같은 동작이다. Codex는 `/clear 이름` 또는 `/new 이름`으로 새 대화의 제목을 지정할 수 있다.
+  기존 대화는 세션 목록에서 다시 열 수 있다. 새 대화는 원래 세션의 계정과 실행 설정(로그인·모델·권한·Git 작업 방식)을 이어받는다. 매니저는 `new_conversation` RPC에서 원래 폴더를 찾아 ACP `session/new`를 호출한다. 여러 세션이 같은 관리형 worktree를 쓸 때는 마지막 세션을 명시적으로 닫을 때 병합·정리 조건을 확인한다.
+  어댑터가 해당 명령을 제공하지 않으면 `/help`는 명령 목록, `/resume`(OpenCode는 `/sessions`)은 호스트의 세션 목록을 연다.
   `session/load` 도중 오는 명령 목록도 제어 상태로 보존한다(과거 메시지 재생만 숨김). 이후 업데이트가 빈 목록이면 기존 목록을 지운다.
   입력창 `/` 버튼 또는 `/` 입력으로 목록을 열고, ↑/↓ 및 Tab/클릭으로 선택한다. 완성된 명령은 Enter로 전송하고 Shift+Enter는 줄바꿈한다.
-  실행 중에 보낸 명령은 턴에 끼워 넣지 않고 매니저가 들고 있다가 현재 턴이 끝난 후 실행한다(일반 메시지는 그 턴에 들어간다 —
+  AWB에서 새 대화를 여는 명령은 진행 중인 턴을 마치거나 취소한 뒤 실행한다. 실행 중에 보낸 어댑터 명령은 매니저가 들고 있다가 현재 턴이 끝난 후 실행한다(일반 메시지는 그 턴에 들어간다 —
   [턴 중 입력](#턴-중-입력-steering)). `/steer` 같은 실행 중 전용 명령을 즉시 실행하는 경로는 제공하지 않는다.
 - 프롬프트 실패는 원문과 함께 ACP 코드, 제공자가 알려 준 HTTP 상태·오류 코드·문제 파라미터 및 복구 안내를 표시한다.
   OpenCode는 해당 턴이 시작된 뒤의 최신 assistant 오류만 네이티브 DB에서 읽고, 같은 모델의 마지막 성공 요청 토큰 수(캐시 포함)를 덧붙인다.

@@ -1853,6 +1853,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  newHostConversation: (managerId: string, cli: string, sessionId: string, title: string) =>
+    request<AgentSessionLiveSnapshot>(`/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions/${encodeURIComponent(sessionId)}/new-conversation`, {
+      method: 'POST', body: JSON.stringify({ title }),
+    }),
   getHostSessionUsageLimits: (managerId: string, cli: string, sessionId: string) =>
     request<{ events: AgentSessionEventRecord[] }>(`/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions/${encodeURIComponent(sessionId)}/usage-limits`),
   getWebPreview: (managerId: string, cli: string, sessionId: string) =>

@@ -77,7 +77,7 @@ export interface AgentSessionRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'open' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview';
   web_preview?: LocalWebRequest;
   request_id?: string;
   session_id?: string | null;
@@ -874,6 +874,16 @@ export class AgentSessionRunner {
           }
           return;
         }
+        case 'new_conversation': {
+          if (!sessionId) throw Object.assign(new Error('A source session is required.'), { code: 'not_found' });
+          const source = this.#live.get(this.#key(cli, sessionId));
+          if (source?.turn) throw Object.assign(new Error('Finish or cancel the current turn before starting a new conversation.'), { code: 'session_busy' });
+          const cwd = source?.cwd || (await this.#store.readSessionInfo(cli, sessionId)).session?.cwd;
+          if (!cwd) throw Object.assign(new Error('Source session not found on this Runtime Host.'), { code: 'not_found' });
+          const live = await this.#open(cli, '', cwd, request.title || '', request, sessionId);
+          await this.#reply(requestId, op, { ok: true, result: this.#stateOf(live) });
+          return;
+        }
         case 'open': {
           const live = await this.#ensureLive(cli, sessionId, request.cwd || '', request.title || '', request);
           await this.#reply(requestId, op, { ok: true, result: this.#stateOf(live) });
@@ -899,7 +909,7 @@ export class AgentSessionRunner {
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
     const short = ['list', 'info', 'usage_limits'].includes(op);
-    const retryTransport = short || op === 'history' || op === 'open';
+    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;
     let failures = 0;
@@ -971,7 +981,7 @@ export class AgentSessionRunner {
     return opening;
   }
 
-  async #open(cli: string, requestedSessionId: string, requestedCwd: string, title: string, request: AgentSessionRequest): Promise<LiveSession> {
+  async #open(cli: string, requestedSessionId: string, requestedCwd: string, title: string, request: AgentSessionRequest, sourceId?: string): Promise<LiveSession> {
     let cwd = requestedCwd.trim();
     if (requestedSessionId) {
       // Restore metadata even when the caller already supplied a working directory.
@@ -980,18 +990,19 @@ export class AgentSessionRunner {
       title = info?.session?.title || title;
     }
     validateSessionLaunchOptions(cli, request.config_defaults);
-    const workspace = await this.#workspaces.prepare(cli, requestedSessionId, cwd, String(request.config_defaults?.[SESSION_WORKFLOW_KEY] ?? 'main'));
+    const workspace = await this.#workspaces.prepare(cli, sourceId ?? requestedSessionId, cwd, String(request.config_defaults?.[SESSION_WORKFLOW_KEY] ?? 'main'));
+    const lock = await this.#workspaces.lock(workspace);
     let opened: LiveSession | null = null;
     try {
       const live = await this.#openAdapter(cli, requestedSessionId, workspace?.cwd ?? cwd, title, request, workspace);
       opened = live;
-      if (workspace) await this.#workspaces.save(cli, live.sessionId, workspace);
+      if (workspace) await this.#workspaces.bind(cli, live.sessionId, workspace, sourceId);
       return live;
     } catch (error) {
       if (opened) await this.#closeLive(cli, opened.sessionId, 'idle', 'workspace_binding_failed');
-      if (!requestedSessionId && workspace) await this.#workspaces.discard(cli, '', workspace);
+      if (!requestedSessionId && !sourceId && workspace) await this.#workspaces.discard(cli, '', workspace);
       throw error;
-    }
+    } finally { lock?.release(); }
   }
 
   async #openAdapter(cli: string, requestedSessionId: string, cwd: string, title: string, request: AgentSessionRequest, workspace: SessionWorkspace | null): Promise<LiveSession> {
@@ -1151,6 +1162,9 @@ export class AgentSessionRunner {
         }
       } else {
         const created = await this.#withAuthRetry(client, cli, authMethods, env, () => client.newSession({ cwd, mcpServers }));
+        if (request.op === 'new_conversation' && (created.sessionId === request.session_id || this.#live.has(this.#key(cli, created.sessionId)))) {
+          throw new Error('The adapter returned an existing session instead of a new conversation.');
+        }
         live.sessionId = created.sessionId;
         modes = created.modes;
         configOptions = created.configOptions;
@@ -2672,8 +2686,7 @@ export class AgentSessionRunner {
       if (finalStatus === 'closed') {
         const workspace = await this.#workspaces.prepare(cli, sessionId, '').catch(() => null);
         if (workspace) {
-          const text = await this.#workspaces.cleanup(workspace);
-          await this.#workspaces.save(cli, sessionId, workspace);
+          const text = await this.#workspaces.close(cli, sessionId, workspace);
           if (text) await postAgentSessionEvents(this.#config, this.#ref(cli, sessionId), [{
             id: `${sessionId}:cleanup:${randomUUID()}`, seq: 0, turn_id: '', type: 'system', payload: { text }, created_at: new Date().toISOString(),
           }], { status: 'closed', reason: 'workspace_cleanup' });
@@ -2695,8 +2708,7 @@ export class AgentSessionRunner {
     if (pid && child) await terminateDetachedProcessTree(pid, 250, { child }).catch(() => undefined);
     await live.runtimeLease?.close().catch(() => undefined);
     if (finalStatus === 'closed' && live.workspace) {
-      const cleanup = await this.#workspaces.cleanup(live.workspace);
-      await this.#workspaces.save(cli, sessionId, live.workspace);
+      const cleanup = await this.#workspaces.close(cli, sessionId, live.workspace);
       if (cleanup) this.#enqueue(live, [{ type: 'system', payload: { text: cleanup } }]);
     }
     const text = finalStatus === 'closed'

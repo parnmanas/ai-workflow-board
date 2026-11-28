@@ -589,6 +589,47 @@ test('composer: command browser exposes all CLI commands and never replaces a dr
   } finally { dom.cleanup(); }
 });
 
+test('composer routes terminal navigation locally and gives advertised CLI commands priority', async () => {
+  const dom = setupDom();
+  try {
+    const actions = [], prompts = [];
+    const props = { cli: 'codex', disabled: false, busy: false, placeholder: '', commands: [{ name: 'review', description: 'Review' }],
+      onSend: value => prompts.push(value.text), onCancel() {}, onSessionCommand: async (...args) => actions.push(args) };
+    const view = mount(h(SessionComposer, props));
+    const area = document.querySelector('textarea');
+    const enter = async text => {
+      typeInto(area, text);
+      await act(async () => { keydown('Enter', { target: area }); });
+    };
+    await enter('/help');
+    assert.equal(area.value, '/');
+    assert.ok(document.querySelector('[data-command="clear"]'));
+    await enter('/clear');
+    await enter('/new Release prep');
+    await enter('/resume');
+    await enter('/review changes');
+    await enter('/tmp/image.png');
+    assert.deepEqual(actions, [['new_conversation', ''], ['new_conversation', 'Release prep'], ['sessions', '']]);
+    assert.deepEqual(prompts, ['/review changes', '/tmp/image.png']);
+    view.unmount();
+    const busy = mount(h(SessionComposer, { ...props, busy: true }));
+    const busyArea = document.querySelector('textarea');
+    typeInto(busyArea, '/clear');
+    await act(async () => { keydown('Enter', { target: busyArea }); });
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(busyArea.value, '/clear');
+    assert.equal(actions.length, 3);
+    busy.unmount();
+    const native = mount(h(SessionComposer, { ...props, commands: [{ name: 'clear', description: 'Native clear' }] }));
+    const nativeArea = document.querySelector('textarea');
+    typeInto(nativeArea, '/clear');
+    await act(async () => { keydown('Enter', { target: nativeArea }); });
+    assert.equal(prompts.at(-1), '/clear');
+    assert.equal(actions.length, 3);
+    native.unmount();
+  } finally { dom.cleanup(); }
+});
+
 test('composer: exact slash commands send on Enter; Shift+Enter does not pick or send', async () => {
   const dom = setupDom();
   try {

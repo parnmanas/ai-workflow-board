@@ -70,6 +70,21 @@ test('managed worktree survives resume and unmerged/dirty close; merged close re
   await access(join(repo, 'feature'));
 });
 
+test('fresh conversations share a legacy worktree until the last session closes', async t => {
+  const { repo, workspaces } = await fixture(t);
+  const original = await workspaces.prepare('codex', '', repo, 'worktree');
+  await workspaces.save('codex', 'original', original);
+  const fresh = await workspaces.prepare('codex', 'original', '');
+  await workspaces.bind('codex', 'fresh', fresh, 'original');
+  assert.match(await workspaces.close('codex', 'fresh', fresh), /another session/);
+  await access(original.cwd);
+  await workspaces.bind('codex', 'fresh', fresh);
+  const results = await Promise.all([workspaces.close('codex', 'original', original), workspaces.close('codex', 'fresh', fresh)]);
+  assert.ok(results.some(value => /another session/.test(value)));
+  assert.ok(results.some(value => /removed/.test(value)));
+  await assert.rejects(access(original.root));
+});
+
 test('squash merged worktree can be cleaned only when the base tree matches', async t => {
   const { repo, workspaces } = await fixture(t);
   const workspace = await workspaces.prepare('claude', '', repo, 'worktree');

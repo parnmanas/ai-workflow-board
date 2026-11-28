@@ -278,6 +278,15 @@ export class AgentSessionsController {
     }));
   }
 
+  @Post('hosts/:managerId/:cli/sessions/:sessionId/new-conversation')
+  async newConversation(@Param('managerId') managerId: string, @Param('cli') cli: string, @Param('sessionId') sessionId: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
+    const account = this.accountId(req, res);
+    if (!account) return;
+    return this.run(res, 201, () => this.sessions.openSession(account, this.userId(req), managerId, cli, {
+      new_conversation_from: sessionId, title: typeof body?.title === 'string' ? body.title : '',
+    }));
+  }
+
   @Get('hosts/:managerId/:cli/sessions/:sessionId/usage-limits')
   async usageLimits(
     @Param('managerId') managerId: string,

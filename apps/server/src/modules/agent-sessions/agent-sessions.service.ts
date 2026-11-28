@@ -250,9 +250,10 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   preview_port_denied: 403,
   preview_invalid: 400,
   preview_busy: 429,
+  session_busy: 409,
 };
 // local_video 는 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, open: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000 } as const;
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000 } as const;
 /**
  * 매니저 스트림이 없는 동안 보낸 요청 중 **다시 보내도 안전한 것**(읽기 전용). `open` 은 빠진다 —
  * 첫 요청이 실제로는 닿았을 수 있어 두 번 열면 세션 프로세스가 둘이 된다.
@@ -584,11 +585,11 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   private async pinExecution(managerId: string, cli: string, sessionId: string, execution: {
-    account_id: string; credential_id: string | null; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null;
+    account_id: string; credential_id: string | null; credential_override: boolean; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null;
   }): Promise<void> {
     await this.dataSource.getRepository(AgentSessionExecution).createQueryBuilder().insert().values({
       manager_id: managerId, cli, session_id: sessionId, account_id: execution.account_id,
-      credential_id: execution.credential_id, config_defaults: JSON.stringify(execution.config_defaults),
+      credential_id: execution.credential_id, credential_override: execution.credential_override, config_defaults: JSON.stringify(execution.config_defaults),
       runtime_profile: execution.runtime_profile ? JSON.stringify(execution.runtime_profile) : null,
     }).orIgnore().execute();
   }
@@ -1520,17 +1521,24 @@ export class AgentSessionsService implements OnModuleDestroy {
     userId: string,
     managerId: string,
     cli: string,
-    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown },
+    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown } | { new_conversation_from: string; title?: string },
   ): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
-    const sessionId = input.session_id ? String(input.session_id) : null;
+    const sourceId = 'new_conversation_from' in input ? input.new_conversation_from : null;
+    const sessionId = 'session_id' in input && input.session_id ? String(input.session_id) : null;
     if (sessionId) this.assertSessionId(sessionId);
-    const cwd = String(input.cwd ?? '').trim();
+    if ('new_conversation_from' in input) this.assertSessionId(input.new_conversation_from);
+    const cwd = 'cwd' in input ? String(input.cwd ?? '').trim() : '';
     if (cwd.length > CWD_MAX) throw new AgentSessionError(400, 'cwd_too_long');
-    if (!sessionId && !cwd) throw new AgentSessionError(400, 'cwd_required', 'A working directory is required for a new session.');
+    if (!sessionId && !sourceId && !cwd) throw new AgentSessionError(400, 'cwd_required', 'A working directory is required for a new session.');
     const title = String(input.title ?? '').trim().slice(0, TITLE_MAX);
-    const execution = await this.executionFor(accountId, managerId, cli, sessionId);
-    if (input.config_overrides !== undefined) {
+    const execution = sourceId
+      ? { account_id: accountId, ...(await this.sessionSettingsExecution(accountId, managerId, cli, sourceId)).execution }
+      : await this.executionFor(accountId, managerId, cli, sessionId);
+    if (sourceId && !agentSessionAcceptsPrompt(this.live.get(liveKey(managerId, cli, sourceId))?.status)) {
+      throw new AgentSessionError(409, 'session_busy', 'Finish or cancel the current turn before starting a new conversation.');
+    }
+    if ('config_overrides' in input && input.config_overrides !== undefined) {
       if (sessionId) throw new AgentSessionError(400, 'config_overrides_new_session_only');
       execution.config_defaults = this.mergeConfig(managerId, cli, execution.config_defaults, input.config_overrides);
     }
@@ -1549,8 +1557,14 @@ export class AgentSessionsService implements OnModuleDestroy {
     const revisionBefore = this.liveRevision;
     let result: Record<string, any>;
     try {
-      result = await this.rpc<Record<string, any>>(managerId, cli, 'open', { account_id: accountId, session_id: sessionId, cwd, title, credential_id: credentialId, config_defaults: configDefaults, runtime_profile: runtimeProfile, force: input.force === true }, userId);
+      result = await this.rpc<Record<string, any>>(managerId, cli, sourceId ? 'new_conversation' : 'open', {
+        account_id: accountId, session_id: sourceId ?? sessionId, cwd, title, credential_id: credentialId,
+        config_defaults: configDefaults, runtime_profile: runtimeProfile, force: 'force' in input && input.force === true,
+      }, userId);
     } catch (err: any) {
+      if (sourceId && err?.code === 'bad_request' && err.message.includes('Unknown RPC op')) {
+        throw new AgentSessionError(409, 'manager_update_required', 'Update the Agent Manager on this Runtime Host to start a fresh conversation here.');
+      }
       // 실패 사유를 세션 상태에 남긴다.
       //
       // 예전에는 이 오류가 HTTP 응답으로만 돌아갔다. 화면은 그걸 토스트 한 번으로
@@ -1578,7 +1592,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       throw err;
     }
     const openedId = typeof result?.session_id === 'string' ? result.session_id : sessionId;
-    if (!openedId || !SESSION_ID_RE.test(openedId)) throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'manager_error', 'Runtime Host did not return a session id.');
+    if (!openedId || openedId === sourceId || !SESSION_ID_RE.test(openedId)) throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'manager_error', 'Runtime Host did not return a valid session id.');
     await this.pinExecution(managerId, cli, openedId, execution);
     const state = await this.seedState(rec, managerId, cli, openedId, {
       cwd: typeof result?.cwd === 'string' && result.cwd ? result.cwd : cwd,

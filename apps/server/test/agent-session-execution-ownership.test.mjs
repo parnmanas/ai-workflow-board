@@ -68,8 +68,8 @@ test('native execution pins ownership, credential and runtime settings across am
       if (payload.manager_id !== managerId) return;
       requests.push(structuredClone(payload));
       if (!payload.request_id) return;
-      const returnedId = payload.session_id || nextNewSessionId;
-      const result = payload.op === 'open'
+      const returnedId = payload.op === 'new_conversation' ? nextNewSessionId : payload.session_id || nextNewSessionId;
+      const result = payload.op === 'open' || payload.op === 'new_conversation'
         ? { session_id: returnedId, cwd: '/tmp/execution-fixture', title: 'Pinned native session', status: 'ready', config_options: configOptions }
         : payload.op === 'history'
           ? { session: { session_id: returnedId, cwd: '/tmp/execution-fixture', title: 'Pinned native session', source: 'cli' }, events: [] }
@@ -182,6 +182,9 @@ test('native execution pins ownership, credential and runtime settings across am
     // Editing the catalog entry itself must also leave the execution unchanged.
     await ds.getRepository('ClaudeBackendProfile').update(originalProfile.id, { base_url: 'https://edited.fixture.invalid', model: 'backend-edited' });
     assertPinned(await send('prompt', { text: 'Continue with the original execution' }));
+    const busy = await call(`${base}${sessionPath}/new-conversation`, { method: 'POST', headers: headers(accountA.id) });
+    assert.equal(busy.status, 409, busy.text);
+    assert.ok(!requests.some(r => r.op === 'new_conversation'));
     // Until a restart, the manager can still fetch the credential referenced only by the snapshot.
     const pinnedSecret = await call(`${base}/api/agent/sessions/credential/${originalCredential.id}?account_id=${accountA.id}`, { headers: managerHeaders });
     assert.equal(pinnedSecret.status, 200, pinnedSecret.text);
@@ -377,6 +380,22 @@ test('native execution pins ownership, credential and runtime settings across am
     assert.equal(latest.body.credential_id, originalCredential.id);
     assert.equal(latest.body.backend.id, replacementProfile.id);
     assert.notEqual(latest.body.revision, current.body.revision);
+    await ready();
+    nextNewSessionId = `fresh-${randomUUID()}`;
+    const freshUrl = `${base}${sessionPath}/new-conversation`;
+    const denied = await call(freshUrl, { method: 'POST', headers: headers(accountB.id, otherToken) });
+    assert.equal(denied.status, 403, denied.text);
+    assert.ok(!requests.some(r => r.op === 'new_conversation'));
+    const fresh = await call(freshUrl, { method: 'POST', headers: headers(accountB.id),
+      body: JSON.stringify({ title: 'Fresh', cwd: '/ignored', config_overrides: { model: 'ignored' } }) });
+    assert.equal(fresh.status, 201, fresh.text);
+    assert.equal(fresh.body.session_id, nextNewSessionId);
+    const fork = requests.find(r => r.op === 'new_conversation');
+    assert.deepEqual([fork.session_id, fork.account_id, fork.credential_id, fork.cwd, fork.title], [nativeId, accountA.id, sent.credential_id, '', 'Fresh']);
+    assert.deepEqual(fork.config_defaults, sent.config_defaults);
+    assert.deepEqual(fork.runtime_profile, sent.runtime_profile);
+    const freshExecution = await ds.getRepository('AgentSessionExecution').findOneByOrFail({ session_id: nextNewSessionId });
+    assert.equal(freshExecution.credential_override, true);
     const cleared = await send('restart', { expected_revision: latest.body.revision, credential_id: null, backend_profile_id: null,
       config_overrides: { __permission_mode: null } });
     assert.equal(cleared.credential_id, null);

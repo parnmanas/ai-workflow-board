@@ -55,6 +55,7 @@ async function fixture(page) {
   await page.goto(`/sessions/${host.manager_id}/codex/${live.session_id}`);
   return {
     reads,
+    live,
     async respond(before, from, to, next, error = null) {
       await expect.poll(() => pending.some(item => item.before === before)).toBe(true);
       const index = pending.findIndex(item => item.before === before);
@@ -70,6 +71,44 @@ async function fixture(page) {
     },
   };
 }
+
+test('/clear opens a fresh session and the previous history is still reachable', async ({ page }) => {
+  const { live } = await fixture(page);
+  const originalPath = '/sessions/history-host/codex/history-session';
+  const freshPath = '/sessions/history-host/codex/fresh-session';
+  const fresh = { ...live, session_id: 'fresh-session', title: 'Fresh conversation' };
+  const calls = [];
+  await page.route('**/api/agent-sessions/hosts/history-host/codex/sessions/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/history-session/new-conversation')) {
+      calls.push([route.request().method(), route.request().postDataJSON()]);
+      if (calls.length === 1) return route.fulfill({ status: 409, json: { message: 'Host could not open a new session' } });
+      return route.fulfill({ status: 201, json: fresh });
+    }
+    if (path.endsWith('/sessions/fresh-session')) return route.fulfill({ json: { session: fresh, live: fresh, events: [], next_before: null } });
+    return route.fallback();
+  });
+  const prompt = page.getByRole('textbox', { name: 'Prompt' });
+  const oldMessage = page.getByText(message(79), { exact: true });
+  await expect(oldMessage).toBeVisible();
+  await prompt.fill('/clear');
+  await prompt.press('Enter');
+  await expect(page.locator('.awb-session-composer').getByRole('alert')).toBeVisible();
+  await expect(page).toHaveURL(originalPath);
+  await expect(prompt).toHaveValue('/clear');
+
+  await prompt.press('Enter');
+  await expect(page).toHaveURL(freshPath);
+  await expect(prompt).toBeEnabled();
+  await expect(oldMessage).toHaveCount(0);
+  await page.reload();
+  await expect(prompt).toBeEnabled();
+  await expect(oldMessage).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(originalPath);
+  await expect(oldMessage).toBeVisible();
+  expect(calls).toEqual([['POST', { title: '' }], ['POST', { title: '' }]]);
+});
 
 for (const size of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
   test(`scrolling up pages through history without moving the reader at ${size.width}px`, async ({ page }, testInfo) => {

@@ -75,6 +75,7 @@ export const AGENT_SESSION_REQUEST_OPS = [
   // 트랜스크립트를 만들지 않는다 — MCP 가 세션을 고를 때 쓰는 가벼운 조회(docs/agent-sessions.md "MCP에서 세션 찾기").
   'info',
   'open',       // RPC: 세션을 연다(session_id 없으면 session/new, 있으면 session/load)
+  'new_conversation', // RPC: start an empty native session in the source session's working directory
   'prompt',      // { turn_id, text } — 살아 있지 않으면 매니저가 먼저 연다
   'permission',  // { permission_request_id, option_id | null }
   'elicitation', // { elicitation_id, elicitation_action: 'accept'|'decline'|'cancel', elicitation_content? } — 질문/폼 답

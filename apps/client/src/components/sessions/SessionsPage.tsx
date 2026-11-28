@@ -447,6 +447,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
   const [olderError, setOlderError] = useState<string | null>(null);
   const olderPendingRef = useRef(false);
   const historyGenerationRef = useRef(0);
+  const viewActiveRef = useRef(false);
   const historyLiveRef = useRef<AgentSessionEventRecord[] | null>(null);
   const refreshedUsage = useSessionUsageRefresh(accountId, managerId, cli, sessionId);
   const usageEvents = useMemo(() => [...events, ...refreshedUsage], [events, refreshedUsage]);
@@ -562,8 +563,9 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
   }, [managerId, cli, sessionId]);
 
   useEffect(() => {
+    viewActiveRef.current = true;
     void load();
-    return () => { historyGenerationRef.current++; };
+    return () => { viewActiveRef.current = false; historyGenerationRef.current++; };
   }, [load]);
 
   const matches = useCallback((d: { manager_id?: string; cli?: string; session_id?: string } | null | undefined) =>
@@ -782,6 +784,15 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
     if (live) noteHostSessionModels(managerId, cli, live.config_options ?? []);
   }, [managerId, cli, live?.config_options]);
   const commands = live?.available_commands ?? [];
+  const runSessionCommand = useCallback(async (action: 'new_conversation' | 'sessions', title: string) => {
+    if (action === 'sessions') {
+      navigate(`/sessions/${encodeURIComponent(managerId)}`);
+      return;
+    }
+    const opened = await api.newHostConversation(managerId, cli, sessionId, title);
+    window.dispatchEvent(new Event(AGENT_SESSIONS_CHANGED_EVENT));
+    if (viewActiveRef.current) navigate(sessionPath('', managerId, cli, opened.session_id));
+  }, [managerId, cli, sessionId, navigate]);
   // 어댑터가 mode 를 config option 으로도 주면(category 'mode') 그쪽을 쓰고 옛 mode 셀렉트는 숨긴다.
   const showLegacyModeSelect = !!live && live.available_modes.length > 0 && !configOptions.some((o) => o.category === 'mode');
 
@@ -1265,6 +1276,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
         placeholder={pending ? (pending.kind === 'elicitation' ? translate('Answer the question above…') : translate('Answer the permission request above…')) : canPrompt(status) ? translate('Send a prompt to {0}…', { 0: runtimeLabel(cli) }) : translate('{0} is working — type to add to the current turn…', { 0: runtimeLabel(cli) })}
         hint={composerHint}
         commands={commands}
+        cli={cli}
+        onSessionCommand={runSessionCommand}
         onSend={send}
         onCancel={() => void cancel()}
         voiceInput={voiceConfig?.stt.ready ? { liveCaptions: voiceConfig.stt.provider === 'local', wake: wakeBinding } : null}

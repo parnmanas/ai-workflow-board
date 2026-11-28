@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { tokens } from '../../tokens';
 import type { AgentSessionCommand } from '../../types';
-import { applySlashCommand, matchSlashCommands } from './sessionTranscript.logic';
+import { applySlashCommand, matchSlashCommands, sessionComposerCommands, type ComposerCommand } from './sessionTranscript.logic';
 import { readFileAsBase64 } from '../chat/utils/attachments';
 import { useHandsFreeConversation, type ConversationPhase } from '../../voice/useVoice';
 import { WAKE_IDLE_SLEEP_MS } from '../../voice/wake.logic';
@@ -60,8 +60,10 @@ export interface SessionComposerProps {
   busy: boolean;
   placeholder: string;
   hint?: string | null;
-  /** 어댑터의 available_commands — 없으면 자동완성 없이 텍스트 그대로 보낸다. */
+  /** Current available_commands from the adapter. */
   commands?: AgentSessionCommand[];
+  cli?: string;
+  onSessionCommand?: (action: 'new_conversation' | 'sessions', argument: string) => Promise<void>;
   onSend: (prompt: SessionPrompt) => Promise<void> | void;
   onCancel: () => void;
   /**
@@ -110,7 +112,7 @@ const CONVERSATION_PHASE_LABEL: Record<ConversationPhase, string> = {
 };
 
 
-export default function SessionComposer({ disabled, busy, placeholder, hint, commands, onSend, onCancel, voiceInput }: SessionComposerProps) {
+export default function SessionComposer({ disabled, busy, placeholder, hint, cli, commands: nativeCommands, onSessionCommand, onSend, onCancel, voiceInput }: SessionComposerProps) {
   useLocale();
   const mobileInput = useMobileInput();
   const [text, setText] = useState('');
@@ -199,7 +201,13 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, com
     void addFiles(files);
   }, [addFiles]);
 
-  const slash = useMemo(() => matchSlashCommands(text, commands ?? []), [text, commands, getLocale()]);
+  const commands = useMemo<ComposerCommand[]>(() => {
+    const available = nativeCommands ?? [];
+    return cli && onSessionCommand ? sessionComposerCommands(cli, available) : available;
+  }, [cli, nativeCommands, onSessionCommand, getLocale()]);
+  const [commandError, setCommandError] = useState('');
+  const submitting = useRef(false);
+  const slash = useMemo(() => matchSlashCommands(text, commands), [text, commands]);
   const popupOpen = slash.active && slash.matches.length > 0 && dismissedFor !== text;
   const commandListRef = useRef<HTMLUListElement>(null);
   useEffect(() => { setSelected(0); }, [slash.query, slash.matches.length]);
@@ -233,18 +241,36 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, com
   const submit = useCallback(async (overrideText?: string) => {
     const ready = images.filter((p) => p.base64);
     const value: SessionPrompt = { text: (overrideText ?? text).trim(), images: ready, ...(overrideText !== undefined ? { spoken: true } : {}) };
-    if ((!value.text && !ready.length) || disabled || sending || stillReading) return;
+    if ((!value.text && !ready.length) || disabled || submitting.current || stillReading) return;
+    submitting.current = true;
     setSending(true);
+    setCommandError('');
     try {
-      await onSend(value);
+      const match = /^\/([\w-]+)(?:[ \t]+([^\r\n]*))?$/.exec(value.text);
+      const command = match && commands.find(c => c.name.toLowerCase() === match[1].toLowerCase());
+      if (command?.action && onSessionCommand) {
+        if (ready.length) { setCommandError(translate('Remove the attachments to run this command.')); return; }
+        if (match?.[2] && !command.input_hint) { setCommandError(translate('Enter /{0} on its own.', { 0: command.name })); return; }
+        if (command.action === 'help') {
+          setText('/'); setDismissedFor(null); ref.current?.focus();
+          return;
+        }
+        if (command.action === 'new_conversation' && busy) { setCommandError(translate('Finish or cancel the current turn first.')); return; }
+        await onSessionCommand(command.action, match?.[2]?.trim() ?? '');
+      } else {
+        await onSend(value);
+      }
       setText('');
       revokeImages(images);
       setImages([]);
       requestAnimationFrame(() => ref.current?.focus());
+    } catch (err) {
+      setCommandError(err instanceof Error ? err.message : translate('Failed to send the prompt'));
     } finally {
+      submitting.current = false;
       setSending(false);
     }
-  }, [text, images, disabled, sending, stillReading, onSend, revokeImages]);
+  }, [text, images, disabled, busy, stillReading, commands, onSend, onSessionCommand, revokeImages]);
 
   const wake = voiceInput?.wake ?? null;
   const awake = !!wake?.awake;
@@ -314,7 +340,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, com
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
         const command = slash.matches[Math.min(selected, slash.matches.length - 1)];
-        if (e.key === 'Enter' && text === `/${command.name}`) void submit();
+        if (e.key === 'Enter' && text.toLowerCase() === `/${command.name.toLowerCase()}`) void submit();
         else pick(command);
         return;
       }
@@ -337,6 +363,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, com
         flexShrink: 0,
       }}
     >
+      {commandError && <div role="alert" style={{ color: tokens.colors.warning, marginBottom: 6 }}>{commandError}</div>}
       {hint && (
         <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, marginBottom: 6 }}>{hint}</div>
       )}
@@ -521,7 +548,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, com
           aria-label={translate('Prompt')}
           aria-expanded={popupOpen}
           aria-autocomplete={commands && commands.length ? 'list' : undefined}
-          onChange={(e) => { setText(e.target.value); if (dismissedFor !== null && e.target.value !== dismissedFor) setDismissedFor(null); }}
+          onChange={(e) => { setText(e.target.value); setCommandError(''); if (dismissedFor !== null && e.target.value !== dismissedFor) setDismissedFor(null); }}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           style={{
