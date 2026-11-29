@@ -1,4 +1,11 @@
 {
+  "Manage your personal vault and account settings.": "개인 보관함과 계정 설정을 관리합니다.",
+  "Personal password manager": "개인 비밀번호 관리자",
+  "Open your regional vault and check which Bitwarden account is signed in. Add or edit a login in your personal vault, including the service’s sign-in address.": "가입한 지역의 보관함을 열고 Bitwarden에 로그인된 계정을 확인하세요. 개인 보관함에서 로그인 항목을 추가하거나 수정할 때 서비스의 로그인 주소도 함께 저장하세요.",
+  "On the service’s sign-in page, check the domain. Open the Bitwarden browser extension and select the matching login to fill it.": "서비스 로그인 페이지에서 도메인을 확인하세요. Bitwarden 브라우저 확장 프로그램을 열고 일치하는 로그인 항목을 선택하면 자동으로 입력됩니다.",
+  "Open US vault": "미국 보관함 열기",
+  "Open EU vault": "유럽 보관함 열기",
+  "Browser extension autofill guide": "브라우저 확장 자동 완성 안내",
   "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.": "다른 OAuth 앱은 AWB 관리자에게 해당 앱의 HTTPS 콜백 주소 등록을 요청한 뒤 앱에서 자동 등록을 선택하세요.",
   "MCP connections": "MCP 연결",
   "Connect ChatGPT or Claude to AWB with Google.": "Google 계정으로 ChatGPT나 Claude를 AWB에 연결하세요.",

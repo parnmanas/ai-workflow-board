@@ -9,6 +9,7 @@ import PageHeader from './PageHeader';
 import ServerConfigField, { PwaInstallButton } from './ServerConfigField';
 import AndroidVoiceCard from './AndroidVoiceCard';
 import ApkDownloadButton from './ApkDownloadButton';
+import PersonalPasswordManager from './PersonalPasswordManager';
 
 interface SettingsDestination {
   title: string;
@@ -26,16 +27,15 @@ interface SettingsGroup {
 
 export default function SettingsOverviewPage() {
   useLocale();
-  const { currentAccountId } = useAuth();
-  const accountId = currentAccountId || '';
-  const { hasPermission } = useAuth();
+  const { currentAccountId, availableAccounts, hasPermission } = useAuth();
+  const hasOwnedAccount = availableAccounts.some(account => account.id === currentAccountId);
   const navigate = useNavigate();
   const isAdmin = hasPermission('admin.access');
 
   const groups: SettingsGroup[] = [
     {
       title: 'Account',
-      description: translate('Your work defaults and login-user administration.'),
+      description: translate('Manage your personal vault and account settings.'),
       items: [
         {
           title: translate('Work defaults'),
@@ -251,6 +251,7 @@ export default function SettingsOverviewPage() {
                   </button>
                 ))}
               </div>
+              {group.title === 'Account' && hasOwnedAccount && <PersonalPasswordManager />}
             </section>
           ))}
         </div>

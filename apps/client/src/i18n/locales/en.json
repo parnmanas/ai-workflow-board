@@ -1,4 +1,11 @@
 {
+  "Manage your personal vault and account settings.": "Manage your personal vault and account settings.",
+  "Personal password manager": "Personal password manager",
+  "Open your regional vault and check which Bitwarden account is signed in. Add or edit a login in your personal vault, including the service’s sign-in address.": "Open your regional vault and check which Bitwarden account is signed in. Add or edit a login in your personal vault, including the service’s sign-in address.",
+  "On the service’s sign-in page, check the domain. Open the Bitwarden browser extension and select the matching login to fill it.": "On the service’s sign-in page, check the domain. Open the Bitwarden browser extension and select the matching login to fill it.",
+  "Open US vault": "Open US vault",
+  "Open EU vault": "Open EU vault",
+  "Browser extension autofill guide": "Browser extension autofill guide",
   "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.": "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.",
   "MCP connections": "MCP connections",
   "Connect ChatGPT or Claude to AWB with Google.": "Connect ChatGPT or Claude to AWB with Google.",

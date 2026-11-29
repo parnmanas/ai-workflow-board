@@ -50,6 +50,14 @@ bound. MCP runtime keys cannot create, alter or delete login users; the human
 user-administration UI manages those identities. Disabling a user preserves
 its work; deleting a user that owns an Account is rejected.
 
+## 개인 비밀번호 관리자
+
+**설정 → 계정 → 개인 비밀번호 관리자**에서 본인 Bitwarden 계정이 등록된 지역의 보관함을 엽니다. 미국은 `vault.bitwarden.com`, 유럽은 `vault.bitwarden.eu`입니다. Bitwarden에서 현재 계정을 확인한 뒤, 개인 보관함에서 로그인 항목과 즐겨찾기를 관리하세요. AWB에는 항목 식별자를 저장하지 않습니다. [Bitwarden 웹 앱 안내](https://bitwarden.com/help/getting-started-webvault/)
+
+자동 완성은 로그인하려는 서비스의 주소를 직접 확인한 뒤 사용하세요. 해당 도메인의 로그인 화면에서 Bitwarden 브라우저 확장을 열고 일치하는 항목을 선택합니다. [Bitwarden 확장의 자동 완성 안내](https://bitwarden.com/help/auto-fill-browser/)
+
+설정의 **인증 정보** 카탈로그는 프로젝트와 에이전트의 작업용입니다. MCP 호출자는 권한 범위의 항목 이름과 ID를 조회할 수 있고, Runtime Host는 에이전트 환경에 노출하도록 지정한 값을 받을 수 있습니다. 개인 보관함 링크를 열 때는 이 카탈로그나 런타임 API를 거치지 않습니다.
+
 ## Existing data migration
 
 Migration `1760000000094-SingleInstanceWork` consolidated old ownership into
