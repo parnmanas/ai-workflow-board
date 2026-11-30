@@ -28,6 +28,7 @@ const McpConnectionsPage = lazy(() => import('./components/McpConnectionsPage'))
 const AccountManagementPage = lazy(() => import('./components/AccountManagementPage'));
 const AccountSettingsPage = lazy(() => import('./components/AccountSettingsPage'));
 const SettingsOverviewPage = lazy(() => import('./components/SettingsOverviewPage'));
+const PersonalPasswordManager = lazy(() => import('./components/PersonalPasswordManager'));
 const ChatFirstHome = lazy(() => import('./components/ChatFirstHome'));
 // Agent Session(CLI 직접 세션) — Chat 과 나란한 별개 표면이자 기본 랜딩.
 const SessionsPage = lazy(() => import('./components/sessions/SessionsPage'));
@@ -251,6 +252,7 @@ function AppContent() {
             <Route path="settings/defaults" element={<AccountSettingsPage />} />
             <Route path="settings/users" element={<UsersPage />} />
             <Route path="settings/credentials" element={<AccountManagementPage kind="credentials" />} />
+            <Route path="settings/password-manager" element={<PersonalPasswordManager />} />
             <Route path="settings/channels" element={<AccountChannelsPage />} />
             <Route path="settings/api-keys" element={<AccountApiKeysPage />} />
             <Route path="settings/mcp" element={<McpConnectionsPage />} />

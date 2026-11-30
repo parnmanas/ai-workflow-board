@@ -298,6 +298,7 @@ export default function Sidebar({
         { key: 'work-defaults', path: `${basePath}/settings/defaults`, label: translate('Work defaults'), icon: 'O' },
         { key: 'users', path: `${basePath}/settings/users`, label: translate('Users'), icon: 'U' },
         { key: 'credentials', path: `${basePath}/settings/credentials`, label: translate('Credentials'), icon: 'C' },
+        { key: 'password-manager', path: `${basePath}/settings/password-manager`, label: translate('Personal password manager'), icon: 'P' },
         { key: 'channels', path: `${basePath}/settings/channels`, label: translate('Channels'), icon: 'N' },
         { key: 'api-keys', path: `${basePath}/settings/api-keys`, label: translate('API Keys'), icon: 'K' },
         { key: 'mcp-connections', path: `${basePath}/settings/mcp`, label: translate('MCP connections'), icon: 'M' },

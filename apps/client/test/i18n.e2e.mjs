@@ -104,9 +104,11 @@ test.describe('Personal password manager', () => {
     await expect(panel.locator('form, input, textarea, select, [contenteditable="true"]')).toHaveCount(0);
   }
 
-  for (const owner of ['a', 'b']) {
-    test(`owner ${owner} reaches fixed vault links through Settings and untrusted URLs cannot replace them`, async ({ page, context }) => {
+  for (const [owner, width] of [['a', 1440], ['b', 390]]) {
+    test(`owner ${owner} opens the password manager from the ${width}px sidebar and untrusted URLs cannot replace vault links`, async ({ page, context }) => {
       const accountId = `account-${owner}`;
+      const mobile = width === 390;
+      await page.setViewportSize({ width, height: 844 });
       const unexpectedRequests = [];
       page.on('request', request => {
         const url = new URL(request.url());
@@ -125,16 +127,32 @@ test.describe('Personal password manager', () => {
       // Simulate leftover account selection from another synthetic sign-in.
       await page.addInitScript(() => localStorage.setItem('currentAccountId', 'other-owner-account'));
       await page.goto('/library');
+      if (mobile) await page.getByRole('button', { name: 'Open navigation' }).click();
       const sidebar = page.getByTestId('app-sidebar');
-      await sidebar.getByRole('button', { name: 'Settings Overview', exact: true }).click();
-      await expect(page).toHaveURL(/\/settings$/);
-      expect(await page.evaluate(() => localStorage.getItem('currentAccountId'))).toBe(accountId);
+      await expect(sidebar.getByRole('button', { name: 'Personal password manager', exact: true })).toBeVisible();
       await sidebar.getByTestId('language-select').selectOption('ko');
-      const panel = page.getByRole('region', { name: '계정', exact: true })
-        .getByRole('region', { name: '개인 비밀번호 관리자', exact: true });
+      const settings = sidebar.getByRole('region', { name: '설정', exact: true });
+      const title = '개인 비밀번호 관리자';
+      const credentials = settings.getByRole('button', { name: '인증 정보', exact: true });
+      await expect(credentials.locator('xpath=following-sibling::*[1]')).toHaveAccessibleName(title);
+      const menuItem = settings.getByRole('button', { name: title, exact: true });
+      await menuItem.click();
+      await expect(page).toHaveURL(/\/settings\/password-manager$/);
+      await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+      expect(await page.evaluate(() => localStorage.getItem('currentAccountId'))).toBe(accountId);
+      const panel = page.getByRole('region', { name: title, exact: true });
       await expectVaultLinks(panel);
+      if (mobile) {
+        await expect(page.getByRole('button', { name: '개방형 탐색' })).toHaveAttribute('aria-expanded', 'false');
+      } else {
+        await expect(menuItem).toHaveAttribute('aria-current', 'page');
+        await settings.getByRole('button', { name: '설정 개요', exact: true }).click();
+        await page.getByRole('region', { name: '계정', exact: true }).getByRole('button', { name: new RegExp(title) }).click();
+        await expect(page).toHaveURL(/\/settings\/password-manager$/);
+        await expectVaultLinks(panel);
+      }
 
-      await page.goto('/settings?redirect=https%3A%2F%2Fother.invalid%2Fitem&item=malformed%2Fid#https://other.invalid');
+      await page.goto('/settings/password-manager?redirect=https%3A%2F%2Fother.invalid%2Fitem&item=malformed%2Fid#https://other.invalid');
       await expectVaultLinks(panel);
       await expect(panel).not.toContainText(/other\.invalid|malformed/);
       expect(unexpectedRequests).toEqual([]);
@@ -164,7 +182,7 @@ test.describe('Personal password manager', () => {
   ]) {
     test(`a ${state} cannot reach the vault panel`, async ({ page }) => {
       const errors = await fixture(page, signedIn, { ...defaultOwner, accounts: [] });
-      await page.goto('/settings');
+      await page.goto('/settings/password-manager');
       await expect(page.getByRole('heading', { name: heading })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Personal password manager' })).toHaveCount(0);
       await expect(page.locator('a[href*="bitwarden"]')).toHaveCount(0);
