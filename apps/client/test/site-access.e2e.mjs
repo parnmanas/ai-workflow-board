@@ -9,6 +9,11 @@ import { startSiteRuntime } from './helpers/site-access-runtime.mjs';
 
 const appOrigin = 'https://awb.test';
 const github = 'https://api.github.com';
+const personalSites = [
+  ['Open Naver Mail', 'https://mail.naver.com/'],
+  ['Open Naver Memo', 'https://memo.naver.com/'],
+  ['Open Google Keep', 'https://keep.google.com/'],
+];
 const login = 'fixture-person';
 const repoOwner = 'fixture-org';
 const repo = 'fixture-repository';
@@ -39,7 +44,7 @@ test.afterAll(async () => {
 
 test('owner activates, grants, approves, revokes and sees bounded MCP results through the production provider worker', async ({ page, context }) => {
   page.setDefaultTimeout(12_000);
-  const providerRequests = [], redirectedTo = [], workerScripts = [], errors = [];
+  const providerRequests = [], manualRequests = [], siteWrites = [], redirectedTo = [], workerScripts = [], errors = [];
   let redirect = false, providerLogin = login, leaked = false;
   page.on('pageerror', error => errors.push(error.name));
   await page.addInitScript(token => {
@@ -52,6 +57,7 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
     const payload = req.postData() || '';
     const packet = [payload, req.url(), JSON.stringify(req.headers())];
     if (origin !== github && [phrase, token, login].some(value => packet.some(part => part.includes(value)))) leaked = true;
+    if (origin !== appOrigin && packet.some(part => part.includes(runtime.token))) leaked = true;
     if (packet.some(part => part.includes(runtime.password)) && (origin !== appOrigin || pathname !== '/api/site-access/activate')) leaked = true;
     if (origin === github) {
       const cors = { 'access-control-allow-origin': appOrigin, 'access-control-allow-methods': 'GET,PUT,OPTIONS',
@@ -68,10 +74,16 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
     }
     if (origin !== appOrigin) {
       if (origin === 'https://other.invalid') redirectedTo.push(pathname);
+      if (personalSites.some(([, url]) => new URL(url).origin === origin)) {
+        const headers = await req.allHeaders();
+        manualRequests.push({ url: req.url(), method: req.method(), authorization: headers.authorization, referer: headers.referer });
+        return route.fulfill({ contentType: 'text/html', body: '<title>Synthetic provider</title>' });
+      }
       return route.abort();
     }
     if (pathname.startsWith('/api/')) {
       if (pathname.startsWith('/api/site-access')) {
+        if (req.method() !== 'GET') siteWrites.push(pathname);
         const res = await fetch(runtime.address + pathname, { method: req.method(), redirect: 'error', headers: {
           authorization: req.headers().authorization || '', 'x-account-id': req.headers()['x-account-id'] || '', 'content-type': 'application/json',
         }, ...(payload ? { body: payload } : {}) });
@@ -97,6 +109,8 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
   await page.goto(appOrigin + '/settings');
   await page.getByTestId('app-sidebar').getByRole('button', { name: 'Personal password manager' }).click();
   await expect(page).toHaveURL(appOrigin + '/settings/password-manager');
+  const manualMenu = page.locator('summary').filter({ hasText: 'Naver Mail, Naver Memo and Google Keep' });
+  await expect(manualMenu).toHaveCount(0);
   const canPageCallProvider = await page.evaluate(async () => {
     try { await fetch('https://api.github.com/fixture-policy-probe'); return true; }
     catch { return false; }
@@ -114,6 +128,25 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
   await page.getByLabel('Username', { exact: true }).fill(login);
   await page.getByLabel('Password', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await test.step('the unlocked owner sees manual links without authorizing site access', async () => {
+    const menu = access.locator('details').filter({ has: manualMenu });
+    await expect(menu).not.toHaveAttribute('open', '');
+    await manualMenu.click();
+    for (const [name, url] of personalSites) {
+      const link = menu.getByRole('link', { name, exact: true });
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute('href', url);
+      await expect(link).toHaveAttribute('target', '_blank');
+      await expect(link).toHaveAttribute('rel', /\bnoopener\b/);
+      await expect(link).toHaveAttribute('rel', /\bnoreferrer\b/);
+      await expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
+    }
+    await expect(menu.locator('input, textarea, select, form')).toHaveCount(0);
+    expect(siteWrites).toEqual([]);
+    expect(manualRequests).toEqual([]);
+    expect(providerRequests).toEqual([]);
+    expect(await runtime.call('list')).toBeNull();
+  });
   await access.getByLabel('AWB sign-in password').fill('intentionally wrong synthetic password');
   await access.getByRole('button', { name: 'Activate agent site access' }).click();
   await expect(access.getByRole('alert')).toBeVisible();
@@ -188,6 +221,14 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
   expect(workerScripts.length).toBeGreaterThanOrEqual(3);
   expect(new Set(workerScripts).size).toBe(1);
   expect(redirectedTo).toEqual([]);
+  const [popup] = await Promise.all([
+    page.waitForEvent('popup'),
+    access.getByRole('link', { name: 'Open Google Keep', exact: true }).click(),
+  ]);
+  await expect(popup).toHaveTitle('Synthetic provider');
+  expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+  expect(manualRequests).toEqual([{ url: 'https://keep.google.com/', method: 'GET', authorization: undefined, referer: undefined }]);
+  await popup.close();
   expect(leaked).toBe(false);
   expect(errors).toEqual([]);
 });

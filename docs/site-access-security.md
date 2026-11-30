@@ -8,6 +8,18 @@
 | 에이전트가 GitHub 저장소 정보 조회 | 지정한 저장소의 공개 여부, 보관 처리 여부, 별표 수 | 해당 런타임에 조회 한 건 허용. 소유자가 보관함 화면을 열고 잠금을 해제한 동안 처리 |
 | 에이전트가 GitHub 저장소에 별표 추가 | 지정한 GitHub 계정과 저장소 한 곳 | 해당 런타임에 요청 한 건 허용. 요청이 도착하면 소유자가 대상 계정과 저장소를 확인하고 다시 승인 |
 
+## 네이버 메일·메모와 Google Keep
+
+보관함을 잠금 해제한 뒤 **에이전트 사이트 접근**에서 서비스별 지원 범위를 확인하고 공식 웹 화면을 열 수 있다. 아래 세 서비스는 현재 AWB 에이전트에 작업 권한을 발급하지 않는다. 링크는 소유자가 직접 선택한 때에만 새 탭에서 열린다.
+
+| 서비스 | 개인 계정에서 확인한 경로 | 에이전트 연동 조건 |
+| --- | --- | --- |
+| 네이버 메일 | 네이버는 2단계 인증, 전용 애플리케이션 비밀번호, IMAP 사용 설정을 갖춘 외부 메일 클라이언트를 지원한다. | 수신 서버는 `imap.naver.com:993`의 TLS 연결을 요구한다. 일반 AWB 웹 페이지의 HTTPS Worker에서는 이 연결을 열 수 없다. 기기에서 자격을 보관하고 메일을 읽을 실행 환경이 필요하다. [네이버 IMAP 안내](https://help.naver.com/service/30029/contents/21344) · [Chrome의 직접 소켓 지원 범위](https://developer.chrome.com/docs/iwa/direct-sockets) |
+| 네이버 메모 | 네이버 메모 웹에서 메모를 확인하고 편집할 수 있다. | 네이버가 공개한 개인 계정용 Open API 목록에서는 메모 조회·수정 권한을 확인하지 못했다. 네이버 로그인에 동의해 제공되는 프로필 정보만으로는 메모 접근 권한을 부여할 수 없다. [네이버 Open API 목록](https://developers.naver.com/docs/common/openapiguide/apilist.md) · [메모 편집 도움말](https://help.naver.com/service/5605/contents/18438?lang=ko&osType=PC) |
+| Google Keep | 개인 Google 계정은 Keep 웹에서 메모를 확인하고 편집한다. Google은 개인 계정을 Keep API 지원 대상에서 제외한다. | 지원되는 Workspace 조직에서는 관리자의 위임 승인이 필요하다. 공식 API는 조회·목록·생성·삭제를 제공하며 기존 메모 본문과 체크 상태를 수정하는 메서드는 제공하지 않는다. [Google의 계정 지원 안내](https://workspaceupdates.googleblog.com/2021/05/keep-audit-logs-and-api.html) · [위임 방식](https://developers.google.com/workspace/keep/api/guides) · [메모 API](https://developers.google.com/workspace/keep/api/reference/rest/v1/notes) |
+
+기존 AWB 업무용 IMAP 연결은 서버의 Credentials에 저장한 자격을 복호화한다. 개인 메일용으로 재사용하면 소유자 기기에 비밀번호를 보관한다는 조건이 달라진다. AWB의 기존 Google 로그인은 사용자 식별 범위만 요청한다. [업무용 메일 연결](../apps/server/src/modules/business/business-mail.service.ts) · [Google 로그인](../apps/server/src/services/google-oauth.service.ts)
+
 ## 소유자 사용 절차
 
 1. 보관함 활성화를 선택하고 **AWB 로그인 비밀번호와 다른 긴 암호문구**를 설정한다. 생성·잠금 해제·복구 시 AWB에 연결해 계정 소유권을 다시 확인한다. 암호화 백업을 내려받아 별도 장소에 보관한다. 브라우저 데이터를 지우거나 기기를 바꾸면 같은 AWB 서버·사용자·개인 계정에서 암호문구와 백업으로 복구한다. AWB 운영자에게 복구 키가 없으므로 암호문구를 잃으면 복호화할 수 없다.

@@ -95,6 +95,30 @@ test('owner enrollment starts off, checks current personal owner and blocks late
   await assert.rejects(service.status(owner), /owner_required/);
 });
 
+test('manual Naver and Keep destinations cannot use a GitHub connection to obtain a runtime grant', async () => {
+  const { owner, caller, input, draft } = await fixture('read_repository');
+  await service.activate(owner, publicKey, null);
+  const destinations = [
+    ['https://mail.naver.com', 'read_naver_mail'],
+    ['https://memo.naver.com', 'read_naver_memo'],
+    ['https://keep.google.com', 'read_keep_note'],
+  ];
+  for (const [origin, operation] of destinations) {
+    await assert.rejects(service.prepareGrant(owner, { ...input, operation }), /invalid_site_target/);
+    await assert.rejects(service.prepareGrant(owner, { ...input, origin }), /invalid_site_target/);
+  }
+  assert.equal(await ds.manager.countBy(SiteActionGrant, { account_id: owner.accountId }), 0);
+
+  const challenge = await draft();
+  const intent = JSON.parse(challenge.canonical);
+  for (const [origin] of destinations) {
+    const signature = await sign(JSON.stringify({ ...intent, target: { ...intent.target, origin } }));
+    await assert.rejects(service.confirmGrant(owner, challenge.id, signature), /invalid_site_signature/);
+  }
+  assert.deepEqual(await service.listGrants(caller), []);
+  assert.equal((await ds.manager.findOneByOrFail(SiteActionGrant, { id: challenge.id })).status, 'draft');
+});
+
 test('grant and per-change signature bind exact connection, repo, runtime, operation, expiry and purpose', async () => {
   const { owner, caller, input, draft } = await fixture();
   const foreign = await fixture();
