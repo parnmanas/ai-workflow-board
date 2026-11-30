@@ -59,3 +59,10 @@ export const CSP_DIRECTIVES: Record<string, string[]> = {
    */
   connectSrc: ["'self'", 'blob:', 'data:'],
 };
+
+// Vite emits an immutable, self-contained dedicated worker. Only that script
+// receives permission to contact the provider. Page documents keep connectSrc above.
+export function isSiteProviderWorker(path: string): boolean {
+  return /^\/assets\/siteAccessProvider\.worker-[A-Za-z0-9_-]{8,}\.js$/.test(path);
+}
+export const SITE_PROVIDER_CSP = "default-src 'none'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";

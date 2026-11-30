@@ -338,8 +338,8 @@ export const api = {
   logout: () =>
     request<any>('/auth/logout', { method: 'POST' }),
 
-  getMe: () =>
-    request<any>('/auth/me'),
+  getMe: (options?: Pick<RequestInit, 'cache' | 'redirect' | 'signal'>) =>
+    request<any>('/auth/me', options),
 
   getSetupStatus: () =>
     request<{ needs_setup: boolean }>('/auth/setup-status'),

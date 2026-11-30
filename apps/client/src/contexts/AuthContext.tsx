@@ -15,6 +15,8 @@ import { loadCliCatalog } from '../cli/catalog';
 interface AccountEntry {
   id: string;
   name: string;
+  kind?: 'personal' | 'organization';
+  owner_user_id?: string | null;
 }
 
 interface AuthState {

@@ -1,0 +1,193 @@
+import { expect, test } from '@playwright/test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+import { cliCatalog } from '../src/cli/catalog.ts';
+import { startSiteRuntime } from './helpers/site-access-runtime.mjs';
+
+const appOrigin = 'https://awb.test';
+const github = 'https://api.github.com';
+const login = 'fixture-person';
+const repoOwner = 'fixture-org';
+const repo = 'fixture-repository';
+const token = 'github_pat_' + 'x'.repeat(82);
+const phrase = 'synthetic vault passphrase only';
+let directory, runtime;
+
+// Unmatched browser traffic cannot reach the Internet even if the route
+// interceptor fails. Only the Node test fixture talks to its loopback app.
+test.use({ serviceWorkers: 'block', launchOptions: {
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+  args: ['--proxy-server=http://127.0.0.1:9', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-background-networking'],
+} });
+test.setTimeout(180_000);
+test.beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'awb-site-browser-'));
+  const client = fileURLToPath(new URL('../', import.meta.url));
+  const prepared = await Promise.allSettled([
+    build({ root: client, configFile: join(client, 'vite.config.ts'), envDir: directory, envPrefix: [], publicDir: false,
+      logLevel: 'silent', build: { outDir: join(directory, 'client') } }),
+    startSiteRuntime(directory).then(fixture => { runtime = fixture; }),
+  ]);
+  for (const result of prepared) if (result.status === 'rejected') throw result.reason;
+});
+test.afterAll(async () => {
+  try { await runtime?.close(); } finally { if (directory) await rm(directory, { recursive: true, force: true }); }
+});
+
+test('owner activates, grants, approves, revokes and sees bounded MCP results through the production provider worker', async ({ page, context }) => {
+  page.setDefaultTimeout(12_000);
+  const providerRequests = [], redirectedTo = [], workerScripts = [], errors = [];
+  let redirect = false, providerLogin = login, leaked = false;
+  page.on('pageerror', error => errors.push(error.name));
+  await page.addInitScript(token => {
+    localStorage.setItem('auth_token', token);
+    window.EventSource = class extends EventTarget { close() {} };
+  }, runtime.token);
+  await context.route('**/*', async route => {
+    const req = route.request();
+    const { origin, pathname } = new URL(req.url());
+    const payload = req.postData() || '';
+    const packet = [payload, req.url(), JSON.stringify(req.headers())];
+    if (origin !== github && [phrase, token, login].some(value => packet.some(part => part.includes(value)))) leaked = true;
+    if (packet.some(part => part.includes(runtime.password)) && (origin !== appOrigin || pathname !== '/api/site-access/activate')) leaked = true;
+    if (origin === github) {
+      const cors = { 'access-control-allow-origin': appOrigin, 'access-control-allow-methods': 'GET,PUT,OPTIONS',
+        'access-control-allow-headers': 'Accept,Authorization,X-GitHub-Api-Version' };
+      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      providerRequests.push([req.method(), pathname]);
+      if ((await req.allHeaders()).authorization !== 'Bearer ' + token) return route.fulfill({ status: 401, headers: cors });
+      if (pathname === '/user' && req.method() === 'GET') return route.fulfill({ headers: cors, json: { login: providerLogin } });
+      if (redirect) return route.fulfill({ status: 307, headers: { ...cors, location: 'https://other.invalid/untrusted' } });
+      if (pathname === '/repos/' + repoOwner + '/' + repo && req.method() === 'GET') return route.fulfill({ headers: cors,
+        json: { full_name: repoOwner+'/'+repo, stargazers_count: 9, private: true, archived: false, description: 'untrusted text', temp_clone_token: 'synthetic hidden material' } });
+      if (pathname === '/user/starred/' + repoOwner + '/' + repo && req.method() === 'PUT') return route.fulfill({ status: 204, headers: cors });
+      return route.fulfill({ status: 404, headers: cors });
+    }
+    if (origin !== appOrigin) {
+      if (origin === 'https://other.invalid') redirectedTo.push(pathname);
+      return route.abort();
+    }
+    if (pathname.startsWith('/api/')) {
+      if (pathname.startsWith('/api/site-access')) {
+        const res = await fetch(runtime.address + pathname, { method: req.method(), redirect: 'error', headers: {
+          authorization: req.headers().authorization || '', 'x-account-id': req.headers()['x-account-id'] || '', 'content-type': 'application/json',
+        }, ...(payload ? { body: payload } : {}) });
+        return route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
+      }
+      const result = {
+        '/api/auth/me': runtime.profile, '/api/cli-catalog': { clis: cliCatalog() },
+        '/api/voice/config': { stt: {}, tts: {}, wake: {} }, '/api/voice/operators': { operators: [] },
+      }[pathname] ?? (/(counts|unread|mentions)/.test(pathname) ? { count: 0, total: 0, items: [], perRoom: {}, perTicket: {} } : []);
+      return route.fulfill({ json: result });
+    }
+    const worker = runtime.isSiteProviderWorker(pathname);
+    if (worker) workerScripts.push(pathname);
+    const headers = { 'content-security-policy': worker ? runtime.workerCsp : runtime.pageCsp };
+    if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', headers, body: await readFile(join(directory, 'client/index.html')) });
+    if (pathname.startsWith('/assets/') && /^[-\w.]+$/.test(basename(pathname))) {
+      return route.fulfill({ contentType: pathname.endsWith('.css') ? 'text/css' : 'application/javascript', headers,
+        body: await readFile(join(directory, 'client/assets', basename(pathname))) });
+    }
+    return route.fulfill({ status: 404 });
+  });
+
+  await page.goto(appOrigin + '/settings');
+  await page.getByTestId('app-sidebar').getByRole('button', { name: 'Personal password manager' }).click();
+  await expect(page).toHaveURL(appOrigin + '/settings/password-manager');
+  const canPageCallProvider = await page.evaluate(async () => {
+    try { await fetch('https://api.github.com/fixture-policy-probe'); return true; }
+    catch { return false; }
+  });
+  expect(canPageCallProvider).toBe(false);
+  expect(providerRequests).toEqual([]);
+  await page.getByRole('button', { name: 'Set up local vault' }).click();
+  await page.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+  await page.getByLabel('Confirm vault passphrase').fill(phrase);
+  await page.getByRole('button', { name: 'Activate vault', exact: true }).click();
+  const access = page.getByRole('region', { name: 'Agent site access' });
+  await expect(access).toBeVisible();
+  await page.getByRole('button', { name: 'Add login', exact: true }).click();
+  await page.getByLabel('Website domain').fill('github.com');
+  await page.getByLabel('Username', { exact: true }).fill(login);
+  await page.getByLabel('Password', { exact: true }).fill(token);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await access.getByLabel('AWB sign-in password').fill('intentionally wrong synthetic password');
+  await access.getByRole('button', { name: 'Activate agent site access' }).click();
+  await expect(access.getByRole('alert')).toBeVisible();
+  await expect(access.getByLabel('GitHub token entry')).toHaveCount(0);
+  await access.getByLabel('AWB sign-in password').fill(runtime.password);
+  await access.getByRole('button', { name: 'Activate agent site access' }).click();
+  await access.getByLabel('GitHub token entry').selectOption({ label: login });
+  await access.getByLabel('Runtime identity').selectOption(runtime.keyId);
+  await access.getByLabel('GitHub repository owner').fill(repoOwner);
+  await access.getByLabel('Repository name').fill(repo);
+  const seen = new Set();
+  async function grant(operation) {
+    await access.getByLabel('Allowed operation').selectOption(operation);
+    await access.getByRole('button', { name: 'Allow one request for 10 minutes' }).click();
+    let granted;
+    await expect.poll(async () => {
+      granted = (await runtime.call('list')).find(row => !seen.has(row.id) && row.operation === operation);
+      return !!granted;
+    }).toBe(true);
+    seen.add(granted.id);
+    return granted.id;
+  }
+  const changes = () => providerRequests.filter(([method]) => method === 'PUT').length;
+  const approve = access.getByRole('button', { name: 'Approve and add this star' });
+  const poll = id => runtime.call('poll', id);
+  const read = await grant('read_repository');
+  expect((await runtime.call('request', read)).status).toBe('pending');
+  const unsigned = await fetch(runtime.address + '/api/site-access/actions/' + read + '/reserve', {
+    method: 'POST', redirect: 'error',
+    headers: { authorization: 'Bearer ' + runtime.token, 'x-account-id': runtime.profile.accounts[0].id, 'content-type': 'application/json' }, body: '{}',
+  });
+  expect(unsigned.status).toBe(400);
+  await expect.poll(async () => (await poll(read))?.result, { timeout: 18_000 }).toEqual({ outcome: 'success', stars: 9, private: true, archived: false });
+  expect(providerRequests).toEqual([['GET', '/user'], ['GET', '/repos/' + repoOwner + '/' + repo]]);
+
+  providerLogin = 'another-synthetic-user';
+  const mismatch = await grant('read_repository');
+  expect((await runtime.call('request', mismatch)).status).toBe('pending');
+  await expect.poll(async () => (await poll(mismatch))?.result, { timeout: 18_000 }).toEqual({ outcome: 'failed' });
+  expect(providerRequests.slice(2)).toEqual([['GET', '/user']]);
+  providerLogin = login;
+
+  for (const result of ['success', 'unknown']) {
+    const star = await grant('star_repository');
+    expect((await runtime.call('request', star)).status).toBe('pending');
+    await expect(approve).toBeVisible({ timeout: 16_000 });
+    const approval = access.locator('section').filter({ has: page.getByRole('button', { name: 'Approve and add this star' }) });
+    await expect(approval.getByRole('heading')).toContainText(repoOwner + '/' + repo);
+    await expect(approval).toContainText(login);
+    const before = changes();
+    expect(before).toBe(result === 'success' ? 0 : 1);
+    expect((await poll(star)).status).toBe('pending');
+    redirect = result === 'unknown';
+    await approve.click();
+    await expect.poll(async () => (await poll(star))?.result, { timeout: 10_000 }).toEqual({ outcome: result });
+    expect(changes()).toBe(before + 1);
+    expect((await runtime.call('request', star)).status).toBe('completed');
+  }
+  redirect = false;
+  const revoked = await grant('star_repository');
+  expect((await runtime.call('request', revoked)).status).toBe('pending');
+  await expect(approve).toBeVisible({ timeout: 16_000 });
+  await access.getByRole('button', { name: 'Revoke permission' }).click();
+  await expect.poll(() => poll(revoked)).toBeNull();
+  const expired = await grant('read_repository');
+  await runtime.expire(expired);
+  expect(await runtime.call('request', expired)).toBeNull();
+  expect(changes()).toBe(2);
+  await access.getByRole('button', { name: 'Disable access and revoke grants' }).click();
+  await expect(access.getByRole('button', { name: 'Activate agent site access' })).toBeVisible();
+  expect(await runtime.call('list')).toBeNull();
+  expect(workerScripts.length).toBeGreaterThanOrEqual(3);
+  expect(new Set(workerScripts).size).toBe(1);
+  expect(redirectedTo).toEqual([]);
+  expect(leaked).toBe(false);
+  expect(errors).toEqual([]);
+});

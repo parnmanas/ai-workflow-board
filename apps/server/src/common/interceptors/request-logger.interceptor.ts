@@ -92,6 +92,7 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     const res = ctx.getResponse<Response>();
 
     // Skip SSE/streaming endpoints (headers already sent — interceptor tap causes crash)
+    if (/^\/api\/site-access(?:\/|$)/i.test(req.path)) return next.handle();
     if (req.path.startsWith('/api/events')) return next.handle();
     if (req.path.startsWith('/api/mcp-oauth/') || req.path.startsWith('/api/auth/oauth/google/')) return next.handle();
     if (req.path.startsWith('/mcp')) return next.handle();

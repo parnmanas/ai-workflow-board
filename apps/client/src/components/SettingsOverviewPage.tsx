@@ -37,7 +37,7 @@ export default function SettingsOverviewPage() {
       items: [
         {
           title: translate('Personal password manager'),
-          description: 'Bitwarden',
+          description: translate('Encrypted personal vault'),
           path: '/settings/password-manager',
           icon: 'P',
         },

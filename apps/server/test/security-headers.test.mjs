@@ -85,7 +85,7 @@ test('기존 하드닝은 그대로 남는다', () => {
 
 test('main.ts 가 이 상수를 실제로 CSP 미들웨어에 넘긴다', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
-  assert.match(src, /import \{ CSP_DIRECTIVES \}/, 'main.ts 가 공유 상수를 가져와야 한다');
+  assert.match(src, /import \{[^}]*\bCSP_DIRECTIVES\b[^}]*\}/, 'main.ts 가 공유 상수를 가져와야 한다');
   assert.match(
     src,
     /helmet\.contentSecurityPolicy\(\{[\s\S]{0,200}directives: CSP_DIRECTIVES/,
