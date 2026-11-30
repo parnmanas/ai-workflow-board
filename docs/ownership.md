@@ -58,6 +58,8 @@ its work; deleting a user that owns an Account is rejected.
 
 설정의 **인증 정보** 카탈로그는 프로젝트와 에이전트의 작업용입니다. MCP 호출자는 권한 범위의 항목 이름과 ID를 조회할 수 있고, Runtime Host는 에이전트 환경에 노출하도록 지정한 값을 받을 수 있습니다. 개인 보관함 링크를 열 때는 이 카탈로그나 런타임 API를 거치지 않습니다.
 
+개인 보관함과 별도로 에이전트에 사이트별 작업을 위임하는 기능의 설계와 활성화 기준은 [사이트 권한 보안 설계](site-access-security.md)에 있습니다.
+
 ## Existing data migration
 
 Migration `1760000000094-SingleInstanceWork` consolidated old ownership into
