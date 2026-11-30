@@ -516,6 +516,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
               agentId: mcpAuthInfo.agentId,
               userId: mcpAuthInfo.userId,
               canManageKeys: mcpAuthInfo.canManageKeys,
+              offlineAccess: mcpAuthInfo.offlineAccess,
               agentName: mcpAuthInfo.agentName,
               accountId: mcpAuthInfo.accountId,
               scope: mcpAuthInfo.scope,

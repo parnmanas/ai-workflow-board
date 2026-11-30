@@ -31,6 +31,7 @@ export interface McpAgentContext {
   /** Browser-consented user, distinct from any Host or runtime identity. */
   userId?: string;
   canManageKeys?: boolean;
+  offlineAccess?: boolean;
   agentName?: string;
   accountId?: string;
   scope?: string;

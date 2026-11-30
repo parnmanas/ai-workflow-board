@@ -103,6 +103,7 @@
   "Connected apps": "Connected apps",
   "No apps are connected to this account.": "No apps are connected to this account.",
   "Expires {0}": "Expires {0}",
+  "Expires {0} unless renewed": "Expires {0} unless renewed",
   "Disconnect {0}?": "Disconnect {0}?",
   "This app will need your permission to access AWB again.": "This app will need your permission to access AWB again.",
   "Other MCP clients": "Other MCP clients",

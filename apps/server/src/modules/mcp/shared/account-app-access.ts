@@ -14,9 +14,10 @@ export function accountToolScopes(domain: string, name: string): string[] {
   return ['awb.manage'];
 }
 
-export function accountScopeChallenge(scopes: string[]) {
+export function accountScopeChallenge(scopes: string[], offlineAccess = false) {
   const description = scopes.includes('awb.keys') ? 'Approve API key management in AWB.' : 'Select Allow account actions in AWB.';
-  const challenge = `Bearer resource_metadata="${oauthBase()}/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", error_description="${description}", scope="${scopes.join(' ')}"`;
+  const requested = offlineAccess ? [...scopes, 'offline_access'] : scopes;
+  const challenge = `Bearer resource_metadata="${oauthBase()}/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", error_description="${description}", scope="${requested.join(' ')}"`;
   return { ...err(description), _meta: { 'mcp/www_authenticate': [challenge] } };
 }
 

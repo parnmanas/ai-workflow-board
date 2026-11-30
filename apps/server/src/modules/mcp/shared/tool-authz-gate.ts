@@ -532,13 +532,13 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
       const input = handlerArgs.length > 1 ? handlerArgs[0] as Record<string, any> : {};
       if (appCatalog && caller?.source !== 'oauth') return err('An authenticated AWB app connection is required.');
       if (caller?.source === 'oauth' && caller.scope !== 'full' && !projectOrTicketRead) {
-        return accountScopeChallenge(scopes);
+        return accountScopeChallenge(scopes, caller.offlineAccess);
       }
       const accountApp = caller?.source === 'oauth' && caller.scope === 'full';
       if (accountApp) {
         const denied = await checkAccountAppTool(dataSource, caller, domain, name, input || {}, acceptsAccountId);
         if (denied) return err(denied);
-        if (scopes.includes('awb.keys') && !caller.canManageKeys) return accountScopeChallenge(scopes);
+        if (scopes.includes('awb.keys') && !caller.canManageKeys) return accountScopeChallenge(scopes, caller.offlineAccess);
       }
       // Session and business handlers also authenticate delegated owners. Other
       // full-tier handlers retain their native Host identity requirements.
@@ -553,9 +553,11 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
     const nextArgs = args.slice(0, lastIndex).concat([gatedHandler]);
     const tool = originalTool(...nextArgs) as RegisteredTool;
     if (appCatalog) {
-      const securitySchemes = [{ type: 'oauth2', scopes }];
+      // Clients may start authorization from a tool descriptor. Offer renewal
+      // in consent here as well as in discovery; it is never a tool permission.
+      const securitySchemes = [{ type: 'oauth2', scopes: [...scopes, 'offline_access'] }];
       if (projectOrTicketRead) {
-        securitySchemes.push({ type: 'oauth2', scopes: ['awb.manage'] });
+        securitySchemes.push({ type: 'oauth2', scopes: ['awb.manage', 'offline_access'] });
         tool.annotations = { ...tool.annotations, readOnlyHint: true, destructiveHint: false, openWorldHint: false };
       }
       tool._meta = { ...tool._meta, securitySchemes };

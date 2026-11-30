@@ -103,6 +103,7 @@
   "Connected apps": "已连接的应用",
   "No apps are connected to this account.": "此账号尚未连接任何应用。",
   "Expires {0}": "到期时间 {0}",
+  "Expires {0} unless renewed": "如未续期，将于 {0} 到期",
   "Disconnect {0}?": "断开与 {0} 的连接？",
   "This app will need your permission to access AWB again.": "此应用再次访问 AWB 时将需要你的授权。",
   "Other MCP clients": "其他 MCP 客户端",

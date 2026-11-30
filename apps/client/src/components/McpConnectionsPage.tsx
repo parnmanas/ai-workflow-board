@@ -78,10 +78,12 @@ function AccountConnections({ accountId }: { accountId: string }) {
       <h2>{t('Connected apps')}</h2>
       {error && <p role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(a => a + 1); }}>{t('Retry')}</button></p>}
       {info?.connections.length === 0 && <p>{t('No apps are connected to this account.')}</p>}
-      {!!info?.connections.length && <ul>{info.connections.map(c =>
-        <li key={c.id}><span><strong>{c.client_name}</strong> · {c.scope?.split(' ').includes('awb.manage') ? t('Account actions') : t('Read-only connection')}
-          {c.scope?.split(' ').includes('awb.keys') && <> · {t('API Keys')}</>} · {t('Expires {0}', { 0: new Date(c.expires_at).toLocaleString(locale) })}</span>
-          <button type="button" disabled={!!pending} onClick={() => void disconnect(c)}>{t('Disconnect')}</button></li>)}</ul>}
+      {!!info?.connections.length && <ul>{info.connections.map(c => {
+        const date = { 0: new Date(c.expires_at).toLocaleString(locale) };
+        return <li key={c.id}><span><strong>{c.client_name}</strong> · {c.scope?.split(' ').includes('awb.manage') ? t('Account actions') : t('Read-only connection')}
+          {c.scope?.split(' ').includes('awb.keys') && <> · {t('API Keys')}</>} · {c.renewable ? t('Expires {0} unless renewed', date) : t('Expires {0}', date)}</span>
+          <button type="button" disabled={!!pending} onClick={() => void disconnect(c)}>{t('Disconnect')}</button></li>;
+      })}</ul>}
     </section>
     <section>
       <h2>{t('Other MCP clients')}</h2>

@@ -25,6 +25,7 @@ export interface McpAuthInfo {
   agentId?: string;
   userId?: string;
   canManageKeys?: boolean;
+  offlineAccess?: boolean;
   keyId?: string;
   scope?: string;
   accountId?: string;
@@ -37,7 +38,7 @@ export interface McpAuthInfo {
 export function sameMcpCredential(session: McpAgentContext | undefined, auth: McpAuthInfo) {
   return !!session && session.source === auth.source && session.keyId === auth.keyId && session.scope === auth.scope
     && session.accountId === auth.accountId && session.userId === auth.userId && session.canManageKeys === auth.canManageKeys
-    && session.agentId === auth.agentId && session.runtimeKey === auth.runtimeKey;
+    && session.offlineAccess === auth.offlineAccess && session.agentId === auth.agentId && session.runtimeKey === auth.runtimeKey;
 }
 
 interface EnvKeyEntry {
@@ -94,7 +95,7 @@ export async function authenticateMcpRequest(
       const info = await oauth.verifyAccessToken(token);
       return { source: 'oauth', scope: info.scopes.includes('awb.manage') ? 'full' : 'read', keyHint: 'OAuth',
         keyId: info.extra.grantId, accountId: info.extra.accountId, userId: info.extra.userId, agentName: info.extra.clientName,
-        canManageKeys: info.scopes.includes('awb.keys') };
+        canManageKeys: info.scopes.includes('awb.keys'), offlineAccess: info.extra.offlineAccess };
     } catch (error) {
       if (!(error instanceof InvalidTokenError)) throw error;
       challenge();
