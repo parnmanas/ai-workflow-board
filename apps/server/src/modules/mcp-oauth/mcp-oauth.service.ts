@@ -180,7 +180,7 @@ export class McpOAuthService implements OAuthServerProvider {
     if (!row || row.resource !== oauthBase() + '/mcp' || row.access_expires_at.getTime() <= Date.now()
         || !await this.owner(row.user_id, row.account_id)) throw new InvalidTokenError('Expired or revoked AWB connection.');
     return { token, clientId: row.client_id, scopes: row.scope.split(' '), resource: new URL(row.resource), expiresAt: row.access_expires_at.getTime() / 1000,
-      extra: { accountId: row.account_id, userId: row.user_id, grantId: row.id, clientName: row.client_name } };
+      extra: { accountId: row.account_id, userId: row.user_id, grantId: row.id, clientName: row.client_name, offlineAccess: row.refresh_version > 0 } };
   }
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest) {
     if (request.token.startsWith('awbr_')) {

@@ -92,7 +92,7 @@ export function registerAllTools(server: McpServer, ctx: ToolContext, profile: T
   const registerTool = server.tool;
   for (const mod of discoverToolModules()) {
     server.tool = registerTool;
-    installToolAuthzGate(server, ctx.dataSource, mod.domain, profile === 'account-app');
+    installToolAuthzGate(server, ctx.dataSource, mod.domain, profile);
     mod.register(server, ctx);
   }
 }

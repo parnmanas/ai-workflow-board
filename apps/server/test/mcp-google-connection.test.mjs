@@ -78,7 +78,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     assert.equal(next.origin, issuer);
     assert.equal(next.pathname, '/api/auth/oauth/google/start');
     const cookie = authorize.headers.get('set-cookie').split(';')[0];
-    assert.match(authorize.headers.get('set-cookie'), /HttpOnly/);
+    assert.ok(authorize.headers.get('set-cookie').includes('HttpOnly'));
     const signIn = await fetch(base + next.pathname + next.search, { headers: { cookie }, redirect: 'manual' });
     const googleUrl = new URL(signIn.headers.get('location'));
     assert.equal(googleUrl.origin, 'https://accounts.google.com');
@@ -133,7 +133,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const access = await grant();
   assert.equal(access.scope, scope);
   const claudeAccess = await grant(claude, claudeUri, 'awb.read');
-  assert.equal(claudeAccess.refresh_token, undefined);
+  assert.equal(typeof claudeAccess.refresh_token, 'undefined');
   const mcp = new Client({ name: 'external-client', version: '1.0' });
   const endpoint = new URL('/mcp', base);
   let bearer = access.access_token;
@@ -150,20 +150,20 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   assert.deepEqual(reads.map(tool => tool.name).sort(), ['get_project', 'get_ticket', 'list_projects', 'list_tickets']);
   assert.ok(reads.every(tool => tool.annotations?.readOnlyHint === true));
   const sessionTool = tools.find(tool => tool.name === 'send_session_message');
-  assert.deepEqual(sessionTool._meta.securitySchemes, [{ type: 'oauth2', scopes: ['awb.manage'] }]);
+  assert.deepEqual(sessionTool._meta.securitySchemes, [{ type: 'oauth2', scopes: ['awb.manage', 'offline_access'] }]);
   const deniedSend = await mcp.callTool({ name: 'send_session_message', arguments: { session_id: 'example', content: 'Hello' } });
   assert.equal(deniedSend.isError, true);
   const upgrade = deniedSend._meta['mcp/www_authenticate'][0];
   assert.ok(upgrade.includes(`resource_metadata="${issuer}/.well-known/oauth-protected-resource/mcp"`));
-  assert.ok(upgrade.includes('error="insufficient_scope"') && upgrade.includes('scope="awb.manage"') && upgrade.includes('error_description='));
+  assert.ok(upgrade.includes('error="insufficient_scope"') && upgrade.includes('scope="awb.manage offline_access"') && upgrade.includes('error_description='));
   const deniedCreate = await mcp.callTool({ name: 'create_ticket', arguments: { title: 'Blocked before consent' } });
   assert.equal(deniedCreate.isError, true);
   assert.equal(await app.get(getDataSourceToken()).getRepository('Ticket').countBy({ title: 'Blocked before consent' }), 0);
   assert.ok((await mcp.callTool({ name: 'list_projects', arguments: {} })).content[0].text.includes(project.name));
   assert.ok((await mcp.callTool({ name: 'get_ticket', arguments: { ticket_id: ticket.id } })).content[0].text.includes(ticket.title));
   assert.equal((await mcp.callTool({ name: 'get_ticket', arguments: { ticket_id: privateTicket.id } })).isError, true);
-  const sessionRequest = (credential) => fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json',
-    accept: 'application/json, text/event-stream', authorization: 'Bearer ' + credential, 'mcp-session-id': transport.sessionId },
+  const sessionRequest = (credential, sessionId = transport.sessionId) => fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json',
+    accept: 'application/json, text/event-stream', authorization: 'Bearer ' + credential, 'mcp-session-id': sessionId },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
   assert.equal((await sessionRequest(claudeAccess.access_token)).status, 404);
   const refresh = (refresh_token) => token({ grant_type: 'refresh_token', refresh_token });
@@ -171,7 +171,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const rotation = await refresh(access.refresh_token);
   assert.equal(rotation.status, 200);
   const rotated = await rotation.json();
-  assert.notEqual(rotated.refresh_token, access.refresh_token);
+  assert.ok(rotated.refresh_token !== access.refresh_token, 'the refresh credential must rotate');
   assert.equal((await sessionRequest(bearer)).status, 401);
   bearer = rotated.access_token;
   assert.deepEqual((await mcp.listTools()).tools, tools);
@@ -258,10 +258,10 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   assert.ok(visibleTickets.includes(ticket.id));
   assert.ok(!visibleTickets.includes(privateTicket.id));
   await ds.getRepository('User').update(alice.id, { permissions: JSON.stringify(['admin.api_keys']) });
-  assert.deepEqual(tools.find(tool => tool.name === 'create_api_key')._meta.securitySchemes[0].scopes, ['awb.manage', 'awb.keys']);
+  assert.deepEqual(tools.find(tool => tool.name === 'create_api_key')._meta.securitySchemes[0].scopes, ['awb.manage', 'awb.keys', 'offline_access']);
   const deniedKey = await call('create_api_key', { name: 'not-issued' });
   assert.equal(deniedKey.isError, true);
-  assert.match(deniedKey._meta['mcp/www_authenticate'][0], /scope="awb.manage awb.keys"/);
+  assert.match(deniedKey._meta['mcp/www_authenticate'][0], /scope="awb.manage awb.keys offline_access"/);
   const narrowed = await token({ grant_type: 'refresh_token', refresh_token: manage.refresh_token, scope: 'awb.read offline_access' });
   assert.equal(narrowed.status, 200);
   const reduced = await narrowed.json();
@@ -277,4 +277,62 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   t.after(() => keyClient.close());
   const issued = await keyClient.callTool({ name: 'create_api_key', arguments: { name: 'account-test', scope: 'read' } });
   assert.ok(!issued.isError && JSON.parse(issued.content[0].text).raw_key);
+
+  await t.test('ChatGPT read-to-write consent preserves refresh through the hour and the next day', async st => {
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    let now = Date.now() + day;
+    st.mock.method(Date, 'now', () => now);
+
+    async function withClient(credentials, run) {
+      const sdk = new Client({ name: 'consent-test', version: '1' });
+      const http = new StreamableHTTPClientTransport(endpoint, {
+        requestInit: { headers: { authorization: 'Bearer ' + credentials.access_token } },
+      });
+      await sdk.connect(http);
+      try { return await run(sdk, http); } finally { await sdk.close(); }
+    }
+    async function requestActions(readScope, expected) {
+      const reading = await grant(client, redirectUri, readScope);
+      return withClient(reading, async sdk => {
+        const tool = (await sdk.listTools()).tools.find(item => item.name === 'send_session_message');
+        assert.deepEqual(tool._meta.securitySchemes[0].scopes, expected);
+        const denied = await sdk.callTool({ name: tool.name, arguments: { session_id: 'example', content: 'test' } });
+        assert.equal(denied.isError, true);
+        const challenge = denied._meta['mcp/www_authenticate'][0];
+        const requested = /\bscope="([^"]+)"/.exec(challenge)?.[1];
+        assert.equal(requested, expected.join(' '));
+        return requested;
+      });
+    }
+    async function readProject(sdk) {
+      const result = await sdk.callTool({ name: 'list_projects', arguments: {} });
+      assert.ok(!result.isError && result.content[0].text.includes(project.name));
+    }
+
+    const onlineScope = await requestActions('awb.read', ['awb.manage']);
+    const online = await grant(client, redirectUri, onlineScope);
+    assert.equal(typeof online.refresh_token, 'undefined');
+
+    const requested = await requestActions(scope, ['awb.manage', 'offline_access']);
+    // Use independent grants: an early refresh must not mask the old credential's expiry.
+    for (const age of [hour - 1, hour, hour + 1, day - 1, day, day + 1]) {
+      const granted = await grant(client, redirectUri, requested);
+      assert.equal(granted.scope, requested);
+      assert.equal(granted.expires_in, 3600);
+      assert.equal(typeof granted.refresh_token, 'string');
+      await withClient(granted, async (sdk, http) => {
+        now += age;
+        assert.equal((await sessionRequest(granted.access_token, http.sessionId)).status, age < hour ? 200 : 401);
+        if (age < hour) await readProject(sdk);
+      });
+      const response = await refresh(granted.refresh_token);
+      assert.equal(response.status, 200);
+      const renewed = await response.json();
+      assert.equal(renewed.scope, requested);
+      assert.equal(renewed.expires_in, 3600);
+      assert.ok(typeof renewed.refresh_token === 'string' && renewed.refresh_token !== granted.refresh_token);
+      await withClient(renewed, readProject);
+    }
+  });
 });

@@ -53,7 +53,13 @@
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-export type ToolProfile = 'full' | 'compact' | 'account-app';
+export type ToolProfile = 'full' | 'compact' | 'account-app' | 'account-app-offline';
+
+// Tool catalogs are cached by profile. Only an already renewable account
+// connection should request offline_access when a tool needs new consent.
+export function accountAppToolProfile(offlineAccess?: boolean): ToolProfile {
+  return offlineAccess ? 'account-app-offline' : 'account-app';
+}
 
 /**
  * 출발점 allowlist(19개) — 칸반 컬럼 workflow 가이드가 실제로 호출하는

@@ -11,6 +11,7 @@
  * standalone path previously had no authentication at all).
  */
 
+import { accountAppToolProfile } from './tool-profiles';
 import { createHash } from 'node:crypto';
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { type McpOAuthService, oauthScopes } from '../../mcp-oauth/mcp-oauth.service';
@@ -25,6 +26,7 @@ export interface McpAuthInfo {
   agentId?: string;
   userId?: string;
   canManageKeys?: boolean;
+  offlineAccess?: boolean;
   keyId?: string;
   scope?: string;
   accountId?: string;
@@ -35,6 +37,7 @@ export interface McpAuthInfo {
 
 /** Even cached discovery and DELETE must belong to this credential and its current authority. */
 export function sameMcpCredential(session: McpAgentContext | undefined, auth: McpAuthInfo) {
+  if (auth.source === 'oauth' && session?.toolProfile !== accountAppToolProfile(auth.offlineAccess)) return false;
   return !!session && session.source === auth.source && session.keyId === auth.keyId && session.scope === auth.scope
     && session.accountId === auth.accountId && session.userId === auth.userId && session.canManageKeys === auth.canManageKeys
     && session.agentId === auth.agentId && session.runtimeKey === auth.runtimeKey;
@@ -94,7 +97,7 @@ export async function authenticateMcpRequest(
       const info = await oauth.verifyAccessToken(token);
       return { source: 'oauth', scope: info.scopes.includes('awb.manage') ? 'full' : 'read', keyHint: 'OAuth',
         keyId: info.extra.grantId, accountId: info.extra.accountId, userId: info.extra.userId, agentName: info.extra.clientName,
-        canManageKeys: info.scopes.includes('awb.keys') };
+        canManageKeys: info.scopes.includes('awb.keys'), offlineAccess: info.extra.offlineAccess };
     } catch (error) {
       if (!(error instanceof InvalidTokenError)) throw error;
       challenge();

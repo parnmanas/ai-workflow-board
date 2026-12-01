@@ -1,4 +1,5 @@
 import { EventSubscriptionsService } from '../event-subscriptions/event-subscriptions.service';
+import { accountAppToolProfile } from './shared/tool-profiles';
 import { ApiTags } from '@nestjs/swagger';
 import { Controller, All, Req, Res, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -502,7 +503,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       // Apps snapshot tool definitions. Advertise their required OAuth scopes even
       // on a read-only grant so the client can request consent for another tool.
       const toolProfile: ToolProfile = mcpAuthInfo.source === 'oauth'
-        ? 'account-app'
+        ? accountAppToolProfile(mcpAuthInfo.offlineAccess)
         : (toolProfileRaw === 'compact' ? 'compact' : 'full');
 
       // New session (initialization request — no session ID)

@@ -80,6 +80,7 @@
  *
  */
 
+import type { ToolProfile } from './tool-profiles';
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { DataSource } from 'typeorm';
 import { err } from './helpers';
@@ -509,7 +510,9 @@ type ToolMethod = McpServer['tool'];
  * per MCP session (see internal/create-mcp-server.ts), so there is never a
  * shared instance to double-wrap or leak state across sessions.
  */
-export function installToolAuthzGate(server: McpServer, dataSource: DataSource, domain = '', appCatalog = false): void {
+export function installToolAuthzGate(server: McpServer, dataSource: DataSource, domain = '', profile: ToolProfile = 'full'): void {
+  const appCatalog = profile === 'account-app' || profile === 'account-app-offline';
+  const renewalScopes = profile === 'account-app-offline' ? ['offline_access'] : [];
   const originalTool = server.tool.bind(server) as (...args: unknown[]) => unknown;
 
   (server as unknown as { tool: ToolMethod }).tool = ((...args: unknown[]) => {
@@ -522,7 +525,7 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
       return originalTool(...args);
     }
     const acceptsAccountId = args.some(arg => arg !== null && typeof arg === 'object' && 'account_id' in arg);
-    const scopes = accountToolScopes(domain, name);
+    const scopes = [...accountToolScopes(domain, name), ...renewalScopes];
     const projectOrTicketRead = scopes[0] === 'awb.read';
 
     const gatedHandler = async (...handlerArgs: unknown[]) => {
@@ -554,7 +557,7 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
     if (appCatalog) {
       const securitySchemes = [{ type: 'oauth2', scopes }];
       if (projectOrTicketRead) {
-        securitySchemes.push({ type: 'oauth2', scopes: ['awb.manage'] });
+        securitySchemes.push({ type: 'oauth2', scopes: ['awb.manage', ...renewalScopes] });
         tool.annotations = { ...tool.annotations, readOnlyHint: true, destructiveHint: false, openWorldHint: false };
       }
       tool._meta = { ...tool._meta, securitySchemes };
