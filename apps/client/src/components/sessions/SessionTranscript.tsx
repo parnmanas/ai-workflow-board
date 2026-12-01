@@ -1113,6 +1113,10 @@ function downloadName(target: string, fallbackExt: string): string {
   return `preview.${fallbackExt}`;
 }
 
+// srcDoc inherits the page's CSP. Constrain the report further before parsing
+// any file content, including resource URLs relative to the AWB page.
+const HTML_PREVIEW_HEAD = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`;
+
 /**
  * 에이전트 답 속의 로컬 html/md 미리보기(`![결과](./report.html)`, `[보고서](./notes.md)`).
  * 이미지와 같은 통(`local_image` RPC)으로 바이트를 받아 그 자리에서 펼친다.
@@ -1138,9 +1142,9 @@ function MarkdownFile({
   useLocale();
   const visibilityRef = useRef<HTMLDivElement | null>(null);
   const near = useNearViewport(visibilityRef);
-  const [url, setUrl] = useState<string>('');
-  const [mdText, setMdText] = useState<string | null>(null);
+  const [file, setFile] = useState<{ text: string; downloadUrl: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const filePath = target.split(/[?#]/, 1)[0];
 
   useEffect(() => {
     if (!near) return;
@@ -1148,19 +1152,17 @@ function MarkdownFile({
     const controller = new AbortController();
     let revoked = false;
     let objectUrl = '';
-    setUrl('');
-    setMdText(null);
+    setFile(null);
     setError(null);
     void (async () => {
       try {
-        const blob = await queueSessionMedia(() => loadLocalFile(target, controller.signal), controller.signal);
+        const blob = await queueSessionMedia(() => loadLocalFile(filePath, controller.signal), controller.signal);
+        const text = await blob.text();
         if (revoked) return;
         if (fileKind === 'html') {
-          objectUrl = URL.createObjectURL(blob);
-          setUrl(objectUrl);
-        } else {
-          setMdText(await blob.text());
+          objectUrl = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
         }
+        setFile({ text, downloadUrl: objectUrl });
       } catch (err: any) {
         if (!revoked) setError(err?.message || translate('파일을 가져오지 못했습니다'));
       }
@@ -1170,7 +1172,7 @@ function MarkdownFile({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [target, fileKind, loadLocalFile, near]);
+  }, [filePath, fileKind, loadLocalFile, near]);
 
   const label = fileKind === 'html' ? 'HTML' : translate('Markdown');
   const caption = (
@@ -1189,19 +1191,20 @@ function MarkdownFile({
       </div>
     );
   }
+  if (!file) {
+    return (
+      <div ref={visibilityRef} data-block="markdown-file" style={{ minHeight: 100, whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.textMuted }}>
+        {label} {translate('불러오는 중…')} {caption}
+      </div>
+    );
+  }
   if (fileKind === 'html') {
-    if (!url) {
-      return (
-        <div ref={visibilityRef} data-block="markdown-file" style={{ minHeight: 100, whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.textMuted }}>
-          {label} {translate('불러오는 중…')} {caption}
-        </div>
-      );
-    }
     return (
       <figure data-block="markdown-file" style={{ margin: '6px 0', whiteSpace: 'normal' }}>
         <iframe
-          src={url}
+          srcDoc={HTML_PREVIEW_HEAD + file.text}
           sandbox=""
+          referrerPolicy="no-referrer"
           title={alt || target}
           style={{
             display: 'block',
@@ -1214,17 +1217,10 @@ function MarkdownFile({
         />
         <figcaption style={{ marginTop: 2, display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
           <span style={{ flex: 1, minWidth: 0 }}>{caption}</span>
-          <a href={url} download={downloadName(target, 'html')} style={{ fontSize: 11, color: tokens.colors.accent }}>
+          <a href={file.downloadUrl} download={downloadName(filePath, 'html')} style={{ fontSize: 11, color: tokens.colors.accent }}>
             {translate('다운로드')}</a>
         </figcaption>
       </figure>
-    );
-  }
-  if (mdText === null) {
-    return (
-      <div ref={visibilityRef} data-block="markdown-file" style={{ minHeight: 100, whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.textMuted }}>
-        {label} {translate('불러오는 중…')} {caption}
-      </div>
     );
   }
   return (
@@ -1242,7 +1238,7 @@ function MarkdownFile({
     >
       <div style={{ marginBottom: 4 }}>{caption}</div>
       <div style={{ maxHeight: 480, overflow: 'auto', fontSize: 13, lineHeight: 1.6, color: tokens.colors.textPrimary, wordBreak: 'break-word' }}>
-        <Markdown text={mdText} />
+        <Markdown text={file.text} />
       </div>
     </div>
   );
