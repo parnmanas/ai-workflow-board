@@ -448,6 +448,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   request_ticket_unpend_approval: 'assistant', send_chat_room_message: 'assistant',
   send_session_message: 'assistant',
   list_event_types: 'read', list_event_subscriptions: 'read',
+  start_voice_phone_call: 'non-ticket', list_voice_phone_calls: 'read', get_voice_phone_call: 'read', cancel_voice_phone_call: 'non-ticket',
   subscribe_to_event: 'assistant', cancel_event_subscription: 'assistant',
   open_session: 'assistant', // Opens a native CLI session; no ticket/artifact mutation.
   // Native session directory lookups (hosts, folders, sessions, one session's settings).

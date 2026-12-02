@@ -8,7 +8,7 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { encrypt, decrypt } from '../../services/encryption.service';
 import { maskSecret } from '../../common/mask';
 import { sessionStore, DEFAULT_MAX_SESSIONS } from '../../modules/mcp/internal/session-store';
-import { VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { LIVE_PROVIDERS, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
 import { PUBLIC_URL_DETECTED_SETTING, PUBLIC_URL_SETTING, learnedPublicUrl, normalizeConfiguredBase, setConfiguredPublicUrl } from '../../common/public-url';
 
 const SETTING_DEFINITIONS: Record<string, { description: string; is_secret: boolean; default_value: string; read_only?: boolean }> = {
@@ -112,6 +112,22 @@ export class SettingsController {
     const { settings } = body;
     if (!settings || typeof settings !== 'object') {
       return res.status(400).json({ error: 'settings object is required' });
+    }
+    if (Object.entries(settings).some(([key, value]) => key.startsWith('voice.') && typeof value !== 'string')) {
+      return res.status(400).json({ error: 'Voice settings must be strings.' });
+    }
+    if ('voice.live.provider' in settings && !['none', ...LIVE_PROVIDERS].includes(settings['voice.live.provider'])) {
+      return res.status(400).json({ error: 'Unknown live voice provider.' });
+    }
+    if ('voice.phone.enabled' in settings && !['true', 'false'].includes(settings['voice.phone.enabled'])) {
+      return res.status(400).json({ error: 'Outbound calling must be true or false.' });
+    }
+    if ('voice.phone.monthly_call_limit' in settings && (!/^\d+$/.test(settings['voice.phone.monthly_call_limit']) || !Number.isSafeInteger(Number(settings['voice.phone.monthly_call_limit'])))) {
+      return res.status(400).json({ error: 'Monthly call limit must be a non-negative whole number.' });
+    }
+    const resultSecret = settings['voice.phone.kat.result_secret'];
+    if (resultSecret && !isMasked(resultSecret) && resultSecret.length < 32) {
+      return res.status(400).json({ error: 'KAT result tool secret must be at least 32 characters.' });
     }
 
     const results: any[] = [];

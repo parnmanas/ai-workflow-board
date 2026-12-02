@@ -144,6 +144,20 @@ test('one explicit language is retained while multilingual local input detects l
   await service.transcribe(audio, 'audio/wav');
 });
 
+test('live setup returns only capabilities and never forwards a custom OpenAI-compatible server key', async () => {
+  const keys = { 'voice.live.provider': 'openai', 'voice.openai.api_key': 'custom-server-only',
+    'voice.openai.base_url': 'https://internal.example/v1', 'voice.elevenlabs.api_key': 'eleven-secret' };
+  const { service } = makeService(keys);
+  const status = await service.status(false);
+  assert.deepEqual(status.live, { provider: 'openai', providers: { openai: false, gemini: false, elevenlabs: true } });
+  assert.doesNotMatch(JSON.stringify(status), /custom-server-only|eleven-secret/);
+  const official = makeService({ ...keys, 'voice.openai.base_url': 'https://api.openai.com/v1/' });
+  assert.equal((await official.service.status(false)).live.providers.openai, true);
+  const dedicated = makeService({ ...keys, 'voice.live.openai.api_key': 'live-only', 'voice.live.gemini.api_key': 'gemini-secret' });
+  assert.deepEqual((await dedicated.service.status(false)).live.providers, { openai: true, gemini: true, elevenlabs: true });
+  assert.equal((await makeService({}).service.status(false)).live.provider, 'none');
+});
+
 test('disabled, unknown and keyless providers are reported — never silently swapped', async () => {
   let { service } = makeService({});
   let status = await service.status(true);

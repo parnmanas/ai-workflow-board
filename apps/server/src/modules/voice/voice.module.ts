@@ -12,6 +12,9 @@ import { InterruptedSessionsService } from './interrupted-sessions.service';
 import { VoicePresenceService } from './voice-presence.service';
 import { VoiceSupportService } from './voice-support.service';
 import { VoiceService } from './voice.service';
+import { VoiceLiveController } from './voice-live.controller';
+import { VoicePhoneController, VoicePhoneResultController } from './voice-phone.controller';
+import { VoicePhoneService } from './voice-phone.service';
 
 /**
  * 음성 게이트웨이. 설정은 SystemSettings `voice.*`(voice-config.ts), 오디오는
@@ -23,9 +26,9 @@ import { VoiceService } from './voice.service';
 @Module({
   // 작업 보고는 operator 세션에 서버가 대신 프롬프트를 보낸다(AgentSessionsService.promptOnBehalf).
   imports: [AgentSessionsModule],
-  controllers: [VoiceController, VoiceLabController, VoiceOperatorsController, VoiceProposalsController],
-  providers: [VoiceService, VoiceAnnouncerService, OperatorReportService, OperatorDecisionService, OperatorProposalService, InterruptedSessionsService, VoicePresenceService, VoiceSupportService, AuthGuard, AdminGuard, PermissionGuard],
+  controllers: [VoiceController, VoiceLabController, VoiceOperatorsController, VoiceProposalsController, VoiceLiveController, VoicePhoneController, VoicePhoneResultController],
+  providers: [VoiceService, VoiceAnnouncerService, OperatorReportService, OperatorDecisionService, OperatorProposalService, InterruptedSessionsService, VoicePresenceService, VoiceSupportService, VoicePhoneService, AuthGuard, AdminGuard, PermissionGuard],
   // OperatorDecisionService · OperatorProposalService — MCP 의 operator 도구(말로 받은 답 전하기 · 작업 제안)가 쓴다.
-  exports: [VoiceService, VoiceAnnouncerService, OperatorDecisionService, OperatorProposalService, InterruptedSessionsService, OperatorReportService],
+  exports: [VoiceService, VoiceAnnouncerService, OperatorDecisionService, OperatorProposalService, InterruptedSessionsService, OperatorReportService, VoicePhoneService],
 })
 export class VoiceModule {}

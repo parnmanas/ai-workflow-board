@@ -81,7 +81,7 @@ function readBarrelEntityExports() {
   // 찾고 TypeORM 메타데이터는 클래스명을 쓴다 — 갈리면 그 자체가 버그다).
   // 조용히 건너뛰지 말고 여기서 멈춘다.
   const unsupported = source
-    .split('\n')
+    .split(/\r?\n/)
     .filter((line) => /^export \{/.test(line) && !/^export \{ \w+ \} from '\.\/[\w.-]+';$/.test(line));
   assert.deepEqual(
     unsupported,

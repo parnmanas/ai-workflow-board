@@ -55,7 +55,7 @@ export const CSP_DIRECTIVES: Record<string, string[]> = {
    * 첨부는 인증 헤더로 받아 blob: 으로 그리는데, 내려받기(Android 앱은 바이트를 앱에 넘겨 다운로드 폴더에 쓴다)와
    * 이미지 복사는 그 바이트가 필요하다. 지시어가 없으면 default-src 'self' 가 적용되고 'self' 는 blob: 을 포함하지
    * 않아 읽기가 막힌다. blob: 주소는 만든 오리진에 묶여 있고 data: 는 네트워크로 나가지 않으므로 바깥으로 여는
-   * 통로가 아니다 — 원격 출처(https: · *)는 그대로 막는다.
+   * 통로가 아니다. 실시간 음성은 짧게 발급한 세션 권한으로 지정된 두 공급자의 WebSocket에 연결한다.
    */
-  connectSrc: ["'self'", 'blob:', 'data:'],
+  connectSrc: ["'self'", 'blob:', 'data:', 'wss://generativelanguage.googleapis.com', 'wss://api.elevenlabs.io'],
 };

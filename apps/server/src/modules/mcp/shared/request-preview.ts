@@ -7,6 +7,9 @@ export function mcpRequestPreview(body: any, accountApp = false): string | undef
     if (value?.method === 'tools/call' && value.params?.name === 'send_session_message') {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[session message omitted]' } };
     }
+    if (value?.method === 'tools/call' && ['start_voice_phone_call', 'list_voice_phone_calls', 'get_voice_phone_call', 'cancel_voice_phone_call'].includes(value.params?.name)) {
+      return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[phone call omitted]' } };
+    }
     if (value?.method === 'tools/call' && typeof value.params?.name === 'string' && value.params.name.includes('business')) {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[private business arguments omitted]' } };
     }

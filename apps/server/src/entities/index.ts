@@ -5,6 +5,7 @@ export { Project } from './Project';
 export { ProjectHostFolder } from './ProjectHostFolder';
 export { Comment } from './Comment';
 export { User } from './User';
+export { VoicePhoneCall } from './VoicePhoneCall';
 // Runtime Host — 실행 정체성. manager Agent 행은 P4c-4 로 제거됐다.
 export { RuntimeHost } from './RuntimeHost';
 export { Channel } from './Channel';
