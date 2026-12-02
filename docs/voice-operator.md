@@ -4,6 +4,32 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 작업이 끝나면 AWB 가 **알림음으로 알려 주고, 사용자가 요청하면 내용을 설명하는** 기능의 설계다. 2026-10-04 의 리서치와 결정에서
 출발한다 — 벤더·모델·가격은 그날 기준이고 빨리 낡으므로, 구현 직전에 다시 확인한다.
 
+## 실시간 음성 비서와 전화 발신
+
+**관리 → Voice**에서 실시간 대화의 기본 모델을 선택하고 해당 공급자의 키를 저장한다. 여러 공급자를 등록하면 **음성 비서**(`/voice`)에서 대화할 때 모델을 바꿀 수 있다. 웹에서 마이크를 쓰려면 HTTPS 또는 localhost와 마이크 권한이 필요하다.
+
+| Voice에서 선택할 모델 | 브라우저 대화에 필요한 설정 | 일반 전화번호로 발신할 때 필요한 추가 설정 |
+|---|---|---|
+| OpenAI GPT-Live 1.1 | GPT-Live 사용 권한이 있는 OpenAI 프로젝트 API 키. 한국어 기본 음성은 `noeul` | 발신이 허용된 SIP 트렁크 주소(`sips:호스트`), Digest 사용자명·비밀번호, 사업자에 등록된 E.164 발신번호. 사업자가 SIP TLS와 SRTP를 지원해야 한다. |
+| Google Gemini 3.8 Live | Gemini Developer API 키 | KAT Cloud의 API 키, 그룹 ID, 활성 발신 에이전트 ID, 발신 채널 ID, 결과 보고용 비밀값. KAT 에이전트의 모델은 `gemini-3.8-live`로 설정한다. |
+| ElevenLabs Eleven Realtime v1 Max | ElevenLabs API 키 | SIP 회선에 연결된 전화번호 ID와 `eleven_realtime_v1_max` 에이전트 ID. 진행 중인 통화를 AWB에서 원격 종료하려면 ElevenLabs의 모니터링 쓰기 권한과 해당 기능을 지원하는 요금제가 필요하다. |
+
+대화를 시작하면 마이크 소리가 선택한 공급자로 전송된다. 기존 받아쓰기의 **내 목소리** 화자 필터는 이 경로에 적용되지 않는다. 브라우저는 OpenAI와 WebRTC로 통신하고 Gemini와 ElevenLabs에는 짧게 유효한 접속 자격으로 연결한다. 장기 API 키는 서버에서 관리한다. 일반 대화를 하다가 AWB 작업을 요청하려면 오퍼레이터를 연결한다. “여기로 전화해 줘”라고 말하면 편집 가능한 발신 초안이 열린다. 대상 번호, 목적, 허용할 대안을 확인하고 발신 버튼을 누른다.
+
+**전화 발신**을 활성화하고 계정별 월 발신 건수 한도를 지정한다. 실시간 대화 권한은 `voice.use`, 전화 권한은 `voice.call`이다. 발신과 통화 내역은 선택한 계정의 소유자에게 귀속된다. 한도는 UTC 월 기준으로 접수한 요청 수에 적용되며 통화료 및 모델 사용료는 공급자가 정산한다.
+
+- **OpenAI**는 통화 시작 시 AWB의 AI 비서임을 밝힌다. 서버가 SIP 세션에 연결해 상태와 상대가 명시적으로 답한 내용을 수신한다. GPT-Live에서 AWB 도구를 호출하는 작업은 Responses 모델 `gpt-6-luna`에 위임하므로 프로젝트에 두 모델의 접근 권한이 필요하다. [OpenAI SIP 연동](https://developers.openai.com/api/docs/guides/voice-sip)
+- **KAT Cloud** 에이전트에 `objective`, `conditions` 두 입력을 만들고 첫 인사에 AI 대리 통화임을 밝히도록 설정한다. 국내 휴대전화(010), 인터넷전화(070), 지역번호를 지원한다. 0507 및 1588 등 대표번호는 이 경로에서 발신할 수 없다. 결과 보고용 쓰기 HTTP 도구(`write: true`)를 `POST https://<AWB 호스트>/api/voice/phone/results/kat`에 연결하고 AWB와 같은 32자 이상의 무작위 비밀값을 Bearer 인증으로 설정한다. KAT가 보내는 통화·에이전트 식별자와 재시도 키를 유지한다. 본문 필드는 `outcome`과 `summary`이다. [KAT Cloud API](https://katcloud.kr/docs/api)
+- **ElevenLabs** 에이전트의 한국어 지침에 `{{awb_objective}}`와 `{{awb_conditions}}`를 넣고, 첫 인사에서 AI임을 밝히고 조건을 벗어난 제안은 사용자에게 전달하도록 설정한다. 용무를 마치고 끝인사를 한 뒤 통화를 종료할 수 있도록 에이전트의 `end_call` 도구를 활성화한다. 통화 후 수집할 문자열 필드는 `awb_outcome`과 `awb_summary`다. [ElevenLabs 에이전트 모델](https://elevenlabs.io/docs/eleven-agents/customization/realtime-models) · [통화 모니터링](https://elevenlabs.io/docs/eleven-agents/guides/realtime-monitoring)
+
+공급자에 설정하는 결과 값은 `confirmed`(상대가 명시적으로 수락), `alternative`(다른 조건을 제안), `declined`(거절), `unconfirmed`(확인할 수 없음)이다. 확정 결과에는 상대가 최종 조건에 명시적으로 동의했는지 나타내는 불리언 필드를 추가한다. KAT 결과 도구에서는 `counterparty_confirmed`, ElevenLabs 데이터 수집에서는 `awb_counterparty_confirmed`이다. 상대가 동의한 경우에만 이 필드에 `true`를 보낸다. 요약에는 날짜·시간·인원 등 실제 답변을 담는다. 발신 접수·연결·종료와 약속의 성립은 통화 내역에 각각 표시된다. 응답이 끊긴 요청은 같은 요청 ID로 조회·재시도한다. 상대방 전화가 이미 울렸을 수 있으므로 새 요청을 자동 생성하지 않는다.
+
+부재중이거나 상대가 다른 조건을 제시한 통화는 종료 후 내역에서 **후속 통화 준비**를 누르면 이전 번호·목적·조건이 입력된다. 상대의 제안에 맞춰 조건을 수정하고 **전화 걸기**를 눌러 새로 발신한다.
+
+AWB 통화 내역은 전화번호, 요청 목적·조건, 상태와 결과 요약을 저장한다. AWB는 통화 녹음이나 전체 녹취를 보관하지 않는다. 공급자 측 녹음·보관은 해당 계정의 설정을 확인한다. 오퍼레이터에게 직접 맡긴 작업은 해당 세션 기록에 남는다.
+
+**ChatGPT Dot**에서 워크스페이스가 AWB 앱의 쓰기 작업을 지원하고 허용하면, 해당 계정에 연결한 앱으로 전화를 맡길 수 있다. OAuth에서 `awb.manage`에 동의하고 계정 소유자에게 `voice.call`을 부여한다. 도구 목록을 새로 고치면 `list_voice_phone_calls`, `start_voice_phone_call`, `get_voice_phone_call`, `cancel_voice_phone_call`이 제공된다. 일반 전화망 연결과 과금은 AWB에 설정한 회선을 사용한다. [AWB 앱 연결](mcp-connections.md) · [Dot의 앱 권한](https://help.openai.com/en/articles/20001554-managing-dots-in-chatgpt-workspaces)
+
 ## 목소리 등록과 인식 개선 (2026-10-05)
 
 - **Admin → Voice → My voice**: 평소 마이크로 한국어·영어 샘플을 2~3회 녹음한다. 한 샘플에 실제 말소리 6초 이상이
@@ -42,7 +68,7 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
   "Sign in with ChatGPT"(2026-10-02)는 오디오 입력·전사 API 를 지원하지 않는다고 명시한다.
   OpenAI 음성 모델을 정식으로 쓰는 길은 Platform API 키(구독과 별도 종량제)뿐이다.
 
-그래서 **음성은 AWB 가 별도 엔진으로 처리하고, CLI 에이전트는 텍스트만 다룬다.**
+기존 받아쓰기·읽어주기 모드에서는 AWB가 STT와 TTS를 처리하고 CLI 오퍼레이터는 텍스트를 받는다.
 
 ## 구조
 

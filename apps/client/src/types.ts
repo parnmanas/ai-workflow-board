@@ -3270,7 +3270,28 @@ export interface VoiceEngineStatus {
   error: string | null;
 }
 
+export type LiveVoiceProvider = 'openai' | 'gemini' | 'elevenlabs';
+export interface VoicePhoneOptions {
+  enabled: boolean;
+  default_provider?: LiveVoiceProvider | 'none';
+  monthly_call_limit: number;
+  providers: Record<LiveVoiceProvider, boolean>;
+}
+export interface VoicePhoneCall {
+  id: string;
+  provider: LiveVoiceProvider;
+  destination: string;
+  objective: string;
+  conditions: string;
+  status: 'dispatching' | 'dialing' | 'connected' | 'analyzing' | 'ended' | 'failed' | 'unknown' | 'canceling' | 'canceled' | 'no_answer';
+  outcome: 'unconfirmed' | 'confirmed' | 'alternative' | 'declined';
+  summary: string | null;
+  error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
 export interface VoiceConfigView {
+  live?: { provider: LiveVoiceProvider | 'none'; providers: Record<LiveVoiceProvider, boolean> };
   stt: VoiceEngineStatus;
   tts: VoiceEngineStatus & { voice: string; streaming?: boolean };
   /** operator 를 이름으로 부르는 상시 청취를 켤 수 있는가(자체 호스팅 STT 에서만). */
@@ -3330,6 +3351,7 @@ export interface VoiceAnnouncementEvent {
 /** Operator — 이름 붙은 Agent Session(서버 `operator-config.ts` 의 `OperatorEntry`). */
 export interface VoiceOperator {
   id: string;
+  account_id?: string;
   /** 부르는 이름 — "헤이 <name>". */
   name: string;
   /** 음성 인식이 이름을 적을 수 있는 다른 철자들. */

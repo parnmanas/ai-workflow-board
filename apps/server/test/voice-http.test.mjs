@@ -84,7 +84,7 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
 
   const admin = await createUser(app, getDataSourceToken, { name: 'admin', role: 'admin' });
   const plain = await createUser(app, getDataSourceToken, { name: 'plain', role: 'user' });
-  const account = await createAccount(app, getDataSourceToken, 'voice-http');
+  const account = await createAccount(app, getDataSourceToken, 'voice-http', { ownerUserId: admin.id });
   const host1 = await createAgent(app, getDataSourceToken, account.id, { name: 'voice-host-1', type: 'manager' });
   const host2 = await createAgent(app, getDataSourceToken, account.id, { name: 'voice-host-2', type: 'manager' });
   const adminToken = app.get(AuthService).createSession(admin.id);
@@ -96,6 +96,51 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
   // 1. 권한
   assert.equal((await call(`${base}/api/voice/config`, { headers: plainAuth })).status, 403, 'voice.use is admin-only by default');
   assert.equal((await call(`${base}/api/voice/lab/speech`, { method: 'POST', headers: { ...plainAuth, ...json }, body: '{}' })).status, 403);
+
+  await t.test('live sessions require voice.use and configured credentials', async () => {
+    const negotiate = (auth = {}) => call(`${base}/api/voice/live/sessions`, {
+      method: 'POST', headers: { ...auth, ...json }, body: JSON.stringify({ provider: 'gemini' }),
+    });
+    assert.equal((await negotiate()).status, 401);
+    assert.equal((await negotiate(plainAuth)).status, 403);
+    const disabled = await negotiate(adminAuth);
+    assert.equal(disabled.status, 409);
+    assert.match(disabled.body.error, /disabled/i);
+    const select = (provider) => call(`${base}/api/admin/settings`, {
+      method: 'PATCH', headers: { ...adminAuth, ...json }, body: JSON.stringify({ settings: { 'voice.live.provider': provider } }),
+    });
+    assert.equal((await select('gemini')).status, 200);
+    const unconfigured = await negotiate(adminAuth);
+    assert.equal(unconfigured.status, 409);
+    assert.match(unconfigured.body.error, /key/i);
+    assert.equal((await select('none')).status, 200);
+  });
+
+  await t.test('phone routes enforce authentication, account ownership and provider readiness', async () => {
+    const foreign = await createAccount(app, getDataSourceToken, 'other-owner', { ownerUserId: plain.id });
+    const phone = `${base}/api/voice/phone`;
+    const owned = { ...adminAuth, 'X-Account-Id': account.id };
+    const other = { ...adminAuth, 'X-Account-Id': foreign.id };
+    const id = 'ac73d4ca-1cca-4058-8946-7d0a813ce561';
+    const dial = (auth) => call(`${phone}/calls`, { method: 'POST', headers: { ...auth, ...json },
+      body: JSON.stringify({ request_id: id, destination: '+12025550123', provider: 'openai', objective: 'Test only' }),
+    });
+    assert.equal((await call(`${phone}/options`)).status, 401);
+    assert.equal((await call(`${phone}/options`, { headers: { ...plainAuth, 'X-Account-Id': foreign.id } })).status, 403);
+    assert.equal((await call(`${phone}/options`, { headers: other })).status, 403);
+    assert.equal((await dial(other)).status, 403);
+    assert.equal((await call(`${phone}/calls/${id}`, { headers: other })).status, 403);
+    assert.equal((await call(`${phone}/calls/${id}/cancel`, { method: 'POST', headers: other })).status, 403);
+    const options = await call(`${phone}/options`, { headers: owned });
+    assert.equal(options.status, 200);
+    assert.equal(options.headers.get('cache-control'), 'no-store');
+    assert.equal(options.body.enabled, false);
+    assert.deepEqual(options.body.providers, { openai: false, gemini: false, elevenlabs: false });
+    assert.equal((await dial(owned)).status, 503);
+    const list = await call(`${phone}/calls`, { headers: owned });
+    assert.deepEqual([list.status, list.body.calls], [200, []]);
+    assert.equal((await call(`${phone}/results/kat`, { method: 'POST', headers: { ...adminAuth, ...json }, body: '{}' })).status, 401);
+  });
 
   // 꺼져 있으면 꺼져 있다고 말한다.
   let config = await call(`${base}/api/voice/config`, { headers: adminAuth });
@@ -230,10 +275,15 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
   await call(`${base}/api/admin/settings`, {
     method: 'PATCH', headers: { ...adminAuth, ...json }, body: JSON.stringify({ settings: { 'voice.openai.api_key': 'sk-new' } }),
   });
-  assert.equal((await call(`${base}/api/voice/config`, { headers: adminAuth })).body.stt.ready, true, 'a secret-only save is visible at once');
+  config = await call(`${base}/api/voice/config`, { headers: adminAuth });
+  assert.equal(config.body.stt.ready, true, 'a secret-only save is visible at once');
+  assert.equal(config.body.live.providers.openai, true, 'the official OpenAI credential can also negotiate live sessions');
+  assert.equal(config.buf.includes('sk-new'), false, 'public config must never return the shared key');
   await call(`${base}/api/admin/settings`, {
     method: 'PATCH', headers: { ...adminAuth, ...json }, body: JSON.stringify({ settings: { 'voice.openai.base_url': fake.url } }),
   });
+  assert.equal((await call(`${base}/api/voice/config`, { headers: adminAuth })).body.live.providers.openai, false,
+    'a credential for a custom endpoint cannot be sent to the OpenAI live API');
 
   // 5. 모르는 공급자 이름은 대체하지 않고 거절한다.
   await call(`${base}/api/admin/settings`, {

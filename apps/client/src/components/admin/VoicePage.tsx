@@ -9,6 +9,7 @@ import { useAgentSessionsNav } from '../../hooks/useAgentSessionsNav';
 import { tokens } from '../../tokens';
 import type { VoiceConfigView, VoiceOperator, VoiceOptionView, VoiceTranscript } from '../../types';
 import { loadVoiceConfig } from '../../voice/useVoice';
+import { liveModelOptions } from '../../voice/liveModels';
 import { useVoiceOperators } from '../../voice/operator';
 import OperatorDialog from '../../voice/OperatorDialog';
 import VoiceSpeakerCard from './VoiceSpeakerCard';
@@ -489,13 +490,16 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
 export default function VoicePage() {
   useLocale();
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const { prefs, setPref } = useNotifications();
   const [values, setValues] = useState<Record<string, string>>({});
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<VoiceConfigView | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [saved, setSaved] = useState<Record<string, string>>({});
+  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== saved[key]));
+  const dirty = Object.keys(changes).length > 0;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -511,7 +515,7 @@ export default function VoicePage() {
       setValues(vals);
       setDescriptions(desc);
       setStatus(config);
-      setDirty(false);
+      setSaved(vals);
     } catch (err: any) {
       showToast(err?.message || translate('Failed to load voice settings'), 'error');
     } finally {
@@ -523,13 +527,12 @@ export default function VoicePage() {
 
   const set = (key: string, value: string) => {
     setValues((prev) => ({ ...prev, [key]: value }));
-    setDirty(true);
   };
 
   const save = async () => {
     setSaving(true);
     try {
-      await api.updateSettings(values);
+      await api.updateSettings(changes);
       showToast(translate('Voice settings saved.'), 'success');
       await load();
     } catch (err: any) {
@@ -541,22 +544,71 @@ export default function VoicePage() {
 
   if (loading) return <div style={{ fontSize: 13, color: tokens.colors.textSecondary }}>{translate('Loading…')}</div>;
 
-  const field = (key: string, label: string, opts: { secret?: boolean; placeholder?: string } = {}) => (
+  const field = (key: string, label: string, opts: { secret?: boolean; placeholder?: string; hint?: boolean } = {}) => (
     <div key={key}>
       <Input
         label={label}
+        aria-label={label}
         type={opts.secret ? 'password' : 'text'}
         autoComplete="off"
         value={values[key] ?? ''}
         placeholder={opts.placeholder}
         onChange={(e) => set(key, e.target.value)}
       />
-      {descriptions[key] && <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 4 }}>{descriptions[key]}</div>}
+      {opts.hint !== false && descriptions[key] && <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 4 }}>{descriptions[key]}</div>}
     </div>
   );
 
   return (
     <div style={{ maxWidth: 900, display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <Card padding="20px">
+        <div style={sectionTitle}>{translate('Live conversations and phone calls')}</div>
+        <div style={sectionHint}>{translate('Select a default model to enable live microphone conversations. Phone calls have their own switch and account limit.')}</div>
+        <Select aria-label={translate('Default live model')} label={translate('Default live model')} value={values['voice.live.provider'] || 'none'}
+          options={[{ value: 'none', label: translate('Off') }, ...liveModelOptions]} onChange={e => set('voice.live.provider', e.target.value)} />
+        <div style={{ ...grid2, marginTop: 12 }}>
+          {field('voice.live.openai.api_key', translate('GPT-Live project API key'), { secret: true, placeholder: translate('Uses the saved official OpenAI key if blank'), hint: false })}
+          {field('voice.live.gemini.api_key', translate('Gemini Developer API key'), { secret: true, hint: false })}
+          {field('voice.elevenlabs.api_key', translate('ElevenLabs API key'), { secret: true, hint: false })}
+        </div>
+        <label style={{ display: 'block', margin: '18px 0 8px' }}>
+          <input type="checkbox" checked={values['voice.phone.enabled'] === 'true'}
+            onChange={e => set('voice.phone.enabled', String(e.target.checked))} /> {translate('Enable outbound phone calls')}
+        </label>
+        <details>
+          <summary style={{ cursor: 'pointer' }}>{translate('Phone provider settings')}</summary>
+          <div style={{ ...grid2, marginTop: 12 }}>
+            {field('voice.phone.monthly_call_limit', translate('Monthly calls per account'), { hint: false })}
+          </div>
+          <h4>OpenAI SIP</h4>
+          <div style={grid2}>
+            {field('voice.phone.openai.sip_url', translate('SIP provider URL'), { placeholder: 'sips:trunk.example.com', hint: false })}
+            {field('voice.phone.openai.sip_username', translate('SIP username'), { hint: false })}
+            {field('voice.phone.openai.sip_password', translate('SIP password'), { secret: true, hint: false })}
+            {field('voice.phone.openai.caller_number', translate('Registered caller number'), { placeholder: '+82…', hint: false })}
+          </div>
+          <h4>KAT Cloud · Gemini 3.8 Live</h4>
+          <div style={grid2}>
+            {field('voice.phone.kat.api_key', translate('KAT Cloud API key'), { secret: true, hint: false })}
+            {field('voice.phone.kat.group_id', translate('KAT group ID'), { hint: false })}
+            {field('voice.phone.kat.agent_id', translate('KAT outbound agent ID'), { hint: false })}
+            {field('voice.phone.kat.channel_id', translate('KAT caller channel ID'), { hint: false })}
+            {field('voice.phone.kat.result_secret', translate('KAT result tool secret'), { secret: true, hint: false })}
+          </div>
+          <p style={sectionHint}>{translate('Configure the KAT agent with Gemini 3.8 Live and the objective and conditions inputs. Point its result tool at /api/voice/phone/results/kat with the same bearer secret (at least 32 characters).')}</p>
+          <p style={sectionHint}>{translate('KAT result tool fields: outcome, summary, counterparty_confirmed (boolean).')}</p>
+          <h4>ElevenLabs · Eleven Realtime v1 Max</h4>
+          <div style={grid2}>
+            {field('voice.live.elevenlabs.agent_id', translate('ElevenLabs Korean phone agent ID'), { hint: false })}
+            {field('voice.phone.elevenlabs.phone_number_id', translate('ElevenLabs phone number ID'), { hint: false })}
+          </div>
+          <p style={sectionHint}>{translate('Use the Korean Max phone agent with awb_objective and awb_conditions as dynamic variables. Collect awb_outcome, awb_summary and the boolean awb_counterparty_confirmed.')}</p>
+        </details>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
+          <Button size="sm" variant="secondary" onClick={() => navigate('/voice')}>{translate('Open voice assistant')}</Button>
+          <Button size="sm" variant="primary" onClick={() => void save()} disabled={!dirty || saving}>{saving ? translate('Saving…') : translate('Save')}</Button>
+        </div>
+      </Card>
       <Card padding="20px">
         <div style={sectionTitle}>{translate('Engines')}</div>
         <div style={sectionHint}>
@@ -576,7 +628,7 @@ export default function VoicePage() {
         <div style={{ marginTop: 12 }}>{field('voice.stt.terms', translate('Vocabulary (comma-separated)'))}</div>
         <div style={{ ...sectionTitle, fontSize: 13, marginTop: 20 }}>{translate('Provider keys')}</div>
         <div style={grid2}>
-          {PROVIDER_KEYS.map(({ key, label }) => field(key, label, { secret: key.endsWith('.api_key') }))}
+          {PROVIDER_KEYS.filter(({ key }) => key !== 'voice.elevenlabs.api_key').map(({ key, label }) => field(key, label, { secret: key.endsWith('.api_key') }))}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
           <Button variant="primary" size="sm" onClick={() => void save()} disabled={!dirty || saving}>{saving ? translate('Saving…') : translate('Save')}</Button>

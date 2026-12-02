@@ -67,6 +67,7 @@ import { ClassificationBridgeService } from '../outreach/classifier/classificati
 import { OntologyLifecycleService } from '../ontology/ontology-lifecycle.service';
 import { OntologyQueryService } from '../ontology/ontology-query.service';
 import { OperatorDecisionService } from '../voice/operator-decision.service';
+import { VoicePhoneService } from '../voice/voice-phone.service';
 import { OperatorProposalService } from '../voice/operator-proposal.service';
 import { SessionOpenService } from '../agent-sessions/session-open.service';
 import { SessionMessagesService } from '../agent-sessions/session-messages.service';
@@ -213,6 +214,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly marketingCycleService: MarketingCycleService,
     // 실행 승인(docs/orchestration.md) — 신뢰된 오케스트레이터가 멤버의 도구 사용 요청에 답한다.
     private readonly orchestrationApprovalService: OrchestrationApprovalService,
+    private readonly voicePhoneService: VoicePhoneService,
   ) {}
 
   onModuleInit() {
@@ -316,6 +318,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       ontologyLifecycleService: this.ontologyLifecycleService,
       ontologyQueryService: this.ontologyQueryService,
       operatorDecisionService: this.operatorDecisionService,
+      voicePhoneService: this.voicePhoneService,
       operatorProposalService: this.operatorProposalService,
       eventSubscriptionsService: this.eventSubscriptionsService,
       sessionMessagesService: this.sessionMessagesService,

@@ -926,6 +926,9 @@ export default function Sidebar({
             </>
           );
         })()}
+        {(hasPermission('voice.use') || hasPermission('voice.call')) && renderNavItem({
+          key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
+        })}
         {canAdmin && renderNavItem({
           key: 'hosts',
           path: `${basePath}/hosts`,
