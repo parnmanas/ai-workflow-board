@@ -14,7 +14,7 @@ export default defineConfig({
       ? { executablePath: process.env.CHROME_PATH }
       : undefined,
   },
-  webServer: process.env.PLAYWRIGHT_TEST_MATCH === 'ontology-graph.e2e.mjs' ? undefined : {
+  webServer: ['ontology-graph.e2e.mjs', 'site-access.e2e.mjs'].includes(process.env.PLAYWRIGHT_TEST_MATCH || '') ? undefined : {
     command: 'npm run dev -- --host 127.0.0.1 --port 4173',
     cwd: '..',
     url: 'http://127.0.0.1:4173',
