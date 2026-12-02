@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
@@ -92,17 +92,18 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const invalidIdentity = await begin();
   assert.equal((await invalidIdentity.callback('unverified')).searchParams.get('error'), 'access_denied');
 
-  async function decision(flow, value, accountId, keys = false) {
+  async function decision(flow, value, accountId, keys = false, offline = flow.requested.includes('offline_access')) {
     const consent = await flow.callback('verified');
     assert.equal(consent.origin, issuer);
     const page = base + consent.pathname;
     assert.equal((await fetch(page)).status, 400);
     const body = await (await fetch(page, { headers: { cookie: flow.cookie, 'accept-language': 'en' } })).text();
     assert.equal(body.includes('Allow account actions'), flow.requested.includes('awb.manage'));
+    assert.equal(body.includes('name="offline"'), flow.requested.includes('offline_access'));
     assert.ok(body.includes(alice.email) && body.includes(owned.id));
     assert.ok(!body.includes(other.id));
     const post = (id, origin) => fetch(page, { method: 'POST', redirect: 'manual',
-      headers: { cookie: flow.cookie, origin }, body: new URLSearchParams({ account_id: id, decision: value, ...(keys && { keys: 'allow' }) }) });
+      headers: { cookie: flow.cookie, origin }, body: new URLSearchParams({ account_id: id, decision: value, ...(keys && { keys: 'allow' }), ...(offline && { offline: 'allow' }) }) });
     assert.equal((await post(accountId, 'https://example.org')).status, 403);
     if (value === 'allow') assert.equal((await post(other.id, issuer)).status, 403);
     const res = await post(accountId, issuer);
@@ -117,9 +118,9 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const token = params => fetch(base + new URL(server.token_endpoint).pathname, {
     method: 'POST', body: new URLSearchParams({ client_id: client.client_id, resource, ...params }),
   });
-  async function grant(connector = client, uri = redirectUri, requested = scope, choice = 'allow', keys = false) {
+  async function grant(connector = client, uri = redirectUri, requested = scope, choice = 'allow', keys = false, offline = requested.includes('offline_access')) {
     const flow = await begin(connector, uri, requested);
-    const returned = await decision(flow, choice, owned.id, keys);
+    const returned = await decision(flow, choice, owned.id, keys, offline);
     assert.equal(returned.origin + returned.pathname, uri);
     const params = { grant_type: 'authorization_code', code: returned.searchParams.get('code'), redirect_uri: uri,
       client_id: connector.client_id, code_verifier: flow.verifier, ...(connector.client_secret && { client_secret: connector.client_secret }) };
@@ -171,7 +172,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const rotation = await refresh(access.refresh_token);
   assert.equal(rotation.status, 200);
   const rotated = await rotation.json();
-  assert.ok(rotated.refresh_token !== access.refresh_token, 'the refresh credential must rotate');
+  assert.ok(rotated.refresh_token !== access.refresh_token, 'rotation must issue a different refresh token');
   assert.equal((await sessionRequest(bearer)).status, 401);
   bearer = rotated.access_token;
   assert.deepEqual((await mcp.listTools()).tools, tools);
@@ -278,10 +279,180 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   const issued = await keyClient.callTool({ name: 'create_api_key', arguments: { name: 'account-test', scope: 'read' } });
   assert.ok(!issued.isError && JSON.parse(issued.content[0].text).raw_key);
 
+  const { McpOAuthService } = await import('../dist/modules/mcp-oauth/mcp-oauth.service.js');
+  const oauth = app.get(McpOAuthService);
+  const grants = ds.getRepository('McpOAuthGrant');
+  if (ds.options.type === 'sqljs') await t.test('a revocation retry persists an earlier failed SQLite write', async st => {
+    const current = await grant();
+    const { extra: { grantId } } = await oauth.verifyAccessToken(current.access_token);
+    const { default: db } = await import('../dist/db.js');
+    const original = db.flushSqljs;
+    let attempts = 0;
+    st.mock.method(db, 'flushSqljs', async (...args) => {
+      if (++attempts === 1) throw new Error('Simulated unavailable disk');
+      return original(...args);
+    });
+    await assert.rejects(oauth.disconnect(grantId, alice.id, owned.id), { name: 'TemporarilyUnavailableError' });
+    await oauth.revokeToken(client, { token: current.refresh_token });
+    await oauth.disconnect(grantId, alice.id, owned.id);
+    assert.equal(attempts, 2);
+    await assert.rejects(oauth.verifyAccessToken(current.access_token));
+  });
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  // Keep synthetic clocks monotonic across subtests so SDK rate-limit windows
+  // and the real database-backed authorization checks see the same timeline.
+  const initialTime = Date.now() + day;
+  function calendar(st, start) {
+    // Preserve the native Date constructor TypeORM's SQLite mapper uses to
+    // recognize Date columns. Only the OAuth protocol clock needs to advance.
+    let now = start;
+    st.mock.method(Date, 'now', () => now);
+    return time => { now = time; };
+  }
+  async function deadline(grantId) {
+    const row = await grants.findOneOrFail({ where: { id: grantId }, select: ['expires_at'] });
+    return row.expires_at.getTime();
+  }
+  async function renew(current, params = {}) {
+    const response = await token({ grant_type: 'refresh_token', refresh_token: current.refresh_token, ...params });
+    assert.equal(response.status, 200);
+    const next = await response.json();
+    assert.ok(current.access_token !== next.access_token, 'access credential must rotate');
+    assert.ok(current.refresh_token !== next.refresh_token, 'refresh credential must rotate or be removed');
+    return next;
+  }
+  await t.test('renewable approval survives repeated old absolute deadlines; late replay revokes the family', async st => {
+    const setTime = calendar(st, initialTime);
+    const initial = await grant();
+    const { extra: { grantId } } = await oauth.verifyAccessToken(initial.access_token);
+    assert.equal(await deadline(grantId), initialTime + 30 * day);
+    setTime(initialTime + hour);
+    await assert.rejects(oauth.verifyAccessToken(initial.access_token));
+    let current = initial;
+    for (const offset of [30 * day - 1, 30 * day, 59 * day, 88 * day]) {
+      setTime(initialTime + offset);
+      current = await renew(current);
+      assert.equal(current.expires_in, hour / 1000);
+      assert.equal(current.scope, scope);
+      assert.equal(await deadline(grantId), Date.now() + 30 * day);
+      const verified = await oauth.verifyAccessToken(current.access_token);
+      assert.equal(verified.extra.accountId, owned.id);
+      assert.equal(verified.clientId === client.client_id, true);
+    }
+    assert.equal((await refresh(initial.refresh_token)).status, 400);
+    await assert.rejects(oauth.verifyAccessToken(current.access_token));
+    assert.equal((await refresh(current.refresh_token)).status, 400);
+  });
+
+  await t.test('idle cutoff is exclusive; foreign client, wrong audience and scope escalation cannot prolong it', async st => {
+    const start = initialTime + 90 * day;
+    const setTime = calendar(st, start);
+    const untouched = await grant();
+    const expired = await grant();
+    const { extra: { grantId } } = await oauth.verifyAccessToken(untouched.access_token);
+    setTime(start + 30 * day - 1);
+    for (const params of [
+      { client_id: claude.client_id, client_secret: claude.client_secret }, { resource: issuer + '/other' },
+      { scope: 'awb.read awb.manage offline_access' },
+    ]) {
+      const response = await token({ grant_type: 'refresh_token', refresh_token: untouched.refresh_token, ...params });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(await deadline(grantId), start + 30 * day);
+    setTime(start + 30 * day);
+    assert.equal((await refresh(untouched.refresh_token)).status, 400);
+    setTime(start + 30 * day + 1);
+    assert.equal((await refresh(expired.refresh_token)).status, 400);
+  });
+
+  await t.test('pre-upgrade approval retains its original 30-day promise and a fresh approval is renewable', async st => {
+    const start = initialTime + 130 * day;
+    const setTime = calendar(st, start);
+    const { keyedDigest } = await import('../dist/services/encryption.service.js');
+    const id = randomUUID();
+    // Reproduce the old stored columns and refresh wire format. Omit the
+    // renewal-policy column so the migrated DB default decides this family's policy.
+    await grants.insert({ id, user_id: alice.id, account_id: owned.id, client_id: client.client_id,
+      client_name: 'ChatGPT', resource, scope: 'awb.read', refresh_version: 2,
+      access_hash: createHash('sha256').update(randomBytes(32)).digest('hex'),
+      access_expires_at: new Date(start + hour), expires_at: new Date(start + 30 * day) });
+    const signature = keyedDigest('mcp-oauth-refresh', JSON.stringify([id, client.client_id, resource, 2]));
+    const legacy = { refresh_token: `awbr_${id}.2.${signature}` };
+    setTime(start + 30 * day - 60_000);
+    const last = await renew(legacy);
+    assert.equal(last.expires_in, 60);
+    assert.equal(await deadline(id), start + 30 * day);
+    setTime(start + 30 * day);
+    await assert.rejects(oauth.verifyAccessToken(last.access_token));
+    assert.equal((await refresh(last.refresh_token)).status, 400);
+    const newConsent = await grant();
+    setTime(Date.now() + 29 * day);
+    assert.equal((await renew(newConsent)).expires_in, hour / 1000);
+  });
+
+  await t.test('consent and downscoping can opt out of refresh without expanding an online-only request', async st => {
+    const start = initialTime + 200 * day;
+    const setTime = calendar(st, start);
+    for (const [requested, offline] of [[scope, false], ['awb.read', true]]) {
+      const online = await grant(client, redirectUri, requested, 'read', false, offline);
+      assert.equal(online.scope, 'awb.read');
+      assert.equal(typeof online.refresh_token, 'undefined');
+      assert.equal(online.expires_in, hour / 1000);
+    }
+    const onlineClient = new Client({ name: 'test-online-client', version: '1' });
+    await onlineClient.connect(new StreamableHTTPClientTransport(endpoint, {
+      requestInit: { headers: { authorization: 'Bearer ' + (await grant(client, redirectUri, 'awb.read')).access_token } },
+    }));
+    try {
+      const denied = await onlineClient.callTool({ name: 'send_session_message', arguments: { session_id: 'example', content: 'test' } });
+      assert.match(denied._meta['mcp/www_authenticate'][0], /scope="awb.manage"/);
+    } finally { await onlineClient.close(); }
+
+    const current = await grant();
+    const { extra: { grantId } } = await oauth.verifyAccessToken(current.access_token);
+    setTime(start + 29 * day);
+    const online = await renew(current, { scope: 'awb.read' });
+    assert.equal(online.scope, 'awb.read');
+    assert.equal(typeof online.refresh_token, 'undefined');
+    assert.equal(await deadline(grantId), Date.now() + hour);
+    setTime(Date.now() + hour);
+    await assert.rejects(oauth.verifyAccessToken(online.access_token));
+  });
+
+  await t.test('renewal still enforces current permissions, explicit disconnect and account ownership', async st => {
+    const start = initialTime + 240 * day;
+    const setTime = calendar(st, start);
+    const allowed = await grant(client, redirectUri, 'awb.manage awb.keys offline_access', 'allow', true);
+    const accountGrant = await grant();
+    setTime(start + 29 * day);
+    const renewed = await renew(allowed);
+    const current = await renew(accountGrant);
+    const { extra: { grantId } } = await oauth.verifyAccessToken(renewed.access_token);
+    const live = new Client({ name: 'permission-test', version: '1' });
+    await live.connect(new StreamableHTTPClientTransport(endpoint, {
+      requestInit: { headers: { authorization: 'Bearer ' + renewed.access_token } },
+    }));
+    try {
+      await ds.getRepository('User').update(alice.id, { permissions: '[]' });
+      const denied = await live.callTool({ name: 'create_api_key', arguments: { name: 'synthetic-denied-key' } });
+      assert.equal(denied.isError, true);
+      assert.equal(await ds.getRepository('ApiKey').countBy({ name: 'synthetic-denied-key' }), 0);
+      const disabled = await fetch(list + '/' + grantId, { method: 'DELETE', headers: management(alice, owned) });
+      assert.equal(disabled.status, 200);
+      await assert.rejects(oauth.verifyAccessToken(renewed.access_token));
+      assert.equal((await refresh(renewed.refresh_token)).status, 400);
+      await ds.getRepository('Account').update(owned.id, { owner_user_id: bob.id });
+      await assert.rejects(oauth.verifyAccessToken(current.access_token));
+      assert.equal((await refresh(current.refresh_token)).status, 400);
+    } finally {
+      await live.close();
+      await ds.getRepository('Account').update(owned.id, { owner_user_id: alice.id });
+    }
+  });
+
   await t.test('ChatGPT read-to-write consent preserves refresh through the hour and the next day', async st => {
-    const hour = 3_600_000;
-    const day = 24 * hour;
-    let now = Date.now() + day;
+    let now = initialTime + 270 * day;
     st.mock.method(Date, 'now', () => now);
 
     async function withClient(credentials, run) {

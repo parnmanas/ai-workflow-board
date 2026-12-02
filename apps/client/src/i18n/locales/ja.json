@@ -103,6 +103,7 @@
   "Connected apps": "接続中のアプリ",
   "No apps are connected to this account.": "このアカウントには接続中のアプリがありません。",
   "Expires {0}": "{0} に失効",
+  "Expires {0} unless renewed": "更新がなければ {0} に失効",
   "Disconnect {0}?": "{0} の接続を解除しますか？",
   "This app will need your permission to access AWB again.": "再び AWB にアクセスするには、アプリへの許可が必要です。",
   "Other MCP clients": "その他の MCP クライアント",

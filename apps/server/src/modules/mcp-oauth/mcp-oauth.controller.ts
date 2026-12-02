@@ -32,13 +32,16 @@ export class McpOAuthController {
         ? `<button name="decision" value="read">${ko ? '프로젝트·티켓 조회만 허용' : 'Allow project and ticket reads only'}</button> ` : '';
       const keys = canManageKeys && flow.scope.split(' ').includes('awb.keys')
         ? `<p><label><input type="checkbox" name="keys" value="allow"> ${ko ? 'API 키 발급과 관리도 허용합니다. 발급한 키는 앱 연결을 해제한 뒤에도 유효하며 API Keys에서 별도로 폐기할 수 있습니다.' : 'Also allow issuing and managing API keys. Issued keys remain valid after disconnecting the app. Revoke them separately in API Keys.'}</label></p>` : '';
-      const offline = ko ? '앱은 연결을 해제하거나 30일이 지날 때까지 다시 접속할 수 있습니다.'
-        : 'The app may reconnect for up to 30 days. You can disconnect it in AWB settings.';
+      const offline = flow.offline
+        ? `<p><label><input type="checkbox" name="offline" value="allow" checked> ${ko ? '앱의 연결 갱신 허용' : 'Allow this app to renew its connection'}</label><br>${ko
+          ? '앱이 30일 안에 갱신할 때마다 연결을 30일 더 사용할 수 있습니다. 계속 갱신하면 연결이 유지되며, AWB 설정에서 언제든지 해제할 수 있습니다. 선택을 해제하면 이번 연결은 1시간 후에 만료됩니다.'
+          : 'Each renewal within 30 days keeps the connection active for another 30 days. The app can keep renewing until you disconnect it in AWB settings. Clear this option for a one-hour connection.'}</p>`
+        : `<p>${ko ? '이번 연결은 1시간 후에 만료됩니다.' : 'This connection expires after one hour.'}</p>`;
       return res.type('html').send(`<!doctype html><html lang="${ko ? 'ko' : 'en'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;background:#f6f7fa;color:#172333;margin:0}main{box-sizing:border-box;margin:12vh auto;padding:1.5rem;max-width:31rem}h1{font-size:1.6rem}select,button{font:inherit;padding:.5rem .75rem;border:1px solid #738092;border-radius:.4rem}select{display:block;width:100%;margin:.3rem 0 1.5rem}button{background:white;cursor:pointer}button[value=allow]{background:#173f67;color:white}</style>
-<main><h1>${escape(title)}</h1><p>${ko ? '로그인한 Google 계정' : 'Signed in with Google as'} <strong>${escape(flow.email!)}</strong></p><p>${permission}</p>${flow.offline ? '<p>' + offline + '</p>' : ''}
+<main><h1>${escape(title)}</h1><p>${ko ? '로그인한 Google 계정' : 'Signed in with Google as'} <strong>${escape(flow.email!)}</strong></p><p>${permission}</p>
 <form method="post"><label>${ko ? 'AWB 계정' : 'AWB account'}<select name="account_id">${accounts.map(a => '<option value="' + escape(a.id) + '">' + escape(a.name) + '</option>').join('')}</select></label>
-${keys}<button name="decision" value="deny">${ko ? '취소' : 'Cancel'}</button> ${readOnly}<button name="decision" value="allow">${allow}</button></form></main></html>`);
+${keys}${offline}<button name="decision" value="deny">${ko ? '취소' : 'Cancel'}</button> ${readOnly}<button name="decision" value="allow">${allow}</button></form></main></html>`);
     } catch { return expired(res); }
   }
 
@@ -55,6 +58,7 @@ ${keys}<button name="decision" value="deny">${ko ? '취소' : 'Cancel'}</button>
         if (!flow.scope.split(' ').includes('awb.read')) return res.sendStatus(400);
         flow.scope = 'awb.read';
       } else if (!canManageKeys || body.keys !== 'allow') flow.scope = flow.scope.split(' ').filter(s => s !== 'awb.keys').join(' ');
+      flow.offline = flow.offline && body.offline === 'allow';
       const dest = this.oauth.finish(id, req, body.decision === 'deny' ? undefined : body.account_id);
       res.clearCookie('awb_mcp_' + id, { path: new URL(base + '/api/').pathname });
       return res.redirect(303, dest);

@@ -5,19 +5,20 @@ import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprot
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { In, Repository } from 'typeorm';
+import { In, MoreThan, Repository, type FindOptionsWhere } from 'typeorm';
 import { Account } from '../../entities/Account';
 import { User } from '../../entities/User';
 import { hasPermission, PERMISSIONS } from '../../common/types/permissions';
 import { McpOAuthGrant } from '../../entities/McpOAuthGrant';
 import { AccountAccessService } from '../../services/account-access.service';
 import { keyedDigest } from '../../services/encryption.service';
+import { flushSqljs } from '../../db';
 import { isValidCodeChallenge } from '../auth/oauth-flow';
 import { mcpClients, oauthBase } from './mcp-oauth-clients';
 
 const minute = 60000;
 const accessMs = 60 * minute;
-const familyMs = 30 * 24 * accessMs;
+const refreshIdleMs = 30 * 24 * 60 * minute;
 const accountScopes = ['awb.read', 'awb.manage', 'awb.keys'];
 export const oauthScopes = [...accountScopes, 'offline_access'];
 function accountScope(scopes: string[]): string {
@@ -43,6 +44,7 @@ export class McpOAuthService implements OAuthServerProvider {
   readonly clientsStore = mcpClients;
   private readonly flows = new Map<string, Flow>();
   private readonly codes = new Map<string, Code>();
+  private pendingCheckpoint?: symbol;
 
   constructor(@InjectRepository(McpOAuthGrant) private readonly grants: Repository<McpOAuthGrant>,
     @InjectRepository(Account) private readonly accounts: Repository<Account>, private readonly access: AccountAccessService) {}
@@ -117,6 +119,24 @@ export class McpOAuthService implements OAuthServerProvider {
     return (await this.access.usersWithAccess(accountId)).some(u => u.id === userId);
   }
 
+  private async checkpoint(changed = true) {
+    const ds = this.grants.manager.connection;
+    if (ds.options.type !== 'sqljs') return;
+    // A retried revocation can match zero rows after a failed disk write.
+    // Only acknowledge it once that deletion (and any earlier changes) is durable.
+    if (changed) this.pendingCheckpoint = Symbol();
+    const pending = this.pendingCheckpoint;
+    if (!pending) return;
+    const saved = await flushSqljs(ds, true).catch(() => false);
+    if (!saved) throw new TemporarilyUnavailableError('Unable to persist the connection change.');
+    if (this.pendingCheckpoint === pending) this.pendingCheckpoint = undefined;
+  }
+
+  private async removeGrant(criteria: FindOptionsWhere<McpOAuthGrant>) {
+    const removed = await this.grants.delete(criteria);
+    await this.checkpoint(!!removed.affected);
+  }
+
   private refreshToken(row: McpOAuthGrant) {
     const tag = keyedDigest('mcp-oauth-refresh', JSON.stringify([row.id, row.client_id, row.resource, row.refresh_version]));
     return 'awbr_' + row.id + '.' + row.refresh_version + '.' + tag;
@@ -134,9 +154,10 @@ export class McpOAuthService implements OAuthServerProvider {
     const now = Date.now();
     const row = this.grants.create({ id: randomUUID(), user_id: entry.userId, account_id: entry.accountId,
       client_id: client.client_id, client_name: entry.flow.name, resource: entry.flow.resource, scope: entry.flow.scope, access_hash: digest(token),
-      access_expires_at: new Date(now + accessMs), expires_at: new Date(now + (entry.flow.offline ? familyMs : accessMs)),
-      refresh_version: entry.flow.offline ? 1 : 0 });
+      access_expires_at: new Date(now + accessMs), expires_at: new Date(now + (entry.flow.offline ? refreshIdleMs : accessMs)),
+      renewable: entry.flow.offline, refresh_version: entry.flow.offline ? 1 : 0 });
     await this.grants.insert(row);
+    await this.checkpoint();
     return this.tokenSet(row, token);
   }
 
@@ -149,7 +170,7 @@ export class McpOAuthService implements OAuthServerProvider {
     const expected = this.refreshToken({ ...row, refresh_version: version });
     if (!same(token, expected)) return;
     if (version !== row.refresh_version || row.expires_at.getTime() <= Date.now()) {
-      await this.grants.delete(row.id); // A previously issued refresh token was reused.
+      await this.removeGrant({ id: row.id });
       return;
     }
     return row;
@@ -158,26 +179,41 @@ export class McpOAuthService implements OAuthServerProvider {
     const requested = scopes ? accountScope(scopes) : undefined;
     if (resource && resource.href !== oauthBase() + '/mcp') throw new InvalidTargetError('Invalid resource.');
     const row = await this.refreshGrant(client, token);
-    if (!row || !await this.owner(row.user_id, row.account_id)) throw invalid();
+    if (!row) throw invalid();
+    if (!await this.owner(row.user_id, row.account_id)) {
+      await this.removeGrant({ id: row.id });
+      throw invalid();
+    }
     if (requested && requested.split(' ').some(scope => !row.scope.split(' ').includes(scope))) {
       throw new InvalidScopeError('Reconnect and approve additional access in AWB.');
     }
     const accessToken = 'awbo_' + secret();
-    const next = { access_hash: digest(accessToken), access_expires_at: new Date(Math.min(Date.now() + accessMs, row.expires_at.getTime())),
-      scope: requested ?? row.scope, refresh_version: scopes && !scopes.includes('offline_access') ? 0 : row.refresh_version + 1 };
-    const changed = await this.grants.update({ id: row.id, refresh_version: row.refresh_version }, next);
+    const now = new Date(Date.now());
+    const keepOffline = !scopes || scopes.includes('offline_access');
+    const renewable = row.renewable && keepOffline;
+    const familyDeadline = renewable ? now.getTime() + refreshIdleMs : row.expires_at.getTime();
+    const accessDeadline = Math.min(now.getTime() + accessMs, familyDeadline);
+    const next = {
+      access_hash: digest(accessToken), access_expires_at: new Date(accessDeadline),
+      expires_at: new Date(keepOffline ? familyDeadline : accessDeadline), renewable,
+      scope: requested ?? row.scope, refresh_version: keepOffline ? row.refresh_version + 1 : 0,
+    };
+    // Extend the deadline only in the same conditional write that consumes
+    // the current version. An expired or disconnected family cannot restart.
+    const changed = await this.grants.update({ id: row.id, refresh_version: row.refresh_version, expires_at: MoreThan(now) }, next);
     if (changed.affected !== 1) {
       // Two requests may both read the current token before either rotates it.
       // Reuse retires the family even when it is detected by the atomic update.
-      await this.grants.delete(row.id);
+      await this.removeGrant({ id: row.id });
       throw invalid();
     }
+    await this.checkpoint();
     return this.tokenSet(Object.assign(row, next), accessToken);
   }
 
   async verifyAccessToken(token: string) {
     const row = /^awbo_[\w-]{43}$/.test(token) ? await this.grants.findOneBy({ access_hash: digest(token) }) : null;
-    if (!row || row.resource !== oauthBase() + '/mcp' || row.access_expires_at.getTime() <= Date.now()
+    if (!row || row.resource !== oauthBase() + '/mcp' || row.access_expires_at.getTime() <= Date.now() || row.expires_at.getTime() <= Date.now()
         || !await this.owner(row.user_id, row.account_id)) throw new InvalidTokenError('Expired or revoked AWB connection.');
     return { token, clientId: row.client_id, scopes: row.scope.split(' '), resource: new URL(row.resource), expiresAt: row.access_expires_at.getTime() / 1000,
       extra: { accountId: row.account_id, userId: row.user_id, grantId: row.id, clientName: row.client_name, offlineAccess: row.refresh_version > 0 } };
@@ -185,16 +221,17 @@ export class McpOAuthService implements OAuthServerProvider {
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest) {
     if (request.token.startsWith('awbr_')) {
       const row = await this.refreshGrant(client, request.token);
-      if (row) await this.grants.delete(row.id);
-    } else await this.grants.delete({ client_id: client.client_id, access_hash: digest(request.token) });
+      if (row) await this.removeGrant({ id: row.id });
+      else await this.checkpoint(false);
+    } else await this.removeGrant({ client_id: client.client_id, access_hash: digest(request.token) });
   }
   list(user_id: string, account_id: string) {
     if (!user_id || !account_id) return [];
-    return this.grants.createQueryBuilder('g').select(['g.id', 'g.client_name', 'g.scope', 'g.expires_at']).where('g.user_id = :user_id AND g.account_id = :account_id AND g.expires_at > :now', { user_id, account_id, now: new Date() }).orderBy('g.created_at', 'DESC').getMany();
+    return this.grants.createQueryBuilder('g').select(['g.id', 'g.client_name', 'g.scope', 'g.expires_at', 'g.renewable']).where('g.user_id = :user_id AND g.account_id = :account_id AND g.expires_at > :now', { user_id, account_id, now: new Date() }).orderBy('g.created_at', 'DESC').getMany();
   }
   async disconnect(id: string, user_id: string, account_id: string) {
     if (user_id && account_id && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) {
-      await this.grants.delete({ id, user_id, account_id });
+      await this.removeGrant({ id, user_id, account_id });
     }
   }
 }

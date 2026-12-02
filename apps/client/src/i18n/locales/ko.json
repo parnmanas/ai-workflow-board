@@ -103,6 +103,7 @@
   "Connected apps": "연결된 앱",
   "No apps are connected to this account.": "이 계정에 연결된 앱이 없습니다.",
   "Expires {0}": "만료 {0}",
+  "Expires {0} unless renewed": "갱신하지 않으면 {0}에 만료",
   "Disconnect {0}?": "{0} 연결을 해제할까요?",
   "This app will need your permission to access AWB again.": "이 앱이 AWB에 다시 접근하려면 새로 승인해야 합니다.",
   "Other MCP clients": "다른 MCP 클라이언트",

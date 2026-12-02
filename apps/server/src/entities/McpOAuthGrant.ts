@@ -16,6 +16,9 @@ export class McpOAuthGrant {
   @Column('varchar') access_hash: string;
   @Column({ type: Date }) access_expires_at: Date;
   @Column({ type: Date }) expires_at: Date;
+  // Older owners approved a fixed maximum of 30 days. Only a new consent
+  // allows successful refreshes to move the deadline.
+  @Column({ type: 'boolean', default: false }) renewable: boolean;
   @Column({ type: 'int', default: 0 }) refresh_version: number;
   @CreateDateColumn() created_at: Date;
 }
