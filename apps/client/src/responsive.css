@@ -102,7 +102,7 @@
 .awb-step-readonly { flex-shrink: 0; max-height: 30%; overflow-y: auto; }
 .awb-step-readonly summary { padding: 8px 0; cursor: pointer; }
 
-@container (max-width: 640px) {
+@container (max-width: 700px) {
   .awb-composer-row { flex-wrap: wrap; gap: 6px; }
   .awb-composer-input { order: -1; flex-basis: 100% !important; width: 100%; font-size: 16px !important; max-height: min(160px, 25dvh) !important; }
   .awb-composer-row > button { min-height: 44px; padding-left: 10px !important; padding-right: 10px !important; }
