@@ -35,6 +35,54 @@ async function fixture(page, signedIn = false, profile = defaultOwner) {
   return errors;
 }
 
+test('MCP connection status shows renewal and recent failures for the selected account', async ({ page }) => {
+  const first = 'personal';
+  const second = 'second-account';
+  const errors = await fixture(page, true, {
+    ...defaultOwner,
+    accounts: [...defaultOwner.accounts, { id: second, name: 'Other account' }],
+  });
+  let renewed = false;
+  const queries = [];
+  await page.route('**/api/mcp-oauth/connections', route => {
+    const account = route.request().headers()['x-account-id'];
+    queries.push(account);
+    const at = '2026-11-01T01:00:00Z';
+    const connection = { id: 'test-grant', client_name: 'Fixture app', scope: 'awb.read', expires_at: at };
+    return route.fulfill({ json: account === first ? {
+      endpoint: null,
+      connections: [
+        { ...connection, renewable: true, refresh_status: renewed ? 'rotated' : 'issued' },
+        { ...connection, id: 'second-grant', client_name: 'Single-use app', refresh_status: 'access_only' },
+      ],
+      recent_failures: [
+        { at, client_name: 'Disconnected app', reason: 'refresh_reused' },
+        { at, client_name: 'Expired app', reason: 'access_expired_without_refresh' },
+      ],
+    } : { endpoint: null, connections: [] } });
+  });
+  await page.goto('/settings/mcp');
+  await page.getByTestId('app-sidebar').getByTestId('language-select').selectOption('ko');
+  await expect(page.getByText(/아직 갱신에 성공한 기록이 없습니다/)).toBeVisible();
+  await expect(page.getByText('이 연결에는 갱신 권한이 없습니다.')).toBeVisible();
+  await expect(page.getByText(/갱신 요청이 겹치거나 재시도될 때/)).toBeVisible();
+  await expect(page.getByText(/갱신 권한이 없는 상태에서 액세스 토큰이 만료/)).toBeVisible();
+  await expect(page.locator('time[datetime="2026-11-01T01:00:00Z"]')).toHaveCount(2);
+  renewed = true;
+  await page.getByRole('button', { name: '연결 상태 새로고침' }).click();
+  await expect(page.getByText('앱이 액세스 토큰을 갱신한 기록이 있습니다.')).toBeVisible();
+  await expect(page.getByText(/아직 갱신에 성공한 기록이 없습니다/)).toHaveCount(0);
+  expect(queries.every(account => account === first)).toBe(true);
+
+  await page.evaluate(account => sessionStorage.setItem('awb.activeAccountId', account), second);
+  await page.reload();
+  await expect(page.getByText('이 계정에 연결된 앱이 없습니다.')).toBeVisible();
+  await expect(page.getByText('Fixture app')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '최근 연결 실패' })).toHaveCount(0);
+  expect(queries.at(-1)).toBe(second);
+  expect(errors).toEqual([]);
+});
+
 test('English default, four selectable languages, persisted preference and preserved login draft on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   const errors = await fixture(page);

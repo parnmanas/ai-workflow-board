@@ -69,7 +69,7 @@ ${keys}${offline}<button name="decision" value="deny">${ko ? '취소' : 'Cancel'
   async connections(@Req() req: any, @Res() res: Response) {
     res.set('Cache-Control', 'no-store');
     const base = oauthBase();
-    return res.json({ endpoint: base ? base + '/mcp' : null, connections: await this.oauth.list(req.currentUser.id, req.currentAccountId) });
+    return res.json({ endpoint: base ? base + '/mcp' : null, ...await this.oauth.list(req.currentUser.id, req.currentAccountId) });
   }
 
   @Delete('connections/:id') @UseGuards(AuthGuard)

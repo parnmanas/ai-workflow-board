@@ -705,7 +705,16 @@ export const api = {
     request<{ success: boolean; error?: string }>(`/me/channels/${id}/test`, { method: 'POST' }),
 
   getMcpConnections: (accountId: string) =>
-    request<{ endpoint: string | null; connections: { id: string; client_name: string; scope: string; expires_at: string; renewable?: boolean }[] }>(
+    request<{
+      endpoint: string | null;
+      connections: {
+        id: string; client_name: string; scope: string; expires_at: string; renewable?: boolean;
+        refresh_status?: 'access_only' | 'issued' | 'rotated';
+      }[];
+      recent_failures?: {
+        client_name: string; at: string; reason: 'refresh_reused' | 'access_expired_without_refresh';
+      }[];
+    }>(
       '/mcp-oauth/connections', { headers: { ...getAuthHeaders(), 'X-Account-Id': accountId } }),
   disconnectMcp: (id: string, accountId: string) =>
     request<{ disconnected: boolean }>(`/mcp-oauth/connections/${id}`, {

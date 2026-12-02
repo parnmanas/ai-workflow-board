@@ -50,6 +50,10 @@ Google 로그인은 연결할 때 소유자의 신원을 확인합니다. 이후
 
 연결된 앱 목록의 만료 시각은 현재 연결의 기한입니다. 유휴 기한을 연장하는 시점은 **갱신 성공 시각**입니다. 두 요청이 같은 갱신 토큰을 쓰면 이전 토큰의 재사용으로 판단해 해당 연결을 종료합니다. 계정 접근을 잃으면 갱신과 MCP 접근이 거부되며, 개별 작업에는 현재 AWB 권한이 적용됩니다. [AWB 연결 처리](../apps/server/src/modules/mcp-oauth/mcp-oauth.service.ts) · [도구별 권한 검사](../apps/server/src/modules/mcp/shared/account-app-access.ts)
 
+한 시간 뒤에 앱이 재연결을 요구하면 **설정 → MCP 연결**에서 상태를 새로 고치세요. 갱신 토큰의 발급 여부와 성공한 첫 갱신을 구분해 표시합니다. 최근 기록은 지난 24시간 동안 갱신 권한 없이 만료된 연결과 이미 사용한 갱신 토큰 때문에 종료된 연결을 보여줍니다. 재사용 기록은 서버가 재시작되면 사라집니다. 같은 앱이 여러 요청을 동시에 보낼 때는 한 요청만 토큰을 갱신하고 나머지는 그 결과를 사용해야 합니다.
+
+클라이언트에서 만료된 AWB 액세스 토큰을 보내면 서버는 HTTP 401과 `WWW-Authenticate: Bearer`의 `error="invalid_token"`을 반환합니다. 갱신 토큰이 있는 앱은 기존 승인 범위에서 새 액세스 토큰을 받아 요청을 다시 보낼 수 있습니다. 서버 재시작이나 유휴 세션 정리 뒤에 유효한 토큰과 예전 MCP 세션 ID로 요청하면 HTTP 404가 반환됩니다. 이 경우 앱은 같은 액세스 토큰으로 MCP 세션을 다시 초기화할 수 있습니다.
+
 ChatGPT는 갱신 권한이나 갱신 토큰을 받지 못하면 첫 액세스 토큰이 만료된 뒤 다시 로그인을 요청할 수 있습니다. Claude는 HTTP 401 응답을 받거나 토큰 만료가 가까워지면 갱신하며 갱신 응답을 최대 30초 기다립니다. 클라이언트가 연결을 삭제했거나 새 토큰을 저장하지 못한 경우에도 앱에서 다시 연결해야 할 수 있습니다. [ChatGPT OAuth 연결 안내](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) · [Claude 커넥터 토큰 갱신](https://claude.com/docs/connectors/building/authentication#token-refresh)
 
 ## 다른 MCP 클라이언트와 자체 호스팅

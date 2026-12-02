@@ -86,10 +86,10 @@ export async function authenticateMcpRequest(
   }
   if (!token) token = req.headers['x-api-key'] as string | undefined;
 
-  const challenge = () => {
+  const challenge = (parameter: string) => {
     const base = oauth && oauthBase();
     if (!base) return false;
-    res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + base + '/.well-known/oauth-protected-resource/mcp", scope="' + oauthScopes.join(' ') + '"');
+    res.setHeader('WWW-Authenticate', `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", ${parameter}`);
     return true;
   };
   if (oauth && authHeader?.startsWith('Bearer awbo_') && token) {
@@ -100,7 +100,7 @@ export async function authenticateMcpRequest(
         canManageKeys: info.scopes.includes('awb.keys'), offlineAccess: info.extra.offlineAccess };
     } catch (error) {
       if (!(error instanceof InvalidTokenError)) throw error;
-      challenge();
+      challenge('error="invalid_token"');
       res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Expired or revoked AWB connection.' }, id: null });
       return null;
     }
@@ -176,7 +176,7 @@ export async function authenticateMcpRequest(
     }
   }
 
-  const message = challenge()
+  const message = challenge(`scope="${oauthScopes.join(' ')}"`)
     ? 'Authentication required. Connect with OAuth or supply an AWB API key.'
     : envKeys.length === 0 && dbKeyCount === 0
       ? 'No API keys configured. Create API keys or set MCP_DEV_MODE=true for development.'

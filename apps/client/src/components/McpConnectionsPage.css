@@ -11,4 +11,6 @@
 .mcp-guide a { color: #93c5fd; text-decoration: underline; text-underline-offset: 3px; }
 .mcp-guide ul { margin: 0; padding: 0; list-style: none; }
 .mcp-guide ul li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-block: 6px; }
-.mcp-guide ul button, .mcp-guide [role=alert] button { font: inherit; padding: 4px 10px; cursor: pointer; border-radius: 5px; background: #1e293b; border: 1px solid #64748b; color: inherit; }
+.mcp-guide-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mcp-guide-renewal { display: block; }
+.mcp-guide ul button, .mcp-guide-heading button { font: inherit; padding: 4px 10px; cursor: pointer; border-radius: 5px; background: #1e293b; border: 1px solid #64748b; color: inherit; }

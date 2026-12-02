@@ -38,7 +38,17 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
 
   const challenge = await fetch(base + '/mcp');
   assert.equal(challenge.status, 401);
-  assert.ok(challenge.headers.get('www-authenticate').includes(issuer + '/.well-known/oauth-protected-resource/mcp'));
+  const discoveryChallenge = challenge.headers.get('www-authenticate');
+  assert.ok(discoveryChallenge.includes(issuer + '/.well-known/oauth-protected-resource/mcp'));
+  assert.match(discoveryChallenge, /\bscope="awb\.read awb\.manage awb\.keys offline_access"/);
+  assert.doesNotMatch(discoveryChallenge, /\berror=/);
+  function assertInvalidBearer(response) {
+    assert.equal(response.status, 401);
+    const header = response.headers.get('www-authenticate');
+    assert.ok(header.includes(`resource_metadata="${issuer}/.well-known/oauth-protected-resource/mcp"`));
+    assert.match(header, /\berror="invalid_token"/);
+    assert.doesNotMatch(header, /\bscope=/);
+  }
   const metadata = await (await fetch(base + '/.well-known/oauth-protected-resource/mcp')).json();
   assert.equal(metadata.resource, resource);
   assert.deepEqual(metadata.authorization_servers, [issuer]);
@@ -194,7 +204,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
   await fetch(list + '/' + connections[0].id, { method: 'DELETE', headers: stranger });
   assert.equal((await (await fetch(list, { headers: owner })).json()).connections.length, 1);
   assert.equal((await fetch(list + '/' + connections[0].id, { method: 'DELETE', headers: owner })).status, 200);
-  assert.equal((await sessionRequest(claudeAccess.access_token)).status, 401);
+  assertInvalidBearer(await sessionRequest(claudeAccess.access_token));
 
   const readChoice = await grant(client, redirectUri, 'awb.read awb.manage', 'read');
   assert.equal(readChoice.scope, 'awb.read');
@@ -494,8 +504,11 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
       assert.equal(typeof granted.refresh_token, 'string');
       await withClient(granted, async (sdk, http) => {
         now += age;
-        assert.equal((await sessionRequest(granted.access_token, http.sessionId)).status, age < hour ? 200 : 401);
-        if (age < hour) await readProject(sdk);
+        const response = await sessionRequest(granted.access_token, http.sessionId);
+        if (age < hour) {
+          assert.equal(response.status, 200);
+          await readProject(sdk);
+        } else assertInvalidBearer(response);
       });
       const response = await refresh(granted.refresh_token);
       assert.equal(response.status, 200);
@@ -505,5 +518,99 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
       assert.ok(typeof renewed.refresh_token === 'string' && renewed.refresh_token !== granted.refresh_token);
       await withClient(renewed, readProject);
     }
+  });
+
+  await t.test('SDK retries a real MCP read after access expires without interactive authorization', { timeout: 30_000 }, async st => {
+    const start = initialTime + 300 * day;
+    const setTime = calendar(st, start);
+    const initial = await grant();
+    let stored = initial;
+    let expiredRequests = 0;
+    let refreshResponses = 0;
+    const initialStream = Promise.withResolvers();
+    const provider = {
+      redirectUrl: new URL(redirectUri),
+      clientMetadata: { redirect_uris: [redirectUri], scope },
+      clientInformation: () => client,
+      tokens: () => stored,
+      saveTokens: next => { stored = next; },
+      saveCodeVerifier: () => assert.fail('Unexpected authorization code flow'),
+      redirectToAuthorization: () => assert.fail('Read required interactive authorization'),
+    };
+    const sdk = new Client({ name: 'automatic-renewal-test', version: '1' });
+    const http = new StreamableHTTPClientTransport(new URL(resource), { authProvider: provider, fetch: async (url, init) => {
+      const target = new URL(url);
+      assert.equal(target.origin, issuer);
+      const response = await fetch(base + target.pathname + target.search, init);
+      if (target.pathname === '/mcp' && init.method === 'GET') initialStream.resolve();
+      if (target.pathname === '/mcp' && response.status === 401) {
+        assertInvalidBearer(response);
+        expiredRequests++;
+      }
+      if (target.href === server.token_endpoint) {
+        assert.equal(response.status, 200);
+        refreshResponses++;
+      }
+      return response;
+    } });
+    await sdk.connect(http);
+    try {
+      // The SDK starts this GET in the background after initialization. Finish
+      // that handshake at the original time before advancing the OAuth clock.
+      await initialStream.promise;
+      setTime(start + hour);
+      const result = await sdk.callTool({ name: 'list_projects', arguments: {} });
+      assert.ok(!result.isError && result.content[0].text.includes(project.name));
+      assert.equal(expiredRequests, 1);
+      assert.equal(refreshResponses, 1);
+      assert.ok(stored.refresh_token && stored.refresh_token !== initial.refresh_token);
+    } finally { await sdk.close(); }
+  });
+
+  await t.test('owner can distinguish missing refresh from a reused refresh without exposing credentials', async st => {
+    const start = initialTime + 330 * day;
+    const setTime = calendar(st, start);
+    const overview = async (user = alice, account = owned) => {
+      const response = await fetch(list, { headers: management(user, account) });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const online = await grant(client, redirectUri, 'awb.read');
+    const current = await grant();
+    const onlineId = (await oauth.verifyAccessToken(online.access_token)).extra.grantId;
+    const currentId = (await oauth.verifyAccessToken(current.access_token)).extra.grantId;
+    const status = (view, id) => view.connections.find(connection => connection.id === id)?.refresh_status;
+    const initial = await overview();
+    assert.equal(status(initial, onlineId), 'access_only');
+    assert.equal(status(initial, currentId), 'issued');
+    const rotated = await renew(current);
+    assert.equal(status(await overview(), currentId), 'rotated');
+
+    const otherGrant = await grant();
+    await renew(otherGrant);
+    const revoke = await fetch(base + new URL(server.revocation_endpoint).pathname, { method: 'POST',
+      body: new URLSearchParams({ client_id: client.client_id, token: otherGrant.refresh_token }) });
+    assert.equal(revoke.status, 200);
+    const wrongSignature = current.refresh_token.replace(/\.[a-f0-9]{64}$/, '.' + '0'.repeat(64));
+    assert.equal((await refresh(wrongSignature)).status, 400);
+    assert.deepEqual((await overview()).recent_failures, []);
+
+    setTime(start + hour);
+    assertInvalidBearer(await sessionRequest(online.access_token));
+    assert.equal((await refresh(current.refresh_token)).status, 400);
+    assert.equal((await refresh(current.refresh_token)).status, 400);
+    assertInvalidBearer(await sessionRequest(rotated.access_token));
+    const recent = (await overview()).recent_failures;
+    assert.deepEqual(recent.map(row => row.reason).sort(), ['access_expired_without_refresh', 'refresh_reused']);
+    for (const item of recent) {
+      assert.deepEqual(Object.keys(item).sort(), ['at', 'client_name', 'reason']);
+      assert.equal(item.client_name, client.client_name);
+      assert.equal(new Date(item.at).getTime(), start + hour);
+    }
+    const secondAccount = await createAccount(app, getDataSourceToken, 'another owned account', { ownerUserId: alice.id });
+    assert.deepEqual((await overview(alice, secondAccount)).recent_failures, []);
+    assert.deepEqual((await overview(bob, other)).recent_failures, []);
+    setTime(start + hour + day + 1);
+    assert.deepEqual((await overview()).recent_failures, []);
   });
 });

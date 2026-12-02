@@ -11,6 +11,17 @@ import './McpConnectionsPage.css';
 
 type ConnectionInfo = Awaited<ReturnType<typeof api.getMcpConnections>>;
 
+const renewalLabels = {
+  access_only: 'This connection has no permission to renew.',
+  issued: 'AWB issued a refresh token. No renewal has succeeded yet.',
+  rotated: 'The app has successfully renewed its access.',
+} as const;
+
+const failureLabels = {
+  refresh_reused: 'AWB closed the connection after a used refresh token was submitted again. This can happen when renewal requests overlap or are retried. Reconnect in the app.',
+  access_expired_without_refresh: 'Access expired without permission to renew. When reconnecting, select “Allow this app to renew its connection” if the app requests it.',
+} as const;
+
 function AccountConnections({ accountId }: { accountId: string }) {
   const locale = useLocale();
   const { hasPermission } = useAuth();
@@ -19,14 +30,22 @@ function AccountConnections({ accountId }: { accountId: string }) {
   const [error, setError] = useState('');
   const [pending, setPending] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     api.getMcpConnections(accountId).then(data => {
       if (active) setInfo(data);
-    }).catch(e => { if (active) setError(e.message); });
+    }).catch(e => { if (active) setError(e.message); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [accountId, attempt]);
+
+  function refresh() {
+    setLoading(true);
+    setError('');
+    setAttempt(value => value + 1);
+  }
 
   async function disconnect(connection: ConnectionInfo['connections'][number]) {
     if (!await confirm({ title: t('Disconnect {0}?', { 0: connection.client_name }),
@@ -75,16 +94,27 @@ function AccountConnections({ accountId }: { accountId: string }) {
       <p>{t('Select AWB and ask “List my running sessions, ask the selected session for progress and read its reply.” If you see only four tools, refresh the tool list. When AWB prompts you, select Allow account actions.')}</p>
     </section>
     <section>
-      <h2>{t('Connected apps')}</h2>
-      {error && <p role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(a => a + 1); }}>{t('Retry')}</button></p>}
+      <div className="mcp-guide-heading">
+        <h2>{t('Connected apps')}</h2>
+        <button type="button" disabled={loading || !!pending} onClick={refresh}>{t('Refresh connection status')}</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
       {info?.connections.length === 0 && <p>{t('No apps are connected to this account.')}</p>}
       {!!info?.connections.length && <ul>{info.connections.map(c => {
         const date = { 0: new Date(c.expires_at).toLocaleString(locale) };
         return <li key={c.id}><span><strong>{c.client_name}</strong> · {c.scope?.split(' ').includes('awb.manage') ? t('Account actions') : t('Read-only connection')}
-          {c.scope?.split(' ').includes('awb.keys') && <> · {t('API Keys')}</>} · {c.renewable ? t('Expires {0} unless renewed', date) : t('Expires {0}', date)}</span>
-          <button type="button" disabled={!!pending} onClick={() => void disconnect(c)}>{t('Disconnect')}</button></li>;
+          {c.scope?.split(' ').includes('awb.keys') && <> · {t('API Keys')}</>} · {c.renewable ? t('Expires {0} unless renewed', date) : t('Expires {0}', date)}
+          {c.refresh_status && renewalLabels[c.refresh_status] && <span className="mcp-guide-renewal">{t(renewalLabels[c.refresh_status])}</span>}</span>
+          <button type="button" disabled={loading || !!pending} onClick={() => void disconnect(c)}>{t('Disconnect')}</button></li>;
       })}</ul>}
     </section>
+    {!!info?.recent_failures?.length && <section>
+      <h2>{t('Recent connection failures')}</h2>
+      <ul>{info.recent_failures.map((event, index) => <li key={index}>
+        <span><strong>{event.client_name}</strong> · <time dateTime={event.at}>{new Date(event.at).toLocaleString(locale)}</time>
+          <span className="mcp-guide-renewal">{t(failureLabels[event.reason])}</span></span>
+      </li>)}</ul>
+    </section>}
     <section>
       <h2>{t('Other MCP clients')}</h2>
       <p>{t('For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.')}</p>
