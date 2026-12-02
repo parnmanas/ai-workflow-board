@@ -30,6 +30,7 @@ const AccountSettingsPage = lazy(() => import('./components/AccountSettingsPage'
 const SettingsOverviewPage = lazy(() => import('./components/SettingsOverviewPage'));
 const PersonalPasswordManager = lazy(() => import('./components/PersonalPasswordManager'));
 const ChatFirstHome = lazy(() => import('./components/ChatFirstHome'));
+const VoiceAssistantPage = lazy(() => import('./voice/VoiceAssistantPage'));
 // Agent Session(CLI 직접 세션) — Chat 과 나란한 별개 표면이자 기본 랜딩.
 const SessionsPage = lazy(() => import('./components/sessions/SessionsPage'));
 const WebPreviewPage = lazy(() => import('./components/sessions/WebPreviewPage'));
@@ -210,6 +211,7 @@ function AppContent() {
             <Route path="agents/*" element={<GlobalRedirect to="sessions" />} />
             <Route path="dashboard" element={<DefaultRedirect />} />
             <Route path="assistant" element={<ChatFirstHome />} />
+            <Route path="voice" element={<VoiceAssistantPage />} />
             <Route path="hosts" element={<HostsPage />} />
             <Route path="sessions" element={<SessionsPage />} />
             <Route path="sessions/:managerId" element={<SessionsPage />} />

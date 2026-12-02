@@ -96,6 +96,8 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     if (req.path.startsWith('/api/events')) return next.handle();
     if (req.path.startsWith('/api/mcp-oauth/') || req.path.startsWith('/api/auth/oauth/google/')) return next.handle();
     if (req.path.startsWith('/mcp')) return next.handle();
+    // Live negotiations contain short-lived credentials and SIP callbacks may carry caller numbers in headers.
+    if (/^\/api\/voice\/(?:live|phone)(?:\/|$)/i.test(req.path)) return next.handle();
     // OAuth callbacks contain authorization codes in their query; signed webhooks contain legal correspondence.
     if (req.path.startsWith('/api/business-integrations/') || /^\/api\/business\/mail(?:\/|$)/.test(req.path)) return next.handle();
     // Skip log-query endpoints. Logging the query itself stuffs the returned
@@ -117,7 +119,7 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     // secret fields. Key-based sanitizing cannot safely cover arbitrary
     // providers, so never capture either body for this route, even when an
     // operator temporarily enables HTTP body logging.
-    const credentialWrite = ['POST', 'PATCH'].includes(method) && /^\/api\/credentials(?:\/|$)/.test(req.path);
+    const credentialWrite = ['POST', 'PATCH'].includes(method) && /^\/api\/(?:credentials|admin\/settings)(?:\/|$)/i.test(req.path);
     // Only record HTTP metadata for preview handoffs and manager replies carrying private host content.
     const sessionContent = /\/web-preview(?:\/|$)/i.test(req.path) || /^\/api\/agent\/sessions\/rpc\//i.test(req.path);
     const captureBodies = !credentialWrite && !sessionContent && CAPTURE_BODIES && !CREDENTIAL_REVEAL_PATH.test(req.path) && !BUSINESS_PRIVATE_PATH.test(req.path);

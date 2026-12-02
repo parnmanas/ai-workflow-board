@@ -58,7 +58,7 @@ export function expressToWebRequest(req: any): Request {
 }
 
 export interface SendWebResponseOptions {
-  /** Called with info-level diagnostics (response summary, hex preview). */
+  /** Called with transport metadata. Tool results can contain private account records. */
   log?: BridgeLogger;
   /** Called when the SSE stream loop throws. */
   logError?: BridgeErrorLogger;
@@ -129,11 +129,7 @@ export async function sendWebResponse(
     }
 
     const bodyBuf = Buffer.from(bodyStr, 'utf8');
-    const hexPreview = bodyBuf.slice(0, 20).toString('hex').match(/../g)?.join(' ') || '';
-    log(`Response: status=${webRes.status}, type=${res.getHeader('content-type')}, size=${bodyBuf.length}`, {
-      body: bodyStr.slice(0, 500),
-      hex: hexPreview,
-    });
+    log(`Response: status=${webRes.status}, type=${res.getHeader('content-type')}, size=${bodyBuf.length}`);
 
     res.setHeader('content-length', bodyBuf.length);
     res.end(bodyBuf);

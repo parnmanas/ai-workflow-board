@@ -38,6 +38,7 @@ const domainPermissions: Record<string, Permission> = {
   'claude-backend-profile': P.MANAGE_AGENTS, 'agent-status': P.MANAGE_AGENTS, misc: P.MANAGE_CHANNELS,
   marketing: P.MANAGE_MARKETING, outreach: P.MANAGE_MARKETING, activity: P.VIEW_ACTIVITY,
   'session-message': P.USE_AGENT_SESSIONS, operator: P.USE_AGENT_SESSIONS, 'event-subscription': P.USE_AGENT_SESSIONS,
+  'voice-phone': P.PLACE_VOICE_CALLS,
   'privileged-command': P.ADMIN_ACCESS, 'skill-proposal': P.MANAGE_RESOURCES, 'ci-wait': P.EDIT_TICKETS,
   trigger: P.VIEW_ACTIVITY, user: P.MANAGE_USERS,
 };

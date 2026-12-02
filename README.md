@@ -37,7 +37,7 @@ Work pages combine the accounts you can access. **Accounts** govern ownership, m
 | **Actions, Functions & Schedules** | Save agent prompts as Actions, define typed operations as Functions, and schedule prompts or Actions using UTC cron or intervals. |
 | **QA & Security** | Define reusable scenarios/profiles, run them manually or in scheduled batches, record evidence, and optionally file failure tickets. QA can rerun after a fix, including a deployment gate. |
 | **Knowledge & Skills** | Store documents, images, and links as Resources; optionally enable vector search and repository ontology graphs. Publish versioned skills and assign snapshots to runtime identities. |
-| **Voice** | Optionally configure speech input, read-aloud answers, notifications, and operator sessions. Speech engines are configured on the AWB server. |
+| **Voice** | Talk to an operator using OpenAI GPT-Live, Gemini Live, or Eleven Realtime. Delegate a phone call with a destination and conditions, then review the outcome. Admin → Voice also configures dictation, read-aloud answers, and notifications. |
 | **Administration** | Manage account membership, credentials, API keys, host/CLI versions, execution usage, and logs. REST API documentation is available at `/api-docs`. |
 
 Supported execution runtimes include Claude Code, Codex, DeepSeek, Antigravity, Pi, OpenCode, and Hermes. Features vary by runtime and the binaries/adapters installed on a host. The UI uses reported capabilities and model options. See [CLI modules](docs/cli-modules.md) and [runtime configuration](docs/agent-manager.md#runtime-selection-contract).
@@ -296,7 +296,7 @@ services:
       CORS_ORIGIN: https://awb.example.com
 ```
 
-Embeddings use `EMBEDDING_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `EMBEDDING_MODEL` (default `text-embedding-3-small`), or their System Settings equivalents. Voice needs configured STT/TTS engines; see [Voice](docs/voice-operator.md). QA and Security schedules have separate controls in their [scheduler references](docs/README.md#automation-and-quality).
+Embeddings use `EMBEDDING_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `EMBEDDING_MODEL` (default `text-embedding-3-small`), or their System Settings equivalents. Admin → Voice configures live conversation keys, optional outbound telephone providers, and the engines for dictation and read-aloud. See the [Voice setup guide](docs/voice-operator.md). QA and Security schedules have separate controls in their [scheduler references](docs/README.md#automation-and-quality).
 
 ### Updates and backups
 

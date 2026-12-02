@@ -10,6 +10,7 @@ import {
   type SttProviderId,
   type TtsProviderId,
   type VoiceConfig,
+  type LiveProvider,
 } from './voice-config';
 import { STT_PROVIDER_IMPLS, TTS_PROVIDER_IMPLS } from './providers';
 import { VoiceProviderError, type ProviderContext, type SttProvider, type TtsProvider, type VoiceOption } from './providers/types';
@@ -39,6 +40,7 @@ export interface VoiceEngineStatus {
 }
 
 export interface VoiceStatusView {
+  live: { provider: LiveProvider | 'none'; providers: Record<LiveProvider, boolean> };
   stt: VoiceEngineStatus;
   tts: VoiceEngineStatus & { voice: string; streaming: boolean };
   /** operator 를 이름으로 부르는 상시 청취를 켤 수 있는가(자체 호스팅 STT 에서만). */
@@ -155,6 +157,14 @@ export class VoiceService {
   async status(includeLab: boolean): Promise<VoiceStatusView> {
     const config = await this.config();
     const view: VoiceStatusView = {
+      live: {
+        provider: config.live.provider,
+        providers: {
+          openai: !!config.live.openaiKey,
+          gemini: !!config.live.geminiKey,
+          elevenlabs: !!config.live.elevenlabsKey,
+        },
+      },
       stt: this.engineStatus(() => this.resolveStt(config, config.stt.provider), config.stt.provider),
       tts: {
         ...this.engineStatus(() => {

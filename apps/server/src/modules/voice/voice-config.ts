@@ -18,12 +18,32 @@ export const TTS_PROVIDERS = ['elevenlabs', 'typecast', 'azure', 'google', 'open
 export type SttProviderId = typeof STT_PROVIDERS[number];
 export type TtsProviderId = typeof TTS_PROVIDERS[number];
 export type VoiceProviderId = SttProviderId | TtsProviderId;
+export const LIVE_PROVIDERS = ['openai', 'gemini', 'elevenlabs'] as const;
+export type LiveProvider = typeof LIVE_PROVIDERS[number];
+
+const setting = (description: string, default_value = '', is_secret = false) => ({ description, default_value, is_secret });
 
 /** 키를 가진 공급자 — Voice lab 이 비교할 수 있는 대상. */
 export const KEYED_PROVIDERS = ['soniox', 'elevenlabs', 'typecast', 'azure', 'google', 'openai', 'local'] as const;
 export type KeyedProviderId = typeof KEYED_PROVIDERS[number];
 
 export const VOICE_SETTING_DEFINITIONS: Record<string, { description: string; is_secret: boolean; default_value: string }> = {
+  'voice.live.provider': setting('Default live conversation model provider.', 'none'),
+  'voice.live.openai.api_key': setting('OpenAI project API key for GPT-Live. Falls back to the OpenAI audio key only when its base URL is the official API.', '', true),
+  'voice.live.gemini.api_key': setting('Gemini Developer API key for Live sessions.', '', true),
+  'voice.live.elevenlabs.agent_id': setting('ElevenLabs phone agent configured for Korean and Eleven Realtime v1 Max.'),
+  'voice.phone.enabled': setting('Allow authorized users to place outbound phone calls.', 'false'),
+  'voice.phone.monthly_call_limit': setting('Maximum number of outbound calls per account per month.', '100'),
+  'voice.phone.openai.sip_url': setting('Provider SIP trunk URL for outgoing calls.'),
+  'voice.phone.openai.sip_username': setting('SIP trunk authentication username.'),
+  'voice.phone.openai.sip_password': setting('SIP trunk authentication password.', '', true),
+  'voice.phone.openai.caller_number': setting('Registered outbound caller number in E.164 format.'),
+  'voice.phone.elevenlabs.phone_number_id': setting('ElevenLabs outbound phone number ID connected to your trunk.'),
+  'voice.phone.kat.api_key': setting('KAT Cloud API key for managed outbound calls.', '', true),
+  'voice.phone.kat.group_id': setting('KAT Cloud group ID.'),
+  'voice.phone.kat.agent_id': setting('KAT outbound agent configured with Gemini 3.8 Live.'),
+  'voice.phone.kat.channel_id': setting('KAT caller channel ID for the registered outgoing number.'),
+  'voice.phone.kat.result_secret': setting('Shared bearer secret for the KAT result tool. Use at least 32 random characters.', '', true),
   'voice.stt.provider': {
     description: `Speech-to-text provider for voice input: none | ${STT_PROVIDERS.join(' | ')}`,
     is_secret: false,
@@ -112,6 +132,15 @@ export const VOICE_SETTING_DEFINITIONS: Record<string, { description: string; is
 };
 
 export interface VoiceConfig {
+  live: {
+    provider: LiveProvider | 'none';
+    openaiKey: string; geminiKey: string; elevenlabsKey: string; elevenlabsAgentId: string;
+  };
+  phone: {
+    enabled: boolean; monthlyCallLimit: number;
+    openaiSipUrl: string; openaiSipUsername: string; openaiSipPassword: string; openaiCallerNumber: string;
+    elevenlabsPhoneNumberId: string; katApiKey: string; katGroupId: string; katAgentId: string; katChannelId: string; katResultSecret: string;
+  };
   stt: { provider: string; model: string; languages: string[]; terms: string[] };
   tts: { provider: string; model: string; voice: string };
   keys: Record<KeyedProviderId, string>;
@@ -133,7 +162,33 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
     if (raw === undefined || raw === null) return def?.default_value ?? '';
     return def?.is_secret ? (raw ? decrypt(raw) : '') : raw;
   };
+  const openaiBaseUrl = (get('voice.openai.base_url').trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const openaiKey = get('voice.openai.api_key');
+  const elevenlabsKey = get('voice.elevenlabs.api_key');
+  const liveProvider = LIVE_PROVIDERS.find((id) => id === get('voice.live.provider')) ?? 'none';
+  const monthlyCallLimit = Number(get('voice.phone.monthly_call_limit'));
   return {
+    live: {
+      provider: liveProvider,
+      openaiKey: get('voice.live.openai.api_key') || (openaiBaseUrl === 'https://api.openai.com/v1' ? openaiKey : ''),
+      geminiKey: get('voice.live.gemini.api_key'),
+      elevenlabsKey,
+      elevenlabsAgentId: get('voice.live.elevenlabs.agent_id').trim(),
+    },
+    phone: {
+      enabled: get('voice.phone.enabled') === 'true',
+      monthlyCallLimit: Number.isSafeInteger(monthlyCallLimit) && monthlyCallLimit >= 0 ? monthlyCallLimit : 0,
+      openaiSipUrl: get('voice.phone.openai.sip_url').trim(),
+      openaiSipUsername: get('voice.phone.openai.sip_username').trim(),
+      openaiSipPassword: get('voice.phone.openai.sip_password'),
+      openaiCallerNumber: get('voice.phone.openai.caller_number').trim(),
+      elevenlabsPhoneNumberId: get('voice.phone.elevenlabs.phone_number_id').trim(),
+      katApiKey: get('voice.phone.kat.api_key'),
+      katGroupId: get('voice.phone.kat.group_id').trim(),
+      katAgentId: get('voice.phone.kat.agent_id').trim(),
+      katChannelId: get('voice.phone.kat.channel_id').trim(),
+      katResultSecret: get('voice.phone.kat.result_secret'),
+    },
     stt: {
       provider: get('voice.stt.provider').trim().toLowerCase() || 'none',
       model: get('voice.stt.model').trim(),
@@ -147,15 +202,15 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
     },
     keys: {
       soniox: get('voice.soniox.api_key'),
-      elevenlabs: get('voice.elevenlabs.api_key'),
+      elevenlabs: elevenlabsKey,
       typecast: get('voice.typecast.api_key'),
       azure: get('voice.azure.api_key'),
       google: get('voice.google.api_key'),
-      openai: get('voice.openai.api_key'),
+      openai: openaiKey,
       local: get('voice.local.api_key'),
     },
     azureRegion: get('voice.azure.region').trim(),
-    openaiBaseUrl: (get('voice.openai.base_url').trim() || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+    openaiBaseUrl,
     localBaseUrl: get('voice.local.base_url').trim().replace(/\/+$/, ''),
   };
 }

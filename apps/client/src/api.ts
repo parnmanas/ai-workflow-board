@@ -2,6 +2,7 @@ import { t as translate } from './i18n/core';
 import type { MailConnections, MailConnection, MailConnectionInput, MailList, MailReply, BusinessMailMessage, MailThreadList, BusinessMailWithThread, MailSendInput } from './business-mail.types';
 import { localizeBusinessConnector, localizeMailConnector, localizeSelfServiceAssessment, localizeTrademarkConnector } from './i18n/catalog';
 import type { AgentTemplate } from './types';
+import type { LiveVoiceProvider, VoicePhoneCall, VoicePhoneOptions } from './types';
 import type { AgentSessionProcessSettings, AgentSessionRestartSettings, ChatAgentSettings } from './types';
 import type { SelfServiceAssessment, Cashbook, CashEntry, CashEntryInput, CashPeriod } from './business.types';
 import type { BusinessTrademark, TrademarkInput, TrademarkList, TrademarkMail, TrademarkMailKind, TrademarkMailPayload, TrademarkMailReview } from './business.types';
@@ -2026,6 +2027,18 @@ export const api = {
   // 서버: apps/server/src/modules/voice. 엔진 키는 서버에만 있고, 화면은 녹음한 바이트를 보내
   // 글자를 받고, 글자를 보내 소리를 받는다.
   getVoiceConfig: () => request<VoiceConfigView>('/voice/config'),
+  createLiveVoiceSession: (provider: LiveVoiceProvider, sdp?: string, signal?: AbortSignal) =>
+    request<{ provider: string; sdp?: string; url?: string; token?: string; setup?: Record<string, unknown> }>('/voice/live/sessions', {
+      method: 'POST', body: JSON.stringify({ provider, sdp }), signal,
+    }),
+  voicePhoneOptions: (accountId: string) => request<VoicePhoneOptions>('/voice/phone/options', { headers: accountHeaders(accountId) }),
+  voicePhoneCalls: (accountId: string) => request<{ calls: VoicePhoneCall[] }>('/voice/phone/calls', { headers: accountHeaders(accountId) }),
+  voicePhoneCall: (accountId: string, id: string) => request<VoicePhoneCall>(`/voice/phone/calls/${encodeURIComponent(id)}`, { headers: accountHeaders(accountId) }),
+  startVoicePhoneCall: (accountId: string, input: { request_id: string; provider: LiveVoiceProvider; destination: string; objective: string; conditions: string }) =>
+    request<VoicePhoneCall>('/voice/phone/calls', { method: 'POST', headers: accountHeaders(accountId), body: JSON.stringify(input) }),
+  cancelVoicePhoneCall: (accountId: string, id: string) => request<VoicePhoneCall>(`/voice/phone/calls/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST', headers: accountHeaders(accountId),
+  }),
   getVoiceSpeaker: () => request<import('./types').VoiceSpeakerProfile>('/voice/speaker'),
   enrollVoiceSpeaker: async (audio: Blob): Promise<import('./types').VoiceSpeakerProfile> =>
     (await fetchOk('/voice/speaker/enroll', { method: 'POST', body: audio, contentType: audio.type || 'application/octet-stream' })).json(),

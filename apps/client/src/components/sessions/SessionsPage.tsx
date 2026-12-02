@@ -1185,6 +1185,12 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
                         }}
                       />
                     )}
+                    {thisOperator && voiceConfig?.live?.provider && voiceConfig.live.provider !== 'none' && (
+                      <SessionMenuItem
+                        icon="☎" label={translate('Live conversation')} title={translate('Open voice assistant')}
+                        onSelect={() => { closeMenu(); navigate('/voice?' + new URLSearchParams({ operator: thisOperator.id, account: thisOperator.account_id || accountId })); }}
+                      />
+                    )}
                     {canManageOperators && (
                       <SessionMenuItem
                         icon={thisOperator ? '★' : '☆'}

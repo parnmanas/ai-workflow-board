@@ -32,6 +32,7 @@ export const PERMISSIONS = {
   // 음성(STT/TTS) — 외부 엔진을 부르는 유료 경로라 기본은 admin 전용이고, 필요한 사용자에게만 부여한다.
   // docs/voice-operator.md
   USE_VOICE: 'voice.use',
+  PLACE_VOICE_CALLS: 'voice.call',
   // Marketing — 캠페인 · 채널 · 게시물 승인 · 메일 연락처를 다룬다. 승인하면 회사 이름으로 외부에
   // 글과 메일이 나가므로 기본은 admin 전용이다. docs/marketing.md
   MANAGE_MARKETING: 'marketing.manage',
@@ -93,5 +94,6 @@ export const PERMISSION_LABELS: Record<string, { label: string; description: str
   [PERMISSIONS.MANAGE_MARKETING]: { label: 'Manage Marketing', description: 'Run marketing campaigns: approve channels, posts and emails that go out under your name, and manage email contacts', group: 'Marketing' },
   [PERMISSIONS.MANAGE_BUSINESS]: { label: 'Manage Business', description: 'Manage company workflows and connectors, relay provider MCP tools for the company, and read business operations data', group: 'Business' },
   [PERMISSIONS.APPROVE_MARKETING_SPEND]: { label: 'Approve Marketing Spend', description: 'Approve budget allocations and payments requested by marketing agents, and record payment results — real money moves', group: 'Marketing' },
-  [PERMISSIONS.USE_VOICE]: { label: 'Use Voice', description: 'Speak prompts and hear replies — audio goes to the configured speech-to-text / text-to-speech provider, which is billed per use', group: 'Sessions' },
+  [PERMISSIONS.USE_VOICE]: { label: 'Use Voice', description: 'Speak prompts, hear replies, and start live conversations. Audio goes to the selected speech provider and usage fees may apply.', group: 'Sessions' },
+  [PERMISSIONS.PLACE_VOICE_CALLS]: { label: 'Place phone calls', description: 'Let the voice assistant call external phone numbers on your behalf and manage the resulting calls. Provider and carrier charges apply.', group: 'Sessions' },
 };

@@ -105,6 +105,10 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   list_event_subscriptions: 'full',
   cancel_event_subscription: 'full',
   open_session: 'full',
+  start_voice_phone_call: 'full',
+  list_voice_phone_calls: 'full',
+  get_voice_phone_call: 'full',
+  cancel_voice_phone_call: 'full',
   // Session directory: resolveSessionCaller (full-scope Host key + owner permission) on every call.
   list_session_hosts: 'full',
   list_session_folders: 'full',
@@ -545,7 +549,7 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
       }
       // Session and business handlers also authenticate delegated owners. Other
       // full-tier handlers retain their native Host identity requirements.
-      const accountHandler = domain === 'session-message' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment';
+      const accountHandler = domain === 'session-message' || domain === 'voice-phone' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment';
       const gateError = tier && !(tier === 'full' && accountApp && accountHandler) ? await checkAuthzTier(tier, dataSource, caller) : null;
       if (gateError) return err(gateError);
       const ownershipError = await checkToolOwnership(dataSource, caller, name, input || {});
