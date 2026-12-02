@@ -30,8 +30,11 @@ test('real login identities isolate account work, catalog defaults, operators, r
   const login = await request(aid, '/api/auth/login', { method: 'POST', body: JSON.stringify({ email: a.email, password: 'test-password' }) });
   assert.equal(login.status, 201);
   assert.deepEqual(login.body.accounts.map(row => row.id), [aid]);
+  assert.equal(login.body.accounts[0].owner_user_id, a.id);
+  assert.equal(login.body.accounts[0].kind, 'personal');
   for (const owner of [aid, bid]) {
-    assert.deepEqual((await request(owner, '/api/auth/me')).body.accounts.map(row => row.id), [owner]);
+    const profile = (await request(owner, '/api/auth/me')).body;
+    assert.deepEqual(profile.accounts.map(row => [row.id, row.owner_user_id, row.kind]), [[owner, profile.id, 'personal']]);
     assert.deepEqual((await request(owner, '/api/accounts')).body.map(row => row.id), [owner]);
     const result = await request(owner, `/api/accounts/${owner}`, { method: 'PATCH', body: JSON.stringify({ language: 'Korean' }) });
     assert.equal(result.status, 200, JSON.stringify(result));

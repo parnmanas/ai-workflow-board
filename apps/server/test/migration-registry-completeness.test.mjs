@@ -64,7 +64,7 @@ const registrySource = fs.readFileSync(REGISTRY_FILE, 'utf8');
  *      CONTROL 이 아니라 `MIGRATION_ENTITY_ORDER` 가 맞다.
  *   3. `MIGRATION_CONTROL_ENTITY_REASONS` 에 그 판단 근거가 적혔는가.
  */
-const PINNED_CONTROL_ENTITY_NAMES = ['MigrationRun'];
+const PINNED_CONTROL_ENTITY_NAMES = ['MigrationRun', 'SiteAccessEnrollment', 'SiteActionGrant'];
 
 // ── 배럴 파싱 ────────────────────────────────────────────────────────────────
 

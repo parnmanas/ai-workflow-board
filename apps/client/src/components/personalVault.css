@@ -1,0 +1,49 @@
+.personal-vault-page {
+  overflow: auto;
+  padding: clamp(12px, 3vw, 28px);
+  min-height: 0;
+}
+.personal-vault-stack {
+  display: grid;
+  gap: 20px;
+  max-width: 760px;
+  color: #f1f5f9;
+  font-size: 14px;
+}
+.personal-vault-card {
+  border: 1px solid #334155;
+  border-radius: 10px;
+  background: #1e293b;
+  padding: clamp(14px, 2vw, 22px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.personal-vault-card h2, .personal-vault-card h3 { margin: 0; line-height: 1.4; }
+.personal-vault-card h2 { font-size: 16px; }
+.personal-vault-card h3 { font-size: 14px; }
+.personal-vault-card p { margin: 8px 0 12px; color: #cbd5e1; line-height: 1.55; }
+.personal-vault-card p[role="alert"] { color: #fca5a5; }
+.personal-vault-card section { margin-top: 18px; }
+.personal-vault-bar, .personal-vault-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.personal-vault-bar { justify-content: space-between; }
+.personal-vault-form { margin-top: 14px; }
+.personal-vault-form fieldset {
+  margin: 0; padding: 0; border: 0; min-width: 0;
+  display: grid; gap: 12px; max-width: 34rem;
+}
+.personal-vault-form legend { padding: 0 0 12px; font-weight: 600; }
+.personal-vault-form label { display: grid; gap: 5px; }
+.personal-vault-form input {
+  width: 100%; min-width: 0; box-sizing: border-box; font: inherit;
+  padding: 8px 10px; border: 1px solid #475569; border-radius: 5px;
+  color: #f1f5f9; background: #0f172a;
+}
+.personal-vault-form input:focus-visible { outline: 2px solid #818cf8; }
+.personal-vault-list { padding: 0; margin: 12px 0 0; list-style: none; }
+.personal-vault-list li { padding: 10px 0; border-top: 1px solid #334155; }
+.personal-vault-list .personal-vault-actions { margin-block: 3px; }
+.personal-vault-guide { margin: 8px 0; padding-inline-start: 20px; line-height: 1.6; color: #cbd5e1; }
+.personal-vault-links { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.personal-vault-links a { padding-block: 6px; color: #a78bfa; }

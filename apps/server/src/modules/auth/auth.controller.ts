@@ -35,7 +35,9 @@ export class AuthController {
     const ids = await this.accountAccess.accessibleIds({ id: userId, role: '' });
     const accounts = ids.length ? await this.accountRepo.find({ where: { id: In(ids) } }) : [];
     accounts.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-    return accounts.map(account => ({ id: account.id, name: account.name }));
+    return accounts.map(account => ({
+      id: account.id, name: account.name, kind: account.kind, owner_user_id: account.owner_user_id,
+    }));
   }
 
   @Post('login')

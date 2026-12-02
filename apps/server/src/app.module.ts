@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join, sep } from 'path';
 import { DatabaseModule } from './database/database.module';
+import { SiteAccessModule } from './modules/site-access/site-access.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { AccountsModule } from './modules/accounts/accounts.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
@@ -80,6 +81,7 @@ import { VoiceModule } from './modules/voice/voice.module';
       },
     }),
     AuthModule,
+    SiteAccessModule,
     AccountsModule,
     ProjectsModule,
     TicketsModule,

@@ -1,6 +1,9 @@
 /** Legal/business tool arguments can contain addresses, correspondence and contract terms. */
 export function mcpRequestPreview(body: any, accountApp = false): string | undefined {
   const preview = (value: any): any => {
+    if (value?.method === 'tools/call' && value.params?.name === 'site_action') {
+      return { method: 'tools/call', params: { name: 'site_action' } };
+    }
     if (accountApp && value?.method === 'tools/call') {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params?.name, arguments: '[app arguments omitted]' } };
     }

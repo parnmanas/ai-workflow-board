@@ -1,4 +1,4 @@
-import { json, urlencoded, raw } from 'express';
+import { json, urlencoded, raw, type Request, type Response, type NextFunction } from 'express';
 import type { INestApplication } from '@nestjs/common';
 import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES } from './types/agent-sessions';
 
@@ -12,6 +12,14 @@ import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES } from './types/agent-sessions';
 // ("request body is empty"), even though production was fine (ticket 5e5959ef,
 // comment-media-e2e). Keep this the single source of truth for both call sites.
 export function applyHttpBodyParsers(app: INestApplication): void {
+  const parseSiteAccess = json({ limit: '8kb' });
+  app.use('/api/site-access', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (req.method === 'POST' && !req.is('application/json')) {
+      return res.status(415).json({ error: 'JSON required' });
+    }
+    return parseSiteAccess(req, res, next);
+  });
   // Raw binary upload for media resources — mounted BEFORE the global json
   // parser and scoped to a single route so it claims that path's body as a
   // Buffer instead of letting json() try (and fail) to parse it. Raw bytes

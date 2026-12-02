@@ -48,7 +48,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const method = request?.method || '?';
     const originalUrl = request?.originalUrl || request?.url || '?';
     // OAuth callbacks can carry a Google code and state even on an upstream failure.
-    const url = /^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl) ? originalUrl.split('?')[0] : originalUrl;
+    // A parser or DB error can contain submitted data. Keep personal site-access diagnostics opaque.
+    const siteAccess = /^\/api\/site-access(?:[/?]|$)/i.test(originalUrl);
+    if (siteAccess) { message = 'Site access request failed'; stack = ''; }
+    const url = siteAccess ? '/api/site-access' : /^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl) ? originalUrl.split('?')[0] : originalUrl;
     const userId = request?.currentUser?.id || '-';
     const userName = request?.currentUser?.name || request?.currentUser?.email || '-';
 

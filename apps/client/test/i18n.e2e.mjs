@@ -4,7 +4,7 @@ import { cliCatalog } from '../src/cli/catalog.ts';
 const defaultOwner = {
   id: 'owner', name: '저장', status: 'active', role: 'user',
   resolved_permissions: ['agent_sessions.use', 'business.manage', 'marketing.manage'],
-  accounts: [{ id: 'personal', name: 'Settings' }],
+  accounts: [{ id: 'personal', name: 'Settings', kind: 'personal', owner_user_id: 'owner' }],
 };
 
 async function fixture(page, signedIn = false, profile = defaultOwner) {
@@ -20,6 +20,10 @@ async function fixture(page, signedIn = false, profile = defaultOwner) {
     if (path === '/auth/setup-status') body = { needs_setup: false };
     else if (path === '/auth/oauth/providers') body = { google: false };
     else if (path === '/auth/me') body = profile;
+    else if (path === '/site-access') body = {
+      userId: profile.id, accountId: route.request().headers()['x-account-id'],
+      enabled: false, publicKey: null, generation: null, grants: [], pending: [], runtimeKeys: [],
+    };
     else if (path === '/cli-catalog') body = { clis: cliCatalog() };
     else if (path === '/voice/config') body = { stt: { ready: false }, tts: { ready: false }, wake: { ready: false } };
     else if (path === '/voice/operators') body = { operators: [] };
@@ -122,7 +126,7 @@ test.describe('Personal password manager', () => {
       });
       const errors = await fixture(page, true, {
         ...defaultOwner, id: `owner-${owner}`, name: `Owner ${owner}`, resolved_permissions: [],
-        accounts: [{ id: accountId, name: `Personal ${owner}` }],
+        accounts: [{ id: accountId, name: `Personal ${owner}`, kind: 'personal', owner_user_id: `owner-${owner}` }],
       });
       // Simulate leftover account selection from another synthetic sign-in.
       await page.addInitScript(() => localStorage.setItem('currentAccountId', 'other-owner-account'));
@@ -140,7 +144,7 @@ test.describe('Personal password manager', () => {
       await expect(page).toHaveURL(/\/settings\/password-manager$/);
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('currentAccountId'))).toBe(accountId);
-      const panel = page.getByRole('region', { name: title, exact: true });
+      const panel = page.getByRole('region', { name: 'Bitwarden', exact: true });
       await expectVaultLinks(panel);
       if (mobile) {
         await expect(page.getByRole('button', { name: '개방형 탐색' })).toHaveAttribute('aria-expanded', 'false');
@@ -176,6 +180,252 @@ test.describe('Personal password manager', () => {
     });
   }
 
+  const phrase = 'synthetic vault phrase for testing';
+  async function activate(page) {
+    await fixture(page, true);
+    await page.goto('/settings/password-manager');
+    const panel = page.getByRole('region', { name: 'On-device vault' });
+    await panel.getByRole('button', { name: 'Set up local vault' }).click();
+    await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+    await panel.getByLabel('Confirm vault passphrase').fill(phrase + '-different');
+    await panel.getByRole('button', { name: 'Activate vault' }).click();
+    await expect(panel.getByRole('alert')).toHaveText('The two passphrases must match.');
+    await panel.getByLabel('Confirm vault passphrase').fill(phrase);
+    await panel.getByRole('button', { name: 'Activate vault' }).click();
+    await expect(panel.getByRole('button', { name: 'Lock vault' })).toBeVisible();
+    return panel;
+  }
+
+  test('local vault activates separately, encrypts, restores and removes an owner login', async ({ page }) => {
+    const password = 'only-in-this-test-5k63';
+    const username = 'synthetic-user-8v92';
+    const domain = 'synthetic-account.example';
+    const exposed = [];
+    await page.addInitScript(() => {
+      window.fixtureClipboard = [];
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        async writeText(value) { window.fixtureClipboard.push(value); },
+      } });
+    });
+    page.context().on('request', request => {
+      const bytes = request.url() + (request.postData() || '');
+      if ([phrase, password, username, domain].some(value => bytes.includes(value))) exposed.push(request.method());
+    });
+    const panel = await activate(page);
+    await panel.getByRole('button', { name: 'Add login' }).click();
+    const site = panel.getByLabel('Website domain');
+    const secret = panel.getByLabel('Password', { exact: true });
+    await site.fill('https://other.invalid/path?redirect=unsafe');
+    await panel.getByLabel('Username', { exact: true }).fill(username);
+    await expect(secret).toHaveAttribute('type', 'password');
+    await panel.getByRole('button', { name: 'Generate password' }).click();
+    expect((await secret.inputValue()).length).toBeGreaterThanOrEqual(20);
+    await secret.fill(password);
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByRole('alert')).toHaveText('Enter a domain or HTTPS origin without a path, query or fragment.');
+    await site.fill(domain);
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByText(username, { exact: true })).toBeVisible();
+    await expect(panel.getByText('https://' + domain, { exact: true })).toBeVisible();
+    const vault = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('awb.personalVault.v1.')));
+    expect(vault).toBeDefined();
+    for (const value of [phrase, password, username, domain]) expect(vault[1].includes(value)).toBe(false);
+
+    await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+    await panel.getByRole('button', { name: 'Show password' }).click();
+    await expect(secret).toHaveAttribute('type', 'text');
+    expect(await secret.inputValue() === password).toBe(true);
+    expect(await page.evaluate(() => window.fixtureClipboard.length)).toBe(0);
+    await panel.getByRole('button', { name: 'Copy password to clipboard' }).click();
+    await expect(panel.getByRole('status')).toHaveText('Password copied to the system clipboard.');
+    expect(await page.evaluate(expected => window.fixtureClipboard.length === 1 && window.fixtureClipboard[0] === expected, password)).toBe(true);
+    await panel.getByRole('button', { name: 'Hide password' }).click();
+    await panel.getByLabel('Username', { exact: true }).fill('updated-fixture');
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByText('updated-fixture', { exact: true })).toBeVisible();
+
+    const downloaded = page.waitForEvent('download');
+    await panel.getByRole('button', { name: 'Download encrypted backup' }).click();
+    const download = await downloaded;
+    const stream = await download.createReadStream();
+    const parts = [];
+    for await (const chunk of stream) parts.push(chunk);
+    const backup = Buffer.concat(parts);
+    for (const value of [phrase, password, domain, 'updated-fixture']) expect(backup.includes(value)).toBe(false);
+
+    // Emulate a fresh browser's empty vault, keeping this synthetic account signed in.
+    await page.evaluate(key => localStorage.removeItem(key), vault[0]);
+    await page.reload();
+    await panel.getByRole('button', { name: 'Restore encrypted backup' }).click();
+    await panel.getByLabel('AWB encrypted backup').setInputFiles({ name: 'fixture.json', mimeType: 'application/json', buffer: backup });
+    await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+    await panel.getByRole('button', { name: 'Restore encrypted backup' }).click();
+    await expect(panel.getByText('updated-fixture', { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Remove', exact: true }).click();
+    await panel.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(panel.getByText('updated-fixture', { exact: true })).toHaveCount(0);
+    expect(exposed).toEqual([]);
+  });
+
+  test('Android backup download passes the encrypted envelope to the native file bridge', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.fixtureFiles = [];
+      window.AwbAndroid = {
+        onmessage: null,
+        postMessage(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.type.startsWith('file.') || msg.type === 'download.url') window.fixtureFiles.push(msg);
+          const result = msg.type === 'file.begin' ? { transfer: 'synthetic-file' } : {};
+          this.onmessage({ data: JSON.stringify({ id: msg.id, ok: true, result }) });
+        },
+      };
+    });
+    const panel = await activate(page);
+    const password = 'synthetic-android-secret';
+    const username = 'synthetic-android-user';
+    await panel.getByRole('button', { name: 'Add login' }).click();
+    await panel.getByLabel('Website domain').fill('android-fixture.example');
+    await panel.getByLabel('Username', { exact: true }).fill(username);
+    await panel.getByLabel('Password', { exact: true }).fill(password);
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByText(username, { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Download encrypted backup' }).click();
+    await expect.poll(() => page.evaluate(() => window.fixtureFiles.at(-1)?.type)).toBe('file.end');
+    const { files, encrypted } = await page.evaluate(() => ({
+      files: window.fixtureFiles,
+      encrypted: Object.entries(localStorage).find(([key]) => key.startsWith('awb.personalVault.v1.'))[1],
+    }));
+    expect(files.map(msg => msg.type)).toEqual(['file.begin', 'file.chunk', 'file.end']);
+    expect(files[0]).toMatchObject({ name: 'awb-encrypted-vault.json', mime: 'application/json' });
+    const bytes = Buffer.from(files[1].base64, 'base64');
+    expect(bytes.toString() === encrypted).toBe(true);
+    expect(Object.keys(JSON.parse(encrypted)).sort()).toEqual(['ciphertext', 'iv', 'salt', 'v']);
+    for (const value of [phrase, password, username, 'android-fixture.example']) expect(bytes.includes(value)).toBe(false);
+  });
+
+  test('local vault locks on idle, hidden page and changes in another tab', async ({ page }) => {
+    await page.clock.install();
+    const panel = await activate(page);
+    const unlock = panel.getByRole('button', { name: 'Unlock vault' });
+    async function unlockAgain() {
+      await expect(unlock).toBeVisible();
+      await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+      await unlock.click();
+      await expect(panel.getByRole('button', { name: 'Lock vault' })).toBeVisible();
+    }
+    await page.clock.fastForward(5 * 60 * 1000 + 1000);
+    await unlockAgain();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+    });
+    await unlockAgain();
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(key => key.startsWith('awb.personalVault.v1.'));
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    });
+    await unlockAgain();
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'currentAccountId', newValue: 'different-fixture' })));
+    await expect(panel.getByRole('alert')).toContainText('Your AWB account or server changed.');
+    await expect(unlock).toHaveCount(0);
+  });
+
+  test('only an attested personal owner can activate a local vault', async ({ page }) => {
+    await fixture(page, true);
+    let account;
+    await page.route('**/api/auth/me', route => route.fulfill({ json: { ...defaultOwner, accounts: [account] } }));
+    for (const meta of [{}, { kind: 'organization', owner_user_id: 'owner' }, { kind: 'personal', owner_user_id: 'another-user' }]) {
+      account = { id: 'personal', name: 'Fixture account', ...meta };
+      await page.goto('/settings/password-manager');
+      await expect(page.getByText('Switch to your personal account to use the on-device vault.')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'On-device vault' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Open US vault' })).toBeVisible();
+    }
+  });
+
+  test('an explicit lock closes the same vault in another tab', async ({ page, context }) => {
+    // Model two visible windows while Playwright switches between them. The
+    // previous test exercises the independent visibility and inactivity locks.
+    await context.addInitScript(() => {
+      Object.defineProperty(document, 'hidden', { get: () => false });
+      window.addEventListener('blur', event => event.stopImmediatePropagation(), true);
+    });
+    const first = await activate(page);
+    const secondPage = await context.newPage();
+    await fixture(secondPage, true);
+    await secondPage.goto('/settings/password-manager');
+    const second = secondPage.getByRole('region', { name: 'On-device vault' });
+    await second.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+    await second.getByRole('button', { name: 'Unlock vault' }).click();
+    await expect(second.getByRole('button', { name: 'Lock vault' })).toBeVisible();
+    await expect(first.getByRole('button', { name: 'Lock vault' })).toBeVisible();
+    await first.getByRole('button', { name: 'Lock vault' }).click();
+    await expect(first.getByRole('button', { name: 'Unlock vault' })).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Unlock vault' })).toBeVisible();
+    expect(await secondPage.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('awb.lock.')))).toEqual([]);
+  });
+
+  test('opening the vault requires a fresh successful personal ownership check', async ({ page }) => {
+    await fixture(page, true);
+    await page.goto('/settings/password-manager');
+    const panel = page.getByRole('region', { name: 'On-device vault' });
+    await panel.getByRole('button', { name: 'Set up local vault' }).click();
+    const inaccessible = { ...defaultOwner, accounts: [{ ...defaultOwner.accounts[0], owner_user_id: 'another-owner' }] };
+    let profile = inaccessible;
+    await page.route('**/api/auth/me', route => profile ? route.fulfill({ json: profile }) : route.abort());
+    async function create() {
+      await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+      await panel.getByLabel('Confirm vault passphrase').fill(phrase);
+      await panel.getByRole('button', { name: 'Activate vault' }).click();
+    }
+    await create();
+    await expect(panel.getByRole('alert')).toHaveText(/Connect to AWB/);
+    expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('awb.personalVault.')))).toBe(false);
+    profile = defaultOwner;
+    await create();
+    await panel.getByRole('button', { name: 'Lock vault' }).click();
+    for (const unavailable of [null, inaccessible]) {
+      profile = unavailable;
+      await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+      await panel.getByRole('button', { name: 'Unlock vault' }).click();
+      await expect(panel.getByRole('alert')).toHaveText(/Connect to AWB/);
+      await expect(panel.getByRole('heading', { name: 'Saved logins' })).toHaveCount(0);
+    }
+  });
+
+  test('navigation locks the vault and another owner cannot restore its backup even with the passphrase', async ({ page }) => {
+    const panel = await activate(page);
+    const encrypted = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(key => key.startsWith('awb.personalVault.v1.'));
+      return localStorage.getItem(key);
+    });
+    const sidebar = page.getByTestId('app-sidebar');
+    await sidebar.getByRole('button', { name: 'Library', exact: true }).click();
+    await expect(panel).toHaveCount(0);
+    await sidebar.getByRole('button', { name: 'Personal password manager', exact: true }).click();
+    const unlock = panel.getByRole('button', { name: 'Unlock vault' });
+    await expect(unlock).toBeVisible();
+    await panel.getByLabel('Vault passphrase', { exact: true }).fill('incorrect synthetic phrase');
+    await unlock.click();
+    await expect(panel.getByRole('alert')).toHaveText('The passphrase, vault or backup could not be verified for this account.');
+    let profile = {
+      ...defaultOwner, id: 'other', accounts: [{ id: 'other-personal', name: 'Other', owner_user_id: 'other', kind: 'personal' }],
+    };
+    await page.route('**/api/auth/me', route => route.fulfill({ json: profile }));
+    await page.reload();
+    await expect(unlock).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Restore encrypted backup' }).click();
+    await panel.getByLabel('AWB encrypted backup').setInputFiles({ name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from(encrypted) });
+    await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
+    await panel.getByRole('button', { name: 'Restore encrypted backup' }).click();
+    await expect(panel.getByRole('alert')).toHaveText('The passphrase, vault or backup could not be verified for this account.');
+    await expect(panel.getByRole('button', { name: 'Lock vault' })).toHaveCount(0);
+    profile = defaultOwner;
+    await page.reload();
+    await expect(unlock).toBeVisible();
+  });
+
   for (const [state, signedIn, heading] of [
     ['signed-out visitor', false, 'Welcome Back'],
     ['user without an owned account', true, 'Account Approved'],
@@ -184,7 +434,7 @@ test.describe('Personal password manager', () => {
       const errors = await fixture(page, signedIn, { ...defaultOwner, accounts: [] });
       await page.goto('/settings/password-manager');
       await expect(page.getByRole('heading', { name: heading })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Personal password manager' })).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'On-device vault' })).toHaveCount(0);
       await expect(page.locator('a[href*="bitwarden"]')).toHaveCount(0);
       expect(errors).toEqual([]);
     });
