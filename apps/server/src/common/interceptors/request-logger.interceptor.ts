@@ -3,6 +3,7 @@ import { Observable } from 'rxjs';
 import { tap, catchError } from 'rxjs/operators';
 import { Request, Response } from 'express';
 import { LogService } from '../../services/log.service';
+import { SESSION_WORKSPACE_FILES_ROUTE } from '../types/agent-sessions';
 import { throwError } from 'rxjs';
 
 const REDACTED_HEADERS = new Set([
@@ -93,6 +94,8 @@ export class RequestLoggerInterceptor implements NestInterceptor {
 
     // Skip SSE/streaming endpoints (headers already sent — interceptor tap causes crash)
     if (/^\/api\/site-access(?:\/|$)/i.test(req.path)) return next.handle();
+    // Folder names, filenames and file bytes in authenticated session transfers are private.
+    if (SESSION_WORKSPACE_FILES_ROUTE.test(req.path)) return next.handle();
     if (req.path.startsWith('/api/events')) return next.handle();
     if (req.path.startsWith('/api/mcp-oauth/') || req.path.startsWith('/api/auth/oauth/google/')) return next.handle();
     if (req.path.startsWith('/mcp')) return next.handle();

@@ -35,6 +35,8 @@ export interface SubscriberIdentity {
    * legacy agentId)와 일치하는 멤버가 있으면 그 매니저에게 배달한다.
    */
   hostId?: string;
+  /** Full host credential, excluding keys issued to individual runtimes on that host. */
+  isFullHostKey?: boolean;
 }
 
 /**

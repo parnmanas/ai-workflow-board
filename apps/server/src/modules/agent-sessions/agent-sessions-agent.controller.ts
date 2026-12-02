@@ -74,7 +74,7 @@ export class AgentSessionsAgentController {
     const caller = this.callerId(req);
     if (!caller) return res.status(401).json({ error: 'manager_identity_required' });
     const hostKeyAccount = (req as any).currentHostId === caller && !(req as any).currentRuntimeKey ? (req as any).currentAccountId : undefined;
-    const outcome = this.sessions.resolveRpc(requestId, caller, body ?? {}, hostKeyAccount);
+    const outcome = this.sessions.resolveRpc(requestId, caller, body ?? {}, hostKeyAccount, !!hostKeyAccount && (req as any).apiKey?.scope === 'full');
     if (!outcome.ok) return res.status(404).json({ error: outcome.reason });
     return res.status(200).json({ ok: true });
   }

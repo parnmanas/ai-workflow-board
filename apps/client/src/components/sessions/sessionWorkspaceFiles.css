@@ -1,0 +1,32 @@
+.session-files-instructions { margin-top: 0; }
+.session-files-location {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.session-files-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.session-files-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-bottom: 1px solid var(--awb-border);
+  background: transparent;
+  cursor: pointer;
+}
+.session-files-list button:hover { background: var(--awb-border); }

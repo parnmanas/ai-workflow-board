@@ -70,6 +70,25 @@ export class AgentSessionsController {
     });
   }
 
+  @Get('hosts/:managerId/:cli/sessions/:sessionId/workspace-files')
+  listWorkspaceFiles(@Param('managerId') managerId: string, @Param('cli') cli: string, @Param('sessionId') sessionId: string,
+    @Query('path') path: unknown, @Req() req: Request, @Res() res: Response) {
+    const account = this.accountId(req, res);
+    if (!account) return;
+    res.set('Cache-Control', 'private, no-store');
+    return this.run(res, 200, () => this.sessions.listWorkspaceFiles(account, this.userId(req), managerId, cli, sessionId, path ?? ''));
+  }
+
+  @Post('hosts/:managerId/:cli/sessions/:sessionId/workspace-files')
+  uploadWorkspaceFile(@Param('managerId') managerId: string, @Param('cli') cli: string, @Param('sessionId') sessionId: string,
+    @Body() body: any, @Req() req: Request, @Res() res: Response) {
+    const account = this.accountId(req, res);
+    if (!account) return;
+    res.set('Cache-Control', 'private, no-store');
+    return this.run(res, 201, () => this.sessions.uploadWorkspaceFile(account, this.userId(req), managerId, cli, sessionId,
+      body?.path, body?.name, body?.base64));
+  }
+
   @Post('hosts/:managerId/:cli/sessions/:sessionId/web-preview')
   openPreview(@Req() req: Request, @Body() body: any, @Res() res: Response) {
     res.set('Cache-Control', 'no-store');

@@ -266,6 +266,24 @@ function accountHeaders(accountId: string): Record<string, string> {
   return { ...getAuthHeaders(), 'X-Account-Id': accountId };
 }
 
+export interface SessionWorkspaceTarget {
+  accountId: string;
+  managerId: string;
+  cli: string;
+  sessionId: string;
+}
+
+export interface SessionWorkspaceListing {
+  path: string;
+  entries: { name: string; type: 'directory' | 'file' }[];
+  truncated: boolean;
+}
+
+function sessionWorkspaceUrl({ managerId, cli, sessionId }: SessionWorkspaceTarget): string {
+  return `/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}`
+    + `/sessions/${encodeURIComponent(sessionId)}/workspace-files`;
+}
+
 // Sidebar and page subscribe to the same stream. Share only in-flight reads;
 // never reuse a previous user's/account's response or suppress an explicit reload.
 const sessionReads = new Map<string, Promise<unknown>>();
@@ -1847,6 +1865,14 @@ export const api = {
     }),
   listHostSessions: (managerId: string, cli: string) =>
     sessionRead<AgentSessionSummary[]>(`/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions`),
+  listSessionWorkspace: (target: SessionWorkspaceTarget, path: string, signal: AbortSignal) =>
+    request<SessionWorkspaceListing>(`${sessionWorkspaceUrl(target)}?${new URLSearchParams({ path })}`, {
+      headers: accountHeaders(target.accountId), signal,
+    }),
+  uploadSessionFile: (target: SessionWorkspaceTarget, file: { path: string; name: string; base64: string }, signal: AbortSignal) =>
+    request<{ path: string; size: number }>(sessionWorkspaceUrl(target), {
+      method: 'POST', headers: accountHeaders(target.accountId), body: JSON.stringify(file), signal,
+    }),
   /** `force` 는 세션 잠금을 쥔 외부 프로세스까지 종료하고 연다 — 매니저가 그 프로세스의
    *  이름·PID 를 `resume_locked_external` 오류로 알려 준 뒤, 확인 대화상자를 거쳐서만 켠다. */
   openHostSession: (managerId: string, cli: string, input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: Record<string, string | boolean | null> }) =>

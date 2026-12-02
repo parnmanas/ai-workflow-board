@@ -265,6 +265,12 @@ export class FsBrowser implements FsBrowserContract {
     }
   }
 
+  /** Check a canonical directory used by the session file picker against these same host roots. */
+  allowsRealPath(realPath: string): boolean {
+    this.ensureRootsResolved();
+    return !this.hasExplicitRoots || this.inScope(realPath);
+  }
+
   private inScope(realPath: string): boolean {
     for (const root of this.roots) {
       if (realPath === root) return true;

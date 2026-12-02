@@ -5,6 +5,7 @@ import { Account } from '../entities/Account';
 import { RuntimeHost } from '../entities/RuntimeHost';
 import { User } from '../entities/User';
 import { ensurePersonalAccount } from '../common/personal-account';
+import { SESSION_WORKSPACE_FILES_ROUTE } from '../common/types/agent-sessions';
 
 /** Login identity -> owned accounts. Administrative permissions do not widen ownership. */
 @Injectable()
@@ -148,6 +149,13 @@ export class AccountAccessService {
     // creation-default header remains an ownership hint, not a list filter.
     req.requestedAccountId = requested || null;
     const effective = owner || hint || ids[0] || null;
+    // File operations act on the folder shown in the selected account. Reject a stale
+    // selection before normal ownership routing can replace the incoming account header.
+    if (SESSION_WORKSPACE_FILES_ROUTE.test(path)) {
+      const selected = req.headers?.['x-account-id'];
+      if (!selected) throw new BadRequestException('account_required');
+      if (selected !== effective) throw new ForbiddenException('account_access_denied');
+    }
     if (effective && !ids.includes(effective)) throw new ForbiddenException('account_access_denied');
     if (pathId && owner && pathId !== owner) throw new ForbiddenException('account_access_denied');
     req.currentAccountId = effective;

@@ -6,18 +6,18 @@ import PageHeader from './PageHeader';
 import PersonalVaultPanel from './PersonalVaultPanel';
 import './personalVault.css';
 
-export default function PersonalPasswordManager() {
+export default function PersonalPasswordManager({ agentAccess = false }: { agentAccess?: boolean }) {
   const { user, currentAccountId, availableAccounts } = useAuth();
   const account = availableAccounts.find(account => account.id === currentAccountId);
   if (!user?.id || !account) return <Navigate to="/settings" replace />;
 
   return (
     <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <PageHeader title={translate('Personal password manager')} />
+      <PageHeader title={agentAccess ? translate('Agent site access') : translate('Personal password manager')} />
       <div className="personal-vault-page">
         <div className="personal-vault-stack">
           {account.kind === 'personal' && account.owner_user_id === user.id
-            ? <PersonalVaultPanel key={JSON.stringify([user.id, account.id])} userId={user.id} accountId={account.id} />
+            ? <PersonalVaultPanel key={JSON.stringify([user.id, account.id, agentAccess])} userId={user.id} accountId={account.id} agentAccess={agentAccess} />
             : <p>{translate('Switch to your personal account to use the on-device vault.')}</p>}
         </div>
       </div>

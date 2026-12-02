@@ -51,7 +51,6 @@ function LoginForm({ entry, busy, onSave, onCancel }: {
     <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={submit}>
       <fieldset disabled={busy}>
         <legend>{entry ? t('Edit login') : t('Add login')}</legend>
-        {entry && <p>{t('Changing this login requires granting agent access again.')}</p>}
         <label>{t('Website domain')}<input ref={origin} defaultValue={entry?.origin} placeholder="example.com" autoCapitalize="none" spellCheck={false} required maxLength={2048} /></label>
         <label>{t('Username')}<input ref={username} defaultValue={entry?.username} autoCapitalize="none" spellCheck={false} maxLength={1024} /></label>
         <label>{t('Password')}<input ref={password} type={revealed ? 'text' : 'password'} onInput={() => setCopied(false)} spellCheck={false} autoCapitalize="none" required maxLength={4096} /></label>
@@ -104,7 +103,7 @@ export default function VaultLogins({ session, onSaved, onError }: Props) {
         <h3 id="vault-logins">{t('Saved logins')}</h3>
         {!editor && <Button type="button" variant="secondary" disabled={busy} onClick={() => { setEditor('new'); setRemove(null); setNotice(''); }}>{t('Add login')}</Button>}
       </div>
-      <p>{t('Logins are personal by default. Manage agent access separately for each site and action.')}</p>
+      {!editor && session.entries.length === 0 && <p>{t('Choose Add login to save a website and its password.')}</p>}
       {session.entries.length > 0 && <p>{t('Open the saved site address in your browser. To copy its password, choose Edit, then Copy password to clipboard.')}</p>}
       {session.entries.length > 0 && <ul className="personal-vault-list">
         {session.entries.map(entry => <li key={entry.id}>

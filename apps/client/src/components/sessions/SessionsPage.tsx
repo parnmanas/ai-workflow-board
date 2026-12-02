@@ -429,6 +429,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
   const { showToast } = useToast();
   const confirm = useConfirm();
   const webPreviewPath = `/sessions/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/${encodeURIComponent(sessionId)}/web-preview`;
+  const workspace = useMemo(() => ({ accountId, managerId, cli, sessionId }), [accountId, managerId, cli, sessionId]);
   const [summary, setSummary] = useState<AgentSessionSummary | null>(null);
   const [live, setLiveRaw] = useState<AgentSessionLiveSnapshot | null>(null);
   // **과거가 현재를 덮지 못하게** 모든 갱신을 한 규칙으로 모은다. 상태는 지연이 서로 다른
@@ -1277,6 +1278,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       )}
 
       <SessionComposer
+        key={accountId}
+        workspace={workspace}
         disabled={false}
         busy={busy}
         placeholder={pending ? (pending.kind === 'elicitation' ? translate('Answer the question above…') : translate('Answer the permission request above…')) : canPrompt(status) ? translate('Send a prompt to {0}…', { 0: runtimeLabel(cli) }) : translate('{0} is working — type to add to the current turn…', { 0: runtimeLabel(cli) })}

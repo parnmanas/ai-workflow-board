@@ -75,6 +75,90 @@ async function fixture(page) {
   };
 }
 
+for (const width of [1280, 390]) {
+  test(`session workspace files upload and add paths to the draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 820 });
+    const { live } = await fixture(page);
+    const base = '**/api/agent-sessions/hosts/history-host/codex/sessions/history-session';
+    const uploaded = [];
+    const sent = [];
+    await page.route(base + '/workspace-files*', async route => {
+      const req = route.request();
+      expect(req.headers()['x-account-id']).toBe('history-account');
+      if (req.method() === 'POST') {
+        const body = req.postDataJSON();
+        uploaded.push(body);
+        if (body.name === 'taken.zip') return route.fulfill({ status: 409, json: { error: 'file_exists' } });
+        return route.fulfill({ json: { path: body.path + '/' + body.name, size: Buffer.from(body.base64, 'base64').length } });
+      }
+      const path = new URL(req.url()).searchParams.get('path');
+      expect(['', 'reports']).toContain(path);
+      return route.fulfill({ json: { path, truncated: false, entries: path
+        ? [{ name: 'taken.zip', type: 'file' }]
+        : [{ name: 'reports', type: 'directory' }, { name: 'notes.txt', type: 'file' }] } });
+    });
+    await page.route(base + '/prompt', async route => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({ json: { turn_id: 'fixture-turn', live } });
+    });
+    const open = page.getByRole('button', { name: 'Workspace files' });
+    const dialog = page.getByRole('dialog', { name: 'Workspace files' });
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Compare these files');
+    await open.click();
+    await dialog.getByRole('button', { name: 'Open folder reports' }).click();
+    await dialog.getByRole('button', { name: 'Up one level' }).click();
+    await dialog.getByRole('button', { name: 'Add notes.txt to prompt' }).click();
+    await expect(prompt).toHaveValue('Compare these files\n./notes.txt');
+
+    await open.click();
+    await dialog.getByRole('button', { name: 'Open folder reports' }).click();
+    await expect(dialog.getByRole('button', { name: 'Upload from device' })).toBeEnabled();
+    const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex');
+    async function choose(name, buffer) {
+      const chooser = page.waitForEvent('filechooser');
+      await dialog.getByRole('button', { name: 'Upload from device' }).click();
+      await (await chooser).setFiles({ name, mimeType: 'application/zip', buffer });
+    }
+    await choose('large.zip', Buffer.alloc(5 * 1024 * 1024 + 1));
+    await expect(dialog.getByRole('alert')).toHaveText('Files must be 5 MiB or smaller.');
+    expect(uploaded).toHaveLength(0);
+    await choose('taken.zip', zip);
+    await expect(dialog.getByRole('alert')).toContainText('A file with that name already exists.');
+    await choose('자료 1.zip', zip);
+    await expect(dialog).not.toBeVisible();
+    expect(uploaded[1]).toEqual({ path: 'reports', name: '자료 1.zip', base64: zip.toString('base64') });
+    const text = 'Compare these files\n./notes.txt\n./reports/자료 1.zip';
+    await expect(prompt).toHaveValue(text);
+    expect(sent).toEqual([]);
+    await page.locator('.awb-session-composer').getByRole('button', { name: 'Send', exact: true }).click();
+    await expect.poll(() => sent).toEqual([{ text }]);
+  });
+}
+
+test('session workspace files recover after a host error and accept empty files', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('awb.locale', 'ko'));
+  await fixture(page);
+  const endpoint = '**/api/agent-sessions/hosts/history-host/codex/sessions/history-session/workspace-files*';
+  let supported = false;
+  await page.route(endpoint, async route => {
+    if (!supported) return route.fulfill({ status: 501, json: { error: 'manager_outdated' } });
+    if (route.request().method() === 'GET') return route.fulfill({ json: { path: '', entries: [], truncated: false } });
+    expect(route.request().postDataJSON()).toEqual({ path: '', name: 'empty.txt', base64: '' });
+    await route.fulfill({ json: { path: 'empty.txt', size: 0 } });
+  });
+  await page.getByRole('button', { name: '작업 폴더 파일' }).click();
+  const dialog = page.getByRole('dialog', { name: '작업 폴더 파일' });
+  const upload = dialog.getByRole('button', { name: '기기에서 업로드' });
+  await expect(dialog.getByRole('alert')).toContainText('매니저를 업데이트');
+  await expect(upload).toBeDisabled();
+  supported = true;
+  await dialog.getByRole('button', { name: '다시 시도' }).click();
+  await expect(dialog.getByText('빈 폴더입니다.')).toBeVisible();
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+  await expect(page.locator('.awb-composer-input')).toHaveValue('./empty.txt');
+});
+
 test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page }) => {
   const session = await fixture(page);
   await expect(page.getByText(message(79), { exact: true })).toBeVisible();

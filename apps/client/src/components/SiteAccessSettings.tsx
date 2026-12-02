@@ -154,41 +154,11 @@ export default function SiteAccessSettings({ scope, session }: { scope: VaultSco
   const matchingKey = state?.publicKey === session.publicKey;
   return (
     <section aria-label={t('Agent site access')} className="personal-vault-card">
-      <h2>{t('Agent site access')}</h2>
       <p>
         {t(
           'This vault currently supports agent actions for GitHub only. Grant one repository task at a time. Reads run while this vault is open. Each star requires your approval.',
         )}
       </p>
-      <details>
-        <summary>{t('Naver Mail, Naver Memo and Google Keep')}</summary>
-        <ul className="personal-vault-list">
-          <li>
-            <div className="personal-vault-links">
-              <a href="https://mail.naver.com/" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-                {t('Open Naver Mail')}
-              </a>
-            </div>
-            <p>{t('Use webmail directly. To read mail over IMAP in a separate mail app, enable IMAP in Naver Mail and use two-step verification and an app password.')}</p>
-          </li>
-          <li>
-            <div className="personal-vault-links">
-              <a href="https://memo.naver.com/" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-                {t('Open Naver Memo')}
-              </a>
-            </div>
-            <p>{t('Read and edit notes in Naver Memo. Naver’s public API catalog does not list access to personal memos.')}</p>
-          </li>
-          <li>
-            <div className="personal-vault-links">
-              <a href="https://keep.google.com/" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-                {t('Open Google Keep')}
-              </a>
-            </div>
-            <p>{t('Manage personal notes in Keep. Keep API access requires an eligible Google Workspace edition and administrator authorization.')}</p>
-          </li>
-        </ul>
-      </details>
       {problem && (
         <p role="alert">
           {t('Site access is unavailable. Check the active account, your AWB password and the permission expiry.')}
@@ -236,6 +206,7 @@ export default function SiteAccessSettings({ scope, session }: { scope: VaultSco
                 {t(
                   'Save a dedicated fine-grained GitHub token as a github.com login. Choose its entry and the runtime that may use this permission.',
                 )}
+                {' '}{t('Changing this login requires granting agent access again.')}
               </p>
               <form
                 method="dialog"

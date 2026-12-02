@@ -111,9 +111,14 @@ export const AGENT_SESSION_REQUEST_OPS = [
   // 경로 규칙은 local_image 와 같고(영상 확장자 + 매직 바이트) 한 편 200MB 까지. 한 편이 RPC 응답
   // 하나의 상한을 넘기 쉬우므로 화면이 offset 을 옮겨 가며 조각(최대 8MiB)을 모은다.
   'local_video',
+  'workspace_list',
+  'workspace_upload',
   'web_preview',
 ] as const;
 export type AgentSessionRequestOp = (typeof AGENT_SESSION_REQUEST_OPS)[number];
+
+/** Match the private file endpoint before guards, including rejected requests with query strings. */
+export const SESSION_WORKSPACE_FILES_ROUTE = /^\/api\/agent-sessions\/hosts\/[^/]+\/[^/]+\/sessions\/[^/]+\/workspace-files\/?(?:\?|$)/i;
 
 /** 세션을 열 수 있는 CLI — cli-catalog.ts 의 `sessions.acp` 에서 파생. deepseek 는 Claude CLI
  *  홈을 공유하므로 claude 로 흡수된다. opencode 는 어댑터 사이드카 없이 자기 자신이 ACP 서버다(`opencode acp`). */

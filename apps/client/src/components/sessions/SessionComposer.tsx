@@ -9,6 +9,9 @@ import { useHandsFreeConversation, type ConversationPhase } from '../../voice/us
 import { WAKE_IDLE_SLEEP_MS } from '../../voice/wake.logic';
 import MediaLightbox from '../common/MediaLightbox';
 import { useMobileInput } from '../../hooks/useMobileInput';
+import type { SessionWorkspaceTarget } from '../../api';
+import { Button } from '../common';
+import SessionWorkspaceFiles from './SessionWorkspaceFiles';
 
 /**
  * Agent Session 프롬프트 입력. Chat 의 ChatMessageInput 과 달리 방/멘션에
@@ -63,6 +66,7 @@ export interface SessionComposerProps {
   /** Current available_commands from the adapter. */
   commands?: AgentSessionCommand[];
   cli?: string;
+  workspace: SessionWorkspaceTarget;
   onSessionCommand?: (action: 'new_conversation' | 'sessions', argument: string) => Promise<void>;
   onSend: (prompt: SessionPrompt) => Promise<void> | void;
   onCancel: () => void;
@@ -112,10 +116,11 @@ const CONVERSATION_PHASE_LABEL: Record<ConversationPhase, string> = {
 };
 
 
-export default function SessionComposer({ disabled, busy, placeholder, hint, cli, commands: nativeCommands, onSessionCommand, onSend, onCancel, voiceInput }: SessionComposerProps) {
+export default function SessionComposer({ disabled, busy, placeholder, hint, cli, workspace, commands: nativeCommands, onSessionCommand, onSend, onCancel, voiceInput }: SessionComposerProps) {
   useLocale();
   const mobileInput = useMobileInput();
   const [text, setText] = useState('');
+  const [filesOpen, setFilesOpen] = useState(false);
   const [images, setImages] = useState<SessionPromptImage[]>([]);
   // 보내기 전에 첨부한 그림을 크게 확인한다(대화 속 첨부와 같은 라이트박스).
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -365,6 +370,11 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
       }}
     >
       {commandError && <div role="alert" style={{ color: tokens.colors.warning, marginBottom: 6 }}>{commandError}</div>}
+      {filesOpen && <SessionWorkspaceFiles target={workspace} onClose={() => setFilesOpen(false)} onPick={path => {
+        setText(draft => (draft && !draft.endsWith('\n') ? draft + '\n' : draft) + './' + path);
+        setFilesOpen(false);
+        requestAnimationFrame(() => ref.current?.focus());
+      }} />}
       {hint && (
         <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, marginBottom: 6 }}>{hint}</div>
       )}
@@ -513,6 +523,10 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         >
           📎
         </button>
+        <Button type="button" variant="secondary" disabled={locked} aria-label={translate('Workspace files')}
+          title={translate('Workspace files')} aria-haspopup="dialog" onClick={() => setFilesOpen(true)} style={{ height: 40 }}>
+          {translate('Files')}
+        </Button>
         {showMic && (
           <button
             type="button"

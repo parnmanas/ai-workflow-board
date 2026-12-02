@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
-import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
+import { createAgent, createUser, createAccount, createApiKey, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
 import { openSseStream } from './helpers/sse-listener.mjs';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
@@ -37,6 +37,90 @@ async function waitFor(predicate, label, timeoutMs = 5000) {
   }
   throw new Error(`timeout waiting for ${label}`);
 }
+
+test('workspace files cross only the selected account and full Runtime Host connection', async t => {
+  const { app, port, modules: { getDataSourceToken, AuthService } } = await bootApp();
+  t.after(() => closeTestApp(app));
+  const ds = app.get(getDataSourceToken());
+  const base = 'http://localhost:' + port;
+  const owner = await createUser(app, getDataSourceToken);
+  const outsider = await createUser(app, getDataSourceToken);
+  const account = await createAccount(app, getDataSourceToken, 'files', { ownerUserId: owner.id });
+  const other = await createAccount(app, getDataSourceToken, 'other', { ownerUserId: outsider.id });
+  const host = await createAgent(app, getDataSourceToken, account.id, { type: 'manager' });
+  const hostKey = runtimeHostKeyForAgent(host.id);
+  const runtime = await createApiKey(app, getDataSourceToken, null, { accountId: account.id, hostId: host.id });
+  await ds.getRepository('ApiKey').update(runtime.id, { name: 'runtime:example:rt-0123456789abcdef' });
+  const readHostKey = await createApiKey(app, getDataSourceToken, null, { accountId: account.id, hostId: host.id, scope: 'read' });
+  const auth = app.get(AuthService);
+  const userToken = auth.createSession(owner.id);
+  const userHeaders = { Authorization: 'Bearer ' + userToken, 'X-Account-Id': account.id, 'Content-Type': 'application/json' };
+  const hostHeaders = { 'X-Agent-Key': hostKey, 'Content-Type': 'application/json' };
+  const heartbeat = await call(base + '/api/agent/instance-heartbeat', { method: 'POST', headers: hostHeaders, body: JSON.stringify({
+    instance_id: 'workspace-host', agent_id: host.id, host_id: host.id, mode: 'manager', hostname: 'fixture',
+    cli: 'codex', cli_adapters: ['codex'], acp_session_clis: ['codex'], pid: 1234, started_at: new Date().toISOString(),
+  }) });
+  assert.ok(heartbeat.status < 300);
+  const endpoint = base + '/api/agent-sessions/hosts/' + host.id + '/codex/sessions/test-session/workspace-files';
+  const streams = [];
+  t.after(() => streams.forEach(stream => stream.close()));
+  for (const credential of [hostKey, userToken, runtime.raw_key, readHostKey.raw_key]) {
+    streams.push(await openSseStream(port, credential));
+  }
+  const nextRequest = async op => (await streams[0].waitFor('agent_session_request', env => env.payload?.op === op)).data.payload;
+  const answer = (request, response, key = hostKey) => call(base + '/api/agent/sessions/rpc/' + request.request_id, {
+    method: 'POST', headers: { ...hostHeaders, 'X-Agent-Key': key }, body: JSON.stringify({ manager_id: host.id, ...response }),
+  });
+  const reply = (request, result, key) => answer(request, { ok: true, result }, key);
+  const upload = (path, name, base64, headers = userHeaders) => call(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ path, name, base64, cwd: '/not-a-session-root' }),
+  });
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(endpoint, { headers: { Authorization: userHeaders.Authorization } })).status, 400);
+  assert.equal((await fetch(endpoint, { headers: { ...userHeaders, Authorization: 'Bearer ' + auth.createSession(outsider.id) } })).status, 403);
+  assert.equal((await upload('', 'sample.zip', '', { ...userHeaders, 'X-Account-Id': other.id })).status, 403);
+  assert.equal((await upload('../other', 'sample.zip', '')).status, 400);
+  assert.equal((await upload('docs', '../sample.zip', '')).status, 400);
+  assert.equal((await upload('docs', 'sample.zip', 'invalid$data')).status, 400);
+  assert.equal((await upload('docs', 'sample.zip', Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64'))).status, 413);
+
+  const listing = call(endpoint + '?path=docs', { headers: userHeaders });
+  const listRequest = await nextRequest('workspace_list');
+  assert.equal(listRequest.directory, 'docs');
+  assert.equal(listRequest.session_id, 'test-session');
+  assert.equal(listRequest.account_id, account.id);
+  const entries = [{ type: 'directory', name: 'nested' }, { type: 'file', name: '자료.zip' }];
+  const listResult = { path: 'docs', entries, truncated: false };
+  assert.equal((await reply(listRequest, listResult, runtime.raw_key)).status, 404);
+  assert.equal((await reply(listRequest, listResult, readHostKey.raw_key)).status, 404);
+  assert.equal((await reply(listRequest, listResult)).status, 200);
+  assert.deepEqual((await listing).body, listResult);
+  for (const data of [Buffer.alloc(0), Buffer.alloc(5 * 1024 * 1024, 65)]) {
+    const name = data.length ? '한글 샘플.zip' : 'empty.txt';
+    const writing = upload('docs', name, data.toString('base64'));
+    const request = await nextRequest('workspace_upload');
+    assert.equal(request.cwd, undefined);
+    assert.equal(request.directory, 'docs');
+    assert.equal(request.file_name, name);
+    assert.ok(request.file_base64 === data.toString('base64'));
+    const receipt = { path: 'docs/' + name, size: data.length };
+    assert.equal((await reply(request, receipt)).status, 200);
+    const response = await writing;
+    assert.equal(response.status, 201);
+    assert.deepEqual(response.body, receipt);
+  }
+  const duplicate = upload('', 'existing.zip', '');
+  await answer(await nextRequest('workspace_upload'), { ok: false, code: 'file_exists' });
+  assert.equal((await duplicate).status, 409);
+  const unsupported = call(endpoint, { headers: userHeaders });
+  await answer(await nextRequest('workspace_list'), { ok: false, code: 'bad_request', error: 'Unknown RPC op workspace_list' });
+  assert.equal((await unsupported).body.error, 'manager_outdated');
+  for (const stream of streams.slice(1)) {
+    assert.equal(stream.snapshot().some(f => f.event === 'agent_session_request'), false);
+  }
+  await ds.getRepository('AgentSessionExecution').insert({ account_id: other.id, manager_id: host.id, cli: 'codex', session_id: 'test-session' });
+  assert.equal((await upload('', 'sample.zip', '')).status, 403);
+});
 
 test('agent sessions relay: hosts → RPC list/history/open → prompt stream → permission → close', async (t) => {
   const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });

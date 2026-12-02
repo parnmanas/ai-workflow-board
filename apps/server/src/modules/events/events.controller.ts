@@ -332,6 +332,8 @@ export class EventsController implements OnModuleDestroy {
             agentId: keyResult.apiKey.host_id ?? undefined,
             // P4c-2b: host-affinity 분기용. 구 키에는 host_id가 없어 undefined.
             hostId: keyResult.apiKey.host_id ?? undefined,
+            isFullHostKey: !!keyResult.apiKey.host_id && keyResult.apiKey.scope === 'full'
+              && !/^runtime:.*:(rt-[0-9a-f]{16})$/.test(keyResult.apiKey.name || ''),
             accountIds: new Set([keyResult.apiKey.account_id]),
           };
         }

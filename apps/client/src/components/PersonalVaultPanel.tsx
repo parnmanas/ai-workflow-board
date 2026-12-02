@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, getActiveAccountId } from '../api';
 import { useAuth } from '../contexts/AuthContext';
 import { t } from '../i18n/core';
@@ -27,7 +28,7 @@ function issueMessage(error: unknown): string {
   }
 }
 
-export default function PersonalVaultPanel({ userId, accountId }: { userId: string; accountId: string }) {
+export default function PersonalVaultPanel({ userId, accountId, agentAccess }: { userId: string; accountId: string; agentAccess: boolean }) {
   const { token } = useAuth();
   const scope = useMemo(() => ({ userId, accountId }), [userId, accountId]);
   const [present, setPresent] = useState<boolean | null>(null);
@@ -206,13 +207,14 @@ export default function PersonalVaultPanel({ userId, accountId }: { userId: stri
       </div>
       {changedAccount ? <p role="alert">{t('Your AWB account or server changed. Reload this page to open its vault.')}</p> : session ? <>
         <p>{t('The vault locks when you leave this page or window, or after five minutes of inactivity.')}</p>
-        <VaultLogins session={session} onSaved={() => { if (active.current === session) setRevision(value => value + 1); }}
-          onError={error => { if (active.current === session) { lock(); setMessage(issueMessage(error)); } }} />
-        <div className="personal-vault-actions" style={{ marginTop: 16 }}>
-          <Button type="button" variant="secondary" onClick={downloadBackup}>{t('Download encrypted backup')}</Button>
-        </div>
-        <SiteAccessSettings scope={scope} session={session} />
-      </> : present !== null && <>
+        {agentAccess ? <SiteAccessSettings scope={scope} session={session} /> : <>
+          <VaultLogins session={session} onSaved={() => { if (active.current === session) setRevision(value => value + 1); }}
+            onError={error => { if (active.current === session) { lock(); setMessage(issueMessage(error)); } }} />
+          <div className="personal-vault-actions" style={{ marginTop: 16 }}>
+            <Button type="button" variant="secondary" onClick={downloadBackup}>{t('Download encrypted backup')}</Button>
+          </div>
+        </>}
+      </> : agentAccess && present === false ? <p><Link to="/settings/password-manager">{t('Set up local vault')}</Link></p> : present !== null && <>
         <p>{t('Logins are encrypted in this browser for your AWB account. Keep an encrypted backup before clearing browser data or changing devices.')}</p>
         {!present && formMode !== 'restore' && <p id="vault-passphrase-help">{t('Use a unique vault passphrase of at least {0} characters. If you forget it, AWB cannot recover your logins, even from a backup.', { 0: MIN_VAULT_PASSPHRASE_LENGTH })}</p>}
         {!formMode ? <div className="personal-vault-actions">

@@ -35,6 +35,8 @@ import { log } from './logging.js';
 import { terminateDetachedProcessTree } from './process-tree.js';
 import { checkSessionProgress, type ProgressCheckResult } from './session-progress.js';
 import { LocalImageError, readLocalImage, readLocalVideoChunk } from './session-local-image.js';
+import { FsBrowser, type FsBrowserSection } from './fs-browser.js';
+import { workspaceFiles, type WorkspaceFileRequest } from './session-workspace-files.js';
 import {
   fetchSessionCredential,
   patchAgentSessionState,
@@ -71,14 +73,14 @@ import type { RuntimeEvent } from './runtime/runtime-events.js';
 import { readLocalWebPage, type LocalWebRequest } from './local-web-preview.js';
 
 /** 서버 payload (apps/server/src/common/types/stream-events.ts AgentSessionRequestPayload). */
-export interface AgentSessionRequest {
+export interface AgentSessionRequest extends WorkspaceFileRequest {
   manager_id: string;
   account_id?: string;
   cli: string;
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload';
   web_preview?: LocalWebRequest;
   request_id?: string;
   session_id?: string | null;
@@ -550,6 +552,7 @@ export class AgentSessionRunner {
     & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes'>;
   readonly #store: AgentSessionStore;
   readonly #workspaces: SessionWorkspaces;
+  #workspaceBrowser?: FsBrowser;
   readonly #live = new Map<string, LiveSession>();
   readonly #opening = new Map<string, Promise<LiveSession>>();
   /** 프로세스가 먼저 죽어 #live 에서 빠진 세션 — stopAll 이 마지막 상태 전송까지 기다린다. */
@@ -798,6 +801,21 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result });
           return;
         }
+        case 'workspace_list':
+        case 'workspace_upload': {
+          if (!request.account_id || request.account_id !== this.#config.account_id
+              || request.manager_id !== this.#options.getManagerId()) {
+            throw Object.assign(new Error('Workspace owner mismatch.'), { code: 'account_access_denied' });
+          }
+          if (!sessionId) throw Object.assign(new Error('Existing session required.'), { code: 'not_found' });
+          const live = this.#live.get(this.#key(cli, sessionId));
+          const cwd = live?.cwd || (await this.#store.readSessionInfo(cli, sessionId)).session?.cwd;
+          if (!cwd) throw Object.assign(new Error('Session working directory unavailable.'), { code: 'not_found' });
+          this.#workspaceBrowser ??= new FsBrowser(this.#config, this.#config.fs_browser as FsBrowserSection | undefined);
+          const result = await workspaceFiles(cwd, this.#workspaceBrowser, request.op, request);
+          await this.#reply(requestId, op, { ok: true, result });
+          return;
+        }
         case 'local_image': {
           // 에이전트가 답에 적은 경로의 미리보기 파일(Codex 앱이 `![alt](E:/…png)` 를 그리는 것과 같은 일).
           // 이미지뿐 아니라 html/md 도 같은 통으로 읽는다 — 상대 경로의 기준은 살아 있는 세션의 cwd,
@@ -911,7 +929,7 @@ export class AgentSessionRunner {
     const managerId = this.#options.getManagerId();
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
-    const short = ['list', 'info', 'usage_limits'].includes(op);
+    const short = ['list', 'info', 'usage_limits', 'workspace_list', 'workspace_upload'].includes(op);
     const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;

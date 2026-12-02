@@ -251,14 +251,30 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   preview_invalid: 400,
   preview_busy: 429,
   session_busy: 409,
+  file_exists: 409,
+  file_too_large: 413,
+  path_denied: 403,
 };
 // local_video 는 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000 } as const;
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000 } as const;
 /**
  * 매니저 스트림이 없는 동안 보낸 요청 중 **다시 보내도 안전한 것**(읽기 전용). `open` 은 빠진다 —
  * 첫 요청이 실제로는 닿았을 수 있어 두 번 열면 세션 프로세스가 둘이 된다.
  */
-const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'image', 'local_image', 'local_video']);
+const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'image', 'local_image', 'local_video', 'workspace_list']);
+const WORKSPACE_FILE_MAX_BYTES = 5 * 1024 * 1024;
+
+function workspaceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !value.startsWith('.')
+    && Buffer.byteLength(value) <= 255 && !/[\/\\:\x00-\x1f\x7f]/.test(value);
+}
+
+function workspaceDirectory(path: unknown): string {
+  if (typeof path !== 'string' || path.length > 4096 || (path !== '' && !path.split('/').every(workspaceName))) {
+    throw new AgentSessionError(400, 'invalid_path');
+  }
+  return path;
+}
 /** 스트림이 붙은 뒤 재전송까지 — SSE 핸들러가 Observable 을 돌려주고 구독되기를 기다린다. */
 const REDELIVER_DELAY_MS = 1_000;
 /** 매니저 쪽 프로세스가 살아 있어야만 성립하는 상태 — 매니저가 "없다" 고 답하면 유령이다. */
@@ -1191,12 +1207,15 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   /** 매니저 → 서버. request_id 소유 매니저만 풀 수 있다. */
-  resolveRpc(requestId: string, managerId: string, body: RpcResponseBody, hostKeyAccount?: string): { ok: boolean; reason?: string } {
+  resolveRpc(requestId: string, managerId: string, body: RpcResponseBody, hostKeyAccount?: string, fullHostKey = false): { ok: boolean; reason?: string } {
     const entry = this.pending.get(requestId);
     if (!entry) return { ok: false, reason: 'Unknown or expired request_id' };
     if (entry.manager_id !== managerId) return { ok: false, reason: 'request_id belongs to a different Runtime Host' };
     if (entry.op === 'web_preview' && (!hostKeyAccount || entry.account_id !== hostKeyAccount)) {
       return { ok: false, reason: 'Preview replies require the owning Runtime Host key' };
+    }
+    if ((entry.op === 'workspace_list' || entry.op === 'workspace_upload') && (!fullHostKey || entry.account_id !== hostKeyAccount)) {
+      return { ok: false, reason: 'Workspace replies require the owning Runtime Host key' };
     }
     clearTimeout(entry.timer);
     this.pending.delete(requestId);
@@ -1378,14 +1397,61 @@ export class AgentSessionsService implements OnModuleDestroy {
 
   // ─── 사용자 쓰기 ───────────────────────────────────────────────────────
 
-  async webPreviewPorts(accountId: string, managerId: string, cli: string, sessionId: string) {
+  private async requireSessionHost(accountId: string, managerId: string, cli: string, sessionId: string) {
     this.assertSessionId(sessionId);
     await this.requireManagerAgent(accountId, managerId);
     const pinned = await this.dataSource.getRepository(AgentSessionExecution).findOne({
       where: { manager_id: managerId, cli, session_id: sessionId }, select: ['account_id'],
     });
     if (pinned && pinned.account_id !== accountId) throw new AgentSessionError(403, 'account_access_denied');
-    return this.requireHost(accountId, managerId, cli).web_preview_ports;
+    return this.requireHost(accountId, managerId, cli);
+  }
+
+  async webPreviewPorts(accountId: string, managerId: string, cli: string, sessionId: string) {
+    return (await this.requireSessionHost(accountId, managerId, cli, sessionId)).web_preview_ports;
+  }
+
+  private async workspaceRpc<T>(accountId: string, userId: string, managerId: string, cli: string, sessionId: string,
+    op: 'workspace_list' | 'workspace_upload', fields: { directory: string; file_name?: string; file_base64?: string }) {
+    await this.requireSessionHost(accountId, managerId, cli, sessionId);
+    try {
+      return await this.rpc<T>(managerId, cli, op, { account_id: accountId, session_id: sessionId, ...fields }, userId);
+    } catch (err) {
+      if (err instanceof AgentSessionError && err.code === 'bad_request') {
+        if (/unknown.*op/i.test(err.message)) throw new AgentSessionError(501, 'manager_outdated', 'Update the agent manager to use session files.');
+        throw new AgentSessionError(400, 'bad_request');
+      }
+      throw err;
+    }
+  }
+
+  async listWorkspaceFiles(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, path: unknown) {
+    const directory = workspaceDirectory(path);
+    type Entry = { name: string; type: 'directory' | 'file' };
+    const result = await this.workspaceRpc<{ path: string; entries: Entry[]; truncated: boolean }>(
+      accountId, userId, managerId, cli, sessionId, 'workspace_list', { directory });
+    if (result?.path !== directory || !Array.isArray(result.entries) || result.entries.length > 1000 ||
+        typeof result.truncated !== 'boolean' || !result.entries.every(e => workspaceName(e?.name) && (e.type === 'file' || e.type === 'directory'))) {
+      throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'invalid_workspace_reply');
+    }
+    return { path: directory, entries: result.entries.map(({ name, type }) => ({ name, type })), truncated: result.truncated };
+  }
+
+  async uploadWorkspaceFile(accountId: string, userId: string, managerId: string, cli: string, sessionId: string,
+    path: unknown, name: unknown, base64: unknown) {
+    const directory = workspaceDirectory(path);
+    if (!workspaceName(name)) throw new AgentSessionError(400, 'invalid_path');
+    if (typeof base64 !== 'string') throw new AgentSessionError(400, 'bad_request');
+    if (base64.length > 4 * Math.ceil(WORKSPACE_FILE_MAX_BYTES / 3)) throw new AgentSessionError(413, 'file_too_large');
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length > WORKSPACE_FILE_MAX_BYTES) throw new AgentSessionError(413, 'file_too_large');
+    if (bytes.toString('base64') !== base64) throw new AgentSessionError(400, 'bad_request');
+    const result = await this.workspaceRpc<{ path: string; size: number }>(accountId, userId, managerId, cli, sessionId,
+      'workspace_upload', { directory, file_name: name, file_base64: base64 });
+    if (result?.path !== (directory ? directory + '/' + name : name) || result.size !== bytes.length) {
+      throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'invalid_workspace_reply');
+    }
+    return { path: result.path, size: result.size };
   }
 
   async readWebPreview(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, target: NonNullable<AgentSessionRequestPayload['web_preview']>) {
