@@ -27,6 +27,42 @@ function browser(t) {
   return storage;
 }
 
+test('a ten-character passphrase creates, unlocks and restores a vault', async t => {
+  const storage = browser(t);
+  for (const tooShort of ['가'.repeat(9), '🔑'.repeat(9)]) {
+    await assert.rejects(createVault(alice, tooShort), code('invalid'));
+    assert.equal(hasVault(alice), false);
+  }
+  const tenCharacters = '가'.repeat(10);
+  const created = await createVault(alice, tenCharacters);
+  const backup = exportVaultBackup(alice);
+  lockVault(created);
+  const reopened = await unlockVault(alice, tenCharacters);
+  assert.equal(reopened.publicKey, created.publicKey);
+  lockVault(reopened);
+  storage.delete(vaultStorageKey(alice));
+  const restored = await restoreVaultBackup(alice, backup, tenCharacters);
+  assert.equal(restored.publicKey, created.publicKey);
+});
+
+test('vaults created under the earlier UTF-16 minimum retain their original passphrases', async t => {
+  const storage = browser(t);
+  const legacyPhrase = '🔑'.repeat(8); // Previously valid: 16 UTF-16 units.
+  // Supply the old key material to the real v1 encryption path to make a legacy backup.
+  const originalImport = webcrypto.subtle.importKey.bind(webcrypto.subtle);
+  const legacyImport = t.mock.method(webcrypto.subtle, 'importKey', (format, data, algorithm, ...options) =>
+    originalImport(format, algorithm === 'PBKDF2' ? new TextEncoder().encode(legacyPhrase) : data, algorithm, ...options));
+  const created = await createVault(alice, phrase);
+  legacyImport.mock.restore();
+  const backup = exportVaultBackup(alice);
+  lockVault(created);
+  const unlocked = await unlockVault(alice, legacyPhrase);
+  assert.equal(unlocked.publicKey, created.publicKey);
+  lockVault(unlocked);
+  storage.delete(vaultStorageKey(alice));
+  assert.equal((await restoreVaultBackup(alice, backup, legacyPhrase)).publicKey, created.publicKey);
+});
+
 test('owned vault encrypts records and signing key, locks, restores and signs the exact challenge', async t => {
   const storage = browser(t);
   const session = await createVault(alice, phrase);

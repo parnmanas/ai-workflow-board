@@ -88,28 +88,8 @@ test.describe('Personal password manager', () => {
     });
   });
 
-  const destinations = [
-    'https://vault.bitwarden.com/',
-    'https://vault.bitwarden.eu/',
-    'https://bitwarden.com/help/auto-fill-browser/',
-  ];
-
-  async function expectVaultLinks(panel) {
-    await expect(panel).toBeVisible();
-    const links = panel.getByRole('link');
-    await expect(links).toHaveCount(destinations.length);
-    const hrefs = await links.evaluateAll(nodes => nodes.map(node => node.getAttribute('href')));
-    expect(hrefs.sort()).toEqual([...destinations].sort());
-    for (const link of await links.all()) {
-      await expect(link).toHaveAttribute('target', '_blank');
-      await expect(link).toHaveAttribute('rel', /\bnoopener\b/);
-      await expect(link).toHaveAttribute('rel', /\bnoreferrer\b/);
-    }
-    await expect(panel.locator('form, input, textarea, select, [contenteditable="true"]')).toHaveCount(0);
-  }
-
   for (const [owner, width] of [['a', 1440], ['b', 390]]) {
-    test(`owner ${owner} opens the password manager from the ${width}px sidebar and untrusted URLs cannot replace vault links`, async ({ page, context }) => {
+    test(`owner ${owner} opens the on-device vault from the ${width}px settings menu`, async ({ page }) => {
       const accountId = `account-${owner}`;
       const mobile = width === 390;
       await page.setViewportSize({ width, height: 844 });
@@ -144,8 +124,12 @@ test.describe('Personal password manager', () => {
       await expect(page).toHaveURL(/\/settings\/password-manager$/);
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('currentAccountId'))).toBe(accountId);
-      const panel = page.getByRole('region', { name: 'Bitwarden', exact: true });
-      await expectVaultLinks(panel);
+      const panel = page.getByRole('region', { name: '이 기기의 보관함', exact: true });
+      const setup = panel.getByRole('button', { name: '이 기기에 보관함 만들기' });
+      await expect(setup).toBeVisible();
+      await expect(panel).toContainText('10자 이상');
+      await expect(page.getByRole('heading', { name: 'Bitwarden', exact: true })).toHaveCount(0);
+      await expect(page.locator('a[href*="bitwarden."]')).toHaveCount(0);
       if (mobile) {
         await expect(page.getByRole('button', { name: '개방형 탐색' })).toHaveAttribute('aria-expanded', 'false');
       } else {
@@ -153,43 +137,44 @@ test.describe('Personal password manager', () => {
         await settings.getByRole('button', { name: '설정 개요', exact: true }).click();
         await page.getByRole('region', { name: '계정', exact: true }).getByRole('button', { name: new RegExp(title) }).click();
         await expect(page).toHaveURL(/\/settings\/password-manager$/);
-        await expectVaultLinks(panel);
+        await expect(setup).toBeVisible();
       }
 
       await page.goto('/settings/password-manager?redirect=https%3A%2F%2Fother.invalid%2Fitem&item=malformed%2Fid#https://other.invalid');
-      await expectVaultLinks(panel);
+      await expect(setup).toBeVisible();
       await expect(panel).not.toContainText(/other\.invalid|malformed/);
       expect(unexpectedRequests).toEqual([]);
       expect(errors).toEqual([]);
-
-      // Fulfill this exact navigation locally before any network connection.
-      // The outer route still blocks every other provider request.
-      let headers;
-      await context.route(destinations[0], async route => {
-        headers = await route.request().allHeaders();
-        await route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' });
-      });
-      const popupReady = page.waitForEvent('popup');
-      await panel.locator(`a[href="${destinations[0]}"]`).click();
-      const popup = await popupReady;
-      await popup.waitForLoadState();
-      expect(popup.url()).toBe(destinations[0]);
-      expect(headers.referer).toBeUndefined();
-      expect(await popup.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
-      expect(unexpectedRequests).toEqual([]);
     });
   }
 
-  const phrase = 'synthetic vault phrase for testing';
-  async function activate(page) {
+  const phrase = 'fixture-10';
+  async function openVaultSetup(page) {
     await fixture(page, true);
     await page.goto('/settings/password-manager');
     const panel = page.getByRole('region', { name: 'On-device vault' });
     await panel.getByRole('button', { name: 'Set up local vault' }).click();
-    await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
-    await panel.getByLabel('Confirm vault passphrase').fill(phrase + '-different');
+    return panel;
+  }
+
+  test('activation rejects a nine-character passphrase and a mismatched confirmation', async ({ page }) => {
+    const panel = await openVaultSetup(page);
+    const passphrase = panel.getByLabel('Vault passphrase', { exact: true });
+    const confirmation = panel.getByLabel('Confirm vault passphrase');
+    await passphrase.fill('fixture-9');
+    await confirmation.fill('fixture-9');
+    await panel.getByRole('button', { name: 'Activate vault' }).click();
+    expect(await passphrase.evaluate(input => input.validity.tooShort)).toBe(true);
+    expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('awb.personalVault.')))).toBe(false);
+    await passphrase.fill(phrase);
+    await confirmation.fill(phrase + '-different');
     await panel.getByRole('button', { name: 'Activate vault' }).click();
     await expect(panel.getByRole('alert')).toHaveText('The two passphrases must match.');
+  });
+
+  async function activate(page) {
+    const panel = await openVaultSetup(page);
+    await panel.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
     await panel.getByLabel('Confirm vault passphrase').fill(phrase);
     await panel.getByRole('button', { name: 'Activate vault' }).click();
     await expect(panel.getByRole('button', { name: 'Lock vault' })).toBeVisible();
@@ -340,7 +325,7 @@ test.describe('Personal password manager', () => {
       await page.goto('/settings/password-manager');
       await expect(page.getByText('Switch to your personal account to use the on-device vault.')).toBeVisible();
       await expect(page.getByRole('region', { name: 'On-device vault' })).toHaveCount(0);
-      await expect(page.getByRole('link', { name: 'Open US vault' })).toBeVisible();
+      await expect(page.locator('a[href*="bitwarden."]')).toHaveCount(0);
     }
   });
 
@@ -435,7 +420,6 @@ test.describe('Personal password manager', () => {
       await page.goto('/settings/password-manager');
       await expect(page.getByRole('heading', { name: heading })).toBeVisible();
       await expect(page.getByRole('region', { name: 'On-device vault' })).toHaveCount(0);
-      await expect(page.locator('a[href*="bitwarden"]')).toHaveCount(0);
       expect(errors).toEqual([]);
     });
   }

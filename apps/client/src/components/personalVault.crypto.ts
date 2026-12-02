@@ -12,6 +12,7 @@ export class VaultError extends Error {
 // Version 1 uses PBKDF2-HMAC-SHA256 and AES-256-GCM. The version and full
 // ownership domain are authenticated, and each encryption gets an independent IV.
 const ITERATIONS = 600_000;
+export const MIN_VAULT_PASSPHRASE_LENGTH = 10;
 const MAX_PLAINTEXT = 512 * 1024;
 const MAX_SERIALIZED = 720_000;
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
@@ -116,9 +117,12 @@ function envelope(snapshot: string): Envelope {
   } catch { throw new VaultError('corrupt'); }
 }
 
-async function derive(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  if (typeof passphrase !== 'string' || passphrase.length < 16 || passphrase.length > 1024
+async function derive(passphrase: string, salt: Uint8Array<ArrayBuffer>, creating = false): Promise<CryptoKey> {
+  if (typeof passphrase !== 'string' || passphrase.length < MIN_VAULT_PASSPHRASE_LENGTH || passphrase.length > 1024
       || !passphrase.trim() || /\p{Surrogate}/u.test(passphrase)) throw new VaultError('invalid');
+  // Earlier vaults counted UTF-16 units. Enforce the code-point minimum only on creation
+  // so an existing passphrase with supplementary characters can still decrypt its vault.
+  if (creating && [...passphrase].length < MIN_VAULT_PASSPHRASE_LENGTH) throw new VaultError('invalid');
   const bytes = utf8.encode(passphrase);
   try {
     const material = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveKey']);
@@ -200,7 +204,7 @@ export async function createVault(scope: VaultScope, passphrase: string): Promis
   const storageKey = vaultStorageKey(scope);
   if (read(storageKey) !== null) throw new VaultError('exists');
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const aes = await derive(passphrase, salt);
+  const aes = await derive(passphrase, salt, true);
   const pair = await crypto.subtle.generateKey(signingParams, true, ['sign', 'verify']);
   // Persist only the curve coordinates and fixed usages. Native JWK exports
   // may contain optional implementation-specific fields.

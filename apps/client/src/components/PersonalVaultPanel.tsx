@@ -8,11 +8,12 @@ import { triggerBlobDownload } from './chat/utils/attachments';
 import SiteAccessSettings from './SiteAccessSettings';
 import VaultLogins from './VaultLogins';
 import {
-  createVault, exportVaultBackup, hasVault, lockVault, restoreVaultBackup, unlockVault, VaultError,
+  createVault, exportVaultBackup, hasVault, lockVault, MIN_VAULT_PASSPHRASE_LENGTH, restoreVaultBackup, unlockVault, VaultError,
   vaultStorageKey, type VaultSession,
 } from './personalVault.crypto';
 
 const idleMs = 5 * 60 * 1000;
+const newPassphrasePattern = String.raw`[\s\S]{${MIN_VAULT_PASSPHRASE_LENGTH},}`;
 type Mode = 'create' | 'unlock' | 'restore';
 
 function issueMessage(error: unknown): string {
@@ -213,7 +214,7 @@ export default function PersonalVaultPanel({ userId, accountId }: { userId: stri
         <SiteAccessSettings scope={scope} session={session} />
       </> : present !== null && <>
         <p>{t('Logins are encrypted in this browser for your AWB account. Keep an encrypted backup before clearing browser data or changing devices.')}</p>
-        {!present && <p>{t('Use a unique vault passphrase of at least 16 characters. If you forget it, AWB cannot recover your logins, even from a backup.')}</p>}
+        {!present && formMode !== 'restore' && <p id="vault-passphrase-help">{t('Use a unique vault passphrase of at least {0} characters. If you forget it, AWB cannot recover your logins, even from a backup.', { 0: MIN_VAULT_PASSPHRASE_LENGTH })}</p>}
         {!formMode ? <div className="personal-vault-actions">
           <Button type="button" onClick={() => { setMessage(''); setMode('create'); }}>{t('Set up local vault')}</Button>
           <Button type="button" variant="secondary" onClick={() => { setMessage(''); setMode('restore'); }}>{t('Restore encrypted backup')}</Button>
@@ -223,8 +224,10 @@ export default function PersonalVaultPanel({ userId, accountId }: { userId: stri
               <p>{t('Restore a backup saved with this AWB server and account. Enter the original vault passphrase.')}</p>
               <label>{t('AWB encrypted backup')}<input ref={backup} type="file" accept=".json,application/json" required /></label>
             </>}
-            <label>{t('Vault passphrase')}<input ref={passphrase} type="password" autoComplete="off" required minLength={16} maxLength={1024} /></label>
-            {formMode === 'create' && <label>{t('Confirm vault passphrase')}<input ref={repeated} type="password" autoComplete="off" required minLength={16} maxLength={1024} /></label>}
+            <label>{t('Vault passphrase')}<input ref={passphrase} type="password" autoComplete="off" required minLength={MIN_VAULT_PASSPHRASE_LENGTH} maxLength={1024}
+              pattern={formMode === 'create' ? newPassphrasePattern : undefined} aria-describedby={formMode === 'create' ? 'vault-passphrase-help' : undefined} /></label>
+            {formMode === 'create' && <label>{t('Confirm vault passphrase')}<input ref={repeated} type="password" autoComplete="off" required minLength={MIN_VAULT_PASSPHRASE_LENGTH}
+              maxLength={1024} pattern={newPassphrasePattern} aria-describedby="vault-passphrase-help" /></label>}
             <div className="personal-vault-actions">
               <Button type="submit">{formMode === 'unlock' ? t('Unlock vault') : formMode === 'restore' ? t('Restore encrypted backup') : t('Activate vault')}</Button>
               {formMode !== 'unlock' && <Button type="button" variant="secondary" onClick={() => { clearPassphrase(); setMode(null); setMessage(''); }}>{t('Cancel')}</Button>}
