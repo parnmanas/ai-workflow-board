@@ -735,10 +735,11 @@ html/md 보고서(`[결과](./report.html)`, `![결과](./notes.md)` — `!` 유
    같은 `local_image` op·같은 에러 코드를 쓰므로, 낡은 매니저는 html/md 를 `not_image` 로 거절할 뿐 깨지지 않는다.
 4. 응답은 `Cache-Control: no-store` — `image/:ref` 와 달리 내용 주소가 아니다. 같은 경로의 파일은
    다시 그려질 수 있고, Codex 앱은 경로로 캐시해 덮어쓴 스크린샷을 옛 그림으로 보여 준 버그가 있었다.
-5. 화면(`SessionTranscript`): html 은 `sandbox=""` iframe(높이 480, 스크립트·같은-origin 전부 차단) +
-   다운로드 링크(새 탭 Blob URL 은 샌드박스가 안 걸리므로 "새 탭에서 열기"를 두지 않는다). md 는 텍스트로
-   받아 `Markdown`으로 카드에 그린다. 서버는 `text/html`
-   응답에 `Content-Security-Policy: sandbox` 를 덧붙여 URL 직접 열기까지 막는다.
+5. 화면(`SessionTranscript`)은 호스트에서 받은 HTML을 `sandbox=""` iframe의 `srcDoc`으로 표시한다.
+   보고서에 포함된 본문, 인라인 스타일, 데이터 URI 이미지를 볼 수 있다. 스크립트 실행과 외부 리소스 요청은
+   차단하며, 다운로드 링크는 원본 파일을 저장한다. HTML·Markdown 링크의 쿼리와 프래그먼트는 호스트에 보낼
+   파일 경로에서 제외한다. Markdown은 텍스트로 받아 카드에 그린다. 서버는 `text/html` 응답에도
+   `Content-Security-Policy: sandbox`를 적용한다.
 
 ### 답에 적은 영상 (`local_video` RPC · 원격 영상 링크)
 

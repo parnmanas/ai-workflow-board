@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import helmet from 'helmet';
 import { cliCatalog } from '../src/cli/catalog.ts';
 
 const message = (index) => `History message ${String(index).padStart(3, '0')}`;
@@ -64,13 +67,56 @@ async function fixture(page) {
         body: JSON.stringify(error ? { error } : { session: live, live, events: events(from, to), next_before: next }) });
       item.resolve();
     },
-    async emit(index) {
+    async emit(index, text = message(index)) {
       await page.evaluate(data => window.historyTestStream.dispatchEvent(new MessageEvent('agent_session_event', {
         data: JSON.stringify(data),
-      })), { manager_id: host.manager_id, cli: 'codex', session_id: live.session_id, event: event(index) });
+      })), { manager_id: host.manager_id, cli: 'codex', session_id: live.session_id, event: { ...event(index), payload: { text } } });
     },
   };
 }
+
+test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page }) => {
+  const session = await fixture(page);
+  await expect(page.getByText(message(79), { exact: true })).toBeVisible();
+  // Apply the server policy after Vite's development bootstrap, before delivering the report.
+  // Load the TypeScript source with the server's decorator configuration. Client-only CI has no server build.
+  const directives = JSON.parse(execFileSync(process.execPath,
+    ['--import', 'tsx', '-p', 'JSON.stringify(require("./src/common/security-headers.ts").CSP_DIRECTIVES)'],
+    { cwd: new URL('../../server/', import.meta.url), encoding: 'utf8' }));
+  const headers = {};
+  helmet.contentSecurityPolicy({ directives })({}, {
+    setHeader: (name, value) => { headers[name] = value; },
+  }, () => {});
+  await page.evaluate(policy => {
+    const meta = document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = policy;
+    document.head.append(meta);
+  }, headers['Content-Security-Policy']);
+
+  const report = '<!doctype html><meta charset="utf-8"><h1>검증 결과</h1>'
+    + '<img src="/synthetic-preview-asset.svg"><script>document.querySelector("h1").textContent="Script ran"</script>';
+  const requested = [];
+  let assetRequests = 0;
+  await page.route('**/synthetic-preview-asset.svg', route => { assetRequests++; return route.abort(); });
+  await page.route('**/api/agent-sessions/hosts/history-host/codex/sessions/history-session/local-image?*', async route => {
+    const req = route.request();
+    requested.push(new URL(req.url()).searchParams.get('path'));
+    const scoped = (await req.headerValue('authorization')) === 'Bearer history-test'
+      && (await req.headerValue('x-account-id')) === 'history-account';
+    await route.fulfill(scoped ? { contentType: 'text/html; charset=utf-8', body: report } : { status: 403 });
+  });
+  await session.emit(80, '[Report](./report.html?rev=2#section)');
+  const preview = page.locator('[data-block="markdown-file"]');
+  await expect(preview.locator('iframe')).toHaveAttribute('sandbox', '');
+  await expect(preview.frameLocator('iframe').getByRole('heading')).toHaveText('검증 결과');
+  expect(requested).toEqual(['./report.html']);
+  expect(assetRequests).toBe(0);
+
+  const [download] = await Promise.all([page.waitForEvent('download'), preview.getByRole('link').click()]);
+  expect(download.suggestedFilename()).toBe('report.html');
+  expect(await readFile(await download.path(), 'utf8')).toBe(report);
+});
 
 test('/clear opens a fresh session and the previous history is still reachable', async ({ page }) => {
   const { live } = await fixture(page);
