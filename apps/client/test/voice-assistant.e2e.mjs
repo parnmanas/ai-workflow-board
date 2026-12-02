@@ -4,7 +4,7 @@ import { cliCatalog } from '../src/cli/catalog.ts';
 const account = { id: 'a1', name: 'Personal' };
 test.use({ launchOptions: { executablePath: process.env.CHROME_PATH || undefined,
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
-async function voiceFixture(page, { talk = true, phone = true, admin = false } = {}) {
+async function voiceFixture(page, { talk = true, phone = true, admin = false, settingsSaveDelay = 0 } = {}) {
   const providers = { openai: true, gemini: true, elevenlabs: true };
   const calls = [];
   const submissions = [];
@@ -48,7 +48,13 @@ async function voiceFixture(page, { talk = true, phone = true, admin = false } =
     if (path === '/voice/phone/calls/call1') body = calls[0];
     if (path === '/voice/phone/calls/call1/cancel') { calls[0].status = 'canceled'; body = calls[0]; }
     if (path === '/admin/settings') {
-      if (req.method() === 'PATCH') { updates.push(req.postDataJSON().settings); Object.assign(settings, updates.at(-1)); body = {success:true}; }
+      if (req.method() === 'PATCH') {
+        updates.push(req.postDataJSON().settings);
+        Object.assign(settings, updates.at(-1));
+        // 요청 접수와 저장 완료 사이에 다음 편집이 끼어드는 경쟁을 재현한다.
+        if (settingsSaveDelay) await new Promise(resolve => setTimeout(resolve, settingsSaveDelay));
+        body = {success:true};
+      }
       else body = Object.entries(settings).map(([key,value]) => ({key,value,description:'',is_secret:key.endsWith('api_key')}));
     }
     await route.fulfill({ json: body });
@@ -57,13 +63,16 @@ async function voiceFixture(page, { talk = true, phone = true, admin = false } =
 }
 
 test('Voice settings save each selected live provider while preserving masked keys', async ({ page }) => {
-  const { updates } = await voiceFixture(page, { admin: true });
+  const { updates } = await voiceFixture(page, { admin: true, settingsSaveDelay: 150 });
   await page.goto('/admin/voice');
   const model = page.getByLabel('기본 실시간 음성 모델', { exact: true });
+  const save = page.getByRole('button', { name: '저장', exact: true }).first();
   for (const provider of ['gemini','elevenlabs','openai']) {
     await model.selectOption(provider);
-    await page.getByRole('button', { name: '저장', exact: true }).first().click();
+    await save.click();
     await expect.poll(() => updates.at(-1)).toEqual({ 'voice.live.provider': provider });
+    // PATCH 접수만으로는 저장이 끝나지 않는다. 재조회 후 저장 버튼이 돌아올 때까지 기다린다.
+    await expect(save).toBeDisabled();
     await expect(model).toHaveValue(provider);
   }
 });
