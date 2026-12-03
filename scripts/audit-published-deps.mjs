@@ -104,6 +104,59 @@ const AUDIT_LEVEL = 'moderate';
  */
 export const PUBLISHED_TREE_INSTALL_SCRIPTS_ALLOWED = new Set([]);
 
+/**
+ * 발행 트리에서 **기한을 두고** 수용한 advisory.
+ *
+ * 발행 트리는 소비자 쪽 npm 이 해석하므로 루트 `overrides` 가 닿지 않는다. 상류가 고친
+ * 버전을 내지 않은 전이 의존성은 우리 매니페스트로 올릴 방법이 없다. 그 경우에만, 닿는
+ * 경로와 근거를 적고 만료일을 둔다. 수용은 좁게 걸린다:
+ *
+ *   - 패키지 이름과 advisory 식별자가 둘 다 일치해야 한다(같은 패키지의 새 advisory 는 막힌다).
+ *   - 심각도가 high 이상으로 오르면 수용하지 않는다.
+ *   - 그 패키지를 끌어오는 부모가 `onlyVia` 하나뿐이어야 한다(다른 경로가 생기면 막힌다).
+ *   - `expires` 가 지나면 다시 실패한다 — 그때 상류 수정본을 확인하고 지우거나 연장한다.
+ *
+ * @stablelib/ed25519 (GHSA-x3ff-w252-2g7j, 서명 가변성): claude-agent-acp →
+ * @anthropic-ai/claude-agent-sdk → @anthropic-ai/sdk(peer) → standardwebhooks 로만 들어온다.
+ * standardwebhooks 최신(1.4.1)이 여전히 `^1.0.3` 을 선언하고 고친 버전은 2.x 뿐이다.
+ * 이 라이브러리는 웹훅 서명 검증에만 쓰이고 매니저와 ACP 어댑터는 웹훅을 받지 않는다.
+ */
+export const PUBLISHED_TREE_ACCEPTED_ADVISORIES = [
+  {
+    name: '@stablelib/ed25519',
+    advisory: 'GHSA-x3ff-w252-2g7j',
+    onlyVia: 'standardwebhooks',
+    expires: '2027-01-31',
+    reason: 'standardwebhooks 에 수정본이 없고, 웹훅 서명 검증 경로는 매니저에서 실행되지 않는다',
+  },
+];
+
+/** 해석된 lockfile 에서 `name` 을 의존성으로 선언한 패키지 이름들. */
+export function dependentsOf(lock, name) {
+  const out = new Set();
+  for (const [key, entry] of Object.entries(lock?.packages ?? {})) {
+    if (!key) continue;
+    const declared = { ...entry?.dependencies, ...entry?.optionalDependencies, ...entry?.peerDependencies };
+    if (Object.hasOwn(declared, name)) out.add(key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length));
+  }
+  return out;
+}
+
+/** findings 를 막는 것과 기한부로 수용한 것으로 나눈다. 조건이 하나라도 어긋나면 막는다. */
+export function splitAcceptedFindings(findings, lock, now = new Date(), accepted = PUBLISHED_TREE_ACCEPTED_ADVISORIES) {
+  const result = { blocking: [], accepted: [] };
+  for (const finding of findings) {
+    const rule = accepted.find((r) => r.name === finding.name && String(finding.url ?? '').endsWith('/' + r.advisory));
+    const expires = rule ? Date.parse(rule.expires + 'T23:59:59Z') : NaN;
+    const parents = rule ? dependentsOf(lock, rule.name) : new Set();
+    const ok = !!rule && ['low', 'moderate'].includes(finding.severity) && now.getTime() <= expires
+      && parents.size === 1 && parents.has(rule.onlyVia);
+    if (ok) result.accepted.push({ ...finding, expires: rule.expires, reason: rule.reason });
+    else result.blocking.push(finding);
+  }
+  return result;
+}
+
 /** 발행되는 패키지의 매니페스트 경로. 이게 소비자가 해석하게 될 범위의 출처다. */
 export const PUBLISHED_MANIFEST = 'apps/agent-manager/package.json';
 
@@ -344,7 +397,12 @@ export async function resolveAndAudit(label, manifest) {
     // CI 의 npm 은 bulk 가 흔들리면 은퇴 대상인 quick 엔드포인트로 폴백하고, 그쪽은
     // workspaces lockfile 에 400 을 돌려줘 폴백이 성공할 수 있는 경우가 없다.
     // 조회 실패는 그대로 throw — 아래 호출부가 fail-closed 로 받는다.
-    const { findings } = await auditLockfile(lock, { level: AUDIT_LEVEL });
+    const { findings: all } = await auditLockfile(lock, { level: AUDIT_LEVEL });
+    const { blocking: findings, accepted } = splitAcceptedFindings(all, lock);
+    // 수용한 건도 매번 드러낸다 — 통과가 "문제 없음" 으로 읽히지 않게.
+    for (const f of accepted) {
+      console.log(`warn ${label} — 기한부 수용(${f.expires} 까지): [${f.severity}] ${f.name} ${f.installedVersions.join(', ')} — ${f.reason}\n       ${f.url}`);
+    }
     if (findings.length > 0) {
       const err = new Error(`${AUDIT_LEVEL} 이상 취약점 ${findings.length}건`);
       err.auditOutput = formatFindings(findings);

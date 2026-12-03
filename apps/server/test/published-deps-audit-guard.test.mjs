@@ -43,6 +43,9 @@ import {
   rangeProblem,
   unboundedRanges,
   unclassifiedDependencyBlocks,
+  PUBLISHED_TREE_ACCEPTED_ADVISORIES,
+  dependentsOf,
+  splitAcceptedFindings,
 } from '../../../scripts/audit-published-deps.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -377,4 +380,48 @@ test('허용목록이 비어 있지 않다면 --ignore-scripts 는 재검토돼�
     'install-script 허용목록에 항목이 있는데 self-update 가 여전히 스크립트를 건너뛴다 —' +
       ' 그 패키지가 필요로 하는 스크립트가 호스트에서 실행되지 않는다',
   );
+});
+
+// ── 기한부 수용 ───────────────────────────────────────────────────────────────
+
+const acceptedRule = { name: 'fixture-lib', advisory: 'GHSA-aaaa-bbbb-cccc', onlyVia: 'fixture-parent', expires: '2030-01-31', reason: 'fixture' };
+const acceptedFinding = {
+  name: 'fixture-lib', severity: 'moderate', title: 'fixture', vulnerableVersions: '<=2.0.0',
+  installedVersions: ['1.0.0'], url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+};
+const acceptedLock = (extraParent) => ({
+  packages: {
+    '': { dependencies: { top: '^1.0.0' } },
+    'node_modules/fixture-parent': { version: '1.0.0', dependencies: { 'fixture-lib': '^1.0.0' } },
+    'node_modules/fixture-lib': { version: '1.0.0' },
+    ...(extraParent ? { 'node_modules/@scope/other': { version: '1.0.0', peerDependencies: { 'fixture-lib': '*' } } } : {}),
+  },
+});
+
+test('기한부 수용은 이름·advisory·경로·심각도·기한이 모두 맞을 때만 걸린다', () => {
+  const now = new Date('2029-06-01T00:00:00Z');
+  const split = (finding, lock = acceptedLock(), at = now) => splitAcceptedFindings([finding], lock, at, [acceptedRule]);
+  assert.deepEqual(split(acceptedFinding).blocking, []);
+  assert.equal(split(acceptedFinding).accepted[0].expires, '2030-01-31');
+  // 같은 패키지의 다른 advisory, 다른 패키지의 같은 advisory 는 막힌다.
+  assert.equal(split({ ...acceptedFinding, url: 'https://github.com/advisories/GHSA-zzzz-zzzz-zzzz' }).blocking.length, 1);
+  assert.equal(split({ ...acceptedFinding, name: 'other-lib' }).blocking.length, 1);
+  // 심각도가 오르거나 모르는 값이면 막힌다.
+  for (const severity of ['high', 'critical', 'unknown']) assert.equal(split({ ...acceptedFinding, severity }).blocking.length, 1);
+  // 다른 부모가 끌어오기 시작하면 막힌다.
+  assert.deepEqual([...dependentsOf(acceptedLock(true), 'fixture-lib')].sort(), ['@scope/other', 'fixture-parent']);
+  assert.equal(split(acceptedFinding, acceptedLock(true)).blocking.length, 1);
+  // 만료일 다음 날부터 다시 실패한다.
+  assert.equal(split(acceptedFinding, acceptedLock(), new Date('2030-01-31T12:00:00Z')).blocking.length, 0);
+  assert.equal(split(acceptedFinding, acceptedLock(), new Date('2030-02-01T00:00:01Z')).blocking.length, 1);
+});
+
+test('실제 수용 목록은 항목마다 근거와 반년 이내 만료일을 갖는다', () => {
+  for (const rule of PUBLISHED_TREE_ACCEPTED_ADVISORIES) {
+    assert.match(rule.advisory, /^GHSA-[\w]{4}-[\w]{4}-[\w]{4}$/);
+    assert.ok(rule.name && rule.onlyVia && rule.reason.length >= 20, `${rule.name}: 경로와 근거가 필요하다`);
+    const expires = Date.parse(rule.expires + 'T23:59:59Z');
+    assert.ok(Number.isFinite(expires), `${rule.name}: 만료일 형식`);
+    assert.ok(expires - Date.now() < 184 * 24 * 3600 * 1000, `${rule.name}: 만료일은 반년을 넘기지 않는다`);
+  }
 });

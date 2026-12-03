@@ -163,7 +163,7 @@ test('local minimatch adapter is private repository source with only the patched
     version: '1.0.0',
     private: true,
     main: 'index.cjs',
-    dependencies: { minimatch: '^11.0.4' },
+    dependencies: { minimatch: '^11.0.10' },
   });
   assert.deepEqual(LOCK.packages[LOCAL_ADAPTER], {
     name: manifest.name,
