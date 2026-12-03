@@ -29,6 +29,7 @@ import type { CliAsyncQuestion, CliAsyncQuestionWatcher, CliSessionWatcher } fro
 import { findOnPath } from './find-on-path.js';
 import { describeHolders, findLockHolders, killHolder, selectKillTargets, type LockHolder } from './file-lock-holders.js';
 import { AGENT_MANAGER_HOME } from './constants.js';
+import { hostMcpArgs, resolveSelfCommand } from './self-path.js';
 import { acceptRuntimeCredential } from './runtime-credential.js';
 import type { InterruptedAgentSession } from './restart-resume.js';
 import { log } from './logging.js';
@@ -1669,6 +1670,13 @@ export class AgentSessionRunner {
         { name: 'X-AWB-Client-Type', value: 'agent-session' },
         { name: 'X-AWB-Session-Id', value: sessionId },
       ],
+    }, {
+      // Screen tools of this host (screenshot, windows, keys, mouse, vault_type), the same
+      // server ticket and chat agents get: a session drives the desktop through one path.
+      name: 'host',
+      command: resolveSelfCommand().command,
+      args: hostMcpArgs(),
+      env: [],
     }];
   }
 

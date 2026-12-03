@@ -798,6 +798,10 @@ test('Codex native MCP attribution overrides shared config for new and resumed s
     const headers = Object.fromEntries(awb.headers.map(({ name, value }) => [name, value]));
     assert.equal(headers.Authorization, 'Bearer manager-key');
     assert.equal(headers['X-AWB-Client-Type'], 'agent-session');
+    // Sessions get this host's screen tools from the same server as ticket and chat agents.
+    const host = params.mcpServers.find((server) => server.name === 'host');
+    assert.deepEqual(host.args.slice(-3, -1), ['mcp-host', '--config']);
+    assert.deepEqual(host.env, []);
     return { id: h.server.rpc(rpc).result.session_id, ref: headers['X-AWB-Session-Id'], home: env.CODEX_HOME };
   };
   const first = await open('rpc-native-first', null);

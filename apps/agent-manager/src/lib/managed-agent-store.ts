@@ -21,7 +21,7 @@ import { promises as fsp } from 'node:fs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MANAGED_AGENTS_DIR } from './constants.js';
-import { resolveSelfCommand } from './self-path.js';
+import { resolveSelfCommand, hostMcpArgs } from './self-path.js';
 import type { AgentRuntimeConfig } from './runtime/runtime-types.js';
 import { normalizeCredentialFields } from './credential-fields.js';
 
@@ -278,7 +278,7 @@ export async function writeMcpConfig(
       host: {
         type: 'stdio',
         command: self.command,
-        args: [...self.prefixArgs, 'mcp-host'],
+        args: hostMcpArgs(),
       },
     },
   };

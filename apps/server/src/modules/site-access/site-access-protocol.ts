@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { SiteActionGrant, SiteOperation } from '../../entities/SiteActionGrant';
+import type { SiteTypingRequest, TypingField } from '../../entities/SiteTypingRequest';
 
 export interface SiteOwner { userId: string; accountId: string }
 export interface SiteRuntime { accountId: string; hostId: string; runtimeKeyId: string; runtimeIdentity: string }
@@ -86,4 +87,36 @@ export function checkedResult(operation: SiteOperation, value: NonNullable<SiteA
     return { outcome: value.outcome, stars: value.stars, private: value.private, archived: value.archived };
   }
   throw new BadRequestException('invalid_site_result');
+}
+
+// ── Typing a vault login into a host window ──────────────────────────────
+
+export interface SiteHost { accountId: string; hostId: string }
+export interface TypingApproval { field: TypingField; sealed: string; signature: string }
+export const TYPING_MS = 5 * 60_000;
+/** The host may still report the outcome, and the agent read it, shortly after approval expires. */
+export const TYPING_RESULT_MS = 2 * 60_000;
+export const TYPING_FIELDS: readonly TypingField[] = ['username', 'password', 'username_password'];
+
+/** Window titles and agent notes are shown to the owner: one line, no control characters. */
+export function typingText(value: unknown, max: number): string {
+  if (typeof value !== 'string' || value.length > 4096) throw new BadRequestException('invalid_site_typing_request');
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
+}
+
+/** 65-byte ephemeral P-256 point, 12-byte IV, then at least the 16-byte GCM tag. */
+export function checkSealed(sealed: unknown): string {
+  if (typeof sealed !== 'string' || sealed.length < 126 || sealed.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(sealed)
+    || Buffer.from(sealed, 'base64url').toString('base64url') !== sealed) throw new BadRequestException('invalid_site_typing_request');
+  return sealed;
+}
+
+/** What the owner signs: this request, this host key and window, the chosen field and exactly this ciphertext. */
+export function typingIntent(row: SiteTypingRequest, field: TypingField, sealed: string): string {
+  return JSON.stringify({
+    protocol: 'awb-site-access-v1', purpose: 'type', id: row.id, generation: row.generation,
+    userId: row.user_id, accountId: row.account_id, expiresAt: row.expires_at.toISOString(),
+    hostId: row.host_id, hostKey: row.host_key, windowTitle: row.window_title, note: row.note,
+    field, sealed: createHash('sha256').update(sealed).digest('base64url'),
+  });
 }

@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { resolveCliBin } from '../cli-resolver.js';
-import { resolveSelfCommand } from '../self-path.js';
+import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
 import {
   ADAPTER_CAPABILITIES,
   type AdapterCredential,
@@ -741,7 +741,7 @@ export class CodexCliAdapter extends CliAdapter {
     const self = resolveSelfCommand();
     mcpServers.host = {
       command: self.command,
-      args: [...self.prefixArgs, 'mcp-host'],
+      args: hostMcpArgs(),
     };
     config.mcp_servers = mcpServers;
 

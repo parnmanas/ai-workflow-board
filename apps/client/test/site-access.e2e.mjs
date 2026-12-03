@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { cliCatalog } from '../src/cli/catalog.ts';
 import { startSiteRuntime } from './helpers/site-access-runtime.mjs';
+import { createTypingKey, openSealedLogin } from '../../agent-manager/src/lib/host-mcp/vault-typing.ts';
 
 const appOrigin = 'https://awb.test';
 const github = 'https://api.github.com';
@@ -52,6 +53,8 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
     const payload = req.postData() || '';
     const packet = [payload, req.url(), JSON.stringify(req.headers())];
     if (origin !== github && [phrase, token, login].some(value => packet.some(part => part.includes(value)))) leaked = true;
+    // A login approved for typing on a host leaves this page only as ciphertext.
+    if (['synthetic-vpn-password', 'synthetic.vpn.user'].some(value => packet.some(part => part.includes(value)))) leaked = true;
     if (origin !== appOrigin && packet.some(part => part.includes(runtime.token))) leaked = true;
     if (packet.some(part => part.includes(runtime.password)) && (origin !== appOrigin || pathname !== '/api/site-access/activate')) leaked = true;
     if (origin === github) {
@@ -150,6 +153,39 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
   await expect(access.getByLabel('GitHub token entry')).toHaveCount(0);
   await access.getByLabel('AWB sign-in password').fill(runtime.password);
   await access.getByRole('button', { name: 'Activate agent site access' }).click();
+
+  // A host asks to type a login into its focused window. The owner sees the host and window,
+  // chooses the VPN account and approves; only the requesting host key can open what is relayed.
+  const typing = page.getByRole('region', { name: 'Sign-in requests from your hosts' });
+  await expect(typing).toContainText('No sign-in request is waiting.');
+  const hostKey = await createTypingKey();
+  const asked = await runtime.typing.request({ hostKey: hostKey.publicKey, windowTitle: 'Synthetic Browser - Sign in', note: 'Synthetic VPN sign-in' });
+  const request = typing.getByRole('form', { name: 'Sign-in request from Synthetic runtime' });
+  await expect(request).toBeVisible({ timeout: 16_000 });
+  await expect(request).toContainText('Synthetic Browser - Sign in');
+  await expect(request).toContainText('Synthetic VPN sign-in');
+  const approveTyping = request.getByRole('button', { name: 'Approve and type on this host' });
+  await expect(approveTyping).toBeDisabled();
+  await request.getByLabel('Login to type').selectOption({ label: 'https://example.test' });
+  await expect(request.getByRole('alert')).toHaveText('This login has no username. Choose Password only.');
+  await request.getByLabel('Login to type').selectOption({ label: 'Synthetic VPN · synthetic.vpn.user' });
+  expect((await runtime.typing.collect(asked.id)).status).toBe('pending');
+  await approveTyping.click();
+  await expect(request).toHaveCount(0, { timeout: 16_000 });
+  const collected = await runtime.typing.collect(asked.id);
+  expect(collected.status).toBe('approved');
+  expect(await openSealedLogin(hostKey.privateKey, asked.id, collected.sealed)).toEqual({
+    field: 'username_password', username: 'synthetic.vpn.user', password: 'synthetic-vpn-password',
+  });
+  await expect(openSealedLogin((await createTypingKey()).privateKey, asked.id, collected.sealed)).rejects.toThrow();
+  expect((await runtime.typing.collect(asked.id)).status).toBe('delivered');
+  await runtime.typing.report(asked.id, 'success');
+  const declined = await runtime.typing.request({ hostKey: (await createTypingKey()).publicKey, windowTitle: 'Synthetic Browser - Sign in', note: '' });
+  await expect(request).toBeVisible({ timeout: 16_000 });
+  await request.getByRole('button', { name: 'Decline request' }).click();
+  await expect(request).toHaveCount(0, { timeout: 16_000 });
+  expect((await runtime.typing.collect(declined.id)).status).toBe('rejected');
+
   await access.getByLabel('GitHub token entry').selectOption({ label: login });
   await access.getByLabel('Runtime identity').selectOption(runtime.keyId);
   await access.getByLabel('GitHub repository owner').fill(repoOwner);

@@ -12,7 +12,7 @@
 import { promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import { resolveCliBin } from '../cli-resolver.js';
-import { resolveSelfCommand } from '../self-path.js';
+import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
 import {
   type AdapterCredential,
   type AdapterMcpContext,
@@ -220,7 +220,7 @@ export class AntigravityCliAdapter extends CliAdapter {
     const self = resolveSelfCommand();
     mcpServers.host = {
       command: self.command,
-      args: [...self.prefixArgs, 'mcp-host'],
+      args: hostMcpArgs(),
     };
     config.mcpServers = mcpServers;
     await fsp.writeFile(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });

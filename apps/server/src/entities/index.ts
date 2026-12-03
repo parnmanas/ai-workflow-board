@@ -26,6 +26,7 @@ export { UserChannel } from './UserChannel';
 export { McpOAuthGrant } from './McpOAuthGrant';
 export { SiteAccessEnrollment } from './SiteAccessEnrollment';
 export { SiteActionGrant } from './SiteActionGrant';
+export { SiteTypingRequest } from './SiteTypingRequest';
 export { UserDevice } from './UserDevice';
 export { TicketReadState } from './TicketReadState';
 export { TicketAttachment } from './TicketAttachment';

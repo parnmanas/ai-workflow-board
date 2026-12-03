@@ -1,6 +1,7 @@
 import { getActiveAccountId } from '../api';
 import { getServerBaseUrl } from '../serverConfig';
 import type { VaultScope } from './personalVault.crypto';
+import type { TypingRequest } from './siteTyping';
 import { providerResult, type GithubActionResult, type GithubActionTarget, type SiteLogin } from './siteAccessGithub';
 
 export interface SiteTarget extends GithubActionTarget {
@@ -26,6 +27,7 @@ export interface SiteState extends VaultScope {
   runtimeKeys: { id: string; hostId: string; runtimeIdentity: string; scope: string }[];
   grants: Permission[];
   pending: Permission[];
+  typing?: TypingRequest[];
 }
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 function requireMatch(condition: boolean): asserts condition {
@@ -61,7 +63,8 @@ export async function siteRequest<T>(
           parts[0] === '' &&
           uuid.test(parts[2]) &&
           ((parts[1] === 'grants' && ['confirm', 'revoke'].includes(parts[3])) ||
-            (parts[1] === 'actions' && ['reserve', 'complete'].includes(parts[3]))));
+            (parts[1] === 'actions' && ['reserve', 'complete'].includes(parts[3])) ||
+            (parts[1] === 'typing' && ['approve', 'reject'].includes(parts[3]))));
   requireMatch(known);
   const res = await fetch('/api/site-access' + path, {
     method: data === undefined ? 'GET' : 'POST',

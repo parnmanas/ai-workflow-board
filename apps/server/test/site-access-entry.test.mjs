@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign, createHash } from 'node:crypto';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { ApiKeyService } from '../dist/services/api-key.service.js';
 import { mcpRequestPreview } from '../dist/modules/mcp/shared/request-preview.js';
@@ -187,6 +187,51 @@ test('HTTP owner enrollment and fresh star approval are separate from the authen
     201,
   );
   assert.deepEqual((await call(4, { mode: 'poll', id: draft.id })).result, { outcome: 'success' });
+
+  // Typing a vault login into a host window: the host key asks and collects, the owner session approves.
+  // The test harness boots with agent dev mode, which skips key validation. Host routes are checked with it off.
+  const devMode = process.env.AGENT_DEV_MODE;
+  process.env.AGENT_DEV_MODE = 'false';
+  t.after(() => { process.env.AGENT_DEV_MODE = devMode; });
+  const hostApi = async (path, data, agentKey = runtime.raw_key) => {
+    const r = await fetch(base + '/api/site-access/host' + path, {
+      method: 'POST',
+      headers: { 'X-Agent-Key': agentKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return { status: r.status, data: await r.json() };
+  };
+  const hostKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    .publicKey.export({ format: 'der', type: 'spki' })
+    .toString('base64url');
+  const ask = { hostKey, windowTitle: 'Synthetic sign-in window', note: 'Synthetic note' };
+  assert.equal((await hostApi('/typing', ask, token)).status, 401);
+  const reader = await keys.createApiKey({ name: 'fixture-reader', host_id: host.id, scope: 'read', account_id: account.id });
+  assert.equal((await hostApi('/typing', ask, reader.raw_key)).status, 403);
+  assert.equal((await hostApi('/typing', { ...ask, password: 'rejected synthetic field' })).status, 400);
+  const asked = await hostApi('/typing', ask);
+  assert.equal(asked.status, 201);
+  assert.ok([401, 403].includes((await ownerApi('/typing/' + asked.data.id + '/approve', {}, runtime.raw_key)).status));
+  const [shown] = (await ownerApi('')).data.typing;
+  assert.deepEqual(
+    { id: shown.id, hostId: shown.hostId, hostName: shown.hostName, hostKey: shown.hostKey, windowTitle: shown.windowTitle, note: shown.note },
+    { id: asked.data.id, hostId: host.id, hostName: 'Test host', ...ask },
+  );
+  const sealed = Buffer.alloc(140, 7).toString('base64url');
+  const intent = JSON.stringify({
+    protocol: 'awb-site-access-v1', purpose: 'type', id: shown.id, generation: shown.generation,
+    userId: owner.id, accountId: account.id, expiresAt: shown.expiresAt,
+    hostId: shown.hostId, hostKey: shown.hostKey, windowTitle: shown.windowTitle, note: shown.note,
+    field: 'username_password', sealed: createHash('sha256').update(sealed).digest('base64url'),
+  });
+  const approval = { field: 'username_password', sealed, signature: key.sign(intent) };
+  assert.equal((await ownerApi('/typing/' + shown.id + '/approve', { ...approval, field: 'password' })).status, 403);
+  assert.equal((await ownerApi('/typing/' + shown.id + '/approve', approval)).status, 201);
+  assert.deepEqual((await hostApi('/typing/' + shown.id + '/collect', {})).data, { id: shown.id, status: 'approved', field: 'username_password', sealed });
+  assert.equal((await hostApi('/typing/' + shown.id + '/collect', {})).data.status, 'delivered');
+  assert.equal((await hostApi('/typing/' + shown.id + '/result', { outcome: 'success' })).status, 201);
+  assert.equal((await hostApi('/typing/' + shown.id + '/collect', {})).data.outcome, 'success');
+
   await ownerApi('/disable', {});
   assert.equal((await ownerApi('')).data.enabled, false);
 });

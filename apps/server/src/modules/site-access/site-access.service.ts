@@ -3,14 +3,16 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DataSource, EntityManager, In, LessThanOrEqual, MoreThan } from 'typeorm';
 import { flushSqljs } from '../../db';
-import { Account, ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, User } from '../../entities';
+import { Account, ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest, User } from '../../entities';
+import type { TypingField } from '../../entities/SiteTypingRequest';
 import type { GrantStatus } from '../../entities/SiteActionGrant';
 import {
-  APPROVAL_MS, DRAFT_MS, GRANT_MS, canonicalIntent, checkedResult, checkInput, checkPublicKey, deadline, grantTarget, isSiteId, requireSignature,
-  type SiteGrantInput, type SiteOwner, type SiteRuntime,
+  APPROVAL_MS, DRAFT_MS, GRANT_MS, TYPING_FIELDS, TYPING_MS, TYPING_RESULT_MS, canonicalIntent, checkedResult, checkInput, checkPublicKey, checkSealed,
+  deadline, grantTarget, isSiteId, requireSignature, typingIntent, typingText,
+  type SiteGrantInput, type SiteHost, type SiteOwner, type SiteRuntime, type TypingApproval,
 } from './site-access-protocol';
 
-export type { SiteGrantInput, SiteOwner, SiteRuntime } from './site-access-protocol';
+export type { SiteGrantInput, SiteHost, SiteOwner, SiteRuntime, TypingApproval } from './site-access-protocol';
 
 // An old backup or an instance import cannot restore an executable task.
 // Enrollment persists, outstanding one-shot tasks belong to this server process.
@@ -49,9 +51,14 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() { clearInterval(this.sweep); }
 
   async purgeExpired() {
-    const deleted = await this.ds.transaction(em => em.delete(SiteActionGrant, { expires_at: LessThanOrEqual(new Date()) }));
-    if (deleted.affected && this.ds.options.type === 'sqljs') await flushSqljs(this.ds, true);
-    return deleted.affected ?? 0;
+    const now = Date.now();
+    const removed = await this.ds.transaction(async em => {
+      const grants = await em.delete(SiteActionGrant, { expires_at: LessThanOrEqual(new Date(now)) });
+      const typing = await em.delete(SiteTypingRequest, { expires_at: LessThanOrEqual(new Date(now - GRANT_MS)) });
+      return (grants.affected ?? 0) + (typing.affected ?? 0);
+    });
+    if (removed && this.ds.options.type === 'sqljs') await flushSqljs(this.ds, true);
+    return removed;
   }
 
   // Every transition on this account uses the same PG row lock. The SQL.js
@@ -137,6 +144,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
     return this.transaction(owner, async em => {
       const generation = randomUUID();
       await em.delete(SiteActionGrant, { account_id: owner.accountId });
+      await em.delete(SiteTypingRequest, { account_id: owner.accountId });
       await em.save(SiteAccessEnrollment, { account_id: owner.accountId, user_id: owner.userId, public_key: '', generation });
       return { enabled: false, generation };
     });
@@ -147,8 +155,18 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
       const entry = await em.findOneBy(SiteAccessEnrollment, { account_id: owner.accountId, user_id: owner.userId });
       const runtimeKeys: { id: string; hostId: string; runtimeIdentity: string; scope: string }[] = [];
       let grants: ReturnType<typeof visible>[] = [];
+      let typing: { id: string; hostId: string; hostName: string; hostKey: string; windowTitle: string; note: string; generation: string; expiresAt: string }[] = [];
       if (entry?.public_key) {
-        const hosts = new Set((await em.find(RuntimeHost, { where: { account_id: owner.accountId, is_active: 1 }, select: ['id'] })).map(h => h.id));
+        const active = await em.find(RuntimeHost, { where: { account_id: owner.accountId, is_active: 1 }, select: ['id', 'name'] });
+        const hosts = new Set(active.map(h => h.id));
+        const requests = await em.find(SiteTypingRequest, {
+          where: { account_id: owner.accountId, user_id: owner.userId, generation: entry.generation, process_id: processId, status: 'pending', expires_at: MoreThan(new Date()) },
+          order: { created_at: 'ASC' },
+        });
+        typing = requests.filter(row => hosts.has(row.host_id)).map(row => ({
+          id: row.id, hostId: row.host_id, hostName: active.find(h => h.id === row.host_id)?.name ?? '', hostKey: row.host_key,
+          windowTitle: row.window_title, note: row.note, generation: row.generation, expiresAt: row.expires_at.toISOString(),
+        }));
         const keys = await em.find(ApiKey, { where: { account_id: owner.accountId, is_active: 1 }, select: ['id', 'name', 'host_id', 'scope', 'expires_at'] });
         for (const key of keys) {
           const runtimeIdentity = key.name.match(runtimePattern)?.[1];
@@ -163,7 +181,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
           && (row.status !== 'draft' || deadline(row, 'grant').getTime() > Date.now())).map(visible);
       }
       return { ...owner, enabled: !!entry?.public_key, generation: entry?.generation ?? null, publicKey: entry?.public_key || null,
-        runtimeKeys, grants, pending: grants.filter(g => g.status === 'pending') };
+        runtimeKeys, grants, pending: grants.filter(g => g.status === 'pending'), typing };
     }, false);
   }
 
@@ -278,6 +296,112 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.grant(em, entry, id);
       await this.update(em, row, 'revoked', { receipt_hash: null, result: null });
+      return { id, status: row.status };
+    });
+  }
+
+  // ── Typing a vault login into a host window ────────────────────────────
+  // The host asks, the owner chooses the login and approves, and the host collects
+  // the ciphertext once. The secret is sealed in the owner's browser for the host's
+  // one-use key, so this service only ever relays and then clears ciphertext.
+
+  private async typing(em: EntityManager, entry: SiteAccessEnrollment, id: string, hostId?: string) {
+    if (!isSiteId(id)) throw missing();
+    const row = await em.findOneBy(SiteTypingRequest, {
+      id, user_id: entry.user_id, account_id: entry.account_id, generation: entry.generation, process_id: processId,
+      ...(hostId ? { host_id: hostId } : {}),
+    });
+    if (!row) throw missing();
+    return row;
+  }
+
+  private async move(em: EntityManager, row: SiteTypingRequest, next: SiteTypingRequest['status'], extra: Partial<SiteTypingRequest> = {}, live = true) {
+    const result = await em.update(SiteTypingRequest, {
+      id: row.id, account_id: row.account_id, generation: row.generation, process_id: processId, status: row.status,
+      ...(live ? { expires_at: MoreThan(new Date()) } : {}),
+    }, { ...extra, status: next });
+    if (result.affected !== 1) throw stale();
+    Object.assign(row, extra, { status: next });
+  }
+
+  private async host(em: EntityManager, caller: SiteHost) {
+    if (!isSiteId(caller?.hostId)) throw new ForbiddenException('site_runtime_unavailable');
+    const lock = this.ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_read' as const } } : {};
+    if (!await em.findOne(RuntimeHost, { where: { id: caller.hostId, account_id: caller.accountId, is_active: 1 }, select: ['id'], ...lock })) {
+      throw new ForbiddenException('site_runtime_unavailable');
+    }
+  }
+
+  async requestTyping(caller: SiteHost, input: { hostKey: string; windowTitle: string; note: string }) {
+    checkPublicKey(input?.hostKey);
+    const windowTitle = typingText(input.windowTitle, 200);
+    const note = typingText(input.note, 200);
+    return this.transaction(caller.accountId, async (em, userId) => {
+      const entry = await this.enrollment(em, caller.accountId, userId);
+      await this.host(em, caller);
+      const now = new Date();
+      await em.delete(SiteTypingRequest, { account_id: caller.accountId, expires_at: LessThanOrEqual(new Date(now.getTime() - GRANT_MS)) });
+      // One window is asked about at a time: a newer request from the host replaces its unanswered one.
+      await em.update(SiteTypingRequest, { account_id: caller.accountId, host_id: caller.hostId, status: 'pending' }, { status: 'rejected' });
+      if (await em.countBy(SiteTypingRequest, { account_id: caller.accountId }) >= 100) throw new HttpException('site_grant_limit', 429);
+      const row = em.create(SiteTypingRequest, {
+        id: randomUUID(), account_id: caller.accountId, user_id: userId, generation: entry.generation, process_id: processId,
+        host_id: caller.hostId, host_key: input.hostKey, window_title: windowTitle, note, status: 'pending',
+        field: null, sealed: null, outcome: null, created_at: now, expires_at: new Date(now.getTime() + TYPING_MS),
+      });
+      await em.insert(SiteTypingRequest, row);
+      return { id: row.id, status: row.status, expiresAt: row.expires_at.toISOString() };
+    });
+  }
+
+  /** Returns the ciphertext exactly once; the row keeps no copy afterwards. */
+  async collectTyping(caller: SiteHost, id: string) {
+    let changed = false;
+    return this.transaction(caller.accountId, async (em, userId) => {
+      const row = await this.typing(em, await this.enrollment(em, caller.accountId, userId), id, caller.hostId);
+      await this.host(em, caller);
+      if (row.status === 'sealed') {
+        const saved = await em.findOne(SiteTypingRequest, { where: { id }, select: ['sealed'] });
+        if (!saved?.sealed) throw stale();
+        await this.move(em, row, 'delivered', { sealed: null });
+        changed = true;
+        return { id, status: 'approved' as const, field: row.field, sealed: saved.sealed };
+      }
+      const expired = row.status === 'pending' && row.expires_at.getTime() <= Date.now();
+      return { id, status: expired ? 'expired' as const : row.status, ...(row.outcome ? { outcome: row.outcome } : {}) };
+    }, () => changed);
+  }
+
+  async reportTyping(caller: SiteHost, id: string, outcome: 'success' | 'failed') {
+    if (outcome !== 'success' && outcome !== 'failed') throw new ForbiddenException('invalid_site_result');
+    return this.transaction(caller.accountId, async (em, userId) => {
+      const row = await this.typing(em, await this.enrollment(em, caller.accountId, userId), id, caller.hostId);
+      if (row.status !== 'delivered' || row.expires_at.getTime() + TYPING_RESULT_MS <= Date.now()) throw stale();
+      await this.move(em, row, 'completed', { outcome }, false);
+      return { id, status: row.status };
+    });
+  }
+
+  async approveTyping(owner: SiteOwner, id: string, approval: TypingApproval) {
+    const field = TYPING_FIELDS.find(value => value === approval?.field);
+    if (!field) throw new ForbiddenException('invalid_site_typing_request');
+    const sealed = checkSealed(approval.sealed);
+    return this.transaction(owner, async em => {
+      const entry = await this.enrollment(em, owner.accountId, owner.userId);
+      const row = await this.typing(em, entry, id);
+      if (row.status !== 'pending' || row.expires_at.getTime() <= Date.now()) throw stale();
+      await this.host(em, { accountId: owner.accountId, hostId: row.host_id });
+      requireSignature(entry.public_key, typingIntent(row, field, sealed), approval.signature);
+      await this.move(em, row, 'sealed', { field, sealed });
+      return { id, status: row.status };
+    });
+  }
+
+  async rejectTyping(owner: SiteOwner, id: string) {
+    return this.transaction(owner, async em => {
+      const row = await this.typing(em, await this.enrollment(em, owner.accountId, owner.userId), id);
+      if (row.status !== 'pending' && row.status !== 'sealed') throw stale();
+      await this.move(em, row, 'rejected', { sealed: null }, false);
       return { id, status: row.status };
     });
   }

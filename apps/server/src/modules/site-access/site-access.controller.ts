@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Body,
   Controller,
   Get,
@@ -7,9 +8,11 @@ import {
   Headers,
   Param,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { CurrentUser, type CurrentUserData } from '../../common/decorators/current-user.decorator';
 import { AuthService } from '../../services/auth.service';
@@ -148,5 +151,62 @@ export class SiteAccessController {
   ) {
     const data = body(z.object({ receipt: z.string().min(16).max(128), result: outcome }).strict(), input);
     return this.service.complete(this.owner(user, id), body(uuid, action), data.receipt, data.result);
+  }
+  @Post('typing/:request/approve')
+  approveTyping(
+    @CurrentUser() user: CurrentUserData,
+    @Headers('x-account-id') id: string,
+    @Param('request') request: string,
+    @Body() input: unknown,
+  ) {
+    const data = body(
+      z.object({ field: z.enum(['username', 'password', 'username_password']), sealed: z.string().min(126).max(4096), signature }).strict(),
+      input,
+    );
+    return this.service.approveTyping(this.owner(user, id), body(uuid, request), data);
+  }
+  @Post('typing/:request/reject')
+  async rejectTyping(
+    @CurrentUser() user: CurrentUserData,
+    @Headers('x-account-id') id: string,
+    @Param('request') request: string,
+    @Body() input: unknown,
+  ) {
+    body(z.object({}).strict(), input);
+    await this.service.rejectTyping(this.owner(user, id), body(uuid, request));
+    return { rejected: true };
+  }
+}
+
+/** Runtime Host side of typing a vault login: authenticated by a write-capable key bound to that host. */
+@Controller('api/site-access/host')
+@UseGuards(AgentAuthGuard)
+export class SiteTypingHostController {
+  constructor(private readonly service: SiteAccessService) {}
+  private caller(req: any) {
+    const accountId = req?.currentAccountId;
+    const hostId = req?.currentHostId;
+    if (typeof accountId !== 'string' || typeof hostId !== 'string' || !['write', 'full'].includes(req?.apiKey?.scope)) {
+      throw new ForbiddenException('site_runtime_unavailable');
+    }
+    return { accountId, hostId };
+  }
+  @Post('typing')
+  request(@Req() req: unknown, @Body() input: unknown) {
+    const data = body(
+      z.object({ hostKey: z.string().max(160), windowTitle: z.string().max(1024), note: z.string().max(1024) }).strict(),
+      input,
+    );
+    return this.service.requestTyping(this.caller(req), data);
+  }
+  @Post('typing/:request/collect')
+  collect(@Req() req: unknown, @Param('request') request: string, @Body() input: unknown) {
+    body(z.object({}).strict(), input);
+    return this.service.collectTyping(this.caller(req), body(uuid, request));
+  }
+  @Post('typing/:request/result')
+  result(@Req() req: unknown, @Param('request') request: string, @Body() input: unknown) {
+    const data = body(z.object({ outcome: z.enum(['success', 'failed']) }).strict(), input);
+    return this.service.reportTyping(this.caller(req), body(uuid, request), data.outcome);
   }
 }

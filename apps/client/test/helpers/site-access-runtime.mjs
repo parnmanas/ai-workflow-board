@@ -41,7 +41,7 @@ export async function startSiteRuntime(directory) {
   const original = Object.fromEntries(Object.keys(dbEnvironment).map(key => [key, process.env[key]]));
   Object.assign(process.env, dbEnvironment);
   const load = name => require(join(output, name));
-  const { Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant } = load('entities/index.js');
+  const { Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest } = load('entities/index.js');
   const { SiteAccessController } = load('modules/site-access/site-access.controller.js');
   const { SiteAccessService } = load('modules/site-access/site-access.service.js');
   const { AccountAccessService } = load('services/account-access.service.js');
@@ -54,7 +54,7 @@ export async function startSiteRuntime(directory) {
   const { CSP_DIRECTIVES, isSiteProviderWorker, SITE_PROVIDER_CSP } = load('common/security-headers.js');
   const db = await new DataSource({
     type: 'sqljs', synchronize: true, location: join(directory, 'owner.db'),
-    entities: [Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant],
+    entities: [Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest],
   }).initialize();
   serializeSqljsTransactions(db);
   const userId = randomUUID(), accountId = randomUUID(), keyId = randomUUID(), hostId = randomUUID(), sid = randomUUID();
@@ -98,6 +98,12 @@ export async function startSiteRuntime(directory) {
     async call(mode, id) {
       const answer = await client.callTool({ name: 'site_action', arguments: id ? { mode, id } : { mode } });
       return answer.isError ? null : JSON.parse(answer.content[0].text);
+    },
+    // The Runtime Host side of typing a vault login, as its manager calls it.
+    typing: {
+      request: input => app.get(SiteAccessService).requestTyping({ accountId, hostId }, input),
+      collect: id => app.get(SiteAccessService).collectTyping({ accountId, hostId }, id),
+      report: (id, outcome) => app.get(SiteAccessService).reportTyping({ accountId, hostId }, id, outcome),
     },
     async expire(id) { await db.manager.update(SiteActionGrant, id, { expires_at: new Date(0) }); },
     async close() {

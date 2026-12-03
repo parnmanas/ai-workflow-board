@@ -254,7 +254,8 @@ test('prepareCliHome writes required AWB and optional host MCP without persistin
   assert.equal(config.mcp_servers.awb.http_headers['X-AWB-Client-Type'], 'managed-subagent');
   assert.equal(config.mcp_servers.host.required, undefined);
   assert.equal(typeof config.mcp_servers.host.command, 'string');
-  assert.ok(config.mcp_servers.host.args.at(-1) === 'mcp-host');
+  assert.ok(config.mcp_servers.host.args.includes('mcp-host'));
+  assert.equal(config.mcp_servers.host.args.at(-2), '--config');
   assert.ok(!text.includes('sk-agent-123'));
   assert.equal((await fsp.stat(join(home, 'config.toml'))).isFile(), true);
 });

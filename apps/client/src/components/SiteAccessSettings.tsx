@@ -4,6 +4,9 @@ import { t } from '../i18n/core';
 import { Button } from './common/Button';
 import { signVaultChallenge, type VaultScope, type VaultSession } from './personalVault.crypto';
 import { isGithubTokenEntry } from './siteAccessGithub';
+import SiteTypingRequests from './SiteTypingRequests';
+import { sealTypingLogin, typingIntent, usableTypingRequest, type TypingField, type TypingRequest } from './siteTyping';
+import type { VaultEntry } from './personalVault.crypto';
 import {
   checkActivation,
   checkIntent,
@@ -150,13 +153,25 @@ export default function SiteAccessSettings({ scope, session }: { scope: VaultSco
     const signature = await signVaultChallenge(session, checkIntent(row, expected, state, 'grant'));
     await api('/grants/' + row.id + '/confirm', { signature });
   };
+  // Approving seals the chosen login for the requesting host's one-use key and signs exactly
+  // that host, window, field and ciphertext. The plaintext never leaves this page.
+  const approveTyping = async (row: TypingRequest, chosen: VaultEntry, field: TypingField, signal: AbortSignal) => {
+    const entry = session.entries.find((e) => e.id === chosen.id);
+    if (!state || state.publicKey !== session.publicKey || !entry || !usableTypingRequest(row, state.generation)
+        || !state.typing?.some((r) => r.id === row.id && r.hostKey === row.hostKey)) throw new Error('Invalid request');
+    const sealed = await sealTypingLogin(row, entry, field);
+    const signature = await signVaultChallenge(session, await typingIntent(row, scope, field, sealed));
+    requirePage(scope, token, signal);
+    await api('/typing/' + row.id + '/approve', { field, sealed, signature });
+  };
+  const typing = (state?.typing ?? []).filter((row) => usableTypingRequest(row, state?.generation ?? null));
   const entries = session.entries.filter(isGithubTokenEntry);
   const matchingKey = state?.publicKey === session.publicKey;
   return (
     <section aria-label={t('Agent site access')} className="personal-vault-card">
       <p>
         {t(
-          'This vault currently supports agent actions for GitHub only. Grant one repository task at a time. Reads run while this vault is open. Each star requires your approval.',
+          'Agents can use this vault in two ways: typing a saved login into a window on one of your hosts, and GitHub repository tasks. Each sign-in and each star requires your approval. Repository reads run while this vault is open.',
         )}
       </p>
       {problem && (
@@ -202,6 +217,18 @@ export default function SiteAccessSettings({ scope, session }: { scope: VaultSco
           )}
           {matchingKey && (
             <>
+              <SiteTypingRequests
+                requests={typing}
+                entries={session.entries}
+                busy={busy}
+                onApprove={(row, entry, field) => void act((signal) => approveTyping(row, entry, field, signal))}
+                onReject={(row) =>
+                  void act(async () => {
+                    await api('/typing/' + row.id + '/reject', {});
+                  })
+                }
+              />
+              <h3>{t('GitHub repository tasks')}</h3>
               <p>
                 {t(
                   'Save a dedicated fine-grained GitHub token as a github.com login. Choose its entry and the runtime that may use this permission.',

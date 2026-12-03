@@ -90,7 +90,7 @@ test('tools/list advertises the full host-mcp surface', async () => {
       'clipboard_read', 'clipboard_write', 'find_unity_logs', 'focus_window',
       'kill_process', 'launch_process', 'list_processes', 'list_screens',
       'list_windows', 'mouse_click', 'mouse_move', 'os_info', 'read_file_tail',
-      'screenshot', 'send_keys', 'shell_exec', 'wait_for_file', 'window_screenshot',
+      'screenshot', 'send_keys', 'shell_exec', 'vault_type', 'wait_for_file', 'window_screenshot',
     ];
     for (const want of expected) {
       assert.ok(names.includes(want), `missing tool: ${want} (have ${names.join(',')})`);

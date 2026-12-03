@@ -79,7 +79,7 @@ import { promises as fsp } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCliBin } from '../cli-resolver.js';
-import { resolveSelfCommand } from '../self-path.js';
+import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
 import {
   ADAPTER_CAPABILITIES,
   type AdapterCredential,
@@ -749,7 +749,7 @@ export class OpencodeCliAdapter extends CliAdapter {
       const self = resolveSelfCommand();
       servers.host = {
         type: 'local',
-        command: [self.command, ...self.prefixArgs, 'mcp-host'],
+        command: [self.command, ...hostMcpArgs()],
         enabled: true,
       };
       config.mcp = servers;

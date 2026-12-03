@@ -6,9 +6,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource } from 'typeorm';
-import { Account, ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, User } from '../dist/entities/index.js';
+import { Account, ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest, User } from '../dist/entities/index.js';
+import { typingIntent } from '../dist/modules/site-access/site-access-protocol.js';
 
-const entities = [Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant];
+const entities = [Account, User, RuntimeHost, ApiKey, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest];
 const directory = await mkdtemp(join(tmpdir(), 'awb-site-grants-'));
 process.env.SQLJS_DB_PATH = join(directory, 'bootstrap.db');
 process.env.SQLJS_ONTOLOGY_DB_PATH = join(directory, 'ontology.db');
@@ -274,4 +275,102 @@ test('a failed SQL.js durable checkpoint withholds the receipt and cannot dispat
   finally { ds.sqljsManager.saveDatabase = save; }
   assert.equal((await service.poll(caller, task.id)).status, 'reserved');
   await assert.rejects(service.reserve(owner, task.id), /no_longer_available/);
+});
+
+// ── Typing a vault login into a host window ──────────────────────────────
+
+const hostKey = async () => Buffer.from(await webcrypto.subtle.exportKey('spki',
+  (await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])).publicKey)).toString('base64url');
+const sealedFixture = () => Buffer.from(webcrypto.getRandomValues(new Uint8Array(140))).toString('base64url');
+async function typingFixture() {
+  const { owner, caller } = await fixture();
+  const host = { accountId: caller.accountId, hostId: caller.hostId };
+  const ask = async (note = 'Synthetic sign-in') => service.requestTyping(host, { hostKey: await hostKey(), windowTitle: 'Synthetic window', note });
+  const approve = async (id, field = 'username_password', sealed = sealedFixture(), change = {}) => {
+    const row = await ds.manager.findOneByOrFail(SiteTypingRequest, { id });
+    return service.approveTyping(owner, id, { field, sealed, signature: await sign(typingIntent(Object.assign(row, change), field, sealed)) });
+  };
+  return { owner, host, ask, approve };
+}
+
+test('a host typing request needs enrollment, an active host and a well-formed one-use key', async () => {
+  const { owner, host, ask } = await typingFixture();
+  await assert.rejects(ask(), /disabled/);
+  await service.activate(owner, publicKey, null);
+  await assert.rejects(service.requestTyping(host, { hostKey: 'invalid', windowTitle: 'w', note: '' }), /owner_key/);
+  await assert.rejects(service.requestTyping({ ...host, hostId: randomUUID() }, { hostKey: await hostKey(), windowTitle: 'w', note: '' }), /runtime_unavailable/);
+  const shown = await service.requestTyping(host, { hostKey: await hostKey(), windowTitle: ' Sign\u0000 in\n' + 'x'.repeat(400), note: 'line\r\nbreak' });
+  const [listed] = (await service.status(owner)).typing;
+  assert.equal(listed.id, shown.id);
+  assert.equal(listed.windowTitle.length, 200);
+  assert.equal(/[\u0000-\u001f]/.test(listed.windowTitle + listed.note), false);
+  assert.equal(listed.note, 'line break');
+  assert.equal(listed.hostName, 'Synthetic host');
+  // A newer request from the same host replaces the unanswered one.
+  const next = await ask();
+  assert.deepEqual((await service.status(owner)).typing.map(row => row.id), [next.id]);
+  assert.equal((await service.collectTyping(host, shown.id)).status, 'rejected');
+  await ds.manager.update(RuntimeHost, { id: host.hostId }, { is_active: 0 });
+  await assert.rejects(ask(), /runtime_unavailable/);
+  assert.deepEqual((await service.status(owner)).typing, []);
+});
+
+test('the owner signs the exact host key, window, field and ciphertext; the host collects it once', async () => {
+  const { owner, host, ask, approve } = await typingFixture();
+  await service.activate(owner, publicKey, null);
+  const { id } = await ask();
+  assert.equal((await service.collectTyping(host, id)).status, 'pending');
+  const sealed = sealedFixture();
+  for (const change of [{ host_key: await hostKey() }, { window_title: 'Other window' }, { note: 'Other' }, { host_id: randomUUID() }, { id: randomUUID() }]) {
+    await assert.rejects(approve(id, 'password', sealed, change), /signature/);
+  }
+  const row = await ds.manager.findOneByOrFail(SiteTypingRequest, { id });
+  const signature = await sign(typingIntent(row, 'password', sealed));
+  await assert.rejects(service.approveTyping(owner, id, { field: 'username', sealed, signature }), /signature/);
+  await assert.rejects(service.approveTyping(owner, id, { field: 'password', sealed: sealedFixture(), signature }), /signature/);
+  await assert.rejects(service.approveTyping(owner, id, { field: 'everything', sealed, signature }), /typing_request/);
+  await assert.rejects(service.approveTyping(owner, id, { field: 'password', sealed: 'short', signature }), /typing_request/);
+  await assert.rejects(service.approveTyping({ ...owner, userId: randomUUID() }, id, { field: 'password', sealed, signature }), /owner_required/);
+  assert.equal((await service.approveTyping(owner, id, { field: 'password', sealed, signature })).status, 'sealed');
+  await assert.rejects(service.approveTyping(owner, id, { field: 'password', sealed, signature }), /no_longer_available/);
+  assert.deepEqual((await service.status(owner)).typing, []);
+  await assert.rejects(service.collectTyping({ ...host, hostId: randomUUID() }, id), /not_found|runtime_unavailable/);
+  await assert.rejects(service.reportTyping(host, id, 'success'), /no_longer_available/);
+  const [first, second] = await Promise.allSettled([service.collectTyping(host, id), service.collectTyping(host, id)]);
+  const collected = [first, second].filter(result => result.status === 'fulfilled' && result.value.status === 'approved');
+  assert.equal(collected.length, 1);
+  assert.deepEqual(collected[0].value, { id, status: 'approved', field: 'password', sealed });
+  assert.equal((await ds.manager.findOne(SiteTypingRequest, { where: { id }, select: ['id', 'sealed'] })).sealed, null);
+  assert.equal((await service.collectTyping(host, id)).status, 'delivered');
+  await assert.rejects(service.reportTyping(host, id, 'unknown'), /invalid_site_result/);
+  await service.reportTyping(host, id, 'success');
+  await assert.rejects(service.reportTyping(host, id, 'failed'), /no_longer_available/);
+  assert.deepEqual(await service.collectTyping(host, id), { id, status: 'completed', outcome: 'success' });
+});
+
+test('rejection, expiry, disabling and cleanup leave no typing ciphertext to collect', async () => {
+  const { owner, host, ask, approve } = await typingFixture();
+  await service.activate(owner, publicKey, null);
+  const rejected = await ask();
+  await service.rejectTyping(owner, rejected.id);
+  await assert.rejects(approve(rejected.id), /no_longer_available/);
+  assert.equal((await service.collectTyping(host, rejected.id)).status, 'rejected');
+  const withdrawn = await ask();
+  await approve(withdrawn.id);
+  await service.rejectTyping(owner, withdrawn.id);
+  assert.equal((await service.collectTyping(host, withdrawn.id)).status, 'rejected');
+  assert.equal((await ds.manager.findOne(SiteTypingRequest, { where: { id: withdrawn.id }, select: ['id', 'sealed'] })).sealed, null);
+  const late = await ask();
+  await ds.manager.update(SiteTypingRequest, { id: late.id }, { expires_at: new Date(Date.now() - 1000) });
+  await assert.rejects(approve(late.id), /no_longer_available/);
+  assert.equal((await service.collectTyping(host, late.id)).status, 'expired');
+  assert.deepEqual((await service.status(owner)).typing, []);
+  await ds.manager.update(SiteTypingRequest, { id: late.id }, { expires_at: new Date(Date.now() - 11 * 60_000) });
+  await service.purgeExpired();
+  assert.equal(await ds.manager.countBy(SiteTypingRequest, { id: late.id }), 0);
+  const open = await ask();
+  await approve(open.id);
+  await service.disable(owner);
+  assert.equal(await ds.manager.countBy(SiteTypingRequest, { account_id: owner.accountId }), 0);
+  await assert.rejects(service.collectTyping(host, open.id), /disabled/);
 });
