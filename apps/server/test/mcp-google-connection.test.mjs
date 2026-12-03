@@ -109,7 +109,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     assert.equal((await fetch(page)).status, 400);
     const body = await (await fetch(page, { headers: { cookie: flow.cookie, 'accept-language': 'en' } })).text();
     assert.equal(body.includes('Allow account actions'), flow.requested.includes('awb.manage'));
-    assert.equal(body.includes('name="offline"'), flow.requested.includes('offline_access'));
+    assert.ok(body.includes('name="offline"'), 'the owner can allow renewal whatever the app requested');
     assert.ok(body.includes(alice.email) && body.includes(owned.id));
     assert.ok(!body.includes(other.id));
     const post = (id, origin) => fetch(page, { method: 'POST', redirect: 'manual',
@@ -401,11 +401,11 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     assert.equal((await renew(newConsent)).expires_in, hour / 1000);
   });
 
-  await t.test('consent and downscoping can opt out of refresh without expanding an online-only request', async st => {
+  await t.test('consent and downscoping can opt out of refresh', async st => {
     const start = initialTime + 200 * day;
     const setTime = calendar(st, start);
-    for (const [requested, offline] of [[scope, false], ['awb.read', true]]) {
-      const online = await grant(client, redirectUri, requested, 'read', false, offline);
+    for (const requested of [scope, 'awb.read']) {
+      const online = await grant(client, redirectUri, requested, 'read', false, false);
       assert.equal(online.scope, 'awb.read');
       assert.equal(typeof online.refresh_token, 'undefined');
       assert.equal(online.expires_in, hour / 1000);
@@ -416,7 +416,7 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     }));
     try {
       const denied = await onlineClient.callTool({ name: 'send_session_message', arguments: { session_id: 'example', content: 'test' } });
-      assert.match(denied._meta['mcp/www_authenticate'][0], /scope="awb.manage"/);
+      assert.match(denied._meta['mcp/www_authenticate'][0], /scope="awb\.manage offline_access"/);
     } finally { await onlineClient.close(); }
 
     const current = await grant();
@@ -491,9 +491,19 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
       assert.ok(!result.isError && result.content[0].text.includes(project.name));
     }
 
-    const onlineScope = await requestActions('awb.read', ['awb.manage']);
-    const online = await grant(client, redirectUri, onlineScope);
+    // A connection without renewal still asks for it when a tool needs new consent.
+    assert.equal(await requestActions('awb.read', ['awb.manage', 'offline_access']), 'awb.manage offline_access');
+    const online = await grant(client, redirectUri, 'awb.manage', 'allow', false, false);
     assert.equal(typeof online.refresh_token, 'undefined');
+
+    // An app that stored a tool catalog without offline_access keeps requesting these scopes.
+    // The owner's approval on the consent screen still makes the connection renewable.
+    const stored = await grant(client, redirectUri, 'awb.read awb.manage awb.keys', 'allow', false, true);
+    assert.equal(stored.scope, 'awb.read awb.manage offline_access');
+    now += hour + 1;
+    const kept = await refresh(stored.refresh_token);
+    assert.equal(kept.status, 200);
+    await withClient(await kept.json(), readProject);
 
     const requested = await requestActions(scope, ['awb.manage', 'offline_access']);
     // Use independent grants: an early refresh must not mask the old credential's expiry.

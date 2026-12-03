@@ -516,8 +516,10 @@ type ToolMethod = McpServer['tool'];
  * shared instance to double-wrap or leak state across sessions.
  */
 export function installToolAuthzGate(server: McpServer, dataSource: DataSource, domain = '', profile: ToolProfile = 'full'): void {
-  const appCatalog = profile === 'account-app' || profile === 'account-app-offline';
-  const renewalScopes = profile === 'account-app-offline' ? ['offline_access'] : [];
+  const appCatalog = profile === 'account-app';
+  // Apps store these scopes and request exactly them when a tool needs new consent.
+  // Leaving out offline_access there produced connections that expired after an hour.
+  const renewalScopes = appCatalog ? ['offline_access'] : [];
   const originalTool = server.tool.bind(server) as (...args: unknown[]) => unknown;
 
   (server as unknown as { tool: ToolMethod }).tool = ((...args: unknown[]) => {

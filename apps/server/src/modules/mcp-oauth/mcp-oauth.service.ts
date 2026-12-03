@@ -74,7 +74,10 @@ export class McpOAuthService implements OAuthServerProvider, OnModuleDestroy {
     this.prune();
     if (this.flows.size + this.codes.size >= 2048) throw new TemporarilyUnavailableError('Try connecting again later.');
     const id = secret(), binding = secret();
-    this.flows.set(id, { clientId: client.client_id, name: client.client_name!, params, resource, scope, offline: scopes.includes('offline_access'),
+    // Renewal is the owner's choice on the consent screen, whether or not the app asked for
+    // offline_access. Apps build the request from a stored tool catalog, and one that left the
+    // scope out would otherwise have to be reconnected every hour.
+    this.flows.set(id, { clientId: client.client_id, name: client.client_name!, params, resource, scope, offline: true,
       binding, expires: Date.now() + 10 * minute });
     res.cookie('awb_mcp_' + id, binding, { httpOnly: true, secure: base.startsWith('https:'), sameSite: 'lax',
       path: new URL(base + '/api/').pathname, maxAge: 10 * minute });
@@ -251,7 +254,7 @@ export class McpOAuthService implements OAuthServerProvider, OnModuleDestroy {
     if (!row || row.resource !== oauthBase() + '/mcp' || row.access_expires_at.getTime() <= Date.now() || row.expires_at.getTime() <= Date.now()
         || !await this.owner(row.user_id, row.account_id)) throw new InvalidTokenError('Expired or revoked AWB connection.');
     return { token, clientId: row.client_id, scopes: row.scope.split(' '), resource: new URL(row.resource), expiresAt: row.access_expires_at.getTime() / 1000,
-      extra: { accountId: row.account_id, userId: row.user_id, grantId: row.id, clientName: row.client_name, offlineAccess: row.refresh_version > 0 } };
+      extra: { accountId: row.account_id, userId: row.user_id, grantId: row.id, clientName: row.client_name } };
   }
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest) {
     if (request.token.startsWith('awbr_')) {
