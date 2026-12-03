@@ -37,7 +37,7 @@ export default function SettingsOverviewPage() {
       items: [
         {
           title: translate('Personal password manager'),
-          description: translate('Encrypted personal vault'),
+          description: translate('Server-stored logins and agent access by host.'),
           path: '/settings/password-manager',
           icon: 'P',
         },

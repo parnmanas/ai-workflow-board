@@ -6,6 +6,8 @@ import { ApiKeyService } from '../dist/services/api-key.service.js';
 import { mcpRequestPreview } from '../dist/modules/mcp/shared/request-preview.js';
 import { SiteActivation } from '../dist/modules/site-access/site-activation.js';
 
+process.env.ENCRYPTION_KEY = 'synthetic-site-vault-key';
+
 test('site action diagnostics omit even rejected arguments and client-selected RPC IDs', () => {
   const request = {
     id: 'fixture-secret',
@@ -234,4 +236,88 @@ test('HTTP owner enrollment and fresh star approval are separate from the authen
 
   await ownerApi('/disable', {});
   assert.equal((await ownerApi('')).data.enabled, false);
+});
+
+test('central logins follow the owner across sessions and reach only the granted runtime host', async (t) => {
+  const { app, port, modules } = await bootApp({ port: 0 });
+  t.after(() => closeTestApp(app));
+  const ds = app.get(modules.getDataSourceToken()), auth = app.get(modules.AuthService), keys = app.get(ApiKeyService);
+  const previous = process.env.AGENT_DEV_MODE;
+  process.env.AGENT_DEV_MODE = 'false';
+  t.after(() => { process.env.AGENT_DEV_MODE = previous; });
+  const save = (entity, values) => ds.getRepository(entity).save(ds.getRepository(entity).create(values));
+  const personal = async (name, role) => {
+    const user = await save('User', { name, email: name + '@example.test', status: 'active', role });
+    const account = await save('Account', { name, kind: 'personal', owner_user_id: user.id });
+    return { user, account, token: auth.createSession(user.id) };
+  };
+  const alice = await personal('central-owner', 'user'), bob = await personal('central-other', 'admin');
+  const makeHost = async (account, name) => {
+    const host = await save('RuntimeHost', { name, account_id: account.id, is_active: 1 });
+    const issue = async scope => (await keys.createApiKey({ name, host_id: host.id, account_id: account.id, scope })).raw_key;
+    return { host, key: await issue('full'), reader: await issue('read') };
+  };
+  const granted = await makeHost(alice.account, 'central-granted'), sibling = await makeHost(alice.account, 'central-sibling');
+  const foreign = await makeHost(bob.account, 'central-foreign');
+  const base = 'http://127.0.0.1:' + port;
+  const call = async (path = '', data, token = alice.token, account = alice.account.id) => {
+    const res = await fetch(base + '/api/site-access/vault' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'X-Account-Id': account, 'Content-Type': 'application/json' },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    assert.match(res.headers.get('cache-control'), /no-store/);
+    return { status: res.status, body: await res.json() };
+  };
+  const env = async key => {
+    const res = await fetch(base + '/api/agent-manager/agent-env', { headers: { 'X-Agent-Key': key } });
+    assert.equal(res.status, 200);
+    return (await res.json()).env;
+  };
+  const login = { id: randomUUID(), kind: 'vpn', name: 'Synthetic VPN', address: 'vpn.example.test', username: 'synthetic-user', password: 'synthetic password' };
+  const large = Array.from({ length: 12 }, () => ({ ...login, id: randomUUID(), password: 'x'.repeat(2000) }));
+  assert.equal((await call('', undefined, bob.token)).status, 403);
+  assert.equal((await call('', undefined, granted.key)).status, 401);
+  assert.equal((await call('/logins', { entries: [login, { ...login, id: 'invalid' }] })).status, 400);
+  assert.deepEqual((await call()).body.logins, []);
+  const imports = await Promise.all([call('/logins', { entries: [login, ...large] }), call('/logins', { entries: [login] })]);
+  assert.ok(imports.every(r => r.status === 201));
+  assert.equal(imports.reduce((n, r) => n + r.body.added, 0), large.length + 1);
+  const view = (await call('', undefined, auth.createSession(alice.user.id))).body;
+  const store = ds.getRepository('PersonalVaultLogin');
+  const dbRow = await store.findOneByOrFail({ source_id: login.id });
+  assert.ok(dbRow.encrypted_data.startsWith('enc:'));
+  for (const v of [login.name, login.address, login.username, login.password]) assert.ok(!JSON.stringify(dbRow).includes(v));
+  const item = view.logins.find(r => r.id === dbRow.id);
+  assert.deepEqual(Object.keys(item).sort(), ['id','kind','name','address','username','hostId','revision'].sort());
+  assert.equal(item.hostId, null);
+  assert.ok(!view.hosts.some(h => h.id === foreign.host.id));
+  const binary = { ...login, id: randomUUID(), password: 'fixture' + String.fromCharCode(0) + 'secret' };
+  await call('/logins', { entries: [binary] });
+  const binaryRow = await store.findOneByOrFail({ source_id: binary.id });
+  assert.equal((await call('/logins/' + binaryRow.id + '/host', { revision: binaryRow.revision, hostId: granted.host.id })).status, 400);
+  const path = '/logins/' + item.id;
+  const secondSession = auth.createSession(alice.user.id);
+  const rev = { revision: item.revision };
+  assert.deepEqual((await call(path + '/reveal', rev, secondSession)).body, { password: login.password });
+  assert.equal((await call(path + '/reveal', rev, bob.token, bob.account.id)).status, 404);
+  assert.equal((await call(path + '/host', { ...rev, hostId: foreign.host.id })).status, 404);
+  const vars = await env(granted.key);
+  const pwName = 'PERSONAL_VAULT_' + item.id.replaceAll('-', '').toUpperCase() + '_PASSWORD';
+  assert.ok(!(pwName in vars));
+  assert.equal((await call(path + '/host', { ...rev, hostId: granted.host.id })).status, 201);
+  assert.equal((await env(granted.key))[pwName], login.password);
+  for (const key of [granted.reader, sibling.key, foreign.key]) assert.equal((await env(key))[pwName], undefined);
+  assert.equal((await call(path + '/remove', rev)).status, 409);
+  let current = (await call()).body.logins.find(r => r.id === item.id);
+  assert.equal((await call(path + '/host', { revision: current.revision, hostId: null })).status, 201);
+  assert.equal((await env(granted.key))[pwName], undefined);
+  current = (await call()).body.logins.find(r => r.id === item.id);
+  await call(path + '/host', { revision: current.revision, hostId: granted.host.id });
+  current = (await call()).body.logins.find(r => r.id === item.id);
+  assert.equal((await call(path + '/edit', { revision: current.revision, entry: { ...login, password: 'rotated fixture' } })).status, 201);
+  assert.equal((await env(granted.key))[pwName], undefined);
+  assert.deepEqual((await call('/logins', { entries: [login] })).body, { added: 0, skipped: 1 });
+  current = (await call()).body.logins.find(r => r.id === item.id);
+  assert.equal((await call(path + '/reveal', { revision: current.revision })).body.password, 'rotated fixture');
+  await call(path + '/remove', { revision: current.revision });
+  assert.equal((await call(path + '/reveal', { revision: current.revision })).status, 404);
 });

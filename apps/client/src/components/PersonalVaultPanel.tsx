@@ -214,7 +214,7 @@ export default function PersonalVaultPanel({ userId, accountId, agentAccess }: {
             <Button type="button" variant="secondary" onClick={downloadBackup}>{t('Download encrypted backup')}</Button>
           </div>
         </>}
-      </> : agentAccess && present === false ? <p><Link to="/settings/password-manager">{t('Set up local vault')}</Link></p> : present !== null && <>
+      </> : agentAccess && present === false ? <p><Link to="/settings/agent-site-access?view=logins">{t('Set up local vault')}</Link></p> : present !== null && <>
         <p>{t('Logins are encrypted in this browser for your AWB account. Keep an encrypted backup before clearing browser data or changing devices.')}</p>
         {!present && formMode !== 'restore' && <p id="vault-passphrase-help">{t('Use a unique vault passphrase of at least {0} characters. If you forget it, AWB cannot recover your logins, even from a backup.', { 0: MIN_VAULT_PASSPHRASE_LENGTH })}</p>}
         {!formMode ? <div className="personal-vault-actions">

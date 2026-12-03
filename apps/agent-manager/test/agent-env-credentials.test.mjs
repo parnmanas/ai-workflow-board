@@ -73,6 +73,20 @@ test('fetches by account with the manager key', async () => {
   assert.deepEqual(seen, [{ url: '/api/agent-manager/agent-env?account_id=acc-1', key: 'mgr-key' }]);
 });
 
+test('two Host keys on the same server and account cannot reuse a cached login environment', async () => {
+  const calls = [];
+  setAgentEnvFetcherForTests(async config => {
+    calls.push(config.apiKey);
+    return { env: config.apiKey === 'granted' ? { PERSONAL_LOGIN: 'test-only' } : {}, skipped: [] };
+  });
+  const get = apiKey => agentCredentialEnvFor({ url: 'https://fixture.test', apiKey }, 'account', [], '[t]');
+  const [allowed, privateHost, again] = await Promise.all([get('granted'), get('other'), get('granted')]);
+  assert.deepEqual(allowed, { PERSONAL_LOGIN: 'test-only' });
+  assert.deepEqual(again, allowed);
+  assert.deepEqual(privateHost, {});
+  assert.deepEqual(calls, ['granted', 'other']);
+});
+
 test('an older server (404) or a failing one yields no env; no account → no request', async () => {
   let hits = 0;
   for (const status of [404, 500]) {

@@ -1,9 +1,10 @@
-import { ConflictException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { withPersonalAccount } from './personal-account-transaction';
+import { ConflictException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DataSource, EntityManager, In, LessThanOrEqual, MoreThan } from 'typeorm';
 import { flushSqljs } from '../../db';
-import { Account, ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest, User } from '../../entities';
+import { ApiKey, RuntimeHost, SiteAccessEnrollment, SiteActionGrant, SiteTypingRequest } from '../../entities';
 import type { TypingField } from '../../entities/SiteTypingRequest';
 import type { GrantStatus } from '../../entities/SiteActionGrant';
 import {
@@ -61,29 +62,6 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
     return removed;
   }
 
-  // Every transition on this account uses the same PG row lock. The SQL.js
-  // DataSource serializes transactions. CAS on the task is the last step.
-  private async transaction<T>(subject: SiteOwner | string, callback: (em: EntityManager, userId: string) => Promise<T>, write: boolean | (() => boolean) = true) {
-    const accountId = typeof subject === 'string' ? subject : subject?.accountId;
-    if (!isSiteId(accountId) || (typeof subject !== 'string' && !isSiteId(subject?.userId))) throw new ForbiddenException('site_owner_required');
-    const result = await this.ds.transaction(async em => {
-      const account = await em.findOne(Account, {
-        where: { id: accountId, kind: 'personal' }, select: ['id', 'owner_user_id'],
-        ...(this.ds.options.type === 'postgres' ? { lock: { mode: write === false ? 'pessimistic_read' as const : 'pessimistic_write' as const } } : {}),
-      });
-      if (!account?.owner_user_id || (typeof subject !== 'string' && account.owner_user_id !== subject.userId)) throw new ForbiddenException('site_owner_required');
-      const active = await em.findOne(User, { where: { id: account.owner_user_id, status: 'active' }, select: ['id'],
-        ...(this.ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_read' as const } } : {}) });
-      if (!active) throw new ForbiddenException('site_owner_required');
-      return callback(em, account.owner_user_id);
-    });
-    // Return execution permission only after its consumption is durable.
-    if (this.ds.options.type === 'sqljs' && (typeof write === 'function' ? write() : write) && !await flushSqljs(this.ds, true)) {
-      throw new ServiceUnavailableException('site_state_not_persisted');
-    }
-    return result;
-  }
-
   private async enrollment(em: EntityManager, accountId: string, userId: string) {
     const entry = await em.findOneBy(SiteAccessEnrollment, { account_id: accountId, user_id: userId });
     if (!entry?.public_key) throw new ForbiddenException('site_access_disabled');
@@ -131,7 +109,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   /** Called only after the HTTP layer consumes a key-bound fresh owner ceremony. */
   async activate(owner: SiteOwner, publicKey: string, expectedGeneration: string | null) {
     checkPublicKey(publicKey);
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const old = await em.findOneBy(SiteAccessEnrollment, { account_id: owner.accountId });
       if ((old?.generation ?? null) !== expectedGeneration || old?.public_key) throw new ConflictException('site_activation_stale');
       const generation = randomUUID();
@@ -141,7 +119,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async disable(owner: SiteOwner) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const generation = randomUUID();
       await em.delete(SiteActionGrant, { account_id: owner.accountId });
       await em.delete(SiteTypingRequest, { account_id: owner.accountId });
@@ -151,7 +129,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async status(owner: SiteOwner) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await em.findOneBy(SiteAccessEnrollment, { account_id: owner.accountId, user_id: owner.userId });
       const runtimeKeys: { id: string; hostId: string; runtimeIdentity: string; scope: string }[] = [];
       let grants: ReturnType<typeof visible>[] = [];
@@ -189,7 +167,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
 
   async prepareGrant(owner: SiteOwner, input: SiteGrantInput) {
     checkInput(input);
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const { identity } = await this.runtime(em, owner.accountId, input.hostId, input.runtimeKeyId, input.operation);
       const now = new Date();
@@ -208,7 +186,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async confirmGrant(owner: SiteOwner, id: string, signature: string) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.grant(em, entry, id);
       if (row.status !== 'draft' || deadline(row, 'grant').getTime() <= Date.now()) throw stale();
@@ -227,7 +205,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
 
   private runtimeRequest(caller: SiteRuntime, id: string, queue: boolean) {
     let changed = false;
-    return this.transaction(caller.accountId, async (em, userId) => {
+    return withPersonalAccount(this.ds, caller.accountId, async (em, userId) => {
       const row = await this.grant(em, await this.enrollment(em, caller.accountId, userId), id, caller);
       await this.checkRuntime(em, row);
       if (row.status === 'draft') throw missing();
@@ -245,7 +223,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
 
   async listGrants(caller: SiteRuntime) {
     if (!isSiteId(caller.hostId) || !isSiteId(caller.runtimeKeyId) || !/^rt-[0-9a-f]{16}$/.test(caller.runtimeIdentity)) throw missing();
-    return this.transaction(caller.accountId, async (em, userId) => {
+    return withPersonalAccount(this.ds, caller.accountId, async (em, userId) => {
       const entry = await this.enrollment(em, caller.accountId, userId);
       const key = await this.runtime(em, caller.accountId, caller.hostId, caller.runtimeKeyId, 'read_repository');
       if (key.identity !== caller.runtimeIdentity) throw missing();
@@ -261,7 +239,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async reserve(owner: SiteOwner, id: string, signature?: string) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.grant(em, entry, id);
       if (row.status !== 'pending' || deadline(row, 'star').getTime() <= Date.now()) throw stale();
@@ -276,7 +254,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async complete(owner: SiteOwner, id: string, receipt: string, result: NonNullable<SiteActionGrant['result']>) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.grant(em, entry, id);
       if (row.status !== 'reserved') throw stale();
@@ -292,7 +270,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async revoke(owner: SiteOwner, id: string) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.grant(em, entry, id);
       await this.update(em, row, 'revoked', { receipt_hash: null, result: null });
@@ -336,7 +314,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
     checkPublicKey(input?.hostKey);
     const windowTitle = typingText(input.windowTitle, 200);
     const note = typingText(input.note, 200);
-    return this.transaction(caller.accountId, async (em, userId) => {
+    return withPersonalAccount(this.ds, caller.accountId, async (em, userId) => {
       const entry = await this.enrollment(em, caller.accountId, userId);
       await this.host(em, caller);
       const now = new Date();
@@ -357,7 +335,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   /** Returns the ciphertext exactly once; the row keeps no copy afterwards. */
   async collectTyping(caller: SiteHost, id: string) {
     let changed = false;
-    return this.transaction(caller.accountId, async (em, userId) => {
+    return withPersonalAccount(this.ds, caller.accountId, async (em, userId) => {
       const row = await this.typing(em, await this.enrollment(em, caller.accountId, userId), id, caller.hostId);
       await this.host(em, caller);
       if (row.status === 'sealed') {
@@ -374,7 +352,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
 
   async reportTyping(caller: SiteHost, id: string, outcome: 'success' | 'failed') {
     if (outcome !== 'success' && outcome !== 'failed') throw new ForbiddenException('invalid_site_result');
-    return this.transaction(caller.accountId, async (em, userId) => {
+    return withPersonalAccount(this.ds, caller.accountId, async (em, userId) => {
       const row = await this.typing(em, await this.enrollment(em, caller.accountId, userId), id, caller.hostId);
       if (row.status !== 'delivered' || row.expires_at.getTime() + TYPING_RESULT_MS <= Date.now()) throw stale();
       await this.move(em, row, 'completed', { outcome }, false);
@@ -386,7 +364,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
     const field = TYPING_FIELDS.find(value => value === approval?.field);
     if (!field) throw new ForbiddenException('invalid_site_typing_request');
     const sealed = checkSealed(approval.sealed);
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const entry = await this.enrollment(em, owner.accountId, owner.userId);
       const row = await this.typing(em, entry, id);
       if (row.status !== 'pending' || row.expires_at.getTime() <= Date.now()) throw stale();
@@ -398,7 +376,7 @@ export class SiteAccessService implements OnModuleInit, OnModuleDestroy {
   }
 
   async rejectTyping(owner: SiteOwner, id: string) {
-    return this.transaction(owner, async em => {
+    return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.typing(em, await this.enrollment(em, owner.accountId, owner.userId), id);
       if (row.status !== 'pending' && row.status !== 'sealed') throw stale();
       await this.move(em, row, 'rejected', { sealed: null }, false);

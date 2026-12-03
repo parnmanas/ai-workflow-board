@@ -20,6 +20,7 @@ async function fixture(page, signedIn = false, profile = defaultOwner) {
     if (path === '/auth/setup-status') body = { needs_setup: false };
     else if (path === '/auth/oauth/providers') body = { google: false };
     else if (path === '/auth/me') body = profile;
+    else if (path === '/site-access/vault') body = { logins: [], hosts: [] };
     else if (path === '/site-access') body = {
       userId: profile.id, accountId: route.request().headers()['x-account-id'],
       enabled: false, publicKey: null, generation: null, grants: [], pending: [], runtimeKeys: [],
@@ -137,7 +138,7 @@ test.describe('Personal password manager', () => {
   });
 
   for (const [owner, width] of [['a', 1440], ['b', 390]]) {
-    test(`owner ${owner} opens the on-device vault from the ${width}px settings menu`, async ({ page }) => {
+    test(`owner ${owner} opens the account vault from the ${width}px settings menu`, async ({ page }) => {
       const accountId = `account-${owner}`;
       const mobile = width === 390;
       await page.setViewportSize({ width, height: 844 });
@@ -145,7 +146,7 @@ test.describe('Personal password manager', () => {
       page.on('request', request => {
         const url = new URL(request.url());
         const isApi = url.pathname.startsWith('/api/');
-        const privateApi = isApi && /(?:credential|password|vault|reference|\/(?:items?|refs?)(?:\/|$))/i.test(url.pathname);
+        const privateApi = isApi && !(request.method() === 'GET' && url.pathname === '/api/site-access/vault') && /(?:credential|password|vault|reference|\/(?:items?|refs?)(?:\/|$))/i.test(url.pathname);
         const sendsReference = ['fetch', 'xhr', 'ping'].includes(request.resourceType())
           && /bitwarden\.(?:com|eu)|other\.invalid|malformed/i.test(request.url() + (request.postData() || ''));
         if (privateApi || sendsReference || /(^|\.)bitwarden\.(com|eu)$/.test(url.hostname) || url.hostname === 'other.invalid') {
@@ -172,10 +173,10 @@ test.describe('Personal password manager', () => {
       await expect(page).toHaveURL(/\/settings\/password-manager$/);
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('currentAccountId'))).toBe(accountId);
-      const panel = page.getByRole('region', { name: '이 기기의 보관함', exact: true });
-      const setup = panel.getByRole('button', { name: '이 기기에 보관함 만들기' });
+      const panel = page.getByRole('region', { name: 'AWB 계정 보관함', exact: true });
+      const setup = panel.getByRole('button', { name: '로그인 추가' });
       await expect(setup).toBeVisible();
-      await expect(panel).toContainText('10자 이상');
+      await expect(panel).toContainText('AWB 서버에 암호화해 저장');
       await expect(page.getByRole('heading', { name: 'Bitwarden', exact: true })).toHaveCount(0);
       await expect(page.locator('a[href*="bitwarden."]')).toHaveCount(0);
       if (mobile) {
@@ -199,7 +200,7 @@ test.describe('Personal password manager', () => {
   const phrase = 'fixture-10';
   async function openVaultSetup(page) {
     await fixture(page, true);
-    await page.goto('/settings/password-manager');
+    await page.goto('/settings/agent-site-access?view=logins');
     const panel = page.getByRole('region', { name: 'On-device vault' });
     await panel.getByRole('button', { name: 'Set up local vault' }).click();
     return panel;
@@ -370,8 +371,8 @@ test.describe('Personal password manager', () => {
     await page.route('**/api/auth/me', route => route.fulfill({ json: { ...defaultOwner, accounts: [account] } }));
     for (const meta of [{}, { kind: 'organization', owner_user_id: 'owner' }, { kind: 'personal', owner_user_id: 'another-user' }]) {
       account = { id: 'personal', name: 'Fixture account', ...meta };
-      await page.goto('/settings/password-manager');
-      await expect(page.getByText('Switch to your personal account to use the on-device vault.')).toBeVisible();
+      await page.goto('/settings/agent-site-access?view=logins');
+      await expect(page.getByText('Switch to your personal account to use the password manager.')).toBeVisible();
       await expect(page.getByRole('region', { name: 'On-device vault' })).toHaveCount(0);
       await expect(page.locator('a[href*="bitwarden."]')).toHaveCount(0);
     }
@@ -387,7 +388,7 @@ test.describe('Personal password manager', () => {
     const first = await activate(page);
     const secondPage = await context.newPage();
     await fixture(secondPage, true);
-    await secondPage.goto('/settings/password-manager');
+    await secondPage.goto('/settings/agent-site-access?view=logins');
     const second = secondPage.getByRole('region', { name: 'On-device vault' });
     await second.getByLabel('Vault passphrase', { exact: true }).fill(phrase);
     await second.getByRole('button', { name: 'Unlock vault' }).click();
@@ -401,7 +402,7 @@ test.describe('Personal password manager', () => {
 
   test('opening the vault requires a fresh successful personal ownership check', async ({ page }) => {
     await fixture(page, true);
-    await page.goto('/settings/password-manager');
+    await page.goto('/settings/agent-site-access?view=logins');
     const panel = page.getByRole('region', { name: 'On-device vault' });
     await panel.getByRole('button', { name: 'Set up local vault' }).click();
     const inaccessible = { ...defaultOwner, accounts: [{ ...defaultOwner.accounts[0], owner_user_id: 'another-owner' }] };
@@ -437,6 +438,8 @@ test.describe('Personal password manager', () => {
     await sidebar.getByRole('button', { name: 'Library', exact: true }).click();
     await expect(panel).toHaveCount(0);
     await sidebar.getByRole('button', { name: 'Personal password manager', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'AWB account vault' })).toBeVisible();
+    await page.goto('/settings/agent-site-access?view=logins');
     const unlock = panel.getByRole('button', { name: 'Unlock vault' });
     await expect(unlock).toBeVisible();
     await panel.getByLabel('Vault passphrase', { exact: true }).fill('incorrect synthetic phrase');

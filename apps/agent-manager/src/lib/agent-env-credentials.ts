@@ -23,6 +23,7 @@
  * git (`agentGitEnvFor`), so one dispatch reads it twice; a 5s per-account
  * cache keeps that to one request without making an edit wait long.
  */
+import { createHash } from 'node:crypto';
 import { log } from './logging.js';
 import type { AwbConfig } from './rest.js';
 import { gitCredentialEnv, type GitHostCredential } from './git-host-env.js';
@@ -79,16 +80,19 @@ async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<Agen
   };
 }
 
-/** Cached per account for CACHE_TTL_MS; a failure is not cached. Never throws. */
+/** Cache only across calls made with the same Host key and account. */
 async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Promise<AgentEnvResponse | null> {
-  const key = `${config.url}|${account}`;
+  const keyId = createHash('sha256').update(config.apiKey).digest('hex');
+  const key = `${config.url}|${account}|${keyId}`;
   const hit = cache.get(key);
   let pending: Promise<AgentEnvResponse | null>;
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
     pending = hit.response;
   } else {
     pending = fetcherOverride ? fetcherOverride(config, account) : fetchAgentEnv(config, account);
-    cache.set(key, { at: Date.now(), response: pending });
+    const entry = { at: Date.now(), response: pending };
+    cache.set(key, entry);
+    setTimeout(() => { if (cache.get(key) === entry) cache.delete(key); }, CACHE_TTL_MS).unref();
   }
   try {
     return await pending;

@@ -287,7 +287,7 @@ export async function signVaultChallenge(session: VaultSession, canonical: strin
 }
 
 export function generateVaultPassword(): string {
-  requireEnvironment();
+  if (!globalThis.crypto?.getRandomValues) throw new VaultError('unsupported');
   // Exactly 64 symbols means each gets four of the 256 possible byte values.
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   return Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => alphabet[byte & 63]).join('');
@@ -299,6 +299,19 @@ export function exportVaultBackup(scope: VaultScope): string {
   if (snapshot === null) throw new VaultError('missing');
   envelope(snapshot);
   return snapshot;
+}
+
+/** Read an authenticated legacy snapshot for an explicit server import. Its signing
+ * key and passphrase stay on the device, and importing never changes the snapshot. */
+export async function readLegacyLogins(scope: VaultScope, passphrase: string, backup?: string): Promise<readonly VaultEntry[]> {
+  requireEnvironment();
+  const storageKey = vaultStorageKey(scope);
+  const snapshot = backup ?? read(storageKey);
+  if (snapshot === null) throw new VaultError('missing');
+  const aes = await derive(passphrase, decode(envelope(snapshot).salt, 16));
+  const { entries } = await decrypt(snapshot, storageKey, aes);
+  if (backup === undefined && read(storageKey) !== snapshot) throw new VaultError('conflict');
+  return entries;
 }
 
 export async function restoreVaultBackup(scope: VaultScope, backup: string, passphrase: string): Promise<VaultSession> {

@@ -13,12 +13,13 @@ import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES } from './types/agent-sessions';
 // comment-media-e2e). Keep this the single source of truth for both call sites.
 export function applyHttpBodyParsers(app: INestApplication): void {
   const parseSiteAccess = json({ limit: '8kb' });
+  const parseVault = json({ limit: '1mb' });
   app.use('/api/site-access', (req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'private, no-store');
     if (req.method === 'POST' && !req.is('application/json')) {
       return res.status(415).json({ error: 'JSON required' });
     }
-    return parseSiteAccess(req, res, next);
+    return (/^\/vault(?:\/|$)/.test(req.path) ? parseVault : parseSiteAccess)(req, res, next);
   });
   // Raw binary upload for media resources — mounted BEFORE the global json
   // parser and scoped to a single route so it claims that path's body as a

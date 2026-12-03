@@ -48,3 +48,6 @@
 .personal-vault-facts dt { color: #94a3b8; }
 .personal-vault-facts dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 480px) { .personal-vault-facts { grid-template-columns: 1fr; gap: 0; } .personal-vault-facts dd { margin-bottom: 6px; } }
+
+.personal-vault-import { margin-top: 1.25rem; }
+.personal-vault-import summary { cursor: pointer; }

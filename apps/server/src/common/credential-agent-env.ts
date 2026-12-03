@@ -74,6 +74,7 @@ export function agentEnvName(prefix: string, field: string): string {
 
 export function agentEnvNameProblem(name: string): string | null {
   if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) return `${name || '(empty)'} is not a valid environment variable name`;
+  if (/^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD)$/.test(name)) return name + ' is reserved for AWB personal logins';
   if (BLOCKED_ENV_NAMES.has(name) || BLOCKED_ENV_PREFIXES.some((p) => name.startsWith(p))) {
     return `${name} is reserved for AWB or a CLI's own login/endpoint`;
   }

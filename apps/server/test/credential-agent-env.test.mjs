@@ -53,6 +53,7 @@ test('write-time validation refuses what would break or hijack a run', () => {
   assert.match(validateAgentEnvConfig('custom', '', { AWB_API_KEY: 'k' }), /reserved/);
   assert.match(validateAgentEnvConfig('openai', 'OPENAI', { api_key: 'k' }), /reserved/);
   assert.match(validateAgentEnvConfig('custom', '', { PATH: 'p' }), /reserved/);
+  assert.match(validateAgentEnvConfig('custom', '', { ['PERSONAL_VAULT_' + 'A'.repeat(32) + '_PASSWORD']: 'fixture' }), /reserved/);
   assert.match(validateAgentEnvConfig('custom', '', { USERNAME: 'u' }), /reserved/);
   assert.match(validateAgentEnvConfig('custom', '', { GIT_CONFIG_COUNT: '1' }), /reserved/);
   assert.match(validateAgentEnvConfig('custom', '1BAD', { token: 't' }), /prefix/);

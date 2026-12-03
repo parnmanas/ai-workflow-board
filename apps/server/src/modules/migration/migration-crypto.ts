@@ -10,6 +10,7 @@ import { decryptStrict, encrypt } from '../../services/encryption.service';
  */
 const ENCRYPTED_FIELD_BY_ENTITY: Record<string, string> = {
   Credential: 'encrypted_data',
+  PersonalVaultLogin: 'encrypted_data',
   BusinessMailConnection: 'encrypted_data',
   BusinessMailMessage: 'encrypted_data',
   BusinessMailTask: 'encrypted_data',

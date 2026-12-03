@@ -8,7 +8,7 @@ import {
 
 type Kind = VaultEntry['kind'];
 const KINDS: readonly Kind[] = ['website', ...VAULT_ACCOUNT_KINDS];
-function kindLabel(kind: Kind): string {
+export function kindLabel(kind: Kind): string {
   switch (kind) {
     case 'vpn': return t('VPN');
     case 'app': return t('Application');
@@ -23,7 +23,7 @@ interface Props {
   onError: (error: unknown) => void;
 }
 
-function LoginForm({ entry, busy, onSave, onCancel }: {
+export function LoginForm({ entry, busy, onSave, onCancel }: {
   entry?: VaultEntry;
   busy: boolean;
   onSave: (entry: VaultEntry) => void;

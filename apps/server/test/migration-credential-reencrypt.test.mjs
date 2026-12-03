@@ -105,3 +105,12 @@ test('non-credential entities are never touched by the decrypt/re-encrypt transf
   assert.deepEqual(run(SOURCE_KEY, 'decrypt-export', { entity: 'Ticket', row }), row);
   assert.deepEqual(run(DEST_KEY, 'reencrypt-import', { entity: 'Ticket', row }), row);
 });
+
+test('a migrated personal login opens with the destination instance key', () => {
+  const data = JSON.stringify({ kind: 'vpn', username: 'fixture-user', password: 'fixture-password' });
+  const row = { id: 'fixture-login', encrypted_data: run(SOURCE_KEY, 'encrypt', { value: data }) };
+  const exported = run(SOURCE_KEY, 'decrypt-export', { entity: 'PersonalVaultLogin', row });
+  const imported = run(DEST_KEY, 'reencrypt-import', { entity: 'PersonalVaultLogin', row: exported });
+  assert.notEqual(imported.encrypted_data, row.encrypted_data);
+  assert.equal(run(DEST_KEY, 'decrypt-strict', { value: imported.encrypted_data }), data);
+});

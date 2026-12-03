@@ -3,7 +3,7 @@ import test from 'node:test';
 import { webcrypto } from 'node:crypto';
 import {
   createVault, exportVaultBackup, generateVaultPassword, hasVault, lockVault, normalizeVaultOrigin,
-  restoreVaultBackup, saveVault, signVaultChallenge, unlockVault, vaultStorageKey,
+  readLegacyLogins, restoreVaultBackup, saveVault, signVaultChallenge, unlockVault, vaultStorageKey,
 } from '../src/components/personalVault.crypto.ts';
 
 const alice = { userId: 'test-owner', accountId: 'test-account' };
@@ -227,4 +227,19 @@ test('VPN, application and directory accounts round-trip while website logins ke
     { ...vpn, origin: 'https://example.test' }, { ...entry, name: 'extra' }, { ...vpn, password: '' }, { ...vpn, address: undefined },
   ]) await assert.rejects(saveVault(restored, [invalid]), code('invalid'));
   assert.equal(storage.get(vaultStorageKey(alice)), previous);
+});
+
+test('import reads only logins from the original account and never installs a backup', async t => {
+  const storage = browser(t);
+  const session = await createVault(alice, phrase);
+  await saveVault(session, [entry, vpn]);
+  lockVault(session);
+  const backup = exportVaultBackup(alice);
+  assert.deepEqual(await readLegacyLogins(alice, phrase), [entry, vpn]);
+  assert.equal(exportVaultBackup(alice), backup);
+  storage.delete(vaultStorageKey(alice));
+  await assert.rejects(readLegacyLogins(alice, 'incorrect passphrase', backup), code('unlock'));
+  await assert.rejects(readLegacyLogins({ ...alice, accountId: 'other' }, phrase, backup), code('unlock'));
+  assert.deepEqual(await readLegacyLogins(alice, phrase, backup), [entry, vpn]);
+  assert.equal(hasVault(alice), false);
 });
