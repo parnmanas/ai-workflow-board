@@ -35,12 +35,12 @@
 }
 .personal-vault-form legend { padding: 0 0 12px; font-weight: 600; }
 .personal-vault-form label { display: grid; gap: 5px; }
-.personal-vault-form input {
+.personal-vault-form input, .personal-vault-form select {
   width: 100%; min-width: 0; box-sizing: border-box; font: inherit;
   padding: 8px 10px; border: 1px solid #475569; border-radius: 5px;
   color: #f1f5f9; background: #0f172a;
 }
-.personal-vault-form input:focus-visible { outline: 2px solid #818cf8; }
+.personal-vault-form input:focus-visible, .personal-vault-form select:focus-visible { outline: 2px solid #818cf8; }
 .personal-vault-list { padding: 0; margin: 12px 0 0; list-style: none; }
 .personal-vault-list li { padding: 10px 0; border-top: 1px solid #334155; }
 .personal-vault-list .personal-vault-actions { margin-block: 3px; }

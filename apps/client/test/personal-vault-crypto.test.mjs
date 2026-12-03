@@ -8,7 +8,8 @@ import {
 
 const alice = { userId: 'test-owner', accountId: 'test-account' };
 const phrase = 'fictitious long vault phrase';
-const entry = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', origin: 'https://example.test', username: 'synthetic.user', password: 'synthetic-secret-unique' };
+const entry = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'website', origin: 'https://example.test', username: 'synthetic.user', password: 'synthetic-secret-unique' };
+const vpn = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', kind: 'vpn', name: 'Synthetic VPN', address: 'vpn.example.test', username: 'synthetic.user', password: 'synthetic-vpn-secret' };
 const code = expected => error => error.code === expected && error.message === expected;
 
 function browser(t) {
@@ -189,4 +190,41 @@ test('only one creation wins and quota failures leave the last durable snapshot 
   assert.deepEqual(session.entries, []);
   assert.equal(storage.get(vaultStorageKey(alice)), initial);
   assert.equal((await unlockVault(alice, phrase)).publicKey, session.publicKey);
+});
+
+test('VPN, application and directory accounts round-trip while website logins keep the original record', async t => {
+  const storage = browser(t);
+  const session = await createVault(alice, phrase);
+  const app = { ...vpn, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', kind: 'app', name: 'Synthetic Browser', address: '' };
+  const directory = { ...vpn, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', kind: 'directory', name: '  Synthetic LDAP ', address: ' ldaps://ldap.example.test:636/dc=example ' };
+  // A record without a kind is the first format: it is read as a website login.
+  const { kind: _website, ...legacy } = entry;
+  await saveVault(session, [legacy, vpn, app, directory]);
+  const expected = [entry, vpn, app, { ...directory, name: 'Synthetic LDAP', address: 'ldaps://ldap.example.test:636/dc=example' }];
+  assert.deepEqual(session.entries, expected);
+  const backup = exportVaultBackup(alice);
+  for (const value of [vpn.name, vpn.address, vpn.password, 'directory']) assert.equal(backup.includes(value), false);
+  lockVault(session);
+  assert.deepEqual((await unlockVault(alice, phrase)).entries, expected);
+  storage.delete(vaultStorageKey(alice));
+  const restored = await restoreVaultBackup(alice, backup, phrase);
+  assert.deepEqual(restored.entries, expected);
+
+  // The plaintext written for a website login has exactly the first format's fields.
+  const originalEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let plaintext;
+  const capture = t.mock.method(webcrypto.subtle, 'encrypt', (algorithm, key, data) => {
+    plaintext = JSON.parse(Buffer.from(data).toString());
+    return originalEncrypt(algorithm, key, data);
+  });
+  await saveVault(restored, [entry, vpn]);
+  capture.mock.restore();
+  assert.deepEqual(plaintext.entries, [legacy, vpn]);
+
+  const previous = storage.get(vaultStorageKey(alice));
+  for (const invalid of [
+    { ...vpn, kind: 'ssh' }, { ...vpn, name: ' ' }, { ...vpn, name: 'x'.repeat(201) }, { ...vpn, address: 'line\nbreak' },
+    { ...vpn, origin: 'https://example.test' }, { ...entry, name: 'extra' }, { ...vpn, password: '' }, { ...vpn, address: undefined },
+  ]) await assert.rejects(saveVault(restored, [invalid]), code('invalid'));
+  assert.equal(storage.get(vaultStorageKey(alice)), previous);
 });

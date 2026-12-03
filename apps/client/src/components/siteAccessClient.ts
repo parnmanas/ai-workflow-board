@@ -1,7 +1,7 @@
 import { getActiveAccountId } from '../api';
 import { getServerBaseUrl } from '../serverConfig';
-import type { VaultEntry, VaultScope } from './personalVault.crypto';
-import { providerResult, type GithubActionResult, type GithubActionTarget } from './siteAccessGithub';
+import type { VaultScope } from './personalVault.crypto';
+import { providerResult, type GithubActionResult, type GithubActionTarget, type SiteLogin } from './siteAccessGithub';
 
 export interface SiteTarget extends GithubActionTarget {
   origin: string;
@@ -168,7 +168,7 @@ export function checkIntent(
 
 export async function runInProviderWorker(
   target: SiteTarget,
-  entry: VaultEntry,
+  entry: SiteLogin,
   signal: AbortSignal,
   dispatchExpiresAt: string,
 ): Promise<GithubActionResult> {

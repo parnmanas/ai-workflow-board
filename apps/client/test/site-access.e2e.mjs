@@ -122,6 +122,17 @@ test('owner activates, grants, approves, revokes and sees bounded MCP results th
   await page.getByLabel('Password', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText(login, { exact: true })).toBeVisible();
+  // A VPN account has no web origin: it is saved by name and never offered as a GitHub token.
+  await page.getByRole('button', { name: 'Add login', exact: true }).click();
+  await page.getByLabel('Type').selectOption('vpn');
+  await expect(page.getByLabel('Website domain')).toHaveCount(0);
+  await page.getByLabel('Name', { exact: true }).fill('Synthetic VPN');
+  await page.getByLabel('Server or address (optional)').fill('vpn.example.test');
+  await page.getByLabel('Username', { exact: true }).fill('synthetic.vpn.user');
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-vpn-password');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Synthetic VPN', { exact: true })).toBeVisible();
+  await expect(page.getByText('VPN · vpn.example.test', { exact: true })).toBeVisible();
   await expect(page.locator('a[href*="mail.naver.com"], a[href*="memo.naver.com"], a[href*="keep.google.com"]')).toHaveCount(0);
   expect(siteRequests).toEqual([]);
   expect(providerRequests).toEqual([]);

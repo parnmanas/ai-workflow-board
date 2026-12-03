@@ -1,7 +1,14 @@
 import { getServerBaseUrl } from '../serverConfig';
 
 export interface VaultScope { userId: string; accountId: string }
-export interface VaultEntry { id: string; origin: string; username: string; password: string }
+// A website login is tied to an HTTPS origin. The other kinds are accounts that have no web
+// origin: a VPN client, a desktop application such as an enterprise browser, or a company
+// directory (LDAP/SSO) account. They carry a display name and an optional free-form address.
+export const VAULT_ACCOUNT_KINDS = ['vpn', 'app', 'directory'] as const;
+export type VaultAccountKind = typeof VAULT_ACCOUNT_KINDS[number];
+export interface VaultWebsiteEntry { id: string; kind: 'website'; origin: string; username: string; password: string }
+export interface VaultAccountEntry { id: string; kind: VaultAccountKind; name: string; address: string; username: string; password: string }
+export type VaultEntry = VaultWebsiteEntry | VaultAccountEntry;
 export interface VaultSession { readonly entries: readonly VaultEntry[]; readonly publicKey: string; readonly signal: AbortSignal }
 
 type ErrorCode = 'unsupported' | 'storage' | 'missing' | 'exists' | 'corrupt' | 'invalid' | 'unlock' | 'conflict' | 'locked';
@@ -93,16 +100,43 @@ export function normalizeVaultOrigin(input: string): string {
   } catch { throw new VaultError('invalid'); }
 }
 
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+export function normalizeVaultAccountText(input: string, max: number, required: boolean): string {
+  if (typeof input !== 'string' || input.length > max * 4) throw new VaultError('invalid');
+  const text = input.trim();
+  if (text.length > max || CONTROL.test(text) || (required && !text)) throw new VaultError('invalid');
+  return text;
+}
+
 function validatedEntries(values: unknown): readonly VaultEntry[] {
   if (!Array.isArray(values) || values.length > 1000) throw new VaultError('invalid');
   const seen = new Set<string>();
-  return Object.freeze(values.map(item => {
-    if (!exactKeys(item, ['id', 'origin', 'username', 'password']) || typeof item.id !== 'string' || !UUID.test(item.id)
-        || seen.has(item.id) || typeof item.origin !== 'string' || typeof item.username !== 'string' || item.username.length > 1024
-        || typeof item.password !== 'string' || !item.password.length || item.password.length > 4096) throw new VaultError('invalid');
-    seen.add(item.id);
-    return Object.freeze({ id: item.id, origin: normalizeVaultOrigin(item.origin), username: item.username, password: item.password });
+  return Object.freeze(values.map((item): VaultEntry => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) throw new VaultError('invalid');
+    const { kind = 'website', ...rest } = item as Record<string, unknown>;
+    const account = VAULT_ACCOUNT_KINDS.find(value => value === kind);
+    if ((!account && kind !== 'website') || !exactKeys(rest, account ? ['id', 'name', 'address', 'username', 'password'] : ['id', 'origin', 'username', 'password'])
+        || typeof rest.id !== 'string' || !UUID.test(rest.id) || seen.has(rest.id)
+        || typeof rest.username !== 'string' || rest.username.length > 1024
+        || typeof rest.password !== 'string' || !rest.password.length || rest.password.length > 4096) throw new VaultError('invalid');
+    seen.add(rest.id);
+    const login = { id: rest.id, username: rest.username, password: rest.password };
+    if (!account) {
+      if (typeof rest.origin !== 'string') throw new VaultError('invalid');
+      return Object.freeze({ ...login, kind: 'website' as const, origin: normalizeVaultOrigin(rest.origin) });
+    }
+    if (typeof rest.name !== 'string' || typeof rest.address !== 'string') throw new VaultError('invalid');
+    return Object.freeze({ ...login, kind: account, name: normalizeVaultAccountText(rest.name, 200, true), address: normalizeVaultAccountText(rest.address, 2048, false) });
   }));
+}
+
+// Website logins keep the original four-field record, so a vault that holds only
+// websites stays byte-compatible with the first format. Other kinds add their own fields.
+function stored(entries: readonly VaultEntry[]) {
+  return entries.map(entry => entry.kind === 'website'
+    ? { id: entry.id, origin: entry.origin, username: entry.username, password: entry.password }
+    : { id: entry.id, kind: entry.kind, name: entry.name, address: entry.address, username: entry.username, password: entry.password });
 }
 
 function envelope(snapshot: string): Envelope {
@@ -134,7 +168,7 @@ async function derive(passphrase: string, salt: Uint8Array<ArrayBuffer>, creatin
 const signingParams = { name: 'ECDSA', namedCurve: 'P-256' };
 
 async function encrypt(key: CryptoKey, storageKey: string, salt: string, privateJwk: JsonWebKey, entries: readonly VaultEntry[]): Promise<string> {
-  const bytes = utf8.encode(JSON.stringify({ privateJwk, entries }));
+  const bytes = utf8.encode(JSON.stringify({ privateJwk, entries: stored(entries) }));
   try {
     if (bytes.length > MAX_PLAINTEXT) throw new VaultError('invalid');
     const iv = crypto.getRandomValues(new Uint8Array(12));

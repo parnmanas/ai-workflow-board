@@ -1,4 +1,3 @@
-import type { VaultEntry } from './personalVault.crypto';
 
 export interface GithubActionTarget {
   repoOwner: string;
@@ -35,7 +34,9 @@ const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
-export function isGithubTokenEntry(entry: Pick<VaultEntry, 'origin' | 'username' | 'password'>): boolean {
+// Only website logins have an origin; VPN, app and directory accounts never match.
+export type SiteLogin = { origin?: string; username: string; password: string };
+export function isGithubTokenEntry(entry: SiteLogin): boolean {
   return (
     entry?.origin === 'https://github.com' &&
     typeof entry.username === 'string' &&
@@ -78,7 +79,7 @@ async function providerJson(response: Response) {
 
 export async function runGithubAction(
   target: GithubActionTarget,
-  entry: Pick<VaultEntry, 'origin' | 'username' | 'password'>,
+  entry: SiteLogin,
   signal: AbortSignal,
   deadline = Date.now() + 15_000,
 ): Promise<GithubActionResult> {
