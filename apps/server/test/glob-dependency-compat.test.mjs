@@ -10,7 +10,7 @@ test('Nest webpack issue filters retain the callable minimatch API', () => {
   const match = pluginRequire('minimatch');
   assert.equal(pluginRequire('minimatch/package.json').name, '@awb/minimatch-compat');
   const adapterRequire = createRequire(pluginRequire.resolve('minimatch'));
-  assert.equal(adapterRequire('minimatch/package.json').version, '11.0.4');
+  assert.equal(adapterRequire('minimatch/package.json').version, '11.0.10');
   assert.equal(typeof match, 'function');
   assert.equal(match('src/example.ts', '**/*.ts'), true);
   assert.equal(match('src/example.js', '**/*.ts'), false);
