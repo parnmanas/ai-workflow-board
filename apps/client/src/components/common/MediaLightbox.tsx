@@ -30,11 +30,12 @@ export interface MediaLightboxItem {
 interface MediaLightboxProps {
   items: MediaLightboxItem[];
   index: number;
+  loadFailure?: { message: string; retry: () => void };
   onIndexChange: (next: number) => void;
   onClose: () => void;
 }
 
-export default function MediaLightbox({ items, index, onIndexChange, onClose }: MediaLightboxProps) {
+export default function MediaLightbox({ items, index, loadFailure, onIndexChange, onClose }: MediaLightboxProps) {
   useLocale();
   const [broken, setBroken] = useState(false);
   const [copy, setCopy] = useState<{ state: 'idle' | 'copying' | 'copied' } | { state: 'failed'; message: string }>({ state: 'idle' });
@@ -76,7 +77,7 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
   if (total === 0 || !current) return null;
   const isVideo = current.kind === 'video';
   const label = current.caption || current.filename || (isVideo ? translate('Video') : translate('Image'));
-  const loading = !current.src;
+  const loading = !current.src && !loadFailure;
 
   return (
     <div
@@ -102,7 +103,7 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
           <div style={centered}>
             <div style={{ color: '#bbb', fontSize: 13 }}>{translate('불러오는 중…')}</div>
           </div>
-        ) : broken ? (
+        ) : broken || loadFailure ? (
           <div style={centered}>
             <div
               data-testid="media-lightbox-broken"
@@ -120,7 +121,12 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
             >
               <div style={{ color: tokens.colors.warningLight, fontWeight: 700, marginBottom: 6 }}>
                 {translate('⚠ 이 파일은 열 수 없습니다')}</div>
-              {crossOrigin(current.src)
+              {loadFailure ? (
+                <>
+                  {loadFailure.message}
+                  <div><button type="button" onClick={loadFailure.retry}>{translate('다시 시도')}</button></div>
+                </>
+              ) : crossOrigin(current.src)
                 // 원격 주소는 우리가 가진 바이트가 아니다 — 없어졌거나(404) 브라우저가 못 푸는 형식이다.
                 ? (isVideo ? translate('브라우저가 이 영상을 재생하지 못했습니다') : translate('브라우저가 이 이미지를 그리지 못했습니다'))
                 : translate('바이트는 저장돼 있지만 이미지/영상으로 해석되지 않습니다.')}</div>
@@ -191,7 +197,7 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '50vw' }} title={label}>
           {label}
         </span>
-        {current.kind === 'image' && !broken && canCopyImage(current.src) && (
+        {current.src && current.kind === 'image' && !broken && canCopyImage(current.src) && (
           <button
             type="button"
             aria-label={translate('Copy image')}
@@ -213,7 +219,7 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
                   : translate('Copy')}
           </button>
         )}
-        {crossOrigin(current.src) && !isAndroidApp() ? (
+        {current.src && (crossOrigin(current.src) && !isAndroidApp() ? (
           // 다른 출처(세션 답의 원격 영상 링크)는 `download` 를 브라우저가 무시하고 이 탭을 그 주소로 넘겨 버린다.
           // 앱 안에서는 아래 내려받기 링크가 앱의 DownloadManager 로 간다(`interceptDownloadsInAndroidApp`).
           <a
@@ -232,7 +238,7 @@ export default function MediaLightbox({ items, index, onIndexChange, onClose }: 
             style={{ color: '#bbb', fontSize: 11, border: '1px solid #666', borderRadius: 5, padding: '3px 10px', textDecoration: 'none' }}
           >
             {translate('Download')}</a>
-        )}
+        ))}
         <button
           type="button"
           onClick={onClose}

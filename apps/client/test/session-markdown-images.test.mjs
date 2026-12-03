@@ -51,6 +51,35 @@ test('코드 안의 이미지 문법은 예시다 — 그리지 않는다', () =
   assert.deepEqual(images(text).map((s) => s.target), ['E:/c.png']);
 });
 
+test('Codex linked thumbnails keep both destinations and ordinary local image links become previews', () => {
+  const source = [
+    '[![강가 비교](<F:/shots/river (before).jpg?v=1> "preview")](F:/shots/river (full).PNG)',
+    '밝기 **78.3**. [수정 후 전체 화면](./fixed.webp#view) · [역광 비교](./low-sun.png)',
+  ].join('\n');
+  assert.deepEqual(splitMarkdownImages(source), [
+    { kind: 'image', alt: '강가 비교', target: 'F:/shots/river (before).jpg', source: 'local', original: { target: 'F:/shots/river (full).PNG', source: 'local' } },
+    { kind: 'text', text: '밝기 **78.3**. ' },
+    { kind: 'image', alt: '수정 후 전체 화면', target: './fixed.webp', source: 'local' },
+    { kind: 'text', text: ' · ' },
+    { kind: 'image', alt: '역광 비교', target: './low-sun.png', source: 'local' },
+  ]);
+  assert.deepEqual(images('[![thumb](./t.jpg)](https://cdn.example.com/full.png?v=2)')[0].original,
+    { target: 'https://cdn.example.com/full.png?v=2', source: 'remote' });
+});
+
+test('incomplete wrappers, code examples and non-image link destinations remain Markdown', () => {
+  for (const source of [
+    '[![thumb](./t.jpg)](F:/shots/full',
+    '`[![thumb](./t.jpg)](./full.png)` and `[shot](./a.png)`',
+    '$$ [![thumb](./t.jpg)](./full.png) $$',
+    '[![thumb](./t.jpg)](https://example.com/page?file=x.png)',
+    '[![thumb](./t.jpg)](javascript:bad.png)',
+    '[download](./file.svg) [view](https://example.com/view.png) [share](//other-host/pic.png) [file](file://other-host/s/pic.png)',
+  ]) {
+    assert.deepEqual(splitMarkdownImages(source), [{ kind: 'text', text: source }]);
+  }
+});
+
 test('닫히지 않은(스트리밍 중인) 이미지는 아직 글이다', () => {
   assert.deepEqual(images('보세요 ![a](E:/Repo/sho'), []);
   assert.deepEqual(splitMarkdownImages('보세요 ![a](E:/Repo/sho'), [{ kind: 'text', text: '보세요 ![a](E:/Repo/sho' }]);
@@ -148,6 +177,32 @@ function transcriptOf(text, props = {}) {
     blocks, decidingRequestId: null, permissionsEnabled: true, onDecidePermission() {}, ...props,
   }));
 }
+
+test('closing a linked original cancels the host read and discards a late response', async (t) => {
+  const dom = setupDom();
+  t.after(() => dom.cleanup());
+  const create = t.mock.method(URL, 'createObjectURL', () => 'blob:thumbnail');
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  const reads = [];
+  let finish;
+  const view = transcriptOf('[![comparison](./thumb.jpg)](./full.png)', {
+    loadLocalImage(path, signal) {
+      reads.push({ path, signal });
+      return path === './thumb.jpg' ? Promise.resolve(new Blob(['thumb'])) : new Promise(resolve => { finish = resolve; });
+    },
+  });
+  t.after(() => view.unmount());
+  await act(async () => {});
+  await act(async () => { click(view.container.querySelector('figure button')); });
+  assert.deepEqual(reads.map(read => read.path), ['./thumb.jpg', './full.png']);
+  assert.equal(view.container.querySelectorAll('[role="dialog"] a[download]').length, 0);
+  await act(async () => { document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })); });
+  assert.equal(reads[1].signal.aborted, true);
+  await act(async () => { finish(new Blob(['late original'])); });
+  assert.equal(create.mock.calls.length, 1);
+  assert.equal(view.container.querySelectorAll('[role="dialog"]').length, 0);
+  assert.equal(view.container.querySelector('figure img').getAttribute('src'), 'blob:thumbnail');
+});
 
 /** jsdom 은 재생을 구현하지 않는다 — 부른 것만 기록한다. */
 function stubMedia(t) {

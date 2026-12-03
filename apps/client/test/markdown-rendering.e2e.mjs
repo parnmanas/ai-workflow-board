@@ -1,5 +1,56 @@
 import { test, expect } from '@playwright/test';
 
+test('a Codex comparison shows the JPG inline and opens the linked original PNG', async ({ page }) => {
+  await page.goto('/test/fixtures/markdown-rendering.html?surface=session');
+  await page.waitForFunction(() => typeof window.renderTranscript === 'function');
+  const bytes = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const sample = (mime, width) => {
+      canvas.width = width;
+      canvas.height = 24;
+      canvas.getContext('2d').fillRect(0, 0, width, 24);
+      return canvas.toDataURL(mime).split(',')[1];
+    };
+    return { jpg: sample('image/jpeg', 64), png: sample('image/png', 256) };
+  });
+  const folder = 'F:/repo/Saved/Screenshots';
+  const preview = folder + '/river-comparison.jpg';
+  const full = folder + '/river-comparison.png';
+  const fixed = folder + '/fixed-river-valley.png';
+  const lowSun = folder + '/low-sun-comparison.png';
+  const reads = [];
+  await page.route('**/agent-sessions/hosts/test-host/codex/sessions/test-session/local-image?*', async route => {
+    const path = new URL(route.request().url()).searchParams.get('path');
+    reads.push(path);
+    if (path === full && reads.filter(p => p === full).length === 1) {
+      return route.fulfill({ status: 404, json: { message: 'Original unavailable on host' } });
+    }
+    const jpg = path === preview;
+    await route.fulfill({ contentType: jpg ? 'image/jpeg' : 'image/png', body: Buffer.from(jpg ? bytes.jpg : bytes.png, 'base64') });
+  });
+  await page.evaluate(text => window.renderTranscript(text), [
+    `[![같은 강가에서 비교한 원본 나무, 수정 전 임포스터, 수정 후 임포스터](${preview})](${full})`,
+    `평균 밝기는 **78.3**입니다. [수정 후 전체 화면](${fixed}) · [역광 비교](${lowSun})`,
+  ].join('\n\n'));
+  const images = page.locator('figure[data-block="markdown-image"] img');
+  await expect(images).toHaveCount(3);
+  await expect(images.first()).toHaveJSProperty('naturalWidth', 64);
+  await expect(images.nth(1)).toHaveJSProperty('naturalWidth', 256);
+  await expect(images.nth(2)).toHaveJSProperty('naturalWidth', 256);
+  expect([...reads].sort()).toEqual([preview, fixed, lowSun].sort());
+  await images.first().click();
+  const gallery = page.getByRole('dialog');
+  await expect(gallery).toContainText('Original unavailable on host');
+  await expect(gallery.locator('a[download]')).toHaveCount(0);
+  await gallery.getByTestId('media-lightbox-broken').getByRole('button').click();
+  await expect(gallery.locator('img')).toHaveJSProperty('naturalWidth', 256);
+  await expect(gallery.locator('a[download]')).toHaveAttribute('download', 'river-comparison.png');
+  await page.keyboard.press('Escape');
+  await images.nth(2).click();
+  await expect(gallery.locator('a[download]')).toHaveAttribute('download', 'low-sun-comparison.png');
+  expect(reads.filter(path => path === full)).toHaveLength(2);
+});
+
 const formula = String.raw`\[
 \text{아래로 당기는 힘}
 =\sum_{\text{모든 원자}}

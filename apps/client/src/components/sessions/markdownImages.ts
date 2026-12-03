@@ -17,10 +17,15 @@ import { markdownCodeRanges, markdownMathRanges } from '../../utils/markdownMath
  * 세션 전사에서만 먼저 쪼갠다.
  */
 
+export interface ImageTarget {
+  source: 'local' | 'remote';
+  target: string;
+}
+
 export type MarkdownImageSegment =
   | { kind: 'text'; text: string }
   /** source: `local` 은 Runtime Host 의 파일 경로, `remote` 는 http(s) URL. */
-  | { kind: 'image'; alt: string; target: string; source: 'local' | 'remote' }
+  | ({ kind: 'image'; alt: string; original?: ImageTarget } & ImageTarget)
   /**
    * 로컬 html/md 미리보기. `![결과](./report.html)` 와 `[결과](./report.html)` 둘 다 받는다 —
    * 에이전트는 파일 링크에 `!` 를 붙일 때도 있고 안 붙일 때도 있다. 원격 http(s) 는 여기서
@@ -79,6 +84,7 @@ function classify(target: string): 'local' | 'remote' | null {
 
 const HTML_EXTS = new Set(['html', 'htm']);
 const MD_EXTS = new Set(['md', 'markdown']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif']);
 /** 영상으로 재생하는 확장자 — 매니저(`session-local-image.ts`)가 받는 집합과 같다. */
 const VIDEO_EXTS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv']);
 
@@ -86,6 +92,33 @@ const VIDEO_EXTS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv']);
 function extensionOf(target: string): string {
   const m = /\.([A-Za-z0-9]+)(?:[?#].*)?$/.exec(target.trim());
   return m ? m[1].toLowerCase() : '';
+}
+
+function remoteExtension(href: string): string {
+  if (!/^https?:\/\//i.test(href)) return '';
+  try {
+    return extensionOf(new URL(href).pathname);
+  } catch {
+    return '';
+  }
+}
+
+/** A linked image file that the gallery can open. Local paths go through the host. */
+function linkedImage(target: string): ImageTarget | null {
+  const source = classify(target);
+  if (!source || /^[/\\]{2}/.test(target)) return null;
+  if (source === 'local') {
+    if (/^file:/i.test(target)) {
+      try {
+        if (new URL(target).hostname) return null;
+      } catch {
+        return null;
+      }
+    }
+    const path = target.split(/[?#]/, 1)[0];
+    return IMAGE_EXTS.has(extensionOf(path)) ? { source, target: path } : null;
+  }
+  return IMAGE_EXTS.has(remoteExtension(target)) ? { source, target } : null;
 }
 
 /** 로컬 경로의 미리보기 파일 종류. */
@@ -101,12 +134,7 @@ function fileKindOf(target: string): 'html' | 'markdown' | null {
  * 전사가 답 속 링크를 재생 링크로 바꿀지 정할 때 쓴다.
  */
 export function isRemoteVideoUrl(href: string): boolean {
-  if (!/^https?:\/\//i.test(href)) return false;
-  try {
-    return VIDEO_EXTS.has(extensionOf(new URL(href).pathname));
-  } catch {
-    return false;
-  }
+  return VIDEO_EXTS.has(remoteExtension(href));
 }
 
 /** 코드 예시와 수식 안의 이미지 문법은 미리보기로 읽지 않는다. */
@@ -116,13 +144,11 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
   const inCode = (at: number) => code.some(([s, e]) => at >= s && at < e);
   const out: MarkdownImageSegment[] = [];
   let cursor = 0;
-  // `!` 가 있으면 이미지 문법, 없으면 일반 링크 문법. html/md 로컬 파일은 둘 다 미리보기로 떼고,
-  // 그 밖의 일반 링크(`[링크](x)`)는 렌더러가 그대로 두던 대로 글자로 둔다.
-  const opener = /(!?)\[([^\]\n]*)\]\(/g;
+  // Match the opening of [![alt](preview)](original) before an ordinary link can consume it.
+  const opener = /(\[!|!?)\[([^\]\n]*)\]\(/g;
   let m: RegExpExecArray | null;
   while ((m = opener.exec(text)) !== null) {
     if (inCode(m.index)) continue;
-    const isImageSyntax = m[1] === '!';
     const alt = m[2].trim();
     const read = readTarget(text, m.index + m[0].length);
     if (!read) continue;
@@ -130,19 +156,36 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
     if (!source) continue;
     const fileKind = source === 'local' ? fileKindOf(read.target) : null;
     const video = !fileKind && (source === 'local' ? VIDEO_EXTS.has(extensionOf(read.target)) : isRemoteVideoUrl(read.target));
-    // html/md·로컬 영상이 아닌 일반 링크(`[링크](x)`)는 미리보기가 아니다 — 여기서 건너뛰어 앞뒤 글과
-    // 한 텍스트 세그먼트로 남긴다. 소비할 때만 커서를 움직여야 기존 동작과 글자 단위로 같다.
-    if (!fileKind && !isImageSyntax && !(video && source === 'local')) continue;
+    let end = read.end;
+    let target = read.target;
+    let original: ImageTarget | null = null;
+    if (m[1] === '[!') {
+      if (fileKind || video || !text.startsWith('](', end)) continue;
+      const link = readTarget(text, end + 2);
+      if (!link) continue;
+      original = linkedImage(link.target);
+      if (!original) continue;
+      if (source === 'local') {
+        const preview = linkedImage(target);
+        if (!preview) continue;
+        target = preview.target;
+      }
+      end = link.end;
+    } else if (!m[1] && !fileKind && !(video && source === 'local')) {
+      const image = source === 'local' && linkedImage(target);
+      if (!image) continue;
+      target = image.target;
+    }
     if (m.index > cursor) out.push({ kind: 'text', text: text.slice(cursor, m.index) });
     if (fileKind) {
       out.push({ kind: 'file', alt, target: read.target, source: 'local', fileKind });
     } else if (video) {
       out.push({ kind: 'video', alt, target: read.target, source });
     } else {
-      out.push({ kind: 'image', alt, target: read.target, source });
+      out.push(original ? { kind: 'image', alt, target, source, original } : { kind: 'image', alt, target, source });
     }
-    cursor = read.end;
-    opener.lastIndex = read.end;
+    cursor = end;
+    opener.lastIndex = end;
   }
   if (cursor < text.length) out.push({ kind: 'text', text: text.slice(cursor) });
   // 그림은 블록으로 그리므로, 그림에 맞닿은 줄바꿈 하나씩은 빈 줄로 남지 않게 걷어 낸다.

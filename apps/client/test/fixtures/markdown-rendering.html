@@ -5,6 +5,7 @@
 <script type="module">
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { api } from '../../src/api.ts';
 import SessionTranscript from '../../src/components/sessions/SessionTranscript.tsx';
 import { buildTranscript } from '../../src/components/sessions/sessionTranscript.logic.ts';
 import MessageList from '../../src/components/chat/MessageList.tsx';
@@ -14,6 +15,7 @@ import 'katex/dist/katex.min.css';
 import '../../src/components/common/markdown.css';
 const root = createRoot(document.getElementById('root'));
 const surface = new URLSearchParams(location.search).get('surface');
+const loadLocalImage = (path, signal) => api.getHostSessionLocalImage('test-host', 'codex', 'test-session', path, 'F:/repo', signal);
 window.renderTranscript = text => {
   let element;
   if (surface === 'chat') element = React.createElement(MessageList, {
@@ -23,7 +25,7 @@ window.renderTranscript = text => {
   else if (surface === 'artifact') element = React.createElement(TicketArtifactView, { state: { status: 'loaded', ticket: { id: 't1', title: '중력', description: text } } });
   else element = React.createElement(SessionTranscript, {
   blocks: [{ kind: 'assistant', key: 'answer', text }], decidingRequestId: null,
-  permissionsEnabled: true, onDecidePermission() {},
+  permissionsEnabled: true, onDecidePermission() {}, loadLocalImage,
 });
   root.render(element);
 };

@@ -8,7 +8,7 @@ import CodeBlock from '../common/CodeBlock';
 import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
 import { formatReceivedAt, usageSummaryParts } from './sessionTranscript.logic';
 import type { ElicitationFieldView, PermissionOptionView, TranscriptBlock } from './sessionTranscript.logic';
-import { isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
+import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
 import MediaLightbox, { type MediaLightboxItem } from '../common/MediaLightbox';
 import { isAndroidApp } from '../../native/androidBridge';
 
@@ -37,7 +37,7 @@ export interface SessionTranscriptProps {
   /** 에이전트가 답에 **경로로** 적은 이미지(`![alt](E:/…png)`) → 바이트. Runtime Host 매니저가
    *  그 장비에서 읽어 준다(Codex 데스크톱 앱이 같은 마크다운을 자기 장비 파일로 그리는 것의 원격판).
    *  안 넘기면 그 자리에 경로만 보인다. */
-  loadLocalImage?: (path: string, signal?: AbortSignal) => Promise<Blob>;
+  loadLocalImage?: LocalImageLoader;
   /** 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`) → 바이트. 매니저가 조각으로 읽어 주는 것을 끝까지
    *  모은다 — 전사는 진행률을 보이고, 떠나면 `signal` 로 멈춘다. 안 넘기면 그 자리에 경로만 보인다. */
   loadLocalVideo?: LocalVideoLoader;
@@ -45,6 +45,8 @@ export interface SessionTranscriptProps {
   loadLocalVideoPreview?: LocalVideoPreviewLoader;
   webPreviewPath?: string;
 }
+
+type LocalImageLoader = (path: string, signal?: AbortSignal) => Promise<Blob>;
 
 export type LocalVideoLoader = (
   path: string,
@@ -290,7 +292,11 @@ function AutomaticPromptBlock({ text }: { text: string }) {
   );
 }
 
-function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; loadLocalImage?: (path: string, signal?: AbortSignal) => Promise<Blob>; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: (key: string, item: MediaLightboxItem) => void; openMedia?: (key: string) => void; webPreviewPath?: string }) {
+interface SessionGalleryItem extends MediaLightboxItem {
+  localOriginal?: string;
+}
+
+function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: (key: string, item: SessionGalleryItem) => void; openMedia?: (key: string) => void; webPreviewPath?: string }) {
   useLocale();
   // 원격 영상 링크(맨 URL 포함)는 글 안에 둔 채 바로 아래에 썸네일을 붙인다 — 링크를 카드로 떼면 목록이 끊긴다.
   const renderLink = useCallback<MarkdownLinkRenderer>(
@@ -326,7 +332,7 @@ function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPr
           />
         );
       }
-      return <MarkdownImage key={i} alt={seg.alt} target={seg.target} source={seg.source} loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />;
+      return <MarkdownImage key={i} alt={seg.alt} target={seg.target} source={seg.source} original={seg.original} loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />;
     }),
     [text, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
   );
@@ -984,17 +990,48 @@ function ImageBlock({
   );
 }
 
-/**
- * 에이전트 답 속의 `![alt](target)` 한 장. 로컬 경로면 Runtime Host 에서 바이트를 받아 Blob URL 로,
- * http(s) 면 그대로 그린다.
- *
- * 경로를 못 읽으면 **경로와 사유를 그대로 보인다** — 원래 글이 그 자리에 있었으므로, 그림이
- * 조용히 빠지면 에이전트가 무엇을 보여 주려 했는지조차 사라진다.
- */
+/** A thumbnail and an opened original use the same authenticated, cancellable file read. */
+function useLocalImageUrl(path: string | undefined, load: LocalImageLoader | undefined) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{
+    path: string;
+    load: LocalImageLoader;
+    attempt: number;
+    url?: string;
+    error?: string;
+  } | null>(null);
+  useEffect(() => {
+    setResult(null);
+    if (!path || !load) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let url = '';
+    void (async () => {
+      try {
+        const blob = await queueSessionMedia(() => load(path, signal), signal);
+        if (signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setResult({ path, load, attempt, url });
+      } catch (err) {
+        if (signal.aborted) return;
+        const error = err instanceof Error && err.message ? err.message : translate('이미지를 가져오지 못했습니다');
+        setResult({ path, load, attempt, error });
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path, load, attempt]);
+  const current = result && result.path === path && result.load === load && result.attempt === attempt ? result : null;
+  return { url: current?.url || '', error: current?.error, retry: () => setAttempt(value => value + 1) };
+}
+
 function MarkdownImage({
   alt,
   target,
   source,
+  original,
   loadLocalImage,
   registerMedia,
   openMedia,
@@ -1002,54 +1039,35 @@ function MarkdownImage({
   alt: string;
   target: string;
   source: 'local' | 'remote';
-  loadLocalImage?: (path: string, signal?: AbortSignal) => Promise<Blob>;
-  registerMedia?: (key: string, item: MediaLightboxItem) => void;
+  original?: ImageTarget;
+  loadLocalImage?: LocalImageLoader;
+  registerMedia?: (key: string, item: SessionGalleryItem) => void;
   openMedia?: (key: string) => void;
 }) {
   useLocale();
   const visibilityRef = useRef<HTMLDivElement | null>(null);
   const near = useNearViewport(visibilityRef);
-  const [url, setUrl] = useState<string>(source === 'remote' ? target : '');
-  const [error, setError] = useState<string | null>(null);
-
-  const [attempt, setAttempt] = useState(0);
-  const mediaKey = `md:${source}:${target}`;
-
-  useEffect(() => {
-    if (!near) return;
-    if (source !== 'local' || !loadLocalImage) return;
-    const controller = new AbortController();
-    let revoked = false;
-    let objectUrl = '';
-    setUrl('');
-    setError(null);
-    void (async () => {
-      try {
-        const blob = await queueSessionMedia(() => loadLocalImage(target, controller.signal), controller.signal);
-        if (revoked) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      } catch (err: any) {
-        if (!revoked) setError(err?.message || translate('이미지를 가져오지 못했습니다'));
-      }
-    })();
-    return () => {
-      revoked = true;
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [source, target, loadLocalImage, attempt, near]);
+  const local = useLocalImageUrl(near && source === 'local' ? target : undefined, loadLocalImage);
+  const url = source === 'remote' ? target : local.url;
+  const [brokenUrl, setBrokenUrl] = useState('');
+  const error = local.error || (url && brokenUrl === url && translate('브라우저가 이 이미지를 그리지 못했습니다'));
+  const full = original?.source === 'local' && !loadLocalImage ? undefined : original;
+  const fullTarget = full?.target ?? target;
+  const localOriginal = full?.source === 'local' && fullTarget !== target ? fullTarget : undefined;
+  const gallerySrc = full?.source === 'remote' ? fullTarget : url;
+  const mediaKey = JSON.stringify(['md', source, target, fullTarget]);
 
   useEffect(() => {
     if (url && registerMedia) {
       registerMedia(mediaKey, {
-        src: url,
+        src: localOriginal ? '' : gallerySrc,
+        localOriginal,
         kind: 'image',
-        caption: alt ? `${alt} — ${target}` : target,
-        filename: target.split(/[\\/]/).pop()?.split(/[?#]/)[0] || 'image',
+        caption: alt ? `${alt} — ${fullTarget}` : fullTarget,
+        filename: fullTarget.split(/[\\/]/).pop()?.split(/[?#]/)[0] || 'image',
       });
     }
-  }, [url, registerMedia, mediaKey, alt, target]);
+  }, [url, registerMedia, mediaKey, alt, fullTarget, gallerySrc, localOriginal]);
 
   const caption = (
     <span style={{ fontFamily: MONO, fontSize: 11, color: tokens.colors.textMuted, wordBreak: 'break-all' }} title={target}>
@@ -1064,7 +1082,7 @@ function MarkdownImage({
       <div data-block="markdown-image" style={{ whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.warning }}>
         {translate('이미지를 가져오지 못했습니다 —')} {error}
         {source === 'local' && loadLocalImage && (
-          <button type="button" onClick={() => setAttempt((value) => value + 1)} style={{ marginLeft: 8 }}>{translate('다시 시도')}</button>
+          <button type="button" onClick={() => { setBrokenUrl(''); local.retry(); }} style={{ marginLeft: 8 }}>{translate('다시 시도')}</button>
         )}
         <div>{caption}</div>
       </div>
@@ -1089,7 +1107,7 @@ function MarkdownImage({
           src={url}
           alt={alt || target}
           referrerPolicy="no-referrer"
-          onError={() => setError(translate('브라우저가 이 이미지를 그리지 못했습니다'))}
+          onError={() => setBrokenUrl(url)}
           style={{
             display: 'block',
             maxWidth: '100%',
@@ -1643,18 +1661,23 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
   }, [blocks]);
   // 전사 전체 이미지 갤러리 — 새 탭/다운로드 대신 팝업 + prev/next.
   // 각 이미지 블록이 URL 을 resolve 한 뒤 registerMedia 로 등록한다.
-  const [galleryMap, setGalleryMap] = useState<Record<string, MediaLightboxItem>>({});
+  const [galleryMap, setGalleryMap] = useState<Record<string, SessionGalleryItem>>({});
   const [lightboxKey, setLightboxKey] = useState<string | null>(null);
-  const registerMedia = useCallback((key: string, item: MediaLightboxItem) => {
+  const registerMedia = useCallback((key: string, item: SessionGalleryItem) => {
     setGalleryMap((prev) => {
       const cur = prev[key];
-      if (cur && cur.src === item.src && cur.kind === item.kind) return prev;
+      if (cur && cur.src === item.src && cur.kind === item.kind && cur.localOriginal === item.localOriginal
+        && cur.caption === item.caption && cur.filename === item.filename) return prev;
       return { ...prev, [key]: item };
     });
   }, []);
   const openMedia = useCallback((key: string) => setLightboxKey(key), []);
   const galleryKeys = useMemo(() => Object.keys(galleryMap), [galleryMap, getLocale()]);
-  const galleryItems = useMemo(() => galleryKeys.map((k) => galleryMap[k]), [galleryKeys, galleryMap, getLocale()]);
+  const original = useLocalImageUrl(lightboxKey ? galleryMap[lightboxKey]?.localOriginal : undefined, loadLocalImage);
+  const galleryItems = useMemo(() => galleryKeys.map(key => {
+    const item = galleryMap[key];
+    return key === lightboxKey && item.localOriginal ? { ...item, src: original.url } : item;
+  }), [galleryKeys, galleryMap, lightboxKey, original.url]);
   const lightboxIndex = lightboxKey ? galleryKeys.indexOf(lightboxKey) : -1;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1762,6 +1785,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
         <MediaLightbox
           items={galleryItems}
           index={lightboxIndex}
+          loadFailure={original.error ? { message: original.error, retry: original.retry } : undefined}
           onIndexChange={(next) => {
             const key = galleryKeys[next];
             if (key) setLightboxKey(key);
