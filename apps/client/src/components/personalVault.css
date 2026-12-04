@@ -41,6 +41,10 @@
   color: #f1f5f9; background: #0f172a;
 }
 .personal-vault-form input:focus-visible, .personal-vault-form select:focus-visible { outline: 2px solid #818cf8; }
+.personal-vault-form .personal-vault-hosts { gap: 8px; }
+.personal-vault-form .personal-vault-hosts legend { padding-bottom: 8px; }
+.personal-vault-form label.personal-vault-host { display: flex; align-items: center; gap: 8px; }
+.personal-vault-form .personal-vault-host input { width: auto; flex: none; margin: 0; padding: 0; accent-color: #818cf8; }
 .personal-vault-list { padding: 0; margin: 12px 0 0; list-style: none; }
 .personal-vault-list li { padding: 10px 0; border-top: 1px solid #334155; }
 .personal-vault-list .personal-vault-actions { margin-block: 3px; }

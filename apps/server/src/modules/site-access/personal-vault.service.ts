@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { z } from 'zod';
-import { Account, ApiKey, PersonalVaultLogin, RuntimeHost, User } from '../../entities';
+import { Account, ApiKey, PersonalVaultLogin, PersonalVaultLoginHost, RuntimeHost, User } from '../../entities';
 import type { ResolvedAgentEnv } from '../../common/credential-agent-env';
 import { decryptStrict, encrypt, isEncrypted } from '../../services/encryption.service';
 import { withPersonalAccount, type VaultOwner } from './personal-account-transaction';
@@ -29,10 +29,13 @@ function readLogin(row: PersonalVaultLogin): Login {
   return vaultLoginInput.parse(JSON.parse(decryptStrict(row.encrypted_data)));
 }
 
-function metadata(row: PersonalVaultLogin, login: Login) {
+function metadata(row: PersonalVaultLogin, login: Login, hostIds: string[]) {
   const { password, ...fields } = login;
-  return { ...fields, id: row.id, revision: row.revision, hostId: row.agent_host_id };
+  return { ...fields, id: row.id, revision: row.revision, hostIds };
 }
+
+// The number of Runtime Hosts one login can be granted to.
+export const VAULT_LOGIN_HOST_LIMIT = 50;
 
 function envNames(id: string) {
   const prefix = 'PERSONAL_VAULT_' + id.replace(/-/g, '').toUpperCase();
@@ -53,7 +56,10 @@ export class PersonalVaultService {
     return withPersonalAccount(this.ds, owner, async em => {
       const rows = await em.findBy(PersonalVaultLogin, ownerWhere(owner));
       const hosts = await em.find(RuntimeHost, { where: { account_id: owner.accountId, is_active: 1 }, select: ['id', 'name'], order: { name: 'ASC' } });
-      return { logins: rows.map(row => metadata(row, readLogin(row))), hosts };
+      const granted = new Map<string, string[]>();
+      const grants = await em.find(PersonalVaultLoginHost, { where: { account_id: owner.accountId }, order: { host_id: 'ASC' } });
+      for (const grant of grants) granted.set(grant.login_id, [...granted.get(grant.login_id) ?? [], grant.host_id]);
+      return { logins: rows.map(row => metadata(row, readLogin(row), granted.get(row.id) ?? [])), hosts };
     }, false);
   }
 
@@ -98,6 +104,8 @@ export class PersonalVaultService {
       const row = await this.current(em, owner, id, revision);
       const next = { ...login, id: row.source_id };
       if (JSON.stringify(next) !== JSON.stringify(readLogin(row))) {
+        // A changed login starts owner-only again; the owner re-grants each host.
+        await em.delete(PersonalVaultLoginHost, { login_id: row.id });
         await em.update(PersonalVaultLogin, row.id, {
           encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
         });
@@ -106,14 +114,22 @@ export class PersonalVaultService {
     });
   }
 
-  allowHost(owner: VaultOwner, id: string, revision: string, hostId: string | null) {
+  // Replaces the whole set of Runtime Hosts whose new agent processes receive this
+  // login. An empty set means owner only.
+  setHosts(owner: VaultOwner, id: string, revision: string, hostIds: readonly string[]) {
+    const wanted = [...new Set(hostIds)];
+    if (wanted.length > VAULT_LOGIN_HOST_LIMIT) throw new BadRequestException('vault_host_limit');
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
-      if (hostId && !usableInEnvironment(readLogin(row))) throw new BadRequestException('vault_login_not_usable_in_env');
-      if (hostId && !await em.existsBy(RuntimeHost, { id: hostId, account_id: owner.accountId, is_active: 1 })) {
+      if (wanted.length && !usableInEnvironment(readLogin(row))) throw new BadRequestException('vault_login_not_usable_in_env');
+      if (wanted.length && await em.countBy(RuntimeHost, { id: In(wanted), account_id: owner.accountId, is_active: 1 }) !== wanted.length) {
         throw new NotFoundException('vault_host_missing');
       }
-      await em.update(PersonalVaultLogin, row.id, { agent_host_id: hostId, revision: randomUUID() });
+      await em.delete(PersonalVaultLoginHost, { login_id: row.id });
+      if (wanted.length) {
+        await em.insert(PersonalVaultLoginHost, wanted.map(host_id => ({ login_id: row.id, account_id: owner.accountId, host_id })));
+      }
+      await em.update(PersonalVaultLogin, row.id, { agent_host_id: null, revision: randomUUID() });
       return { saved: true };
     });
   }
@@ -121,6 +137,7 @@ export class PersonalVaultService {
   remove(owner: VaultOwner, id: string, revision: string) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
+      await em.delete(PersonalVaultLoginHost, { login_id: row.id });
       await em.delete(PersonalVaultLogin, row.id);
       return { removed: true };
     });
@@ -130,13 +147,16 @@ export class PersonalVaultService {
   // including MCP sessions that were opened before access was revoked.
   private grantedRows(accountId: string, hostId: string, keyId: string) {
     // A serialized sql.js transaction also keeps a Host from seeing an in-flight grant.
+    // The authenticated host must be one of the login's granted hosts, and the key
+    // must be bound to that same host.
     return this.ds.transaction(em => em.createQueryBuilder(PersonalVaultLogin, 'login')
+      .innerJoin(PersonalVaultLoginHost, 'allowed', 'allowed.login_id = CAST(login.id AS varchar) AND allowed.account_id = login.account_id AND allowed.host_id = :hostId', { hostId })
       .innerJoin(Account, 'account', 'CAST(account.id AS varchar) = login.account_id AND account.owner_user_id = login.user_id AND account.kind = :kind', { kind: 'personal' })
       .innerJoin(User, 'owner', 'CAST(owner.id AS varchar) = login.user_id AND owner.status = :status', { status: 'active' })
-      .innerJoin(RuntimeHost, 'host', 'CAST(host.id AS varchar) = login.agent_host_id AND host.account_id = login.account_id AND host.is_active = 1')
-      .innerJoin(ApiKey, 'k', 'k.id = :keyId AND k.host_id = login.agent_host_id AND k.account_id = login.account_id AND k.is_active = 1 AND k.scope IN (:...scopes) AND (k.expires_at IS NULL OR k.expires_at > :now)',
+      .innerJoin(RuntimeHost, 'host', 'CAST(host.id AS varchar) = allowed.host_id AND host.account_id = login.account_id AND host.is_active = 1')
+      .innerJoin(ApiKey, 'k', 'k.id = :keyId AND k.host_id = allowed.host_id AND k.account_id = login.account_id AND k.is_active = 1 AND k.scope IN (:...scopes) AND (k.expires_at IS NULL OR k.expires_at > :now)',
         { keyId, scopes: ['write', 'full'], now: new Date() })
-      .where('login.account_id = :accountId AND login.agent_host_id = :hostId', { accountId, hostId })
+      .where('login.account_id = :accountId', { accountId })
       .orderBy('login.id', 'ASC').getMany());
   }
 

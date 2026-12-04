@@ -9,11 +9,19 @@ import type { VaultAccountEntry, VaultEntry, VaultScope, VaultWebsiteEntry } fro
 import { hasLegacyVault, legacyVaultBackup, readLegacyLogins } from './legacyVaultImport';
 import { triggerBlobDownload } from './chat/utils/attachments';
 
-type SavedLogin = (Omit<VaultWebsiteEntry, 'password'> | Omit<VaultAccountEntry, 'password'>) & { revision: string; hostId: string | null };
+type SavedLogin = (Omit<VaultWebsiteEntry, 'password'> | Omit<VaultAccountEntry, 'password'>) & { revision: string; hostIds: string[] };
 interface VaultView { logins: SavedLogin[]; hosts: { id: string; name: string }[] }
 type Editor = { mode: 'new'; id: string } | { mode: 'edit'; entry: VaultEntry; revision: string };
 class VaultResponseError extends Error {
   constructor(readonly status: number) { super(); }
+}
+
+// Names follow the host list's order. Grants to hosts that are no longer active
+// stay on the server but are shown once as unavailable.
+function grantedHostNames(row: SavedLogin, hosts: VaultView['hosts']) {
+  const names = hosts.filter(h => row.hostIds.includes(h.id)).map(h => h.name);
+  if (names.length < row.hostIds.length) names.push(t('Unavailable host'));
+  return names.join(', ');
 }
 
 export default function AccountVault({ userId, accountId }: VaultScope) {
@@ -31,7 +39,6 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const running = useRef(false);
   const phrase = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null);
-  const host = useRef<HTMLSelectElement>(null);
   const hasLocal = (() => { try { return hasLegacyVault({ userId, accountId }); } catch { return false; } })();
 
   const request = useCallback(async <T,>(path: string, body?: object): Promise<T> => {
@@ -51,7 +58,11 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     return result;
   }, [token, accountId, base]);
 
-  const refresh = useCallback(async () => setView(await request<VaultView>('')), [request]);
+  const refresh = useCallback(async () => {
+    const next = await request<Omit<VaultView, 'logins'> & { logins: (SavedLogin & { hostId?: string | null })[] }>('');
+    // A server from before multi-host grants reports a single `hostId`.
+    setView({ ...next, logins: next.logins.map(({ hostId, ...row }) => ({ ...row, hostIds: row.hostIds ?? (hostId ? [hostId] : []) })) });
+  }, [request]);
   useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
@@ -144,7 +155,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
             <div><strong>{row.kind === 'website' ? row.origin : row.name}</strong>
               {row.kind !== 'website' && <div>{kindLabel(row.kind)}{row.address && ' · ' + row.address}</div>}
               {row.username && <div>{row.username}</div>}
-              <div>{row.hostId ? t('Agent access on {host}', { host: view.hosts.find(h => h.id === row.hostId)?.name ?? t('Unavailable host') }) : t('Owner only')}</div>
+              <div>{row.hostIds.length ? t('Agent access on {hosts}', { hosts: grantedHostNames(row, view.hosts) }) : t('Owner only')}</div>
             </div>
             <div className="personal-vault-actions">
               <Button type="button" variant="secondary" disabled={active} onClick={() => void act(() => edit(row))}>{t('Edit')}</Button>
@@ -161,25 +172,29 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
           </div>}
           {access?.id === row.id && <form method="dialog" className="personal-vault-form" onSubmit={event => {
             event.preventDefault();
-            const hostId = host.current?.value || null;
+            const hostIds = new FormData(event.currentTarget).getAll('host').map(String);
             void act(async () => {
-              await request('/logins/' + row.id + '/host', { revision: access.revision, hostId });
+              await request('/logins/' + row.id + '/host', { revision: access.revision, hostIds });
               setAccess(null); await refresh();
             });
           }}>
             <fieldset disabled={busy}>
-              <label>{t('Allow agents on this Runtime Host')}<select ref={host} defaultValue={row.hostId || ''}>
-                <option value="">{t('Owner only')}</option>
-                {view.hosts.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
-              </select></label>
-              <p>{t('New agent processes on the selected host receive this login as environment variables. Running processes keep the values they already received.')}</p>
+              <fieldset className="personal-vault-hosts">
+                <legend>{t('Allow agents on these Runtime Hosts')}</legend>
+                {view.hosts.map(h => <label key={h.id} className="personal-vault-host">
+                  <input type="checkbox" name="host" value={h.id} defaultChecked={row.hostIds.includes(h.id)} />{h.name}
+                </label>)}
+                {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
+              </fieldset>
+              <p>{t('With no host selected, only the owner can use this login.')}</p>
+              <p>{t('New agent processes on the selected hosts receive this login as environment variables. Running processes keep the values they already received.')}</p>
               <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
                 <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
             </fieldset>
           </form>}
         </li>)}</ul>}
         {editor && <>
-          {editor.mode === 'edit' && view.logins.find(r => r.id === editor.entry.id)?.hostId && <p>{t('Editing this login resets its agent access.')}</p>}
+          {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Editing this login resets its agent access.')}</p>}
           <LoginForm entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy} onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
         </>}
       </>}

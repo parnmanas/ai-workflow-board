@@ -121,9 +121,24 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
     expect(await remote.getByLabel('Password', { exact: true }).inputValue() === secret).toBe(true);
     await remote.getByRole('button', { name: 'Cancel' }).click();
     await row.getByRole('button', { name: 'Agent access', exact: true }).click();
-    await row.getByLabel('Allow agents on this Runtime Host').selectOption({ label: 'Synthetic runtime' });
+    const hosts = row.getByRole('group', { name: 'Allow agents on these Runtime Hosts' });
+    await expect(hosts.getByRole('checkbox')).toHaveCount(2);
+    await hosts.getByLabel('Synthetic runtime', { exact: true }).check();
+    await expect(hosts.getByLabel('Sibling runtime', { exact: true })).not.toBeChecked();
     await row.getByRole('button', { name: 'Save' }).click();
     await expect(row.getByText('Agent access on Synthetic runtime')).toBeVisible();
+    // A second host can be added and later removed without touching the first.
+    await row.getByRole('button', { name: 'Agent access', exact: true }).click();
+    await hosts.getByLabel('Sibling runtime', { exact: true }).check();
+    await row.getByRole('button', { name: 'Save' }).click();
+    await expect(row.getByText('Agent access on Sibling runtime, Synthetic runtime')).toBeVisible();
+    expect(await runtime.deniedLogins()).toHaveLength(1);
+    await row.getByRole('button', { name: 'Agent access', exact: true }).click();
+    await expect(hosts.getByLabel('Synthetic runtime', { exact: true })).toBeChecked();
+    await hosts.getByLabel('Sibling runtime', { exact: true }).uncheck();
+    await row.getByRole('button', { name: 'Save' }).click();
+    await expect(row.getByText('Agent access on Synthetic runtime')).toBeVisible();
+    expect(await runtime.deniedLogins()).toEqual([]);
     await second.close();
 
     const scope = { userId: runtime.profile.id, accountId: runtime.profile.accounts[0].id };

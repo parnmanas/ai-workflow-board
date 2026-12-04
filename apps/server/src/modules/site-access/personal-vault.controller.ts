@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Get, Headers, Param, Post, UseGu
 import { z } from 'zod';
 import { CurrentUser, type CurrentUserData } from '../../common/decorators/current-user.decorator';
 import { AuthGuard } from '../../common/guards/auth.guard';
-import { PersonalVaultService, vaultLoginInput } from './personal-vault.service';
+import { PersonalVaultService, VAULT_LOGIN_HOST_LIMIT, vaultLoginInput } from './personal-vault.service';
 
 const uuid = z.string().uuid();
 const revision = z.object({ revision: uuid }).strict();
@@ -40,10 +40,15 @@ export class PersonalVaultController {
     return this.vault.update(owner(user, id), checked(uuid, login), data.revision, data.entry);
   }
 
+  // `hostIds` replaces the whole grant set; [] means owner only. The single
+  // `hostId` body from earlier clients is still accepted.
   @Post('logins/:login/host')
   grant(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
-    const data = checked(revision.extend({ hostId: uuid.nullable() }), input);
-    return this.vault.allowHost(owner(user, id), checked(uuid, login), data.revision, data.hostId);
+    const data = checked(z.union([
+      revision.extend({ hostIds: z.array(uuid).max(VAULT_LOGIN_HOST_LIMIT) }),
+      revision.extend({ hostId: uuid.nullable() }).transform(({ hostId, ...rest }) => ({ ...rest, hostIds: hostId ? [hostId] : [] })),
+    ]), input);
+    return this.vault.setHosts(owner(user, id), checked(uuid, login), data.revision, data.hostIds);
   }
 
   @Post('logins/:login/remove')

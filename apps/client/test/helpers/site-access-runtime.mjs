@@ -41,7 +41,7 @@ export async function startSiteRuntime(directory) {
   const original = Object.fromEntries(Object.keys(dbEnvironment).map(key => [key, process.env[key]]));
   Object.assign(process.env, dbEnvironment);
   const load = name => require(join(output, name));
-  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin } = load('entities/index.js');
+  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost } = load('entities/index.js');
   const { CredentialsAgentEnvController } = load('modules/credentials/credentials-agent-env.controller.js');
   const { AgentAuthGuard } = load('common/guards/agent-auth.guard.js');
   const { ApiKeyService } = load('services/api-key.service.js');
@@ -57,7 +57,7 @@ export async function startSiteRuntime(directory) {
   const { serializeSqljsTransactions } = load('db.js');
   const db = await new DataSource({
     type: 'sqljs', synchronize: true, location: join(directory, 'owner.db'),
-    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin],
+    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost],
   }).initialize();
   serializeSqljsTransactions(db);
   const userId = randomUUID(), accountId = randomUUID(), token = randomUUID();
