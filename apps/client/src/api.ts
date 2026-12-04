@@ -1872,8 +1872,9 @@ export const api = {
         ...(backendProfileId !== undefined ? { backend_profile_id: backendProfileId } : {}),
       }),
     }),
-  listHostSessions: (managerId: string, cli: string) =>
-    sessionRead<AgentSessionSummary[]>(`/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions`),
+  listHostSessions: (managerId: string, cli: string, accountId?: string) =>
+    sessionRead<AgentSessionSummary[]>(`/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions`,
+      accountId ? { headers: accountHeaders(accountId) } : undefined),
   listSessionWorkspace: (target: SessionWorkspaceTarget, path: string, signal: AbortSignal) =>
     request<SessionWorkspaceListing>(`${sessionWorkspaceUrl(target)}?${new URLSearchParams({ path })}`, {
       headers: accountHeaders(target.accountId), signal,

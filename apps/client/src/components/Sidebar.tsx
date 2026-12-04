@@ -8,7 +8,7 @@ import { useNotifications } from '../contexts/NotificationContext';
 import { NotificationMuteButton, useToast } from '../contexts/ToastContext';
 import { ArtifactToggleButton } from './ArtifactPanel';
 import { api } from '../api';
-import type { AgentSessionUpdateEvent, AgentSessionHost, AgentSessionSummary, ChatRoomListItem } from '../types';
+import type { AgentSessionUpdateEvent, AgentSessionHost, AgentSessionSummary, ChatRoomListItem, VoiceOperator } from '../types';
 import { tokens } from '../tokens';
 import type { ActivityView } from '../activity';
 import { MentionInboxBadge } from './common/MentionInboxBadge';
@@ -59,6 +59,15 @@ interface SidebarProps {
   containerRef?: React.Ref<HTMLElement>;
 }
 
+type SessionListHost = Pick<AgentSessionHost, 'manager_id' | 'clis'> & { accountId?: string };
+
+function operatorSessionStatus(groups: CwdGroup[] | undefined, operator: VoiceOperator) {
+  for (const group of groups ?? []) {
+    const session = group.sessions.find(row => row.cli === operator.cli && row.session_id === operator.session_id);
+    if (session) return session.live_status;
+  }
+}
+
 interface NavItem {
   key: string;
   path: string;
@@ -101,7 +110,7 @@ export default function Sidebar({
   containerRef,
 }: SidebarProps) {
   useLocale();
-  const { user, logout, hasPermission } = useAuth();
+  const { user, availableAccounts, logout, hasPermission } = useAuth();
   // Android 앱 안에서만 — 앱은 서버를 여러 개 둔다. 사용자 줄에 지금 서버를 보이고 앱의 서버 목록을 연다.
   const nativeServer = useNativeServerLabel();
   const { counts, countsLoaded, markAllTicketsReadLocal } = useNotifications();
@@ -135,7 +144,7 @@ export default function Sidebar({
   // 3일보다 오래된 작업 폴더를 펼쳐 둔 호스트. 세션 행과 같은 창을 쓴다(splitRecentCwdGroups).
   const [expandedOlderHosts, setExpandedOlderHosts] = React.useState<Set<string>>(() => new Set(foldInit.olderHosts));
   const [hostSessions, setHostSessions] = React.useState<Record<string, { groups: CwdGroup[]; loading: boolean; loaded: boolean }>>({});
-  const loadAttemptedRef = React.useRef<Set<string>>(new Set());
+  const requestedClisByHost = React.useRef(new Map<string, readonly string[]>());
 
   // 계정 전체 "모두 읽음" (티켓 628f4b39) — Tickets 페이지의 배너와 같은
   // 동작(서버 upsert 먼저, 그다음 로컬 배지).
@@ -171,13 +180,25 @@ export default function Sidebar({
   const operators = useVoiceOperators(canUseSessions && hasPermission('voice.use'));
   const wake = useWakeState();
   const { hosts: sessionHosts, loading: sessionHostsLoading } = useAgentSessionsNav(canUseSessions && accountId ? accountId : null);
+  const sessionListHosts = React.useMemo(() => {
+    const hosts = new Map<string, SessionListHost>();
+    // Operators may belong to another owned account, outside the current account's host tree.
+    for (const op of operators) {
+      if (!op.account_id || op.account_id === accountId || !availableAccounts.some(account => account.id === op.account_id)) continue;
+      const host = hosts.get(op.manager_id);
+      if (!host) hosts.set(op.manager_id, { manager_id: op.manager_id, clis: [op.cli], accountId: op.account_id });
+      else if (!host.clis.includes(op.cli)) host.clis.push(op.cli);
+    }
+    for (const host of sessionHosts) hosts.set(host.manager_id, host);
+    return hosts;
+  }, [sessionHosts, operators, accountId, availableAccounts]);
 
   // 다른 사용자로 로그인할 때만 목록과 세션 캐시를 초기화한다.
   React.useEffect(() => {
     setVisibleRoomCount(SIDEBAR_ROOMS_BASE_COUNT);
     setVisibleGroupCounts({});
     // 폴드 상태는 localStorage에 유지한다.
-    loadAttemptedRef.current.clear();
+    requestedClisByHost.current.clear();
     pendingHostReloadRef.current.clear();
     lastGoodByCliRef.current = {};
     for (const retry of Object.values(retryRef.current)) if (retry.timer !== null) window.clearTimeout(retry.timer);
@@ -361,11 +382,12 @@ export default function Sidebar({
   const lastGoodByCliRef = React.useRef<Record<string, Record<string, AgentSessionSummary[]>>>({});
   const loadSeqRef = React.useRef<Record<string, number>>({});
   const retryRef = React.useRef<Record<string, { timer: number | null; attempts: number }>>({});
-  const sessionHostsRef = React.useRef<AgentSessionHost[]>(sessionHosts);
-  sessionHostsRef.current = sessionHosts;
-  const loadHostSessionsRef = React.useRef<(host: AgentSessionHost, fresh?: boolean) => Promise<void>>(async () => {});
-  const loadHostSessions = React.useCallback(async (host: AgentSessionHost, fresh = true) => {
+  const sessionHostsRef = React.useRef(sessionListHosts);
+  sessionHostsRef.current = sessionListHosts;
+  const loadHostSessionsRef = React.useRef<(host: SessionListHost, fresh?: boolean) => Promise<void>>(async () => {});
+  const loadHostSessions = React.useCallback(async (host: SessionListHost, fresh = true) => {
     const { manager_id: managerId } = host;
+    requestedClisByHost.current.set(managerId, host.clis);
     const seq = (loadSeqRef.current[managerId] ?? 0) + 1;
     loadSeqRef.current[managerId] = seq;
     const retry = retryRef.current[managerId] ?? { timer: null, attempts: 0 };
@@ -386,7 +408,7 @@ export default function Sidebar({
     let failed = false;
     await Promise.all(host.clis.map(async (cli) => {
       try {
-        const list = await api.listHostSessions(managerId, cli);
+        const list = await api.listHostSessions(managerId, cli, host.accountId);
         byCliMap[cli] = Array.isArray(list) ? list : [];
       } catch {
         failed = true;
@@ -405,7 +427,7 @@ export default function Sidebar({
       retry.attempts += 1;
       retry.timer = window.setTimeout(() => {
         retry.timer = null;
-        const latest = sessionHostsRef.current.find((h) => h.manager_id === managerId);
+        const latest = sessionHostsRef.current.get(managerId);
         if (latest) void loadHostSessionsRef.current(latest, false);
         else pendingHostReloadRef.current.add(managerId);
       }, SESSION_LIST_RETRY_MS);
@@ -416,11 +438,11 @@ export default function Sidebar({
   // 다시 물어야 하는데 호스트가 아직 목록에 없는 매니저 — 목록에 나타나는 순간 로드한다.
   const pendingHostReloadRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
-    for (const host of sessionHosts) {
+    for (const host of sessionListHosts.values()) {
       if (!pendingHostReloadRef.current.delete(host.manager_id)) continue;
-      if (loadAttemptedRef.current.has(host.manager_id)) void loadHostSessions(host);
+      if (requestedClisByHost.current.has(host.manager_id)) void loadHostSessions(host);
     }
-  }, [sessionHosts, loadHostSessions]);
+  }, [sessionListHosts, loadHostSessions]);
 
   React.useEffect(() => () => {
     for (const retry of Object.values(retryRef.current)) if (retry.timer !== null) window.clearTimeout(retry.timer);
@@ -428,8 +450,8 @@ export default function Sidebar({
 
   /** 이미 불러온 적 있는 호스트를 다시 묻는다. 지금 목록에 없으면 나타날 때 묻는다. */
   const reloadAttemptedHost = React.useCallback((managerId: string) => {
-    if (!loadAttemptedRef.current.has(managerId)) return;
-    const host = sessionHostsRef.current.find((h) => h.manager_id === managerId);
+    if (!requestedClisByHost.current.has(managerId)) return;
+    const host = sessionHostsRef.current.get(managerId);
     if (host) void loadHostSessions(host);
     else pendingHostReloadRef.current.add(managerId);
   }, [loadHostSessions]);
@@ -444,7 +466,7 @@ export default function Sidebar({
     st.was = streamConnected;
     if (streamConnected) st.ever = true;
     if (!reconnected) return;
-    for (const managerId of loadAttemptedRef.current) reloadAttemptedHost(managerId);
+    for (const managerId of requestedClisByHost.current.keys()) reloadAttemptedHost(managerId);
   }, [streamConnected, reloadAttemptedHost]);
 
   // 라이브 상태 갱신 — 세션 페이지가 받는 것과 같은 driver 전용 SSE. 목록을 다시 묻지 않고
@@ -459,9 +481,9 @@ export default function Sidebar({
     if (cache) cache[live.cli] = sessionUpdatesRef.current.merge(live.manager_id, live.cli, cache[live.cli] ?? [], sessionUpdatesRef.current.checkpoint() - 1);
     setHostSessions((prev) => {
       const entry = prev[live.manager_id];
-      // 아직 이 호스트의 목록을 불러온 적이 없으면 넣지 않는다 — 펼칠 때 서버에서 통째로
-      // 받아오므로, 여기서 한 건만 심어 두면 "그 세션 하나만 있는 목록" 처럼 보인다.
-      if (!entry?.loaded) return prev;
+      // Keep live operator dots current during the first list request. The host tree
+      // continues to show its loading state until the complete list arrives.
+      if (!entry) return prev;
       const groups = upsertSessionInGroups(entry.groups, {
         cli: live.cli,
         session_id: live.session_id,
@@ -484,34 +506,29 @@ export default function Sidebar({
     reloadAttemptedHost(managerId);
   }, [reloadAttemptedHost]));
 
-  // 세션 섹션이 열려 있고 호스트가 확장된 상태면 자동 로드 (첫 시도만)
+  // Operators share the session list and its live updates even when the host tree is folded.
   React.useEffect(() => {
-    if (sessionsCollapsed || !canUseSessions) return;
-    for (const host of sessionHosts) {
-      if (collapsedHosts.has(host.manager_id)) continue;
-      if (loadAttemptedRef.current.has(host.manager_id)) continue;
-      loadAttemptedRef.current.add(host.manager_id);
-      void loadHostSessions(host);
+    if (!canUseSessions || !accountId) return;
+    for (const host of sessionListHosts.values()) {
+      const folded = sessionsCollapsed || collapsedHosts.has(host.manager_id);
+      const clis = folded ? host.clis.filter(cli => operators.some(op => op.manager_id === host.manager_id && op.cli === cli)) : host.clis;
+      const requested = requestedClisByHost.current.get(host.manager_id);
+      if (!clis.length || clis.every(cli => requested?.includes(cli))) continue;
+      void loadHostSessions({ ...host, clis });
     }
-  // loadHostSessions는 useCallback으로 안정적이므로 포함, hostSessions는 의도적으로 제외
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionsCollapsed, canUseSessions, sessionHosts, collapsedHosts, loadHostSessions]);
+  }, [sessionsCollapsed, canUseSessions, accountId, sessionListHosts, collapsedHosts, operators, loadHostSessions]);
 
   const toggleHostSessions = React.useCallback((host: AgentSessionHost) => {
     setCollapsedHosts((prev) => {
       const next = new Set(prev);
       if (next.has(host.manager_id)) {
         next.delete(host.manager_id);
-        if (!loadAttemptedRef.current.has(host.manager_id)) {
-          loadAttemptedRef.current.add(host.manager_id);
-          void loadHostSessions(host);
-        }
       } else {
         next.add(host.manager_id);
       }
       return next;
     });
-  }, [loadHostSessions]);
+  }, []);
 
   // 폴드 상태 저장. **접기 지점을 추가하면 이 객체와 의존성 배열에도 넣어야 한다** —
   // 빠뜨리면 그 메뉴만 저장되지 않고, 화면에서는 접히는데 새로고침하면 돌아온다.
@@ -877,6 +894,16 @@ export default function Sidebar({
         {operators.length > 0 && accountId && (() => {
           const expanded = !collapsedGroups.operators;
           const awakeOperator = wake.mode === 'awake' ? operators.find((op) => op.id === wake.operatorId) ?? null : null;
+          const awakeActivity: ActivityView = { label: translate('깨어 있음'), tone: 'live', live: true };
+          const rows = operators.map(op => {
+            const groups = sessionListHosts.has(op.manager_id) ? hostSessions[op.manager_id]?.groups : undefined;
+            return { op, activity: sessionActivity(operatorSessionStatus(groups, op)) };
+          });
+          const active = rows.find(row => row.activity.tone === 'attention')
+            ?? rows.find(row => row.activity.tone === 'live') ?? rows.find(row => row.activity.live);
+          const foldedActivity = active
+            ? { ...active.activity, label: `${active.op.name} · ${active.activity.label}` }
+            : awakeOperator && { ...awakeActivity, label: translate('{0} 깨어 있음', { 0: awakeOperator.name }) };
           const toggle = () => setCollapsedGroups((prev) => ({ ...prev, operators: expanded }));
           return (
             <>
@@ -894,8 +921,7 @@ export default function Sidebar({
                   <span style={iconStyle(false)} aria-hidden="true">🎙</span>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {translate('OPERATORS')}</span>
-                  {/* 접어 둬도 누가 깨어 있는지는 보인다. */}
-                  {!expanded && awakeOperator && <ActivityDot view={{ label: translate('{0} 깨어 있음', { 0: awakeOperator.name }), tone: 'live', live: true }} size={6} />}
+                  {!expanded && foldedActivity && <ActivityDot view={foldedActivity} size={6} />}
                 </button>
                 <WakeToggle operators={operators} />
                 <button
@@ -910,7 +936,7 @@ export default function Sidebar({
               </div>
               {expanded && (
                 <div id="sidebar-operators-list" aria-label={translate('Operators list')}>
-                  {operators.map((op) => {
+                  {rows.map(({ op, activity }) => {
                     const awake = awakeOperator?.id === op.id;
                     return renderNavItem({
                       key: `operator-${op.id}`,
@@ -918,7 +944,7 @@ export default function Sidebar({
                       label: op.name,
                       icon: (op.name.trim()[0] || 'O').toUpperCase(),
                       title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${awake ? translate(' (깨어 있음)') : ''}`,
-                      ...(awake ? { activity: { label: translate('깨어 있음'), tone: 'live' as const, live: true } } : {}),
+                      activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
                     }, true);
                   })}
                 </div>

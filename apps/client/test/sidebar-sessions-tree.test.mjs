@@ -37,6 +37,7 @@ import { NotificationProvider } from '../src/contexts/NotificationContext.tsx';
 import { ArtifactPanelProvider } from '../src/contexts/ArtifactPanelContext.tsx';
 import Sidebar from '../src/components/Sidebar.tsx';
 import SessionsPage from '../src/components/sessions/SessionsPage.tsx';
+import { wakeStore } from '../src/voice/wakeState.ts';
 
 const h = React.createElement;
 
@@ -94,10 +95,10 @@ const DEFAULT_SESSIONS_BY_CLI = {
 function installFetchStub({ hosts, sessionsByCli, permissions, control = {} }) {
   const previous = globalThis.fetch;
   const json = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
-  globalThis.fetch = (url) => {
+  globalThis.fetch = (url, options) => {
     const path = String(url);
     control.requests?.push(path);
-    const override = control.respond?.(path);
+    const override = control.respond?.(path, options);
     if (override !== undefined) return override;
     const sessionList = /\/agent-sessions\/hosts\/([^/]+)\/([^/]+)\/sessions$/.exec(path);
     if (sessionList && control.failSessionList) {
@@ -109,6 +110,8 @@ function installFetchStub({ hosts, sessionsByCli, permissions, control = {} }) {
       return json(rows);
     }
     if (path.endsWith('/agent-sessions/hosts')) return json([...hosts]);
+    if (path.endsWith('/voice/operators')) return json({ operators: control.operators ?? [] });
+    if (path.endsWith('/voice/config')) return json({ stt: { ready: false }, tts: { ready: false }, wake: { ready: false } });
     if (path.includes('/auth/me')) {
       return json({
         id: 'u1',
@@ -118,7 +121,7 @@ function installFetchStub({ hosts, sessionsByCli, permissions, control = {} }) {
         status: 'active',
         permissions,
         resolved_permissions: permissions,
-        accounts: [{ id: WS_ID, name: 'Account', slug: null, relations: [] }],
+        accounts: control.accounts ?? [{ id: WS_ID, name: 'Account', slug: null, relations: [] }],
       });
     }
     if (path.includes('/teams') || path.includes('/orchestration/missions')) return json([]);
@@ -177,6 +180,7 @@ async function mountSidebar(t, options = {}) {
   const { uninstall, FakeEventSource } = installFakeEventSource();
   globalThis.localStorage = dom.window.localStorage;
   localStorage.setItem('auth_token', 'test-token');
+  if (options.fold) localStorage.setItem('awb_sidebar_fold', JSON.stringify(options.fold));
   const restoreFetch = installFetchStub({ hosts, sessionsByCli, permissions, control });
   probe.pathname = null;
   probe.search = null;
@@ -230,14 +234,11 @@ async function mountSidebar(t, options = {}) {
 
   /** 서버가 driver 에게 보내는 세션 SSE 를 그대로 흘려 넣는다. */
   const emitSessionUpdate = async (session, reason = 'opened') => {
-    for (const es of FakeEventSource.instances) {
-      es.emit('agent_session_update', {
-        event_type: 'agent_session_update',
-        session,
-        reason,
-        timestamp: session.updated_at,
-      });
-    }
+    await act(async () => {
+      for (const es of FakeEventSource.instances) {
+        es.emit('agent_session_update', { event_type: 'agent_session_update', session, reason, timestamp: session.updated_at });
+      }
+    });
     await flush();
   };
 
@@ -272,6 +273,65 @@ const cliBadgeOf = (row) => row.querySelector('span')?.textContent?.trim() ?? ''
 
 const buttonByText = (root, text) =>
   [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === ui(text)) || null;
+
+test('operator dots follow their own sessions with the host tree folded and voice off', async (t) => {
+  const op = { id: 'rolf', name: 'Rolf', manager_id: MANAGER_ID, cli: 'claude', session_id: 'same', account_id: WS_ID };
+  const second = { ...op, id: 'kira', name: 'Kira', cli: 'codex' };
+  const remote = { ...op, id: 'ragnar', name: 'Ragnar', manager_id: 'second-host', account_id: 'second-account' };
+  let remoteAccount;
+  let releaseList;
+  const control = { operators: [op, second, remote], requests: [], accounts: [{ id: WS_ID }, { id: remote.account_id }],
+    listGate: new Promise(resolve => { releaseList = resolve; }),
+    respond: (path, options) => {
+      if (!path.endsWith('/second-host/claude/sessions')) return;
+      remoteAccount = options.headers['X-Account-Id'];
+      return Promise.resolve({ ok: true, status: 200, json: async () => [session({ session_id: 'same', live_status: 'ready' })] });
+    },
+  };
+  const { view, emitSessionUpdate } = await mountSidebar(t, {
+    control, permissions: ['agent_sessions.use', 'voice.use'], fold: { sessions: true },
+    hosts: [{ ...HOST, clis: [...HOST.clis, 'opencode'] }, { ...HOST, manager_id: 'unrelated-host' }],
+    sessionsByCli: { claude: [session({ session_id: 'same', live_status: 'busy' })], codex: [] },
+  });
+  const list = () => view.container.querySelector('#sidebar-operators-list');
+  const group = () => view.container.querySelector('button[aria-controls="sidebar-operators-list"]');
+  const dot = (row) => row?.querySelector('[data-activity-tone]')?.title;
+  const row = (op) => list()?.querySelector(`button[title^="${op.name} —"]`);
+  const update = (op, status) => emitSessionUpdate({ ...op, cwd: AWB_CWD, title: '', status, updated_at: ago(0) }, 'status');
+
+  await update(second, 'busy');
+  assert.equal(dot(row(second)), ui('Working'), 'live status arrives while the host list is still loading');
+  releaseList(); await flush();
+  assert.equal(dot(row(op)), ui('Working'));
+  assert.equal(dot(row(second)), ui('Working'), 'the slow list preserves the new status');
+  await update(second, 'idle');
+  assert.equal(dot(row(second)), undefined);
+  assert.equal(dot(row(remote)), ui('Ready'));
+  assert.equal(remoteAccount, remote.account_id);
+  assert.equal(control.requests.some(path => path.includes('/unrelated-host/')), false);
+  assert.equal(control.requests.some(path => path.endsWith('/opencode/sessions')), false);
+  await update({ ...op, manager_id: 'unrelated-host' }, 'error');
+  assert.equal(dot(row(op)), ui('Working'));
+  click(group());
+  assert.equal(dot(group()), `Rolf · ${ui('Working')}`);
+  await update(second, 'awaiting_input');
+  assert.equal(dot(group()), `Kira · ${ui('Needs your input')}`);
+  click(group());
+  assert.equal(dot(row(second)), ui('Needs your input'));
+  await update(op, 'ready');
+  assert.equal(dot(row(op)), ui('Ready'));
+  await update(second, 'closed');
+  assert.equal(dot(row(second)), undefined);
+  await act(async () => wakeStore.wake(second.id, null, 'notification'));
+  t.after(() => wakeStore.sleep(second.id));
+  assert.equal(dot(row(second)), ui('깨어 있음'));
+  await update(second, 'busy');
+  assert.equal(dot(row(second)), ui('Working'));
+  await update(second, 'awaiting_permission');
+  assert.equal(dot(row(second)), ui('Needs your approval'));
+  click(sessionsSection(view).querySelector('button[aria-expanded="false"]')); await flush();
+  assert.equal(control.requests.some(path => path.endsWith('/opencode/sessions')), true, 'opening the tree loads the rest of the host');
+});
 
 test('① Sessions 섹션이 Chat 섹션보다 위에 그려지고 자체 New session 액션을 갖는다', async (t) => {
   const { view } = await mountSidebar(t);
