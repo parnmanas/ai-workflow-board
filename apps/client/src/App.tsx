@@ -255,7 +255,7 @@ function AppContent() {
             <Route path="settings/users" element={<UsersPage />} />
             <Route path="settings/credentials" element={<AccountManagementPage kind="credentials" />} />
             <Route path="settings/password-manager" element={<PersonalPasswordManager />} />
-            <Route path="settings/agent-site-access" element={<PersonalPasswordManager agentAccess />} />
+            <Route path="settings/agent-site-access" element={<Navigate to="/settings/password-manager" replace />} />
             <Route path="settings/channels" element={<AccountChannelsPage />} />
             <Route path="settings/api-keys" element={<AccountApiKeysPage />} />
             <Route path="settings/mcp" element={<McpConnectionsPage />} />

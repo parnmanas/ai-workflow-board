@@ -1,27 +1,31 @@
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
+import { z } from 'zod';
 import { flushSqljs } from '../../db';
 import { Account, User } from '../../entities';
-import { isSiteId, type SiteOwner } from './site-access-protocol';
 
-// Every transition on this account uses the same PG row lock. The SQL.js
-// DataSource serializes transactions. CAS on the task is the last step.
-export async function withPersonalAccount<T>(ds: DataSource, subject: SiteOwner | string, callback: (em: EntityManager, userId: string) => Promise<T>, write: boolean | (() => boolean) = true) {
-  const accountId = typeof subject === 'string' ? subject : subject?.accountId;
-  if (!isSiteId(accountId) || (typeof subject !== 'string' && !isSiteId(subject?.userId))) throw new ForbiddenException('site_owner_required');
+const uuid = z.string().uuid();
+export interface VaultOwner { userId: string; accountId: string }
+
+export async function withPersonalAccount<T>(
+  ds: DataSource, owner: VaultOwner, callback: (em: EntityManager) => Promise<T>, write = true,
+): Promise<T> {
+  if (!uuid.safeParse(owner?.accountId).success || !uuid.safeParse(owner?.userId).success) throw new ForbiddenException('site_owner_required');
   const result = await ds.transaction(async em => {
+    const lock = ds.options.type === 'postgres';
     const account = await em.findOne(Account, {
-      where: { id: accountId, kind: 'personal' }, select: ['id', 'owner_user_id'],
-      ...(ds.options.type === 'postgres' ? { lock: { mode: write === false ? 'pessimistic_read' as const : 'pessimistic_write' as const } } : {}),
+      where: { id: owner.accountId, kind: 'personal', owner_user_id: owner.userId }, select: ['id'],
+      ...(lock ? { lock: { mode: write ? 'pessimistic_write' as const : 'pessimistic_read' as const } } : {}),
     });
-    if (!account?.owner_user_id || (typeof subject !== 'string' && account.owner_user_id !== subject.userId)) throw new ForbiddenException('site_owner_required');
-    const active = await em.findOne(User, { where: { id: account.owner_user_id, status: 'active' }, select: ['id'],
-      ...(ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_read' as const } } : {}) });
+    if (!account) throw new ForbiddenException('site_owner_required');
+    const active = await em.findOne(User, {
+      where: { id: owner.userId, status: 'active' }, select: ['id'],
+      ...(lock ? { lock: { mode: 'pessimistic_read' as const } } : {}),
+    });
     if (!active) throw new ForbiddenException('site_owner_required');
-    return callback(em, account.owner_user_id);
+    return callback(em);
   });
-  // Return execution permission only after its consumption is durable.
-  if (ds.options.type === 'sqljs' && (typeof write === 'function' ? write() : write) && !await flushSqljs(ds, true)) {
+  if (write && ds.options.type === 'sqljs' && !await flushSqljs(ds, true)) {
     throw new ServiceUnavailableException('site_state_not_persisted');
   }
   return result;

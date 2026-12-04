@@ -2,9 +2,9 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core';
 import { Button } from './common/Button';
 import {
-  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, saveVault, VAULT_ACCOUNT_KINDS, VaultError,
-  type VaultEntry, type VaultSession,
-} from './personalVault.crypto';
+  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, VAULT_ACCOUNT_KINDS,
+  type VaultEntry,
+} from './personalVaultLogin';
 
 type Kind = VaultEntry['kind'];
 const KINDS: readonly Kind[] = ['website', ...VAULT_ACCOUNT_KINDS];
@@ -15,12 +15,6 @@ export function kindLabel(kind: Kind): string {
     case 'directory': return t('Company directory (LDAP)');
     default: return t('Website');
   }
-}
-
-interface Props {
-  session: VaultSession;
-  onSaved: () => void;
-  onError: (error: unknown) => void;
 }
 
 export function LoginForm({ entry, busy, onSave, onCancel }: {
@@ -57,16 +51,12 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
     if (!username.current || !password.current) return;
     const user = username.current.value;
     const secret = password.current.value;
-    // A change to where or as whom the login is used gets a new identifier,
-    // so nothing bound to the previous login carries over.
-    const sameSecret = entry?.kind === kind && entry.username === user && entry.password === secret;
     if (kind === 'website') {
       let site: string;
       try { site = normalizeVaultOrigin(origin.current?.value ?? ''); }
       catch { setError(t('Enter a domain or HTTPS origin without a path, query or fragment.')); return; }
       setError('');
-      const same = sameSecret && entry.kind === 'website' && entry.origin === site;
-      onSave({ id: same ? entry.id : crypto.randomUUID(), kind, origin: site, username: user, password: secret });
+      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, username: user, password: secret });
       return;
     }
     let label: string;
@@ -76,8 +66,7 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
       where = normalizeVaultAccountText(address.current?.value ?? '', 2048, false);
     } catch { setError(t('Enter a name of up to 200 characters and an address of up to 2,048 characters.')); return; }
     setError('');
-    const same = sameSecret && entry.kind !== 'website' && entry.address === where;
-    onSave({ id: same ? entry.id : crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret });
+    onSave({ id: entry?.id ?? crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret });
   }
   return (
     <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={submit}>
@@ -107,69 +96,5 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
         </div>
       </fieldset>
     </form>
-  );
-}
-
-export default function VaultLogins({ session, onSaved, onError }: Props) {
-  const [editor, setEditor] = useState<string | null>(null);
-  const [remove, setRemove] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const writing = useRef(false);
-  const [notice, setNotice] = useState('');
-  const editing = session.entries.find(entry => entry.id === editor);
-
-  async function save(entries: readonly VaultEntry[]) {
-    if (writing.current) return;
-    writing.current = true;
-    setBusy(true);
-    setNotice('');
-    try {
-      await saveVault(session, entries);
-      setEditor(null);
-      setRemove(null);
-      onSaved();
-    } catch (error) {
-      if (error instanceof VaultError && error.code === 'invalid') setNotice(t('This login exceeds the vault size limit.'));
-      else onError(error);
-    } finally {
-      writing.current = false;
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section aria-labelledby="vault-logins">
-      <div className="personal-vault-bar">
-        <h3 id="vault-logins">{t('Saved logins')}</h3>
-        {!editor && <Button type="button" variant="secondary" disabled={busy} onClick={() => { setEditor('new'); setRemove(null); setNotice(''); }}>{t('Add login')}</Button>}
-      </div>
-      {!editor && session.entries.length === 0 && <p>{t('Choose Add login to save a website, VPN, application or company directory account and its password.')}</p>}
-      {session.entries.length > 0 && <p>{t('To copy a password, choose Edit, then Copy password to clipboard. Paste it where you sign in: the saved site, the VPN client, the application or the company sign-in page.')}</p>}
-      {session.entries.length > 0 && <ul className="personal-vault-list">
-        {session.entries.map(entry => <li key={entry.id}>
-          <div className="personal-vault-bar">
-            <div>
-              <strong>{entry.kind === 'website' ? entry.origin : entry.name}</strong>
-              {entry.kind !== 'website' && <div>{kindLabel(entry.kind)}{entry.address && ' · ' + entry.address}</div>}
-              {entry.username && <div>{entry.username}</div>}
-            </div>
-            <div className="personal-vault-actions">
-              <Button type="button" variant="secondary" disabled={busy || editor !== null} onClick={() => { setEditor(entry.id); setRemove(null); setNotice(''); }}>{t('Edit')}</Button>
-              <Button type="button" variant="secondary" disabled={busy || editor !== null} onClick={() => { setRemove(entry.id); setNotice(''); }}>{t('Remove')}</Button>
-            </div>
-          </div>
-          {remove === entry.id && <div className="personal-vault-actions">
-            <span>{t('Remove this saved login?')}</span>
-            <Button type="button" variant="danger" disabled={busy} onClick={() => void save(session.entries.filter(row => row.id !== entry.id))}>{t('Delete')}</Button>
-            <Button type="button" variant="secondary" disabled={busy} onClick={() => setRemove(null)}>{t('Cancel')}</Button>
-          </div>}
-        </li>)}
-      </ul>}
-      {editor && <LoginForm key={editor} entry={editing} busy={busy} onCancel={() => { setEditor(null); setNotice(''); }} onSave={next => {
-        const entries = editing ? session.entries.map(row => row.id === editing.id ? next : row) : [...session.entries, next];
-        void save(entries);
-      }} />}
-      {notice && <p role="alert">{notice}</p>}
-    </section>
   );
 }

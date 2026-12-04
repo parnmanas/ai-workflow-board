@@ -20,8 +20,7 @@
  * Exposed git hosts (`git_credentials`) become a credential helper per host —
  * see git-host-env.ts. Exposed npm registries (`npm_registries`) become npm's
  * per-registry `_authToken` config — see npm-registry-env.ts. The same response feeds the dispatcher's provisioning
- * git (`agentGitEnvFor`), so one dispatch reads it twice; a 5s per-account
- * cache keeps that to one request without making an edit wait long.
+ * git (`agentGitEnvFor`), so provisioning can reuse the git-only part for 5s. Each new agent fetches current login grants.
  */
 import { createHash } from 'node:crypto';
 import { log } from './logging.js';
@@ -44,19 +43,21 @@ const CACHE_TTL_MS = 5_000;
 
 let fetcherOverride: AgentEnvFetcher | null = null;
 let missingRouteLogged = false;
-const cache = new Map<string, { at: number; response: Promise<AgentEnvResponse | null> }>();
+const inFlight = new Map<string, Promise<AgentEnvResponse | null>>();
+const gitCache = new Map<string, { expires: number; credentials: GitHostCredential[] }>();
 
 /** Test seam — spawn tests must not reach for a real AWB server. */
 export function setAgentEnvFetcherForTests(fetcher: AgentEnvFetcher | null): void {
   fetcherOverride = fetcher;
   missingRouteLogged = false;
-  cache.clear();
+  inFlight.clear();
+  gitCache.clear();
 }
 
 async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<AgentEnvResponse | null> {
   const qs = new URLSearchParams({ account_id: accountId });
   const resp = await fetch(`${config.url.replace(/\/$/, '')}/api/agent-manager/agent-env?${qs}`, {
-    method: 'GET',
+    method: 'GET', redirect: 'error',
     headers: { 'X-Agent-Key': config.apiKey, Accept: 'application/json' },
     signal: AbortSignal.timeout(AGENT_ENV_TIMEOUT_MS),
   });
@@ -66,11 +67,7 @@ async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<Agen
     missingRouteLogged = true;
     return null;
   }
-  if (!resp.ok) {
-    let detail = '';
-    try { detail = (await resp.json())?.error ?? ''; } catch { /* ignore */ }
-    throw new Error(`HTTP ${resp.status}${detail ? ` ${detail}` : ''}`);
-  }
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
   const body = await resp.json();
   return {
     env: body?.env && typeof body.env === 'object' ? body.env : {},
@@ -80,26 +77,45 @@ async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<Agen
   };
 }
 
-/** Cache only across calls made with the same Host key and account. */
-async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Promise<AgentEnvResponse | null> {
+function hostCacheKey(config: AwbConfig, account: string): string {
   const keyId = createHash('sha256').update(config.apiKey).digest('hex');
-  const key = `${config.url}|${account}|${keyId}`;
-  const hit = cache.get(key);
-  let pending: Promise<AgentEnvResponse | null>;
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    pending = hit.response;
-  } else {
-    pending = fetcherOverride ? fetcherOverride(config, account) : fetchAgentEnv(config, account);
-    const entry = { at: Date.now(), response: pending };
-    cache.set(key, entry);
-    setTimeout(() => { if (cache.get(key) === entry) cache.delete(key); }, CACHE_TTL_MS).unref();
+  return JSON.stringify([config.url, account, keyId]);
+}
+
+// Concurrent lookups can share their request. A later spawn always checks the server again.
+async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Promise<AgentEnvResponse | null> {
+  const key = hostCacheKey(config, account);
+  const current = inFlight.get(key);
+  if (current) return current;
+  const pending = (async () => {
+    try {
+      const response = await (fetcherOverride ?? fetchAgentEnv)(config, account);
+      if (response) {
+        const entry = { expires: Date.now() + CACHE_TTL_MS, credentials: response.git_credentials ?? [] };
+        gitCache.set(key, entry);
+        setTimeout(() => { if (gitCache.get(key) === entry) gitCache.delete(key); }, CACHE_TTL_MS).unref();
+      }
+      return response;
+    } catch {
+      log(tag + ' credential env fetch failed for account ' + account.slice(0, 8));
+      return null;
+    }
+  })();
+  inFlight.set(key, pending);
+  try { return await pending; }
+  finally { if (inFlight.get(key) === pending) inFlight.delete(key); }
+}
+
+const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD)$/i;
+
+// These names belong exclusively to the server grant for this launch. Discard stale
+// inherited values and board/CLI overrides, including Windows case variants.
+export function applyPersonalLoginEnv(env: NodeJS.ProcessEnv, granted: Record<string, string>): void {
+  for (const key of Object.keys(env)) {
+    if (PERSONAL_LOGIN_ENV.test(key)) delete env[key];
   }
-  try {
-    return await pending;
-  } catch (err: any) {
-    if (cache.get(key)?.response === pending) cache.delete(key);
-    log(`${tag} credential env fetch failed for account ${account.slice(0, 8)}: ${err?.message ?? err} — continuing without it`);
-    return null;
+  for (const [key, value] of Object.entries(granted)) {
+    if (PERSONAL_LOGIN_ENV.test(key)) env[key] = value;
   }
 }
 
@@ -163,6 +179,8 @@ export async function agentGitEnvFor(
 ): Promise<Record<string, string>> {
   const account = String(accountId || '').trim();
   if (!account || !config?.url || !config?.apiKey) return {};
+  const hit = gitCache.get(hostCacheKey(config, account));
+  if (hit && hit.expires > Date.now()) return gitCredentialEnv(hit.credentials);
   const response = await loadAgentEnv(config, account, tag);
   return gitCredentialEnv(response?.git_credentials ?? []);
 }

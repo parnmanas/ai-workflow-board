@@ -6,8 +6,7 @@ import { z } from 'zod';
 import { Account, ApiKey, PersonalVaultLogin, RuntimeHost, User } from '../../entities';
 import type { ResolvedAgentEnv } from '../../common/credential-agent-env';
 import { decryptStrict, encrypt, isEncrypted } from '../../services/encryption.service';
-import { withPersonalAccount } from './personal-account-transaction';
-import type { SiteOwner } from './site-access-protocol';
+import { withPersonalAccount, type VaultOwner } from './personal-account-transaction';
 
 const cleanText = (max: number) => z.string().trim().max(max).regex(/^[^\u0000-\u001f\u007f]*$/);
 const httpsOrigin = z.string().max(2048).refine(value => {
@@ -44,13 +43,13 @@ function usableInEnvironment(login: Login) {
   return !login.username.includes('\0') && !login.password.includes('\0');
 }
 
-const ownerWhere = (owner: SiteOwner) => ({ account_id: owner.accountId, user_id: owner.userId });
+const ownerWhere = (owner: VaultOwner) => ({ account_id: owner.accountId, user_id: owner.userId });
 
 @Injectable()
 export class PersonalVaultService {
   constructor(@InjectDataSource() private readonly ds: DataSource) {}
 
-  list(owner: SiteOwner) {
+  list(owner: VaultOwner) {
     return withPersonalAccount(this.ds, owner, async em => {
       const rows = await em.findBy(PersonalVaultLogin, ownerWhere(owner));
       const hosts = await em.find(RuntimeHost, { where: { account_id: owner.accountId, is_active: 1 }, select: ['id', 'name'], order: { name: 'ASC' } });
@@ -58,14 +57,14 @@ export class PersonalVaultService {
     }, false);
   }
 
-  private async current(em: EntityManager, owner: SiteOwner, id: string, revision: string) {
+  private async current(em: EntityManager, owner: VaultOwner, id: string, revision: string) {
     const row = await em.findOneBy(PersonalVaultLogin, { ...ownerWhere(owner), id });
     if (!row) throw new NotFoundException('vault_login_missing');
     if (row.revision !== revision) throw new ConflictException('vault_login_changed');
     return row;
   }
 
-  reveal(owner: SiteOwner, id: string, revision: string) {
+  reveal(owner: VaultOwner, id: string, revision: string) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       return { password: readLogin(row).password };
@@ -74,7 +73,7 @@ export class PersonalVaultService {
 
   // New logins and browser imports arrive with a stable source ID. Retries and old
   // backups never overwrite edits or grant an agent access.
-  add(owner: SiteOwner, entries: Login[]) {
+  add(owner: VaultOwner, entries: Login[]) {
     return withPersonalAccount(this.ds, owner, async em => {
       const scope = ownerWhere(owner);
       const existing = await em.find(PersonalVaultLogin, { where: scope, select: ['source_id'] });
@@ -94,7 +93,7 @@ export class PersonalVaultService {
     });
   }
 
-  update(owner: SiteOwner, id: string, revision: string, login: Login) {
+  update(owner: VaultOwner, id: string, revision: string, login: Login) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       const next = { ...login, id: row.source_id };
@@ -107,7 +106,7 @@ export class PersonalVaultService {
     });
   }
 
-  allowHost(owner: SiteOwner, id: string, revision: string, hostId: string | null) {
+  allowHost(owner: VaultOwner, id: string, revision: string, hostId: string | null) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       if (hostId && !usableInEnvironment(readLogin(row))) throw new BadRequestException('vault_login_not_usable_in_env');
@@ -119,7 +118,7 @@ export class PersonalVaultService {
     });
   }
 
-  remove(owner: SiteOwner, id: string, revision: string) {
+  remove(owner: VaultOwner, id: string, revision: string) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       await em.delete(PersonalVaultLogin, row.id);

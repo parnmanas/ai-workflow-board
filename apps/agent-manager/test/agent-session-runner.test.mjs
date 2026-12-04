@@ -800,7 +800,7 @@ test('Codex native MCP attribution overrides shared config for new and resumed s
     assert.equal(headers['X-AWB-Client-Type'], 'agent-session');
     // Sessions get this host's screen tools from the same server as ticket and chat agents.
     const host = params.mcpServers.find((server) => server.name === 'host');
-    assert.deepEqual(host.args.slice(-3, -1), ['mcp-host', '--config']);
+    assert.equal(host.args.at(-1), 'mcp-host');
     assert.deepEqual(host.env, []);
     return { id: h.server.rpc(rpc).result.session_id, ref: headers['X-AWB-Session-Id'], home: env.CODEX_HOME };
   };

@@ -61,12 +61,6 @@ export default function SettingsOverviewPage() {
       description: translate('Credentials and external connections used by agents and notifications.'),
       items: [
         {
-          title: translate('Agent site access'),
-          description: translate('Manage permissions for GitHub repository actions.'),
-          path: '/settings/agent-site-access',
-          icon: 'G',
-        },
-        {
           title: translate('MCP connections'),
           description: translate('Connect ChatGPT or Claude to AWB with Google.'),
           path: '/settings/mcp',

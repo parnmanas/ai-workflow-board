@@ -18,7 +18,6 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CONFIG_PATH } from './constants.js';
 
 export interface SelfCommand {
   /** Executable to spawn (e.g. /usr/bin/node, /usr/bin/env). */
@@ -77,11 +76,6 @@ export function resolveSelfCommand(): SelfCommand {
   };
 }
 
-/**
- * Arguments that start this binary's host-tools MCP server. The manager's config path is
- * passed explicitly: a CLI may run with a redirected HOME or XDG_CONFIG_HOME, and the
- * server would otherwise look for the pairing in that agent-private home.
- */
 export function hostMcpArgs(): string[] {
-  return [...resolveSelfCommand().prefixArgs, 'mcp-host', '--config', CONFIG_PATH];
+  return [...resolveSelfCommand().prefixArgs, 'mcp-host'];
 }

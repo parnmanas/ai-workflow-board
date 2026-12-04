@@ -41,7 +41,7 @@ import {
   resolveModelChain,
 } from './cli-adapters/base.js';
 import { recordActualLaunch } from './launch-spec-recorder.js';
-import { agentCredentialEnvFor } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, applyPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   decideApproveDispatch,
   describePermissionPolicy,
@@ -1045,7 +1045,7 @@ export class BaseSessionManager {
       // can set non-secret config (NODE_ENV, …) but never shadow AWB_API_KEY
       // / cli-home / per-agent credential / harness env layered on top.
       // Credential env sits in the same band, just above them.
-      const spawnEnv = resolveClaudeExecutionEffort(slice, claudeRuntimeProfile, {
+      const launchEnv = {
         ...baseEnv,
         ...(envVars ?? {}),
         ...agentCredentialEnv,
@@ -1055,7 +1055,9 @@ export class BaseSessionManager {
         ...adapter.harnessEnv(harness),
         ...(runtimeLease?.claudeEnv() ?? {}),
         ...(maxOutputResolution?.env ?? {}),
-      }).env;
+      };
+      applyPersonalLoginEnv(launchEnv, agentCredentialEnv);
+      const spawnEnv = resolveClaudeExecutionEffort(slice, claudeRuntimeProfile, launchEnv).env;
       const child = this.#adapterResolver.spawnProcess(resolvedBin, descriptor.args, {
         stdio: descriptor.stdio || ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',

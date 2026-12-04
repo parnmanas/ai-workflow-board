@@ -4,8 +4,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { t } from '../i18n/core';
 import { getApiBase, SERVER_URL_CHANGED_EVENT, SERVER_URL_KEY } from '../serverConfig';
 import { Button } from './common/Button';
-import { kindLabel, LoginForm } from './VaultLogins';
-import { hasVault, readLegacyLogins, type VaultAccountEntry, type VaultEntry, type VaultScope, type VaultWebsiteEntry } from './personalVault.crypto';
+import { kindLabel, LoginForm } from './VaultLoginForm';
+import type { VaultAccountEntry, VaultEntry, VaultScope, VaultWebsiteEntry } from './personalVaultLogin';
+import { hasLegacyVault, legacyVaultBackup, readLegacyLogins } from './legacyVaultImport';
+import { triggerBlobDownload } from './chat/utils/attachments';
 
 type SavedLogin = (Omit<VaultWebsiteEntry, 'password'> | Omit<VaultAccountEntry, 'password'>) & { revision: string; hostId: string | null };
 interface VaultView { logins: SavedLogin[]; hosts: { id: string; name: string }[] }
@@ -30,7 +32,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const phrase = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const host = useRef<HTMLSelectElement>(null);
-  const hasLocal = (() => { try { return hasVault({ userId, accountId }); } catch { return false; } })();
+  const hasLocal = (() => { try { return hasLegacyVault({ userId, accountId }); } catch { return false; } })();
 
   const request = useCallback(async <T,>(path: string, body?: object): Promise<T> => {
     const signal = lifetime.current?.signal;
@@ -100,6 +102,12 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     if (editor?.mode === 'edit') await request('/logins/' + editor.entry.id + '/edit', { entry, revision: editor.revision });
     else if (editor?.mode === 'new') await request('/logins', { entries: [{ ...entry, id: editor.id }] });
     setEditor(null); await refresh();
+  }
+  function downloadLegacyBackup() {
+    try {
+      const snapshot = legacyVaultBackup({ userId, accountId });
+      triggerBlobDownload(new Blob([snapshot], { type: 'application/json' }), 'awb-encrypted-vault.json');
+    } catch { setProblem(t('Could not read the original encrypted backup.')); }
   }
   async function importLogins(event: React.FormEvent) {
     event.preventDefault();
@@ -174,18 +182,20 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
           {editor.mode === 'edit' && view.logins.find(r => r.id === editor.entry.id)?.hostId && <p>{t('Editing this login resets its agent access.')}</p>}
           <LoginForm entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy} onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
         </>}
-        <details className="personal-vault-import">
-          <summary>{t('Import from a browser vault or encrypted backup')}</summary>
-          <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={event => void importLogins(event)}>
-            <fieldset disabled={active}>
-              <p>{hasLocal ? t('Enter the passphrase for this browser vault, or select an encrypted backup.') : t('Choose an encrypted backup from this AWB account and enter its original passphrase.')}</p>
-              <label>{t('AWB encrypted backup')}<input ref={file} type="file" accept=".json,application/json" required={!hasLocal} /></label>
-              <label>{t('Vault passphrase')}<input ref={phrase} type="password" maxLength={1024} required autoComplete="off" /></label>
-              <Button type="submit">{t('Import logins into AWB')}</Button>
-            </fieldset>
-          </form>
-        </details>
       </>}
+      {(view || hasLocal) && <details className="personal-vault-import">
+        <summary>{t('Import from a browser vault or encrypted backup')}</summary>
+        <p>{t('Keep the original browser data or encrypted backup until you verify the imported logins in AWB. Imported logins start with owner-only access.')}</p>
+        {hasLocal && <Button type="button" variant="secondary" disabled={active} onClick={downloadLegacyBackup}>{t('Download encrypted backup')}</Button>}
+        {view && <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={event => void importLogins(event)}>
+          <fieldset disabled={active}>
+            <p>{hasLocal ? t('Enter the passphrase for this browser vault, or select an encrypted backup.') : t('Choose an encrypted backup from this AWB account and enter its original passphrase.')}</p>
+            <label>{t('AWB encrypted backup')}<input ref={file} type="file" accept=".json,application/json" required={!hasLocal} /></label>
+            <label>{t('Vault passphrase')}<input ref={phrase} type="password" maxLength={1024} required autoComplete="off" /></label>
+            <Button type="submit">{t('Import logins into AWB')}</Button>
+          </fieldset>
+        </form>}
+      </details>}
       {problem && <p role="alert">{problem} {!view && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(refresh)}>{t('Refresh')}</Button>}</p>}
       {notice && <p role="status">{notice}</p>}
     </>}

@@ -77,7 +77,7 @@ test('two Host keys on the same server and account cannot reuse a cached login e
   const calls = [];
   setAgentEnvFetcherForTests(async config => {
     calls.push(config.apiKey);
-    return { env: config.apiKey === 'granted' ? { PERSONAL_LOGIN: 'test-only' } : {}, skipped: [] };
+    return { env: config.apiKey === 'granted' && calls.length === 1 ? { PERSONAL_LOGIN: 'test-only' } : {}, skipped: [] };
   });
   const get = apiKey => agentCredentialEnvFor({ url: 'https://fixture.test', apiKey }, 'account', [], '[t]');
   const [allowed, privateHost, again] = await Promise.all([get('granted'), get('other'), get('granted')]);
@@ -85,6 +85,7 @@ test('two Host keys on the same server and account cannot reuse a cached login e
   assert.deepEqual(again, allowed);
   assert.deepEqual(privateHost, {});
   assert.deepEqual(calls, ['granted', 'other']);
+  assert.deepEqual(await get('granted'), {}, 'the next launch sees a revoked grant immediately');
 });
 
 test('an older server (404) or a failing one yields no env; no account → no request', async () => {

@@ -12,14 +12,17 @@ import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES } from './types/agent-sessions';
 // ("request body is empty"), even though production was fine (ticket 5e5959ef,
 // comment-media-e2e). Keep this the single source of truth for both call sites.
 export function applyHttpBodyParsers(app: INestApplication): void {
-  const parseSiteAccess = json({ limit: '8kb' });
   const parseVault = json({ limit: '1mb' });
   app.use('/api/site-access', (req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'private, no-store');
+    // Retired device clients must fail closed before submitting an approval or collecting a login.
+    if (!/^\/vault(?:\/|$)/i.test(req.path)) {
+      return res.status(410).json({ error: 'Device approvals have been retired. Use the AWB personal password manager and site_action with mode logins.' });
+    }
     if (req.method === 'POST' && !req.is('application/json')) {
       return res.status(415).json({ error: 'JSON required' });
     }
-    return (/^\/vault(?:\/|$)/.test(req.path) ? parseVault : parseSiteAccess)(req, res, next);
+    return parseVault(req, res, next);
   });
   // Raw binary upload for media resources — mounted BEFORE the global json
   // parser and scoped to a single route so it claims that path's body as a

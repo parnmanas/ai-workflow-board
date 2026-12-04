@@ -40,7 +40,6 @@ import {
 } from './tools.js';
 import { listScreens } from './screens.js';
 import { findUnityLogs } from './logs.js';
-import { VaultTyping } from './vault-typing.js';
 
 // MCP wire format for a tool response.
 // Reused across every tool below so changes to the envelope shape land
@@ -380,29 +379,6 @@ export function createHostMcpServer(): McpServer {
       const result = await shellExec(args);
       if (!result.ok) return errText(result.error);
       return okText({ code: result.code, stdout: result.stdout, stderr: result.stderr });
-    },
-  );
-
-  // ── vault_type ───────────────────────────────────────────
-  const vaultTyping = new VaultTyping();
-  server.tool(
-    'vault_type',
-    'Ask the account owner to type one login from their personal vault (website, VPN, application or company directory account) into the window and field that have focus on this host right now. ' +
-      'You never receive the secret: the owner picks the login and approves it in AWB Settings → Agent site access, and this host types it. ' +
-      'Before calling: focus the target window and click the username field (or the password field when only a password is needed). The owner chooses whether to type the username, the password, or username → Tab → password. Nothing is submitted; press Enter or click the button yourself afterwards. ' +
-      'The first call returns `waiting` with a `request_id` if the owner has not approved within `wait_seconds`; tell the owner an approval is waiting, then call again with that `request_id`. Do not click elsewhere while waiting. A request expires after five minutes.',
-    {
-      note: z.string().max(200).optional().describe('One line shown to the owner: which login this window needs, e.g. "Prisma Browser sign-in with the VPN account".'),
-      request_id: z.string().uuid().optional().describe('Continue waiting on a request this tool already returned.'),
-      wait_seconds: z.number().int().min(0).max(240).optional().describe('How long this call waits for approval. Default 45.'),
-    },
-    async (args): Promise<McpResponse> => {
-      try {
-        const result = await vaultTyping.run(args);
-        return result.status === 'typed' || result.status === 'waiting' ? okText(result) : errText(result.reason, { status: result.status });
-      } catch {
-        return errText('vault_type could not reach AWB from this host.');
-      }
     },
   );
 

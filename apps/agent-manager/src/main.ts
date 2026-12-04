@@ -296,9 +296,6 @@ async function main(): Promise<void> {
   // entry the manager writes into each managed agent's mcp-config.json.
   if (argv[0] === 'mcp-host') {
     try {
-      // The manager passes its own config path: this process may run under an agent-private home.
-      const at = argv.indexOf('--config');
-      if (at > 0 && argv[at + 1]) process.env.AWB_HOST_MCP_CONFIG = argv[at + 1];
       const { runHostMcpServerOverStdio } = await import('./lib/host-mcp/server.js');
       await runHostMcpServerOverStdio();
       process.exit(0);

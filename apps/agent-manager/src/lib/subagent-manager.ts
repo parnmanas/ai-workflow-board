@@ -43,7 +43,7 @@ import {
   resolveModelChain,
 } from './cli-adapters/base.js';
 import { recordActualLaunch } from './launch-spec-recorder.js';
-import { agentCredentialEnvFor } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, applyPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   decideApproveDispatch,
   describePermissionPolicy,
@@ -1024,7 +1024,7 @@ export class SubagentManager implements SubagentManagerContract {
       // harnessEnv merges LAST: a per-dispatch harness model must beat the
       // per-agent extra_env baked at spawn_agent time (deepseek's
       // ANTHROPIC_MODEL — flag/env agreement, see DeepSeekCliAdapter).
-      const spawnEnv = resolveClaudeExecutionEffort(slice, claudeRuntimeProfile, {
+      const launchEnv = {
         ...baseEnv,
         // Board env_vars (ticket 354d336b) merge right after baseEnv so they
         // set non-secret config but never shadow AWB_API_KEY / cli-home /
@@ -1038,7 +1038,9 @@ export class SubagentManager implements SubagentManagerContract {
         ...adapter.harnessEnv(harness),
         ...(runtimeLease?.claudeEnv() ?? {}),
         ...(maxOutputResolution?.env ?? {}),
-      }).env;
+      };
+      applyPersonalLoginEnv(launchEnv, agentCredentialEnv);
+      const spawnEnv = resolveClaudeExecutionEffort(slice, claudeRuntimeProfile, launchEnv).env;
       const child = this.#adapterResolver.spawnProcess(resolvedBin, descriptor.args, {
         stdio: descriptor.stdio || ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',

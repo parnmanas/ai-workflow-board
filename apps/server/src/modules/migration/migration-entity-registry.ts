@@ -56,9 +56,6 @@ export const MIGRATION_EXCLUDED_TABLE_PREFIX = 'ontology_';
 // 아닌지가 항상 소스에 남게 한다. test/migration-registry-completeness.test.mjs가
 // 이 집합을 핀으로 고정하므로 늘리려면 레지스트리와 그 가드를 함께 고쳐야 한다.
 export const MIGRATION_CONTROL_ENTITY_REASONS: Record<string, string> = {
-  SiteAccessEnrollment: '개인 브라우저의 소유자 서명키 등록은 현재 설치에만 유효하다. 목적지에서 본인 확인과 키 등록을 다시 진행한다.',
-  SiteActionGrant: '현재 설치의 런타임 키와 소유자 승인을 묶는 일회성 실행 권한이다. 이관으로 대기 또는 소비된 권한을 복원할 수 없다.',
-  SiteTypingRequest: '호스트 화면에 로그인을 입력해 달라는 수 분짜리 일회성 요청이다. 이관으로 대기 중인 요청이나 승인 결과를 복원할 수 없다.',
   MigrationRun: 'migration_runs는 "이 이관 실행" 자신의 진행 상태라 이관 대상 데이터가 아니다. 도착지에서 새 run으로 다시 생성되므로 옮길 필요도 없다.',
 };
 

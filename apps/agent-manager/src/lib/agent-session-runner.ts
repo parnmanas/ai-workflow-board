@@ -52,7 +52,7 @@ import {
   type AwbConfig,
 } from './rest.js';
 import { createRuntimeCliAdapter } from './runtime/runtime-registry.js';
-import { agentCredentialEnvFor } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, applyPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   runtimeCredentialEnv,
   startRuntimeProfile,
@@ -1054,6 +1054,7 @@ export class AgentSessionRunner {
     for (const [key, value] of Object.entries(commandEnv ?? {})) {
       if (env[key] === undefined) env[key] = value;
     }
+    applyPersonalLoginEnv(env, agentEnv);
     const client = await AcpClient.spawn({
       command,
       args,
@@ -1671,7 +1672,7 @@ export class AgentSessionRunner {
         { name: 'X-AWB-Session-Id', value: sessionId },
       ],
     }, {
-      // Screen tools of this host (screenshot, windows, keys, mouse, vault_type), the same
+      // Screen tools of this host (screenshot, windows, keys, mouse), the same
       // server ticket and chat agents get: a session drives the desktop through one path.
       name: 'host',
       command: resolveSelfCommand().command,

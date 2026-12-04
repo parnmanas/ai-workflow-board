@@ -7,7 +7,7 @@ import { buildDataSourceOptions } from './db';
 import { join } from 'path';
 import compression from 'compression';
 import helmet from 'helmet';
-import { CSP_DIRECTIVES, isSiteProviderWorker, SITE_PROVIDER_CSP } from './common/security-headers';
+import { CSP_DIRECTIVES } from './common/security-headers';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
@@ -63,10 +63,6 @@ async function bootstrap() {
   // 아예 끈 기본 인스턴스 + 조건부 CSP 단독 미들웨어 조합으로 구성한다.
   app.use(helmet({ contentSecurityPolicy: false }));
   app.use((req: any, res: any, next: any) => {
-    if (isSiteProviderWorker(req.path)) {
-      res.setHeader('Content-Security-Policy', SITE_PROVIDER_CSP);
-      return next();
-    }
     if (req.path.startsWith('/api-docs')) return next();
     return helmet.contentSecurityPolicy({
       useDefaults: true,
