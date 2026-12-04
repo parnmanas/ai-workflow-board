@@ -4,6 +4,16 @@ import { DataSource, EntityManager, In } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BusinessCompany } from '../../entities/BusinessCompany';
+import { BusinessCashEntry } from '../../entities/BusinessCashEntry';
+import { BusinessCashMonth } from '../../entities/BusinessCashMonth';
+import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
+import { BusinessMcpConnection } from '../../entities/BusinessMcpConnection';
+import { BusinessTrademark } from '../../entities/BusinessTrademark';
+import { BusinessTrademarkAction } from '../../entities/BusinessTrademarkAction';
+import { BusinessTrademarkIntegration } from '../../entities/BusinessTrademarkIntegration';
+import { BusinessTrademarkMail } from '../../entities/BusinessTrademarkMail';
+import { BusinessTrademarkRecord } from '../../entities/BusinessTrademarkRecord';
+import { flushSqljs } from '../../db';
 import { BusinessTask } from '../../entities/BusinessTask';
 import { BusinessTaskEntry } from '../../entities/BusinessTaskEntry';
 import { BusinessTaskRun } from '../../entities/BusinessTaskRun';
@@ -53,19 +63,37 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
+/** Check ownership inside the writer's transaction. PostgreSQL locks the parent against concurrent deletion. */
+export function findBusinessCompany(manager: EntityManager, id: string, accountId: string, lock = false) {
+  return manager.getRepository(BusinessCompany).findOne({
+    where: { id, account_id: accountId },
+    ...(lock && manager.connection.options.type === 'postgres' ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+  });
+}
+
 @Injectable()
 export class BusinessService {
   constructor(@InjectDataSource() private readonly ds: DataSource, private readonly tickets: TicketService) {}
 
-  async company(id: string, accountId: string, manager = this.ds.manager): Promise<BusinessCompany> {
+  async company(id: string, accountId: string, manager = this.ds.manager, lock = false): Promise<BusinessCompany> {
     if (!accountId) throw new BadRequestException('소유 계정을 확인하지 못했습니다.');
-    const company = await manager.getRepository(BusinessCompany).findOneBy({ id, account_id: accountId });
+    const company = await findBusinessCompany(manager, id, accountId, lock);
     if (!company) throw new NotFoundException('회사를 찾을 수 없습니다.');
     return company;
   }
 
   async event(manager: EntityManager, company: BusinessCompany, actor: string, kind: string, message: string) {
     await manager.getRepository(BusinessEvent).save({ company_id: company.id, account_id: company.account_id, actor_id: actor, kind, message: message.slice(0, 500) });
+  }
+
+  /** Revalidate after provider I/O so a late response cannot recreate company records. */
+  withLockedCompany<T>(id: string, accountId: string, write: (manager: EntityManager, company: BusinessCompany) => Promise<T>) {
+    return this.ds.transaction(async manager => write(manager, await this.company(id, accountId, manager, true)));
+  }
+
+  async advanceRevision(manager: EntityManager, id: string, accountId: string) {
+    const result = await manager.increment(BusinessCompany, { id, account_id: accountId }, 'revision', 1);
+    if (result.affected !== 1) throw new NotFoundException('회사를 찾을 수 없습니다.');
   }
 
   /** Claim the company row before changing its task graph, on both SQL backends. */
@@ -141,6 +169,32 @@ export class BusinessService {
       await this.event(manager, company, actor, 'company', '회사 정보와 연결 캠페인을 수정했습니다.');
       return { ...company, ...input };
     });
+  }
+
+  async removeCompany(id: string, accountId: string, revision: unknown) {
+    await this.ds.transaction(async manager => {
+      await this.claim(manager, id, accountId, revision);
+      const scope = { company_id: id, account_id: accountId };
+      if (await manager.existsBy(BusinessTaskRun, { ...scope, status: 'running' })) {
+        throw new ConflictException('Finish or stop the running company task before deleting the company.');
+      }
+      if (await manager.existsBy(BusinessTrademarkMail, { ...scope, status: 'sending' })
+        || await manager.existsBy(BusinessTrademarkAction, { ...scope, status: 'sending' })) {
+        throw new ConflictException('Check the pending trademark submission before deleting the company.');
+      }
+      // Mailboxes belong to the account. Keep messages, credentials and automation settings.
+      await manager.update(BusinessMailConnection, scope, { company_id: null, revision: () => 'revision + 1' });
+      for (const entity of [
+        BusinessTaskEntry, BusinessTaskRun, BusinessTask, BusinessCashEntry, BusinessCashMonth,
+        BusinessTrademarkAction, BusinessTrademarkMail, BusinessTrademarkRecord, BusinessTrademarkIntegration,
+        BusinessTrademark, BusinessConnection, BusinessMcpConnection, BusinessEvent,
+      ]) {
+        await manager.delete(entity, scope);
+      }
+      await manager.delete(BusinessCompany, { id, account_id: accountId });
+    });
+    await flushSqljs(this.ds, true);
+    return { success: true };
   }
 
   async initializeTrademark(id: string, accountId: string, revision: unknown, actor: string) {

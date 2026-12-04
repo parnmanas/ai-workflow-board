@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
 import { BusinessMailMessage } from '../../entities/BusinessMailMessage';
 import { BusinessMailTask } from '../../entities/BusinessMailTask';
-import { BusinessCompany } from '../../entities/BusinessCompany';
+import { findBusinessCompany } from './business.service';
 import { Credential } from '../../entities/Credential';
 import { Account } from '../../entities/Account';
 import { User } from '../../entities/User';
@@ -88,7 +88,6 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     const credential = accountIds.length ? await this.ds.getRepository(Credential).findOneBy({ id: input.credential_id, account_id: In(accountIds), provider: 'mail', agent_env: false }) : null;
     if (!credential || (previous && previous.account_id !== credential.account_id)) throw new BadRequestException('소유한 서버 전용 Mail credential을 선택하세요.');
     const accountId = credential.account_id!;
-    if (input.company_id && !await this.ds.getRepository(BusinessCompany).existsBy({ id: input.company_id, account_id: accountId })) throw new BadRequestException('메일 연결과 같은 소유 계정의 회사를 선택하세요.');
     if (input.provider === 'jmap') {
       mailUrl(input.config.jmap_url || '');
       if (input.config.smtp || input.config.imap) throw new BadRequestException('JMAP 연결에는 Session URL을 사용하세요.');
@@ -105,6 +104,9 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       if (!input.config.addresses.some(a => a.toLowerCase() === automation.from!.toLowerCase())) throw new BadRequestException('등록된 자동 답장 발신 주소를 선택하세요.');
     }
     return this.ds.transaction(async manager => {
+      if (input.company_id && !await findBusinessCompany(manager, input.company_id, accountId, true)) {
+        throw new BadRequestException('메일 연결과 같은 소유 계정의 회사를 선택하세요.');
+      }
       const repo = manager.getRepository(BusinessMailConnection);
       let current = previous;
       let data: MailData = { config: input.config };

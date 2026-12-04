@@ -27,6 +27,7 @@ const REST_TO_MCP = {
   BusinessController: {
     catalog: 'list_business_connectors', credentials: 'list_business_credentials', list: 'list_business_companies',
     create: 'create_business_company', detail: 'get_business_company', update: 'update_business_company',
+    removeCompany: 'delete_business_company',
     chooseService: 'choose_business_service', addTask: 'save_business_task', task: 'save_business_task',
     taskDetail: 'get_business_task', addTaskEntry: 'add_business_task_entry', startTask: 'start_business_work', startFormationWork: 'start_business_work',
     assessSelfService: 'assess_business_self_service',
@@ -109,7 +110,7 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
     const mapped = Object.entries(REST_TO_MCP).flatMap(([controller, methods]) => Object.keys(methods).map(method => `${controller}.${method}`));
     assert.deepEqual(actual.sort(), [...mapped, ...Object.keys(REST_ONLY)].sort(), '새 REST 작업에는 MCP 대응 또는 명시적인 화면·전송 전용 사유가 필요하다');
     for (const name of Object.values(REST_TO_MCP).flatMap(Object.values)) assert.ok(tools.some(t => t.name === name), name);
-    assert.equal(tools.length, 64);
+    assert.equal(tools.length, 65);
     for (const tool of tools) assert.ok(['caller', 'full'].includes(TOOL_AUTHZ_TABLE[tool.name]), tool.name);
     assert.ok(tools.find(t => t.name === 'send_business_trademark_action').inputSchema.required.includes('confirm'));
     assert.ok(tools.find(t => t.name === 'call_business_mcp_tool').inputSchema.required.includes('tool'));
@@ -218,6 +219,16 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
     await call('sync_business_connector', connection);
     assert.equal((await detail()).connections[0].snapshot.records[0].amount_minor, 1234);
     await call('disconnect_business_connector', { ...connection, revision: await companyRevision() });
+  });
+
+  await t.test('only a confirmed full-scope caller in the owning account can delete a company', async () => {
+    const disposable = await call('create_business_company', { name: 'Disposable company' });
+    const args = { company_id: disposable.id, revision: disposable.revision, confirm: true };
+    for (const client of [read, write, foreign]) await denied('delete_business_company', args, client);
+    await denied('delete_business_company', { ...args, confirm: false });
+    await denied('delete_business_company', { ...args, revision: args.revision + 1 }, full, /409/);
+    assert.deepEqual(await call('delete_business_company', args), { success: true });
+    await denied('get_business_company', { company_id: disposable.id }, read, /404/);
   });
 
   await t.test('formation runs through the provider MCP as the signed-in owner', async () => {

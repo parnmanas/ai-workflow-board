@@ -145,6 +145,7 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   complete_business_task_run: 'full',
   create_business_company: 'full',
   update_business_company: 'full',
+  delete_business_company: 'full',
   choose_business_service: 'full',
   save_business_task: 'full',
   delete_business_task: 'full',

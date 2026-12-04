@@ -14,7 +14,7 @@ import { BusinessIcon } from './BusinessIcon';
 function FormError({ error }: { error: string }) {
   useLocale(); return error ? <div role="alert" className="business-error">{error}</div> : null; }
 
-export function CompanyForm({ company, onClose, onSaved }: { company?: BusinessCompany; onClose(): void; onSaved(id: string): Promise<void> }) {
+export function CompanyForm({ company, isOpen = true, onClose, onSaved, onDelete }: { company?: BusinessCompany; isOpen?: boolean; onClose(): void; onSaved(id: string): Promise<void>; onDelete?(): void }) {
   useLocale();
   const { hasPermission, currentAccountId } = useAuth();
   const canViewMarketing = hasPermission('marketing.manage') || hasPermission('marketing.approve_spend');
@@ -37,7 +37,7 @@ export function CompanyForm({ company, onClose, onSaved }: { company?: BusinessC
       await onSaved(row.id);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  return <Modal isOpen onClose={() => { if (!busy) onClose(); }} title={company ? translate('회사 정보 · 캠페인 연결') : translate('새 비즈니스 시작')} maxWidth={600}
+  return <Modal isOpen={isOpen} onClose={() => { if (!busy) onClose(); }} title={company ? translate('회사 정보 · 캠페인 연결') : translate('새 비즈니스 시작')} maxWidth={600}
     footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>{translate('취소')}</Button><Button disabled={!input.name.trim()} loading={busy} onClick={() => void save()}>{company ? translate('저장') : translate('워크플로 만들기')}</Button></>}>
     <div className="business-form">
       {!company && <div className="business-form-intro"><BusinessIcon name="formation" size={30} /><p>{translate('AWB에 관리할 회사를 등록하고 6개 영역의 운영 워크플로를 만듭니다. 이미 설립한 회사도 추가할 수 있습니다.')}<br /><strong>{translate('커넥터에서 가격·기능을 비교하고 MCP로 연결하는 doola · Northwest 또는 외부 설립 서비스를 선택하세요.')}</strong></p></div>}
@@ -51,6 +51,7 @@ export function CompanyForm({ company, onClose, onSaved }: { company?: BusinessC
       {canViewMarketing && <fieldset className="business-options"><legend>{translate('이 회사의 마케팅 캠페인')}</legend>
         {campaigns.length ? campaigns.map(c => <label key={c.id}><input type="checkbox" checked={input.campaign_ids.includes(c.id)} onChange={e => setInput({ ...input, campaign_ids: e.target.checked ? [...input.campaign_ids, c.id] : input.campaign_ids.filter(id => id !== c.id) })} />{c.name}</label>) : <p>{translate('아직 연결할 캠페인이 없습니다. 나중에 추가할 수 있습니다.')}</p>}
       </fieldset>}
+      {onDelete && <div className="business-delete"><Button variant="danger" disabled={busy} onClick={onDelete}>{translate('Delete company')}</Button></div>}
       <FormError error={error} />
     </div>
   </Modal>;

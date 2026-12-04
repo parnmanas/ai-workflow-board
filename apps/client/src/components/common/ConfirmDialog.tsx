@@ -66,7 +66,8 @@ export default function ConfirmDialog({
   useEffect(() => {
     if (!isOpen || needsName) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
+      // A focused button already handles Enter, including Cancel.
+      if (e.key === 'Enter' && !(e.target as HTMLElement | null)?.closest?.('button, a, input, select, textarea')) {
         e.preventDefault();
         onConfirm();
       }

@@ -108,6 +108,38 @@ async function expectHeaderFits(page) {
 }
 
 const sizes = [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 1440, height: 900 }, { width: 667, height: 375 }];
+for (const [locale, size] of [['en', sizes[4]], ['ko', sizes[0]], ['ja', sizes[2]], ['zh-CN', sizes[5]]]) {
+  test(`delete company confirms a named company and supports keyboard cancellation in ${locale}`, async ({ page }) => {
+    activeLocale = locale;
+    await page.setViewportSize(size);
+    await fixture(page);
+    const deletions = [];
+    await page.route('**/api/business/companies', route => route.fulfill({ json: deletions.length ? [] : [company] }));
+    await page.route(`**/api/business/companies/${company.id}`, route => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      deletions.push(route.request().postDataJSON());
+      return route.fulfill({ json: { success: true } });
+    });
+    await page.goto(`/business?company=${company.id}`);
+    const remove = ui('Delete company');
+    const openConfirm = async () => {
+      await page.locator('.business-heading-actions .awb-session-menu-trigger').click();
+      await page.getByRole('button', { name: remove, exact: true }).click();
+    };
+    const dialog = page.getByRole('dialog', { name: ui('Delete {0}?', { 0: longName }) });
+    await openConfirm();
+    await dialog.getByRole('button', { name: ui('Cancel'), exact: true }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    expect(deletions).toEqual([]);
+    await openConfirm();
+    await dialog.getByRole('button', { name: remove, exact: true }).click();
+    await expect(page.getByRole('button', { name: ui('첫 회사 등록하기') })).toBeVisible();
+    expect(deletions).toEqual([{ revision: company.revision }]);
+    expect(new URL(page.url()).searchParams.has('company')).toBe(false);
+    await page.reload();
+    await expect(page.getByRole('button', { name: ui('첫 회사 등록하기') })).toBeVisible();
+  });
+}
 for (const [locale, size] of ['en', 'ko', 'ja', 'zh-CN'].flatMap(locale => (locale === 'en' ? sizes : [sizes[0], sizes[2], sizes[5]]).map(size => [locale, size]))) {
   test(`Business headers keep navigation and actions usable in ${locale} at ${size.width}x${size.height}`, async ({ page }, testInfo) => {
     activeLocale = locale;

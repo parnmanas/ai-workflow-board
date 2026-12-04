@@ -2,11 +2,11 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api } from '../../api';
+import { api, type ApiError } from '../../api';
 import type { BusinessCompany, BusinessConnection, BusinessConnector, BusinessDetail, BusinessMcpConnection, BusinessStage, BusinessTask } from '../../business.types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { Button, ErrorState, PermissionNotice } from '../common';
+import { Button, ConfirmDialog, ErrorState, PermissionNotice } from '../common';
 import { BusinessIcon } from './BusinessIcon';
 import { CompanyForm, ConnectorForm, TaskForm } from './BusinessForms';
 import { dateTime, money, nextTasks, overdue, STAGES, TASK_STATUS } from './business.logic';
@@ -81,6 +81,7 @@ export default function BusinessPage({ view }: { view: View }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [companyModal, setCompanyModal] = useState<'new' | 'edit' | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<BusinessCompany | null>(null);
   const [taskModal, setTaskModal] = useState<BusinessTask | 'new' | null>(null);
   const [connectorModal, setConnectorModal] = useState<BusinessConnector | null>(null);
   const [startWork, setStartWork] = useState(false);
@@ -135,15 +136,15 @@ export default function BusinessPage({ view }: { view: View }) {
     finally { if (request === generation.current) setLoading(false); }
   }, [selectedId, canUse]);
   useEffect(() => {
-    setDetail(null); setStartWork(false); setTaskModal(null); setConnectorModal(null); setCompanyModal(null); setMcpModal(null); setMcp([]); setSelfModal(null);
+    setDetail(null); setStartWork(false); setTaskModal(null); setConnectorModal(null); setCompanyModal(null); setDeleteTarget(null); setMcpModal(null); setMcp([]); setSelfModal(null);
     void loadDetail();
     return () => { generation.current++; };
   }, [loadDetail]);
   useEffect(() => {
-    if (view !== 'overview' || !detail?.formation_work || startWork || companyModal) return;
+    if (view !== 'overview' || !detail?.formation_work || startWork || companyModal || deleteTarget) return;
     const timer = window.setInterval(() => { if (!document.hidden) void loadDetail(); }, 10000);
     return () => window.clearInterval(timer);
-  }, [view, !!detail?.formation_work, startWork, companyModal, loadDetail]);
+  }, [view, !!detail?.formation_work, startWork, companyModal, deleteTarget, loadDetail]);
   // The provider callback and an agent's sign-in link land with ?mcp=<provider>; open that panel once.
   useEffect(() => {
     const provider = params.get('mcp'); const connector = provider && connectors.find(c => c.id === provider && c.mode === 'mcp');
@@ -154,6 +155,33 @@ export default function BusinessPage({ view }: { view: View }) {
   const reload = async () => {
     await loadDetail();
     setCompanies(await api.listBusinessCompanies());
+  };
+  const removeCompany = async () => {
+    if (!deleteTarget || busy) return;
+    const { id, revision } = deleteTarget;
+    setCompanyModal(null);
+    setDeleteTarget(null);
+    setBusy('delete-company');
+    try {
+      await api.deleteBusinessCompany(id, revision).catch(async (error: ApiError) => {
+        if (error.status !== 404) throw error;
+        // Another tab may have already deleted the company.
+        if ((await api.listBusinessCompanies()).some(row => row.id === id)) throw error;
+      });
+      setCompanies(rows => rows?.filter(row => row.id !== id) ?? []);
+      if (selectedRef.current === id) {
+        generation.current++;
+        setLoading(false);
+        setDetail(null);
+        setError('');
+        try { sessionStorage.removeItem(`business.company.${user?.id}`); } catch { /* Optional navigation preference. */ }
+        setParams({}, { replace: true });
+      }
+      showToast(translate('Company deleted.'), 'success');
+    } catch (e) {
+      showToast(translate((e as Error).message), 'error');
+      if (selectedRef.current === id) await loadDetail();
+    } finally { setBusy(''); }
   };
   const path = (target: View, stageId?: BusinessStage) => `/business${target === 'overview' ? '' : `/${target}`}?company=${encodeURIComponent(selectedId)}${stageId ? `&stage=${stageId}` : ''}`;
   const chooseStage = (stageId: BusinessStage) => { setFilter('all'); navigate(path('operations', stageId)); };
@@ -204,7 +232,10 @@ export default function BusinessPage({ view }: { view: View }) {
       title={view === 'overview' ? translate('비즈니스 전체 흐름') : view === 'operations' ? translate('운영 워크플로') : translate('커넥터')}
       context={!!companies?.length && <select className="business-company-picker" aria-label={translate('관리할 회사')} title={companies.find(c => c.id === selectedId)?.name} value={selectedId} onChange={e => { const next = new URLSearchParams(params); next.set('company', e.target.value); next.delete('trademark'); next.delete('authorize'); setParams(next); }}>{!companies.some(c => c.id === selectedId) && <option value={selectedId}>{translate('회사 선택')}</option>}{companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
       actions={<Button variant="secondary" aria-label={translate('회사 추가')} title={translate('회사 추가')} onClick={() => setCompanyModal('new')}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('회사 추가')}</span></Button>}
-      moreActions={selectedId ? close => <Button variant="ghost" disabled={loading || !!busy} onClick={() => { close(); void reload().catch(e => showToast(e.message, 'error')); }}><BusinessIcon name="refresh" size={16} />{translate('워크플로 새로고침')}</Button> : undefined}
+      moreActions={selectedId ? close => <>
+        <Button variant="ghost" disabled={loading || !!busy} onClick={() => { close(); void reload().catch(e => showToast(e.message, 'error')); }}><BusinessIcon name="refresh" size={16} />{translate('워크플로 새로고침')}</Button>
+        {company?.id === selectedId && <Button variant="danger" disabled={loading || !!busy} onClick={() => { close(); setDeleteTarget(company); }}>{translate('Delete company')}</Button>}
+      </> : undefined}
     />
     {view === 'connectors' && <section className="business-panel business-mail-catalog"><div><h2>{translate('메일 자동화 커넥터')}</h2><p className="business-muted">{translate('SMTP · IMAP · JMAP 연결을 등록하고 여러 업무 주소의 수신·발신 결과를 함께 확인합니다.')}</p></div><Link to="/business/mail?connections=1">{translate('메일 연결 관리 →')}</Link></section>}
     {startWork && company && <BusinessWorkStartForm company={company} onClose={() => setStartWork(false)} onStarted={async run => { await reload(); setStartWork(false); openTask(run.task_id); }} />}
@@ -271,7 +302,12 @@ export default function BusinessPage({ view }: { view: View }) {
         <div className="business-marketing-flow"><BusinessIcon name="growth" size={25} /><div><strong>{translate('마케팅 채널과 결제 커넥터')}</strong><p>{translate('기존 캠페인의 커뮤니티, 메일, 광고 · 결제 연결을 그대로 사용합니다.')}</p></div>{canMarketing && <Link to="/marketing">{translate('캠페인 관리')} <BusinessIcon name="arrow" size={16} /></Link>}</div>
       </>}
     </>}
-    {companyModal && <CompanyForm key={`${companyModal}-${selectedId}`} company={companyModal === 'edit' ? company : undefined} onClose={() => setCompanyModal(null)} onSaved={async id => { setCompanyModal(null); setCompanies(await api.listBusinessCompanies()); if (id !== selectedId) setParams({ company: id }); else await loadDetail(); showToast(translate('회사의 워크플로를 저장했습니다.'), 'success'); }} />}
+    {companyModal && <CompanyForm key={`${companyModal}-${selectedId}`} isOpen={!deleteTarget} company={companyModal === 'edit' ? company : undefined}
+      onDelete={companyModal === 'edit' && company?.id === selectedId && !busy ? () => setDeleteTarget(company) : undefined}
+      onClose={() => setCompanyModal(null)} onSaved={async id => { setCompanyModal(null); setCompanies(await api.listBusinessCompanies()); if (id !== selectedId) setParams({ company: id }); else await loadDetail(); showToast(translate('회사의 워크플로를 저장했습니다.'), 'success'); }} />}
+    {deleteTarget && <ConfirmDialog isOpen title={translate('Delete {0}?', { 0: deleteTarget.name })}
+      message={translate('Permanently delete this company’s tasks, activity, cashbook, trademarks and service connections from AWB. Linked tickets, campaigns and mailboxes are kept.')}
+      confirmLabel={translate('Delete company')} onCancel={() => setDeleteTarget(null)} onConfirm={() => void removeCompany()} />}
     {company && taskModal && <TaskForm key={typeof taskModal === 'string' ? 'new' : taskModal.id} company={company} task={taskModal === 'new' ? undefined : taskModal} tasks={tasks} stage={stage.id} onClose={() => setTaskModal(null)} onSaved={async () => { setTaskModal(null); await reload(); }} />}
     {company && mcpModal && <BusinessMcpConnectForm key={`${company.id}-${mcpModal.id}`} company={company} connector={mcpModal} connection={mcp.find(row => row.provider === mcpModal.id)} onClose={() => setMcpModal(null)} onChanged={reload} />}
     {company && selfModal && <BusinessSelfServiceForm key={`${company.id}-${selfModal.connector.id}-${selfModal.plan}`} company={company} connector={selfModal.connector} plan={selfModal.plan} onClose={() => setSelfModal(null)} onSaved={async () => { const stageId = selfModal.connector.stage; setSelfModal(null); await reload(); chooseStage(stageId); }} />}

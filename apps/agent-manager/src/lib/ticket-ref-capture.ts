@@ -362,6 +362,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   complete_business_task_run: 'non-ticket',
   create_business_company: 'non-ticket',
   update_business_company: 'non-ticket',
+  delete_business_company: 'non-ticket',
   choose_business_service: 'non-ticket',
   save_business_task: 'non-ticket',
   delete_business_task: 'non-ticket',

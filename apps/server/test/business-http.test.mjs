@@ -217,6 +217,58 @@ test('Business: owned workflows, dependency transitions, credential protection a
   assert.ok(state.events.every(e => e.account_id === mine.id));
   assert.equal((await call(`${url}/connections/stripe`, { method: 'DELETE', body: { revision: state.company.revision } })).status, 200);
   assert.equal((await call(`/credentials/${key.id}`, { method: 'DELETE' })).status, 200, 'disconnect releases credential reference');
+
+  await t.test('company deletion is atomic, scoped and preserves independently owned resources', async () => {
+    const scope = { account_id: mine.id, company_id: id };
+    const preservedKey = await credential();
+    const mailbox = await ds.getRepository('BusinessMailConnection').save({ ...scope, name: 'Office', provider: 'jmap',
+      credential_id: preservedKey.id, encrypted_data: encrypt('{}'), enabled: false });
+    await ds.getRepository('BusinessCashMonth').save({ ...scope, month: '2026-01', opening_minor: 0, closing_minor: 0, statement_reference: 'fixture', actor_id: owner.id });
+    const trademark = await ds.getRepository('BusinessTrademark').save({ ...scope, encrypted_details: encrypt('{}') });
+    await ds.getRepository('BusinessMcpConnection').save({ ...scope, provider: 'doola', encrypted_data: encrypt('{}') });
+    const sibling = (await post('/business/companies', { name: 'Keep me' })).body;
+    const tickets = (await detail()).tasks.map(task => task.ticket_id).filter(Boolean);
+    assert.ok(tickets.length);
+    const run = await ds.getRepository('BusinessTaskRun').save({ ...scope, id: randomUUID(), task_id: first.id, status: 'running', sequence: 1,
+      requested_by: owner.id, request_entry_id: randomUUID(), input_digest: 'fixture', agent_runtime: {} });
+    const revision = (await detail()).company.revision;
+    const remove = (rev, options = {}) => call(url, { method: 'DELETE', body: { revision: rev }, ...options });
+    assert.equal((await remove(revision, { user: other, account: theirs.id })).status, 403);
+    assert.equal((await remove(undefined)).status, 400);
+    assert.equal((await remove(revision - 1)).status, 409);
+    assert.equal((await remove(revision)).status, 409);
+    assert.equal((await detail()).company.revision, revision, 'a blocked delete rolls back its claim');
+    assert.equal((await ds.getRepository('BusinessMailConnection').findOneByOrFail({ id: mailbox.id })).company_id, id);
+    await ds.getRepository('BusinessTaskRun').update(run.id, { status: 'completed' });
+    const trademarkMail = ds.getRepository('BusinessTrademarkMail');
+    const delivery = await trademarkMail.save({ ...scope, trademark_id: trademark.id, trademark_revision: 0, provider: 'fixture',
+      credential_id: preservedKey.id, credential_digest: 'fixture', encrypted_payload: encrypt('{}'), payload_digest: 'fixture', status: 'sending' });
+    assert.equal((await remove(revision)).status, 409, 'an in-flight submission must finish before its company can be deleted');
+    assert.equal((await detail()).company.revision, revision);
+    await trademarkMail.update(delivery.id, { status: 'sent' });
+
+    // Both operations claim the same revision. Run on PostgreSQL as well as sql.js.
+    const [deleted, edited] = await Promise.all([remove(revision), patch(url, { revision, name: 'Concurrent edit' })]);
+    if (edited.status === 200) {
+      assert.equal(deleted.status, 409);
+      assert.equal((await remove(edited.body.revision)).status, 200);
+    } else {
+      assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+      assert.ok([404, 409].includes(edited.status), JSON.stringify(edited));
+    }
+    assert.equal((await call(url)).status, 404);
+    assert.deepEqual((await call('/business/companies')).body.map(c => c.id), [sibling.id]);
+    for (const entity of ds.entityMetadatas.filter(meta => meta.findColumnWithPropertyName('company_id'))) {
+      assert.equal(await ds.getRepository(entity.target).countBy(scope), 0, entity.name);
+    }
+    const detached = await ds.getRepository('BusinessMailConnection').findOneByOrFail({ id: mailbox.id });
+    assert.equal(detached.company_id, null);
+    assert.equal(detached.revision, mailbox.revision + 1);
+    assert.ok(await ds.getRepository('Credential').existsBy({ id: preservedKey.id }));
+    for (const ticketId of tickets) assert.ok(await ds.getRepository('Ticket').existsBy({ id: ticketId }));
+    assert.ok(await ds.getRepository('BusinessTask').existsBy({ company_id: sibling.id, account_id: mine.id }));
+    assert.ok(await ds.getRepository('BusinessTask').existsBy({ company_id: otherCompany.body.id, account_id: theirs.id }));
+  });
 });
 
 test('Business task journal keeps outcomes, revisions and requests together without creating tickets', { timeout: 120000 }, async t => {

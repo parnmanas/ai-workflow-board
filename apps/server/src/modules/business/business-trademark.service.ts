@@ -3,7 +3,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { BusinessCompany } from '../../entities/BusinessCompany';
 import { BusinessEvent } from '../../entities/BusinessEvent';
 import { BusinessTrademark } from '../../entities/BusinessTrademark';
 import { BusinessTrademarkMail } from '../../entities/BusinessTrademarkMail';
@@ -47,10 +46,6 @@ export class BusinessTrademarkService {
   private async event(manager: EntityManager, companyId: string, accountId: string, actor: string, message: string) {
     await manager.getRepository(BusinessEvent).save({ company_id: companyId, account_id: accountId, actor_id: actor, kind: 'trademark', message });
   }
-  private async lockCompany(manager: EntityManager, companyId: string, accountId: string) {
-    await this.business.company(companyId, accountId, manager);
-    await manager.getRepository(BusinessCompany).increment({ id: companyId, account_id: accountId }, 'revision', 1);
-  }
   async list(companyId: string, accountId: string) {
     await this.business.company(companyId, accountId);
     const cases = await this.ds.getRepository(BusinessTrademark).find({ where: { company_id: companyId, account_id: accountId }, order: { created_at: 'ASC' } });
@@ -71,7 +66,7 @@ export class BusinessTrademarkService {
     if (input.phase === 'registered' && !input.registration_number) throw new BadRequestException('등록증의 등록번호를 입력하세요.');
     if (input.next_due_on && !input.deadline_source) throw new BadRequestException('기한의 출처 또는 담당자 확인 내용을 함께 입력하세요.');
     return this.ds.transaction(async manager => {
-      await this.lockCompany(manager, companyId, accountId);
+      await this.business.advanceRevision(manager, companyId, accountId);
       const repo = manager.getRepository(BusinessTrademark);
       if (id) {
         const current = await this.load(companyId, accountId, id, manager);
@@ -105,7 +100,7 @@ export class BusinessTrademarkService {
     await this.load(companyId, accountId, caseId);
     const { digest } = await this.key(input.credential_id, input.provider, accountId);
     return this.ds.transaction(async manager => {
-      await this.lockCompany(manager, companyId, accountId);
+      await this.business.advanceRevision(manager, companyId, accountId);
       const row = await this.load(companyId, accountId, caseId, manager);
       if (row.revision !== input.trademark_revision) throw new ConflictException('상표 정보가 변경되었습니다. 메일을 다시 작성하세요.');
       if (input.payload.to.toLowerCase() !== details(row).attorney_email.toLowerCase()) throw new BadRequestException('상표 기록에 지정한 변호사 이메일로만 발송할 수 있습니다.');
@@ -147,7 +142,7 @@ export class BusinessTrademarkService {
     const revision = row.revision + 1;
     const attemptedAt = new Date().toISOString();
     await this.ds.transaction(async manager => {
-      await this.lockCompany(manager, companyId, accountId);
+      await this.business.advanceRevision(manager, companyId, accountId);
       const current = await this.load(companyId, accountId, caseId, manager);
       if (row.status === 'draft' && current.revision !== row.trademark_revision) throw new ConflictException('검토 이후 상표 정보가 바뀌었습니다. 미발송 초안을 다시 만드세요.');
       const result = await manager.getRepository(BusinessTrademarkMail).update({ id, account_id: accountId, status: row.status, revision: row.revision }, {

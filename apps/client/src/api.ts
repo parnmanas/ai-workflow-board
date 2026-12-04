@@ -2820,6 +2820,7 @@ export const api = {
   getBusinessCompany: (id: string) => request<BusinessDetail>(`/business/companies/${encodeURIComponent(id)}`),
   createBusinessCompany: (input: BusinessCompanyInput) => request<BusinessCompany>('/business/companies', { method: 'POST', body: JSON.stringify(input) }),
   updateBusinessCompany: (id: string, input: Partial<BusinessCompanyInput> & { revision: number }) => request<BusinessCompany>(`/business/companies/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteBusinessCompany: (id: string, revision: number) => request<{ success: boolean }>(`/business/companies/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ revision }) }),
   chooseBusinessService: (id: string, stage: BusinessStage, input: { provider: string; plan: string; revision: number; self_service_answers?: Record<string, boolean> }) => request<BusinessCompany>(`/business/companies/${encodeURIComponent(id)}/services/${stage}`, { method: 'POST', body: JSON.stringify(input) }),
   assessBusinessSelfService: (id: string, provider: string, plan: string, answers?: Record<string, boolean>) => request<SelfServiceAssessment>(`/business/companies/${encodeURIComponent(id)}/self-service/assess`, { method: 'POST', body: JSON.stringify({ provider, plan, answers }) })
     .then(localizeSelfServiceAssessment),

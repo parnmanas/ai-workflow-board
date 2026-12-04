@@ -165,14 +165,17 @@ export class BusinessMcpService {
 
   /** Starts the owner's provider sign-in. Paste mode returns the loopback address the owner copies back. */
   async authorize(companyId: string, accountId: string, provider: string, userId: string, origin?: string) {
-    const company = await this.business.company(companyId, accountId);
+    await this.business.company(companyId, accountId);
     const descriptor = mcpConnector(provider); const spec = descriptor.mcp;
     const found = await this.discover(provider, spec);
-    const repo = this.ds.getRepository(BusinessMcpConnection);
-    let row = await repo.findOneBy({ company_id: companyId, account_id: accountId, provider });
-    if (!row) row = await repo.save({ account_id: accountId, company_id: companyId, provider, encrypted_data: encrypt('{}'), status: 'authorizing', oauth_state_hash: null, last_error: '', revision: 0 });
+    const row = await this.business.withLockedCompany(companyId, accountId, async manager => {
+      const repo = manager.getRepository(BusinessMcpConnection);
+      const scope = { company_id: companyId, account_id: accountId, provider };
+      const existing = await repo.findOneBy(scope);
+      return existing ?? repo.save({ ...scope, encrypted_data: encrypt('{}'), status: 'authorizing', oauth_state_hash: null, last_error: '', revision: 0 });
+    });
     return this.exclusive(row.id, async () => {
-      const current = await repo.findOneByOrFail({ id: row!.id });
+      const current = await this.ds.getRepository(BusinessMcpConnection).findOneByOrFail({ id: row.id });
       const data = read(current);
       const issued = !!(await this.issuedClient(spec));
       const redirect = this.redirectFor(spec, origin, issued);
@@ -184,7 +187,7 @@ export class BusinessMcpService {
       if (spec.client.kind === 'public' && !issued) await this.checkSharedClientRedirect(descriptor.name, spec, authorizationUrl);
       data.flow = { verifier: codeVerifier, user_id: userId, expires: Date.now() + FLOW_MS, redirect_uri: redirect.uri, mode: redirect.mode, ...(cookie ? { cookie_hash: sha(cookie) } : {}) };
       await this.store(current, data, { oauth_state_hash: sha(state), last_error: '' });
-      await this.ds.transaction(manager => this.business.event(manager, company, userId, 'connector', `${descriptor.name} MCP 로그인을 시작했습니다.`));
+      await this.business.withLockedCompany(companyId, accountId, (manager, company) => this.business.event(manager, company, userId, 'connector', `${descriptor.name} MCP 로그인을 시작했습니다.`));
       return { url: authorizationUrl.toString(), mode: redirect.mode, redirect_uri: redirect.uri, cookie, cookie_name: `awb_mcp_oauth_${state.slice(0, 12)}`, secure: redirect.uri.startsWith('https:') };
     });
   }
@@ -231,8 +234,7 @@ export class BusinessMcpService {
       data.tokens = { access_token: tokens.access_token, ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}), ...(tokens.expires_in ? { expires_at: Date.now() + tokens.expires_in * 1000 } : {}) };
       delete data.tools;
       await this.store(row, data, { status: 'connected', connected_at: nowIso(), tools_synced_at: null, last_error: '' });
-      const company = await this.business.company(row.company_id, row.account_id);
-      await this.ds.transaction(manager => this.business.event(manager, company, flow.user_id, 'connector', `${mcpConnector(row.provider).name} MCP 계정을 연결했습니다.`));
+      await this.business.withLockedCompany(row.company_id, row.account_id, (manager, company) => this.business.event(manager, company, flow.user_id, 'connector', `${mcpConnector(row.provider).name} MCP 계정을 연결했습니다.`));
       return { company_id: row.company_id, provider: row.provider };
     });
   }
@@ -346,7 +348,7 @@ export class BusinessMcpService {
   async call(companyId: string, accountId: string, provider: string, body: unknown, actor: string) {
     const input = z.object({ tool: z.string().min(1).max(200), arguments: callArgs.default({}), confirm: z.boolean().optional() }).safeParse(body);
     if (!input.success) throw new BadRequestException('tool 이름과 arguments 객체가 필요합니다.');
-    const company = await this.business.company(companyId, accountId);
+    await this.business.company(companyId, accountId);
     const descriptor = mcpConnector(provider);
     let listed = (await this.tools(companyId, accountId, provider, { names: [input.data.tool] })).tools[0] as BusinessMcpTool | undefined;
     if (!listed) listed = (await this.tools(companyId, accountId, provider, { names: [input.data.tool], refresh: true })).tools[0] as BusinessMcpTool | undefined;
@@ -358,7 +360,7 @@ export class BusinessMcpService {
       const row = await this.ds.getRepository(BusinessMcpConnection).findOneByOrFail({ id: row0.id });
       return this.session(row, read(row), 120_000, client => client.callTool({ name: input.data.tool, arguments: input.data.arguments }));
     });
-    if (!listed.read_only) await this.ds.transaction(manager => this.business.event(manager, company, actor, 'connector', `${descriptor.name} MCP · ${input.data.tool} 실행`));
+    if (!listed.read_only) await this.business.withLockedCompany(companyId, accountId, (manager, company) => this.business.event(manager, company, actor, 'connector', `${descriptor.name} MCP · ${input.data.tool} 실행`));
     let used = 0;
     const content = (Array.isArray(result.content) ? result.content : []).map((item: any) => {
       if (item?.type === 'text') { const text = String(item.text).slice(0, Math.max(0, MAX_RESULT_CHARS - used)); used += text.length; return { type: 'text', text }; }
@@ -372,9 +374,8 @@ export class BusinessMcpService {
 
   async disconnect(companyId: string, accountId: string, provider: string, actor: string) {
     const row = await this.row(companyId, accountId, provider);
-    const company = await this.business.company(companyId, accountId);
     await this.exclusive(row.id, async () => {
-      await this.ds.transaction(async manager => {
+      await this.business.withLockedCompany(companyId, accountId, async (manager, company) => {
         await manager.getRepository(BusinessMcpConnection).delete({ id: row.id, account_id: accountId });
         await this.business.event(manager, company, actor, 'connector', `${mcpConnector(provider).name} MCP 연결을 해제했습니다.`);
       });

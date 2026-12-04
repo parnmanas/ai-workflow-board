@@ -30,6 +30,9 @@ export class BusinessController {
   @Patch('companies/:id') update(@Param('id') id: string, @Req() req: any, @Body() body: any) {
     return this.business.update(id, req.currentAccountId, body, req.currentUser.id, this.marketing(req));
   }
+  @Delete('companies/:id') removeCompany(@Param('id') id: string, @Req() req: any, @Body() body: any) {
+    return this.business.removeCompany(id, req.currentAccountId, body?.revision);
+  }
   @Post('companies/:id/services/:stage') chooseService(@Param('id') id: string, @Param('stage') stage: string, @Req() req: any, @Body() body: any) {
     return this.business.chooseService(id, req.currentAccountId, stage, body, req.currentUser.id);
   }

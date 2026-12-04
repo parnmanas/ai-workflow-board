@@ -3,7 +3,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, LessThanOrEqual } from 'typeorm';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { BusinessCompany } from '../../entities/BusinessCompany';
 import { BusinessTrademark } from '../../entities/BusinessTrademark';
 import { BusinessTrademarkIntegration } from '../../entities/BusinessTrademarkIntegration';
 import { BusinessTrademarkRecord } from '../../entities/BusinessTrademarkRecord';
@@ -96,7 +95,7 @@ export class BusinessTrademarkIntegrationsService implements OnModuleInit, OnMod
     const adapter = trademarkConnector(input.provider); const config = adapter.config(input.config);
     const { fingerprint } = await this.credential(input.credential_id, input.provider, accountId);
     return this.ds.transaction(async manager => {
-      await manager.getRepository(BusinessCompany).increment({ id: companyId, account_id: accountId }, 'revision', 1);
+      await this.business.advanceRevision(manager, companyId, accountId);
       const repo = manager.getRepository(BusinessTrademarkIntegration);
       let row = await repo.findOneBy({ account_id: accountId, trademark_id: trademarkId, provider: input.provider });
       if (row) {
@@ -209,7 +208,7 @@ export class BusinessTrademarkIntegrationsService implements OnModuleInit, OnMod
     });
   }
   private async saveRecords(row: BusinessTrademarkIntegration, records: TrademarkSourceRecord[]) {
-    await this.ds.transaction(async manager => {
+    await this.business.withLockedCompany(row.company_id, row.account_id, async manager => {
       const repo = manager.getRepository(BusinessTrademarkRecord);
       for (const record of records) {
         const sourceHash = digest(`${record.kind}:${record.source_id}`);
@@ -306,7 +305,7 @@ export class BusinessTrademarkIntegrationsService implements OnModuleInit, OnMod
       const actionId = randomUUID(); const prepared = await adapter.prepare!(await this.context(locked, data), input.payload, actionId);
       const contextDigest = this.contextDigest(locked, data); const payloadDigest = digest(JSON.stringify({ actionId, contextDigest, prepared }));
       return this.ds.transaction(async manager => {
-        await manager.getRepository(BusinessCompany).increment({ id: companyId, account_id: accountId }, 'revision', 1);
+        await this.business.advanceRevision(manager, companyId, accountId);
         const trademark = await manager.getRepository(BusinessTrademark).findOneByOrFail({ id: trademarkId, account_id: accountId, company_id: companyId });
         if (trademark.revision !== input.trademark_revision) throw new ConflictException('상표 정보가 변경되었습니다. 다시 작성하세요.');
         const action = await manager.getRepository(BusinessTrademarkAction).save({ id: actionId, account_id: accountId, company_id: companyId, trademark_id: trademarkId, integration_id: id,
@@ -338,7 +337,7 @@ export class BusinessTrademarkIntegrationsService implements OnModuleInit, OnMod
       if (!reconcile) {
         await adapter.verify?.(context, prepared);
         await this.ds.transaction(async manager => {
-          await manager.getRepository(BusinessCompany).increment({ id: companyId, account_id: accountId }, 'revision', 1);
+          await this.business.advanceRevision(manager, companyId, accountId);
           const trademark = await manager.getRepository(BusinessTrademark).findOneByOrFail({ id: trademarkId, account_id: accountId });
           if (trademark.revision !== action.trademark_revision) throw new ConflictException('검토 이후 상표 정보가 변경되었습니다. 요청을 다시 작성하세요.');
           const changed = await manager.getRepository(BusinessTrademarkAction).update({ id: action.id, account_id: accountId, status: 'draft', revision: action.revision }, { status: 'sending', attempted_at: nowIso(), revision: action.revision + 1 });

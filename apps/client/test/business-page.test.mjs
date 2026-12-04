@@ -61,6 +61,65 @@ function field(root, label) {
   assert.ok(element, `field ${label} exists`); return element;
 }
 
+test('company deletion confirms the selected name, opens the next company and clears the last selection', async t => {
+  const second = { ...company, id: 'company-2', name: 'Keep this company', revision: 7 };
+  const rows = [company, second];
+  const { container, calls } = await render(t, { entry: '/business?company=company-1', stubs: {
+    listBusinessCompanies: async () => [...rows],
+    getBusinessCompany: async id => detail({ company: rows.find(row => row.id === id) }),
+    deleteBusinessCompany: async id => { rows.splice(rows.findIndex(row => row.id === id), 1); return { success: true }; },
+  } });
+  const dialog = () => container.querySelector('[role="dialog"]');
+  const openMenu = () => click(container.querySelector('.awb-session-menu-trigger'));
+  openMenu(); click(button(container, 'Delete company'));
+  assert.match(dialog().textContent, /Example LLC/);
+  click(button(dialog(), 'Cancel'));
+  assert.equal(calls.filter(([name]) => name === 'deleteBusinessCompany').length, 0);
+  click(button(container, '회사 정보 · 캠페인 연결')); click(button(dialog(), 'Delete company'));
+  click(button(dialog(), 'Delete company')); await flush(); await flush();
+  assert.equal(container.querySelector('.business-hero h2')?.textContent, second.name);
+  assert.deepEqual(calls.find(([name]) => name === 'deleteBusinessCompany'), ['deleteBusinessCompany', company.id, company.revision]);
+  assert.equal(sessionStorage.getItem('business.company.u1'), second.id);
+  openMenu(); click(button(container, 'Delete company'));
+  assert.match(dialog().textContent, /Keep this company/);
+  click(button(dialog(), 'Delete company')); await flush();
+  assert.deepEqual(calls.filter(([name]) => name === 'deleteBusinessCompany').at(-1), ['deleteBusinessCompany', second.id, 7]);
+  assert.equal(sessionStorage.getItem('business.company.u1'), null);
+  assert.ok(button(container, '첫 회사 등록하기'));
+  assert.equal(container.querySelectorAll('.business-hero').length, 0);
+});
+
+test('a rejected delete keeps the company and reloads its revision for retry', async t => {
+  let revision = 0;
+  const { container, calls } = await render(t, { stubs: {
+    getBusinessCompany: async () => detail({ company: { ...company, revision } }),
+    deleteBusinessCompany: async () => { revision++; throw new Error('Company changed'); },
+  } });
+  const remove = async () => {
+    click(container.querySelector('.awb-session-menu-trigger'));
+    click(button(container, 'Delete company'));
+    click(button(container.querySelector('[role="dialog"]'), 'Delete company')); await flush(); await flush();
+  };
+  await remove();
+  assert.match(container.textContent, /Company changed/);
+  assert.equal(container.querySelector('.business-hero h2')?.textContent, company.name);
+  await remove();
+  assert.deepEqual(calls.filter(([name]) => name === 'deleteBusinessCompany').map(([, , rev]) => rev), [0, 1]);
+});
+
+test('a company already deleted in another tab is cleared from the overview', async t => {
+  let present = true;
+  const { container } = await render(t, { stubs: {
+    listBusinessCompanies: async () => present ? [company] : [],
+    deleteBusinessCompany: async () => { present = false; throw Object.assign(new Error('Missing company'), { status: 404 }); },
+  } });
+  click(container.querySelector('.awb-session-menu-trigger'));
+  click(button(container, 'Delete company'));
+  click(button(container.querySelector('[role="dialog"]'), 'Delete company')); await flush(); await flush();
+  assert.ok(button(container, '첫 회사 등록하기'));
+  assert.equal(sessionStorage.getItem('business.company.u1'), null);
+});
+
 test('without business permission the page makes no business requests, and marketing navigation remains usable', async t => {
   const { container, calls } = await render(t, { permissions: ['marketing.manage'] });
   assert.match(container.textContent, uiPattern("Business 권한이 필요합니다"));
