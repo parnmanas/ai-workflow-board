@@ -80,9 +80,17 @@ export function startLiveConversation(options: LiveConversationOptions): Promise
         peer.addTrack(stream.getAudioTracks()[0], stream);
         peer.ontrack = ({ track }) => {
           if (closed) return;
-          const source = context.createMediaStreamSource(new MediaStream([track]));
+          const remote = new MediaStream([track]);
+          // Chromium feeds a remote WebRTC track into Web Audio only while a media element
+          // also consumes it; otherwise the source node stays silent. The muted sink keeps
+          // playback on the AudioContext resumed in the user gesture.
+          const sink = new Audio();
+          sink.muted = true;
+          sink.srcObject = remote;
+          void sink.play().catch(() => undefined);
+          const source = context.createMediaStreamSource(remote);
           source.connect(context.destination);
-          resources.push(() => source.disconnect());
+          resources.push(() => { source.disconnect(); sink.pause(); sink.srcObject = null; });
         };
         channel = peer.createDataChannel('oai-events');
         channel.onmessage = ({ data }) => protocol.receive(data, msg => {
