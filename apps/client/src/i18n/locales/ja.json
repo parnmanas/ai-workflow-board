@@ -151,7 +151,7 @@
   "Confirmed": "確定",
   "Canceled": "キャンセル済み",
   "Manage your personal vault and account settings.": "個人保管庫とアカウント設定を管理します。",
-  "Personal password manager": "個人用パスワードマネージャー",
+  "Password manager": "パスワードマネージャー",
   "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.": "その他の OAuth アプリは、AWB 管理者に HTTPS コールバック URL の登録を依頼し、アプリ側で自動登録を選んでください。",
   "MCP connections": "MCP 接続",
   "Connect ChatGPT or Claude to AWB with Google.": "Google アカウントで ChatGPT や Claude を AWB に接続できます。",

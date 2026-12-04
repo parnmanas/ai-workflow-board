@@ -151,7 +151,7 @@
   "Confirmed": "Confirmed",
   "Canceled": "Canceled",
   "Manage your personal vault and account settings.": "Manage your personal vault and account settings.",
-  "Personal password manager": "Personal password manager",
+  "Password manager": "Password manager",
   "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.": "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.",
   "MCP connections": "MCP connections",
   "Connect ChatGPT or Claude to AWB with Google.": "Connect ChatGPT or Claude to AWB with Google.",

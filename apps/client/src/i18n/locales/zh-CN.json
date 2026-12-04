@@ -151,7 +151,7 @@
   "Confirmed": "已确认",
   "Canceled": "已取消",
   "Manage your personal vault and account settings.": "管理个人密码库和账户设置。",
-  "Personal password manager": "个人密码管理器",
+  "Password manager": "密码管理器",
   "For another OAuth app, ask your AWB administrator to register its HTTPS callback URL, then choose automatic registration in the app.": "其他 OAuth 应用请先让 AWB 管理员登记其 HTTPS 回调地址，再在应用中选择自动注册。",
   "MCP connections": "MCP 连接",
   "Connect ChatGPT or Claude to AWB with Google.": "使用 Google 账号将 ChatGPT 或 Claude 连接至 AWB。",

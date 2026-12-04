@@ -17,7 +17,7 @@ export function applyHttpBodyParsers(app: INestApplication): void {
     res.setHeader('Cache-Control', 'private, no-store');
     // Retired device clients must fail closed before submitting an approval or collecting a login.
     if (!/^\/vault(?:\/|$)/i.test(req.path)) {
-      return res.status(410).json({ error: 'Device approvals have been retired. Use the AWB personal password manager and site_action with mode logins.' });
+      return res.status(410).json({ error: 'Device approvals have been retired. Use the AWB password manager and site_action with mode logins.' });
     }
     if (req.method === 'POST' && !req.is('application/json')) {
       return res.status(415).json({ error: 'JSON required' });

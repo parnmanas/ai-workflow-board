@@ -123,7 +123,7 @@ test('authenticated navigation switches live while user names and project conten
   expect(errors).toEqual([]);
 });
 
-test.describe('Personal password manager', () => {
+test.describe('Password manager', () => {
   test.use({ serviceWorkers: 'block' });
 
   test.beforeEach(async ({ context, baseURL }) => {
@@ -162,10 +162,10 @@ test.describe('Personal password manager', () => {
       await page.goto('/library');
       if (mobile) await page.getByRole('button', { name: 'Open navigation' }).click();
       const sidebar = page.getByTestId('app-sidebar');
-      await expect(sidebar.getByRole('button', { name: 'Personal password manager', exact: true })).toBeVisible();
+      await expect(sidebar.getByRole('button', { name: 'Password manager', exact: true })).toBeVisible();
       await sidebar.getByTestId('language-select').selectOption('ko');
       const settings = sidebar.getByRole('region', { name: '설정', exact: true });
-      const title = '개인 비밀번호 관리자';
+      const title = '비밀번호 관리자';
       const credentials = settings.getByRole('button', { name: '인증 정보', exact: true });
       await expect(credentials.locator('xpath=following-sibling::*[1]')).toHaveAccessibleName(title);
       const menuItem = settings.getByRole('button', { name: title, exact: true });

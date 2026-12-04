@@ -14,7 +14,7 @@ export default function PersonalPasswordManager() {
   const owner = account.kind === 'personal' && account.owner_user_id === user.id;
   return (
     <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <PageHeader title={translate('Personal password manager')} />
+      <PageHeader title={translate('Password manager')} />
       <div className="personal-vault-page">
         <div className="personal-vault-stack">
           {owner
