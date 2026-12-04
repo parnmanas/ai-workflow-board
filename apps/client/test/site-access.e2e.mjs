@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { AgentSessionRunner } from '../../agent-manager/src/lib/agent-session-runner.ts';
 import { AgentSessionStore } from '../../agent-manager/src/lib/agent-session-store.ts';
@@ -48,7 +48,9 @@ async function runAgent(identity, origin, names) {
     commandResolver: async () => ({ command: process.execPath, args: [agent] }),
     mcpServers: () => [], idleMinutes: 0, requestTimeoutMs: 45_000,
     baseEnv: {
-      PATH: process.env.PATH, HOME: cwd, TMPDIR: directory, CHROME_PATH: process.env.CHROME_PATH,
+      PATH: process.env.PATH, HOME: cwd, TMPDIR: directory,
+      // The isolated agent home has no Playwright browser cache.
+      CHROME_PATH: process.env.CHROME_PATH || chromium.executablePath(),
       PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
       FIXTURE_SITE: origin, FIXTURE_RESULT: outcome, FIXTURE_USERNAME_NAME: names.username, FIXTURE_PASSWORD_NAME: names.password,
       // Even a parent carrying old values must not give them to an ungranted Host.
