@@ -31,6 +31,7 @@ import SessionProposalCards from './SessionProposalCards';
 import { proposalsForSession, useSessionProposals } from './sessionProposals';
 import { noteHostSessionModels } from '../../cli/hostModels';
 import SessionComposer from './SessionComposer';
+import { sessionDraftKey } from './sessionDraft';
 import type { SessionPrompt, VoiceWakeBinding } from './SessionComposer';
 import SessionTranscript from './SessionTranscript';
 import SessionUsageLimits from './SessionUsageLimits';
@@ -1278,7 +1279,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       )}
 
       <SessionComposer
-        key={accountId}
+        key={sessionDraftKey(accountId, managerId, cli, sessionId)}
+        draftKey={sessionDraftKey(accountId, managerId, cli, sessionId)}
         workspace={workspace}
         disabled={false}
         busy={busy}

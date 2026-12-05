@@ -12,6 +12,7 @@ import { useMobileInput } from '../../hooks/useMobileInput';
 import type { SessionWorkspaceTarget } from '../../api';
 import { Button } from '../common';
 import SessionWorkspaceFiles from './SessionWorkspaceFiles';
+import { loadSessionDraft, pruneSessionDrafts, saveSessionDraft } from './sessionDraft';
 
 /**
  * Agent Session 프롬프트 입력. Chat 의 ChatMessageInput 과 달리 방/멘션에
@@ -40,6 +41,8 @@ const ACCEPT_ATTR = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/a
 /** 서버 상한과 같은 값 — 빨리 막는 용도(서버가 최종 판정). */
 const MAX_IMAGES_PER_PROMPT = 5;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** 입력이 멈춘 뒤 이만큼 지나면 초안을 저장한다 — 글자마다 쓰지 않는다. */
+const DRAFT_SAVE_DELAY_MS = 600;
 
 export interface SessionPromptImage {
   base64: string;
@@ -77,6 +80,11 @@ export interface SessionComposerProps {
    * `wake` 는 이 세션이 operator 일 때 — 이름으로 불려 깨어나면 대화 모드가 스스로 켜진다.
    */
   voiceInput?: { liveCaptions: boolean; wake?: VoiceWakeBinding | null } | null;
+  /**
+   * 보내지 않은 입력을 이 브라우저에 남겨 둘 자리(sessionDraft.ts) — 새로고침·서버 재시작 뒤에도
+   * 쓰던 글이 돌아온다. 세션마다 다르게 준다. 없으면 남기지 않는다.
+   */
+  draftKey?: string | null;
 }
 
 /**
@@ -116,10 +124,31 @@ const CONVERSATION_PHASE_LABEL: Record<ConversationPhase, string> = {
 };
 
 
-export default function SessionComposer({ disabled, busy, placeholder, hint, cli, workspace, commands: nativeCommands, onSessionCommand, onSend, onCancel, voiceInput }: SessionComposerProps) {
+export default function SessionComposer({ disabled, busy, placeholder, hint, cli, workspace, commands: nativeCommands, onSessionCommand, onSend, onCancel, voiceInput, draftKey }: SessionComposerProps) {
   useLocale();
   const mobileInput = useMobileInput();
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => (draftKey ? loadSessionDraft(draftKey) : ''));
+  // 초안은 입력이 잠깐 멈출 때 저장하고, 화면을 떠나거나 탭이 가려질 때(모바일 백그라운드 포함) 바로 남긴다.
+  const draftTextRef = useRef(text);
+  draftTextRef.current = text;
+  useEffect(() => {
+    if (!draftKey) return;
+    const timer = setTimeout(() => saveSessionDraft(draftKey, text), DRAFT_SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [draftKey, text]);
+  useEffect(() => {
+    if (!draftKey) return;
+    pruneSessionDrafts();
+    const flush = () => saveSessionDraft(draftKey, draftTextRef.current);
+    const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onHidden);
+      flush();
+    };
+  }, [draftKey]);
   const [filesOpen, setFilesOpen] = useState(false);
   const [images, setImages] = useState<SessionPromptImage[]>([]);
   // 보내기 전에 첨부한 그림을 크게 확인한다(대화 속 첨부와 같은 라이트박스).
@@ -267,6 +296,8 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         await onSend(value);
       }
       setText('');
+      draftTextRef.current = '';
+      if (draftKey) saveSessionDraft(draftKey, '');
       revokeImages(images);
       setImages([]);
       requestAnimationFrame(() => ref.current?.focus());
@@ -276,7 +307,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
       submitting.current = false;
       setSending(false);
     }
-  }, [text, images, disabled, busy, stillReading, cli, commands, onSend, onSessionCommand, revokeImages]);
+  }, [text, images, disabled, busy, stillReading, cli, commands, onSend, onSessionCommand, revokeImages, draftKey]);
 
   const wake = voiceInput?.wake ?? null;
   const awake = !!wake?.awake;

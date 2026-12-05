@@ -237,6 +237,49 @@ test('composer without commands never shows a popup and Enter sends', async () =
   }
 });
 
+// 새로고침·서버 재시작으로 컴포저가 다시 떠도 쓰던 글이 돌아온다(sessionDraft.ts). 보내면 지워진다.
+test('composer: unsent text survives a remount per session and is cleared once sent', async () => {
+  const dom = setupDom();
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = window.localStorage;
+  try {
+    const sent = [];
+    const props = (draftKey) => ({ disabled: false, busy: false, placeholder: 'Prompt…', commands: [], onSend: (t) => { sent.push(t); }, onCancel() {}, draftKey });
+    const textarea = () => document.querySelector('textarea[aria-label="Prompt"]');
+
+    let view = mount(h(SessionComposer, props('acct/host/codex/s1')));
+    typeInto(textarea(), '쓰다 만 프롬프트');
+    view.unmount(); // 페이지를 떠날 때 기다리지 않고 남긴다
+    view = mount(h(SessionComposer, props('acct/host/codex/s1')));
+    assert.equal(textarea().value, '쓰다 만 프롬프트', 'restored after the composer came back');
+    view.unmount();
+
+    view = mount(h(SessionComposer, props('acct/host/codex/s2')));
+    assert.equal(textarea().value, '', 'another session has its own draft');
+    view.unmount();
+
+    view = mount(h(SessionComposer, props('acct/host/codex/s1')));
+    keydown('Enter', { target: textarea() });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    assert.deepEqual(sent, [{ text: '쓰다 만 프롬프트', images: [] }]);
+    view.unmount();
+    view = mount(h(SessionComposer, props('acct/host/codex/s1')));
+    assert.equal(textarea().value, '', 'a sent prompt does not come back');
+    view.unmount();
+
+    // 입력이 멈추면 화면을 떠나지 않아도 잠시 뒤 저장된다.
+    view = mount(h(SessionComposer, props('acct/host/codex/s3')));
+    typeInto(textarea(), 'debounced');
+    await act(async () => { await new Promise((r) => setTimeout(r, 700)); });
+    assert.match(window.localStorage.getItem('awb.sessionDraft:acct/host/codex/s3') ?? '', /"text":"debounced"/);
+    view.unmount();
+  } finally {
+    window.localStorage.clear();
+    globalThis.localStorage = previousStorage;
+    dom.cleanup();
+  }
+});
+
 test('composer: busy Enter sends straight away — the manager hands it to the running turn, nothing is held on screen', async () => {
   const dom = setupDom();
   try {
