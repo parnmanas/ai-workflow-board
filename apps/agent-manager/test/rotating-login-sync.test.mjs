@@ -34,7 +34,7 @@ afterEach(async () => {
 
 async function freshDir() {
   const dir = await fsp.mkdtemp(join(tmpdir(), 'awb-rotating-login-'));
-  cleanups.push(() => fsp.rm(dir, { recursive: true, force: true }));
+  cleanups.push(() => fsp.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return dir;
 }
 
@@ -42,7 +42,7 @@ async function freshDir() {
 async function startTracking(root) {
   const registryPath = join(root, 'rotating-logins.json');
   const stop = await startRotatingLoginSync(() => null, { registryPath, intervalMs: 3_600_000 });
-  cleanups.push(async () => stop());
+  cleanups.push(() => stop());
   return registryPath;
 }
 
@@ -151,19 +151,18 @@ test('homes are remembered across a manager restart and forgotten once removed',
   trackRotatingLoginHome('codex', removed, 'cred-2');
   // 재시작 직전에 회전했다 — 아직 올리지 못했다.
   await fsp.writeFile(join(kept, 'auth.json'), ROTATED);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  stop();
+  await stop();
   await fsp.rm(removed, { recursive: true });
 
   const restart = await startRotatingLoginSync(() => null, { registryPath, intervalMs: 3_600_000 });
-  cleanups.push(async () => restart());
+  cleanups.push(() => restart());
   const { calls, upload } = recordingUpload();
   assert.equal(await syncRotatingLoginsOnce(CONFIG, upload), 1);
   assert.deepEqual(calls.map((c) => c.credentialId), ['cred-1']);
-  await new Promise((resolve) => setTimeout(resolve, 50));
   const saved = JSON.parse(await fsp.readFile(registryPath, 'utf8'));
   assert.deepEqual(saved.homes, [{ cli: 'codex', home: kept, credential_id: 'cred-1' }]);
-  assert.equal((await fsp.stat(registryPath)).mode & 0o077, 0, 'the registry is private');
+  // Windows 는 POSIX 권한 비트를 쓰지 않는다 — 그쪽은 매니저 홈의 ACL 이 지킨다.
+  if (process.platform !== 'win32') assert.equal((await fsp.stat(registryPath)).mode & 0o077, 0, 'the registry is private');
 });
 
 test('tracking is off until the manager starts the sync', async () => {

@@ -239,12 +239,13 @@ export interface RotatingLoginSyncOptions {
 
 /**
  * Start tracking and the periodic upload. `getConfig` is read on every pass so
- * a reloaded config (new URL or key) is picked up. Returns a stop function.
+ * a reloaded config (new URL or key) is picked up. Returns a stop function that
+ * resolves once the registry file has been written.
  */
 export async function startRotatingLoginSync(
   getConfig: () => AwbConfig | null | undefined,
   options: RotatingLoginSyncOptions = {},
-): Promise<() => void> {
+): Promise<() => Promise<void>> {
   registryPath = options.registryPath ?? ROTATING_LOGINS_PATH;
   refused.clear();
   await loadRegistry(registryPath);
@@ -262,8 +263,10 @@ export async function startRotatingLoginSync(
   const timer = setInterval(() => { void pass(); }, options.intervalMs ?? SYNC_INTERVAL_MS);
   timer.unref?.();
   void pass();
-  return () => {
+  return async () => {
     clearInterval(timer);
+    // A write started by the last `trackRotatingLoginHome` may still be in flight.
+    await persistChain;
     registryPath = null;
     tracked = new Map();
     refused.clear();
