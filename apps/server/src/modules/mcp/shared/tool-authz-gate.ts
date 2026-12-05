@@ -195,6 +195,7 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   // requireFullScopeCaller), so 'full' here never conflicts with existing
   // behavior.
   delete_user: 'full',
+  get_mcp_connection_diagnostics: 'full',
   // P4c-3b: create_agent / update_agent / delete_agent no longer exist.
 
   // Same file family, but their own logic deliberately allows a

@@ -205,3 +205,42 @@ test('standalone mcp-server.js HTTP mode enforces authentication end-to-end', as
 // mcp-server.js's app.listen(PORT) is a non-unref'd http.Server (correct for
 // production — it must keep the process alive), so this suite is launched
 // with --test-force-exit like every other dist-booting test here.
+
+test('OAuth token endpoint logs only categorized outcomes, including SDK client rejection', async t => {
+  const { default: express } = await import('express');
+  const { once } = await import('node:events');
+  const { applyMcpOAuth } = await import('../dist/modules/mcp-oauth/mcp-oauth-http.js');
+  const { LogService } = await import('../dist/services/log.service.js');
+  const http = express();
+  const log = new LogService();
+  const client = { client_id: 'fixture-client' };
+  const provider = {
+    clientsStore: { getClient: async id => id === client.client_id ? client : undefined },
+    exchangeRefreshToken: async () => ({ access_token: 'fixture-access', refresh_token: 'fixture-next', token_type: 'Bearer' }),
+    revokeToken: async () => {},
+  };
+  applyMcpOAuth({ get: type => type === LogService ? log : provider, getHttpAdapter: () => ({ getInstance: () => http }) });
+  const server = http.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const token = body => fetch(`http://127.0.0.1:${server.address().port}/api/mcp-oauth/token?private=fixture`, {
+    method: 'POST', body: new URLSearchParams(body),
+  });
+  const accepted = await token({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: 'fixture-old', scope: 'awb.read' });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).refresh_token, 'fixture-next');
+  const rejected = await token({ grant_type: 'fixture-untrusted', client_id: 'fixture-unknown', client_secret: 'fixture-secret' });
+  assert.equal(rejected.status, 400);
+  assert.equal((await rejected.json()).error, 'invalid_client');
+  const entries = log.query({ category: 'McpOAuth' });
+  assert.equal(entries.length, 2);
+  const messages = entries.map(entry => {
+    assert.equal(entry.meta, undefined);
+    assert.match(entry.message, /^completed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /);
+    return entry.message.substring(entry.message.indexOf(' ') + 1);
+  }).sort();
+  assert.deepEqual(messages, [
+    'grant_type=other scope=omitted status=400 outcome=invalid_client refresh_issued=false',
+    'grant_type=refresh_token scope=other_explicit status=200 outcome=success refresh_issued=true',
+  ]);
+});

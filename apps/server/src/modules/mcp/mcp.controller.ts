@@ -275,8 +275,9 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private buildToolContext(): ToolContext {
+  private buildToolContext(profile: ToolProfile): ToolContext {
     return {
+      mcpOAuthService: profile === 'full' ? this.mcpOAuth : undefined,
       dataSource: this.dataSource,
       activityService: this.activityService,
       apiKeyService: this.apiKeyService,
@@ -338,7 +339,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
   }
 
   private createMcpServer(profile: ToolProfile = 'full'): McpServer {
-    return createMcpServerForContext(this.buildToolContext(), profile);
+    return createMcpServerForContext(this.buildToolContext(profile), profile);
   }
 
   /**

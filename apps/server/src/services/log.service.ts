@@ -26,6 +26,7 @@ export interface LogEntry {
 //   - SSE         AgentManager / proxy SSE connect+disconnect, main-session
 //                 pin/clear. Low frequency; lifecycle of the live agents.
 //   - AgentManager  pairing token mint / redeem. Rare; security-relevant.
+//   - McpOAuth    Token exchange status for external app connections.
 //   - System      boot lines (port, MCP endpoint, auth status). One-shot.
 //
 // Overrides (env vars):
@@ -41,7 +42,7 @@ export interface LogEntry {
 // are useful retroactively in the admin UI but distract from real errors
 // in stdout. A single chokepoint is faster to revert and safer than
 // downgrading individual `info` → `debug` calls in 20+ files.
-const DEFAULT_INFO_WHITELIST = new Set(['SSE', 'AgentManager', 'System']);
+const DEFAULT_INFO_WHITELIST = new Set(['SSE', 'AgentManager', 'System', 'McpOAuth']);
 
 function buildInfoConsoleFilter(): (cat: string) => boolean {
   const raw = (process.env.LOG_CONSOLE_INFO || '').trim().toLowerCase();

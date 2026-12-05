@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAccount, createAgent, createApiKey, createProject, createTicket, createUser } from './helpers/fixtures.mjs';
 import { McpClient } from './helpers/mcp-client.mjs';
@@ -77,4 +78,60 @@ test('MCP enforces stored ownership before reading or mutating tickets, comments
   const events = await client.callTool('subscribe_events', {});
   assert.ok(events.events.some(row => row.ticket_id === own.id));
   assert.ok(events.events.every(row => row.ticket_id !== foreign.id));
+
+  await t.test('connection diagnostics follow the live paired Host and active account owner', async st => {
+    const name = 'get_mcp_connection_diagnostics';
+    const issuer = 'https://diagnostics.example.org';
+    const previousIssuer = process.env.AWB_PUBLIC_URL;
+    process.env.AWB_PUBLIC_URL = issuer;
+    st.after(() => {
+      if (previousIssuer === undefined) delete process.env.AWB_PUBLIC_URL;
+      else process.env.AWB_PUBLIC_URL = previousIssuer;
+    });
+    const cutoff = new Date(Date.now() + 3_600_000);
+    async function grant(user, account, label) {
+      const access = 'awbo_' + randomBytes(32).toString('base64url');
+      await ds.getRepository('McpOAuthGrant').insert({
+        id: randomUUID(), user_id: user.id, account_id: account.id, client_id: 'test-client', client_name: label,
+        resource: issuer + '/mcp', scope: 'awb.manage', access_hash: createHash('sha256').update(access).digest('hex'),
+        access_expires_at: cutoff, expires_at: cutoff, renewable: true, refresh_version: 1,
+      });
+      return access;
+    }
+    const access = await grant(ownerA, a, 'Visible connection');
+    await grant(ownerA, b, 'Foreign account');
+    await grant(ownerB, a, 'Previous owner');
+    const tool = (await client.listTools()).find(tool => tool.name === name);
+    assert.deepEqual(tool.inputSchema.properties, {});
+    assert.equal(tool.annotations.readOnlyHint, true);
+    const report = await client.callTool(name);
+    assert.deepEqual(report.connections.map(row => row.client_name), ['Visible connection']);
+
+    const clients = [];
+    const connect = raw => {
+      const c = new McpClient({ baseUrl: client.baseUrl, apiKey: raw });
+      clients.push(c);
+      return c;
+    };
+    try {
+      const appClient = connect(access);
+      assert.ok(!(await appClient.listTools()).some(tool => tool.name === name));
+      const denied = await appClient.callTool(name);
+      assert.equal(denied.isError, true);
+      for (const scope of ['read', 'write']) {
+        const limited = await createApiKey(app, token, host.id, { hostId: host.id, accountId: a.id, scope });
+        assert.equal((await connect(limited.raw_key).callTool(name)).isError, true);
+      }
+      const runtime = await createApiKey(app, token, host.id, { hostId: host.id, accountId: a.id, scope: 'full' });
+      await ds.getRepository('ApiKey').update(runtime.id, { name: 'runtime:test:rt-0123456789abcdef' });
+      assert.equal((await connect(runtime.raw_key).callTool(name)).isError, true);
+      await ds.getRepository('User').update(ownerA.id, { status: 'inactive' });
+      assert.equal((await client.callTool(name)).isError, true);
+      await ds.getRepository('User').update(ownerA.id, { status: 'active' });
+      await ds.getRepository('RuntimeHost').update(host.id, { account_id: b.id });
+      await assert.rejects(client.callTool(name), /does not belong to an active host/);
+    } finally {
+      for (const c of clients) await c.close();
+    }
+  });
 });

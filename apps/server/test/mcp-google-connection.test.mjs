@@ -390,8 +390,9 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     const signature = keyedDigest('mcp-oauth-refresh', JSON.stringify([id, client.client_id, resource, 2]));
     const legacy = { refresh_token: `awbr_${id}.2.${signature}` };
     setTime(start + 30 * day - 60_000);
-    const last = await renew(legacy);
+    const last = await renew(legacy, { scope: 'awb.read' });
     assert.equal(last.expires_in, 60);
+    assert.equal(typeof last.refresh_token, 'string');
     assert.equal(await deadline(id), start + 30 * day);
     setTime(start + 30 * day);
     await assert.rejects(oauth.verifyAccessToken(last.access_token));
@@ -401,9 +402,9 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     assert.equal((await renew(newConsent)).expires_in, hour / 1000);
   });
 
-  await t.test('consent and downscoping can opt out of refresh', async st => {
+  await t.test('an owner can decline renewal even when the app asks for it', async st => {
     const start = initialTime + 200 * day;
-    const setTime = calendar(st, start);
+    calendar(st, start);
     for (const requested of [scope, 'awb.read']) {
       const online = await grant(client, redirectUri, requested, 'read', false, false);
       assert.equal(online.scope, 'awb.read');
@@ -418,16 +419,36 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
       const denied = await onlineClient.callTool({ name: 'send_session_message', arguments: { session_id: 'example', content: 'test' } });
       assert.match(denied._meta['mcp/www_authenticate'][0], /scope="awb\.manage offline_access"/);
     } finally { await onlineClient.close(); }
+  });
 
-    const current = await grant();
+  await t.test('explicit account scopes on refresh preserve approved renewal beyond day 30', async st => {
+    const start = initialTime + 201 * day;
+    const setTime = calendar(st, start);
+    const accountScopes = 'awb.read awb.manage awb.keys';
+    let current = await grant(client, redirectUri, accountScopes, 'allow', true, true);
     const { extra: { grantId } } = await oauth.verifyAccessToken(current.access_token);
-    setTime(start + 29 * day);
-    const online = await renew(current, { scope: 'awb.read' });
-    assert.equal(online.scope, 'awb.read');
-    assert.equal(typeof online.refresh_token, 'undefined');
-    assert.equal(await deadline(grantId), Date.now() + hour);
-    setTime(Date.now() + hour);
-    await assert.rejects(oauth.verifyAccessToken(online.access_token));
+    for (const offset of [hour, 29 * day, 31 * day]) {
+      setTime(start + offset);
+      assertInvalidBearer(await sessionRequest(current.access_token));
+      current = await renew(current, { scope: accountScopes });
+      assert.equal(current.scope, accountScopes + ' offline_access');
+      assert.equal(typeof current.refresh_token, 'string');
+      assert.equal(await deadline(grantId), Date.now() + 30 * day);
+    }
+    current = await renew(current, { scope: 'awb.read' });
+    assert.equal(current.scope, 'awb.read offline_access');
+    const broaden = await token({ grant_type: 'refresh_token', refresh_token: current.refresh_token, scope: accountScopes });
+    assert.equal((await broaden.json()).error, 'invalid_scope');
+    const reader = new Client({ name: 'scoped-refresh-test', version: '1' });
+    await reader.connect(new StreamableHTTPClientTransport(endpoint, {
+      requestInit: { headers: { authorization: 'Bearer ' + current.access_token } },
+    }));
+    try {
+      const result = await reader.callTool({ name: 'list_projects', arguments: {} });
+      assert.ok(!result.isError && result.content[0].text.includes(project.name));
+      const denied = await reader.callTool({ name: 'create_ticket', arguments: { title: 'Outside narrowed scope' } });
+      assert.equal(denied.isError, true);
+    } finally { await reader.close(); }
   });
 
   await t.test('renewal still enforces current permissions, explicit disconnect and account ownership', async st => {
@@ -498,12 +519,15 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
 
     // An app that stored a tool catalog without offline_access keeps requesting these scopes.
     // The owner's approval on the consent screen still makes the connection renewable.
-    const stored = await grant(client, redirectUri, 'awb.read awb.manage awb.keys', 'allow', false, true);
+    const catalogScopes = 'awb.read awb.manage awb.keys';
+    const stored = await grant(client, redirectUri, catalogScopes, 'allow', false, true);
     assert.equal(stored.scope, 'awb.read awb.manage offline_access');
     now += hour + 1;
-    const kept = await refresh(stored.refresh_token);
-    assert.equal(kept.status, 200);
-    await withClient(await kept.json(), readProject);
+    const unapprovedKeys = await token({ grant_type: 'refresh_token', refresh_token: stored.refresh_token, scope: catalogScopes });
+    assert.equal((await unapprovedKeys.json()).error, 'invalid_scope');
+    const kept = await renew(stored, { scope: 'awb.read awb.manage' });
+    assert.equal(kept.scope, 'awb.read awb.manage offline_access');
+    await withClient(kept, readProject);
 
     const requested = await requestActions(scope, ['awb.manage', 'offline_access']);
     // Use independent grants: an early refresh must not mask the old credential's expiry.
@@ -622,5 +646,61 @@ test('Google connector discovery, account consent, scoped MCP tools, refresh and
     assert.deepEqual((await overview(bob, other)).recent_failures, []);
     setTime(start + hour + day + 1);
     assert.deepEqual((await overview()).recent_failures, []);
+  });
+
+  await t.test('connection history survives reopening the database and is scoped to its owner and account', async st => {
+    const start = initialTime + 365 * day;
+    const setTime = calendar(st, start);
+    const first = await grant();
+    const id = (await oauth.verifyAccessToken(first.access_token)).extra.grantId;
+
+    setTime(start + hour);
+    await Promise.all([sessionRequest(first.access_token), sessionRequest(first.access_token)]).then(results => results.forEach(assertInvalidBearer));
+    const wrongSignature = first.refresh_token.replace(/\.[a-f0-9]{64}$/, '.' + '0'.repeat(64));
+    assert.equal((await refresh(wrongSignature)).status, 400);
+    assert.equal((await token({ client_id: claude.client_id, client_secret: claude.client_secret, grant_type: 'refresh_token', refresh_token: first.refresh_token })).status, 400);
+    assert.equal((await token({ grant_type: 'refresh_token', refresh_token: first.refresh_token, scope: 'untrusted-scope-string' })).status, 400);
+    assert.equal((await token({ grant_type: 'refresh_token', refresh_token: first.refresh_token, resource: issuer + '/other' })).status, 400);
+
+    setTime(start + hour + 1);
+    await renew(first, { scope: 'awb.read' });
+    setTime(start + hour + 2);
+    assert.equal((await refresh(first.refresh_token)).status, 400);
+    const second = await grant();
+    const secondId = (await oauth.verifyAccessToken(second.access_token)).extra.grantId;
+    await oauth.disconnect(secondId, alice.id, owned.id);
+
+    // Reopen the saved SQLite file or a fresh PostgreSQL connection. No existing
+    // service instance or in-memory replay cache can supply this history.
+    const { DataSource } = await import('typeorm');
+    const reopened = await new DataSource({ ...ds.options, synchronize: false, migrations: [], subscribers: [],
+      entities: [grants.metadata.target, ds.getRepository('McpOAuthActivity').metadata.target] }).initialize();
+    try {
+      const { AccountAccessService } = await import('../dist/services/account-access.service.js');
+      const reader = new McpOAuthService(reopened.getRepository('McpOAuthGrant'), ds.getRepository('Account'), app.get(AccountAccessService));
+      const view = await reader.diagnostics(alice.id, owned.id);
+      assert.ok(!view.connections.some(row => [id, secondId].includes(row.id)));
+      const events = view.events.filter(event => event.grant_id === id);
+      assert.deepEqual(events.map(event => [event.outcome, event.requested_scope]).sort(), [
+        ['issued', null], ['access_expired', null], ['invalid_scope', 'without_offline_access'],
+        ['invalid_target', 'omitted'], ['refreshed', 'without_offline_access'], ['refresh_reused', 'omitted'],
+      ].sort());
+      for (const event of events) {
+        assert.deepEqual(Object.keys(event).sort(), ['at', 'client_name', 'grant_id', 'outcome', 'requested_scope']);
+        assert.equal(event.client_name, 'ChatGPT');
+      }
+      assert.deepEqual(view.events.filter(event => event.grant_id === secondId).map(event => event.outcome).sort(), ['issued', 'revoked']);
+      assert.deepEqual(await reader.diagnostics(bob.id, owned.id), { connections: [], events: [] });
+      assert.deepEqual(await reader.diagnostics(alice.id, other.id), { connections: [], events: [] });
+      assert.deepEqual(await reader.diagnostics(bob.id, other.id), { connections: [], events: [] });
+      const secondAccount = await createAccount(app, getDataSourceToken, 'other history', { ownerUserId: alice.id });
+      assert.deepEqual(await reader.diagnostics(alice.id, secondAccount.id), { connections: [], events: [] });
+    } finally {
+      await reopened.destroy();
+    }
+    setTime(start + 8 * day);
+    assert.deepEqual((await oauth.diagnostics(alice.id, owned.id)).events, []);
+    await oauth.pruneActivity();
+    assert.equal(await ds.getRepository('McpOAuthActivity').countBy({ grant_id: id }), 0);
   });
 });

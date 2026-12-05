@@ -91,6 +91,7 @@ import type { VoicePhoneService } from '../../voice/voice-phone.service';
 import type { OperatorProposalService } from '../../voice/operator-proposal.service';
 import type { InterruptedSessionsService } from '../../voice/interrupted-sessions.service';
 import type { SessionOpenService } from '../../agent-sessions/session-open.service';
+import type { McpOAuthService } from '../../mcp-oauth/mcp-oauth.service';
 import type { SessionMessagesService } from '../../agent-sessions/session-messages.service';
 import type { SessionDirectoryService } from '../../agent-sessions/session-directory.service';
 
@@ -254,6 +255,7 @@ export interface ToolContext {
   // standalone context 에는 없다.
   interruptedSessionsService?: InterruptedSessionsService;
   eventSubscriptionsService?: EventSubscriptionsService;
+  mcpOAuthService?: Pick<McpOAuthService, 'diagnostics'>;
   sessionMessagesService?: SessionMessagesService;
   sessionOpenService?: SessionOpenService;
   sessionDirectoryService?: SessionDirectoryService;
