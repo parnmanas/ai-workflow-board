@@ -311,7 +311,13 @@ test('native session DMs route by session ID with account isolation and no human
       client_id: 'test-client', client_name: 'ChatGPT', resource: process.env.AWB_PUBLIC_URL + '/mcp', scope: 'awb.manage',
       access_hash: createHash('sha256').update(token).digest('hex'), access_expires_at: new Date(Date.now() + 60_000), expires_at: new Date(Date.now() + 60_000) });
     const connector = mcp(first, 'native-sender', token);
-    assert.deepEqual((await connector.listTools()).map(tool => tool.name).sort(), (await sender.listTools()).map(tool => tool.name).sort());
+    const connectorTools = (await connector.listTools()).map(tool => tool.name).sort();
+    const hostTools = (await sender.listTools()).map(tool => tool.name).sort();
+    // 연결 진단은 Host 전용이며, 나머지 계정 도구는 OAuth 앱에도 동일하게 노출된다.
+    const hostOnlyTool = 'get_mcp_connection_diagnostics';
+    assert.ok(hostTools.includes(hostOnlyTool));
+    assert.ok(!connectorTools.includes(hostOnlyTool));
+    assert.deepEqual(connectorTools, hostTools.filter(name => name !== hostOnlyTool));
     const listed = await connector.callTool('list_sessions', { manager_id: second.id });
     assert.ok(JSON.stringify(listed).includes('native-recipient'), JSON.stringify(listed));
     const firstTurn = await send(connector, to, 'How is the build?');
