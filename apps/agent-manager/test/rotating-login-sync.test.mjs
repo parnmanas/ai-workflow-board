@@ -7,6 +7,7 @@
 
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,30 @@ const cleanups = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()();
 });
+
+/**
+ * Windows 에는 POSIX mode 비트가 없다(쓰기 가능한 파일은 전부 0o666 으로 보인다). 거기서 비공개는
+ * 파일의 DACL 이다. 이 계정·SYSTEM·Administrators 말고 허용(Allow)을 받은 SID 를 돌려준다 —
+ * 빈 배열이면 다른 사용자는 읽을 수 없다.
+ */
+function windowsStrangers(path) {
+  // Get-Acl 은 모듈 자동 로드가 필요하다. PowerShell 7 이 앞세운 PSModulePath 를 물려받은 Windows
+  // PowerShell 은 그 모듈을 못 싣는다(CI 러너) — .NET 으로 DACL 을 직접 읽고 PSModulePath 는 넘기지 않는다.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$rules = [IO.FileInfo]::new($env:AWB_ACL_PATH).GetAccessControl().GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])',
+    "foreach ($rule in $rules) { if ($rule.AccessControlType -eq 'Allow') { $rule.IdentityReference.Value } }",
+  ].join('; ');
+  const env = { ...process.env, AWB_ACL_PATH: path };
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
+  const [me, ...allowed] = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env,
+    encoding: 'utf8',
+  }).trim().split(/\s+/);
+  const trusted = new Set([me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4']);
+  return [...new Set(allowed.filter((sid) => !trusted.has(sid)))];
+}
 
 async function freshDir() {
   const dir = await fsp.mkdtemp(join(tmpdir(), 'awb-rotating-login-'));
@@ -161,8 +186,32 @@ test('homes are remembered across a manager restart and forgotten once removed',
   assert.deepEqual(calls.map((c) => c.credentialId), ['cred-1']);
   const saved = JSON.parse(await fsp.readFile(registryPath, 'utf8'));
   assert.deepEqual(saved.homes, [{ cli: 'codex', home: kept, credential_id: 'cred-1' }]);
-  // Windows 는 POSIX 권한 비트를 쓰지 않는다 — 그쪽은 매니저 홈의 ACL 이 지킨다.
-  if (process.platform !== 'win32') assert.equal((await fsp.stat(registryPath)).mode & 0o077, 0, 'the registry is private');
+  if (process.platform === 'win32') {
+    // Windows 는 POSIX 권한 비트를 쓰지 않는다 — 파일이 물려받은 실제 ACL 을 본다.
+    assert.deepEqual(windowsStrangers(registryPath), [], 'the registry is private');
+    // 검사가 빈말이 아니다: Everyone 에게 연 파일은 같은 검사가 잡는다.
+    const exposed = join(root, 'exposed.json');
+    await fsp.writeFile(exposed, '{}');
+    execFileSync('icacls', [exposed, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' });
+    assert.ok(windowsStrangers(exposed).includes('S-1-1-0'), 'a grant to Everyone is seen');
+  } else {
+    assert.equal((await fsp.stat(registryPath)).mode & 0o077, 0, 'the registry is private');
+  }
+});
+
+test('stopping turns tracking off at once and settles after the writes already queued', async () => {
+  const root = await fsp.mkdtemp(join(tmpdir(), 'awb-rotating-login-'));
+  const stop = await startRotatingLoginSync(() => null, { registryPath: join(root, 'rotating-logins.json'), intervalMs: 3_600_000 });
+  for (let i = 0; i < 5; i++) trackRotatingLoginHome('codex', join(root, `home-${i}`), `cred-${i}`);
+  const stopped = stop();
+  trackRotatingLoginHome('codex', join(root, 'late'), 'cred-late');
+  await stopped;
+  assert.deepEqual(await fsp.readdir(root), ['rotating-logins.json'], 'no temporary file is still being written');
+  // stop 뒤에 시작된 쓰기가 있다면 이 사이에 끝난다 — Windows 에서는 그게 지우는 도중 ENOTEMPTY 다.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const saved = JSON.parse(await fsp.readFile(join(root, 'rotating-logins.json'), 'utf8'));
+  assert.equal(saved.homes.length, 5, 'a home tracked after stop is not written');
+  await fsp.rm(root, { recursive: true });
 });
 
 test('tracking is off until the manager starts the sync', async () => {

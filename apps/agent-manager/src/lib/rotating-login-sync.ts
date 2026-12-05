@@ -239,8 +239,14 @@ export interface RotatingLoginSyncOptions {
 
 /**
  * Start tracking and the periodic upload. `getConfig` is read on every pass so
- * a reloaded config (new URL or key) is picked up. Returns a stop function that
- * resolves once the registry file has been written.
+ * a reloaded config (new URL or key) is picked up. Returns a stop function.
+ *
+ * Stopping takes effect at once: tracking is off and nothing new is written.
+ * Work that had already started — registry writes queued by earlier tracking
+ * and a pass still writing stamps — finishes on its own, so the promise the
+ * stop function returns settles only once nothing will touch the registry's
+ * folder or a tracked home again. A caller that removes those folders awaits
+ * it; on Windows a write landing mid-removal fails it with ENOTEMPTY.
  */
 export async function startRotatingLoginSync(
   getConfig: () => AwbConfig | null | undefined,
@@ -249,26 +255,23 @@ export async function startRotatingLoginSync(
   registryPath = options.registryPath ?? ROTATING_LOGINS_PATH;
   refused.clear();
   await loadRegistry(registryPath);
-  let running = false;
-  const pass = async () => {
+  let inFlight: Promise<void> | null = null;
+  const pass = () => {
     const config = getConfig();
-    if (running || !config?.url || !config.apiKey) return;
-    running = true;
-    try {
-      await syncRotatingLoginsOnce(config, options.upload);
-    } finally {
-      running = false;
-    }
+    if (inFlight || !config?.url || !config.apiKey) return;
+    inFlight = syncRotatingLoginsOnce(config, options.upload)
+      .then(() => undefined, () => undefined)
+      .finally(() => { inFlight = null; });
   };
-  const timer = setInterval(() => { void pass(); }, options.intervalMs ?? SYNC_INTERVAL_MS);
+  const timer = setInterval(pass, options.intervalMs ?? SYNC_INTERVAL_MS);
   timer.unref?.();
-  void pass();
+  pass();
   return async () => {
     clearInterval(timer);
-    // A write started by the last `trackRotatingLoginHome` may still be in flight.
-    await persistChain;
     registryPath = null;
     tracked = new Map();
     refused.clear();
+    await inFlight;
+    await persistChain;
   };
 }
