@@ -8,12 +8,18 @@
 // rather than sharing the operator's $HOME.
 
 import { promises as fsp, readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { resolveCliBin } from '../cli-resolver.js';
 import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
+import {
+  ROTATING_LOGIN_FILE,
+  ROTATING_LOGIN_STAMP,
+  chooseRotatingLogin,
+  rotatingLoginSha256,
+  trackRotatingLoginHome,
+} from '../rotating-login-sync.js';
 import {
   ADAPTER_CAPABILITIES,
   type AdapterCredential,
@@ -586,12 +592,12 @@ export class CodexCliAdapter extends CliAdapter {
 
     if (credential && credential.provider === 'codex_subscription') {
       // Operator pasted the literal `auth.json` (and optionally `config.toml`)
-      // content into the AWB UI. Seed auth once, then let Codex rotate it;
-      // config.toml is optional and uses compiled defaults when omitted.
+      // content into the AWB UI. Codex rotates it in place and the newest copy
+      // wins; config.toml is optional and uses compiled defaults when omitted.
       const authJson = credential.fields?.auth_json ?? '';
       const configToml = credential.fields?.config_toml ?? '';
       if (authJson) {
-        await this.#prepareSubscriptionAuth(cliHomeDir, authJson);
+        await this.#prepareSubscriptionAuth(cliHomeDir, authJson, credential.credential_id);
       } else {
         await this.#unlinkIfPresent(join(cliHomeDir, 'auth.json'));
         await this.#unlinkIfPresent(join(cliHomeDir, 'awb-auth-source.sha256'));
@@ -638,37 +644,41 @@ export class CodexCliAdapter extends CliAdapter {
     return { extraEnv: {} };
   }
 
-  async #prepareSubscriptionAuth(cliHomeDir: string, source: string): Promise<void> {
-    const authPath = join(cliHomeDir, 'auth.json');
-    const stampPath = join(cliHomeDir, 'awb-auth-source.sha256');
-    const stamp = createHash('sha256').update(source).digest('hex');
-    const previousStamp = await this.#readIfPresent(stampPath);
+  /** Only a subscription login AWB put here (it has a stamp) — never the operator's own file. */
+  async discardRejectedLogin(cliHomeDir: string): Promise<boolean> {
+    const authPath = join(cliHomeDir, ROTATING_LOGIN_FILE);
+    if (!(await this.#readIfPresent(join(cliHomeDir, ROTATING_LOGIN_STAMP)))) return false;
+    const privateFile = await fsp.lstat(authPath).then((stat) => stat.isFile(), () => false);
+    if (!privateFile) return false;
+    await this.#unlinkIfPresent(authPath);
+    return true;
+  }
+
+  /**
+   * Put the subscription login in place. Codex rotates the refresh token in this
+   * file, so the home keeps its own copy when it has rotated past the one AWB
+   * served, and takes AWB's otherwise — another host's rotation, or a credential
+   * the operator saved again (rotating-login-sync.ts). The stamp records the AWB
+   * copy this home last saw; the sync uploads the home's copy when it differs.
+   */
+  async #prepareSubscriptionAuth(cliHomeDir: string, suppliedLogin: string, credentialId: string): Promise<void> {
+    const source = suppliedLogin.trim();
+    const authPath = join(cliHomeDir, ROTATING_LOGIN_FILE);
+    const stampPath = join(cliHomeDir, ROTATING_LOGIN_STAMP);
     const local = await this.#readIfPresent(authPath);
     const privateFile = await fsp.lstat(authPath).then((stat) => stat.isFile(), (err) => {
       if (err?.code === 'ENOENT') return false;
       throw err;
     });
-    // Codex rotates refresh tokens in this file. Replaying the original AWB
-    // credential on every open destroys that rotation and reuses a spent token.
-    let preserve = privateFile && !!local && previousStamp === stamp;
-    if (privateFile && local && !previousStamp) {
-      // Adopt a refreshed home created before source stamps were introduced.
-      try {
-        const saved = JSON.parse(local);
-        const supplied = JSON.parse(source);
-        preserve = !!saved.tokens?.account_id
-          && saved.tokens.account_id === supplied.tokens?.account_id
-          && !!saved.tokens.refresh_token
-          && Date.parse(saved.last_refresh) > Date.parse(supplied.last_refresh);
-      } catch { /* An unrecognized file is replaced by the supplied credential. */ }
-    }
-    if (!preserve) {
+    const keepLocal = privateFile && !!local && chooseRotatingLogin(local, source) === 'local';
+    if (!keepLocal) {
       // Never write through an operator-home symlink inherited in another mode.
       await this.#unlinkIfPresent(authPath);
       await fsp.writeFile(authPath, source, { mode: 0o600 });
     }
     await this.#unlinkIfPresent(stampPath);
-    await fsp.writeFile(stampPath, stamp, { mode: 0o600 });
+    await fsp.writeFile(stampPath, rotatingLoginSha256(source), { mode: 0o600 });
+    trackRotatingLoginHome('codex', cliHomeDir, credentialId);
   }
 
   async #prepareConfig(

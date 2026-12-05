@@ -271,6 +271,11 @@ rl.on('line', (line) => {
       break;
     }
     case 'session/new': {
+      // codex-acp 는 로그인이 거부되면(만료·이미 쓰인 refresh token) -32000 으로 세션을 열지 않는다.
+      if (process.env.FAKE_ACP_AUTH_REQUIRED) {
+        send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Authentication required' } });
+        break;
+      }
       loadedModel = configOptions[0].currentValue;
       const invalid = validateMcpServers(message.params?.mcpServers);
       if (invalid) {

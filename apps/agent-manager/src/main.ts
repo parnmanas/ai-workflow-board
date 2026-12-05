@@ -108,6 +108,7 @@ import { MemoryRunner } from './lib/cli-memory-runner.js';
 import { CHAT_WORKDIR_ROOT } from './lib/chat-workdirs.js';
 import { loadAgentInfo } from './lib/config.js';
 import { MessageOutbox } from './lib/outbox.js';
+import { startRotatingLoginSync } from './lib/rotating-login-sync.js';
 import {
   setRestOutbox,
   postChatRoomMessageRaw,
@@ -571,6 +572,10 @@ async function runRuntime(
   // paying the network cost on each tick.
   const updateChecker = new UpdateChecker({ log });
   updateChecker.start();
+
+  // Codex 구독 로그인처럼 호스트에서 회전하는 credential 을 AWB 로 되돌려 쓴다(rotating-login-sync.ts).
+  // cli-home 준비(rehydrate·spawn·세션 open)보다 먼저 켜야 그 홈들이 추적된다.
+  await startRotatingLoginSync(() => config);
 
   // SSE를 열기 전에 이전 manager가 남긴 persistent CLI의 종료를 확인한다.
   // 백그라운드 정리와 첫 chat dispatch가 경합하면 동일 Claude session UUID가

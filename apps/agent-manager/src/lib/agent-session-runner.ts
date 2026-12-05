@@ -1170,7 +1170,7 @@ export class AgentSessionRunner {
         if (!loadSupported) {
           throw Object.assign(new Error(`The ${cli} ACP adapter cannot resume existing sessions (no loadSession capability).`), { code: 'resume_unsupported' });
         }
-        const attemptLoad = () => this.#withAuthRetry(client, cli, authMethods, env, () => client.loadSession({ sessionId: requestedSessionId, cwd, mcpServers }));
+        const attemptLoad = () => this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.loadSession({ sessionId: requestedSessionId, cwd, mcpServers }));
         live.loading = true;
         try {
           let loaded: unknown;
@@ -1189,7 +1189,7 @@ export class AgentSessionRunner {
           live.loading = false;
         }
       } else {
-        const created = await this.#withAuthRetry(client, cli, authMethods, env, () => client.newSession({ cwd, mcpServers }));
+        const created = await this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.newSession({ cwd, mcpServers }));
         if (request.op === 'new_conversation' && (created.sessionId === request.session_id || this.#live.has(this.#key(cli, created.sessionId)))) {
           throw new Error('The adapter returned an existing session instead of a new conversation.');
         }
@@ -1317,7 +1317,7 @@ export class AgentSessionRunner {
    * 를 한 번 시도한다. 환경에 API 키가 있으면 api-key 계열 method, 없으면 남은 method 를 이름으로
    * 안내하는 오류를 낸다 — 장비에서 `<cli> login` 하거나 CLI 설정에 credential 을 묶으라는 뜻이다.
    */
-  async #withAuthRetry<T>(client: AcpClient, cli: string, authMethods: unknown[], env: NodeJS.ProcessEnv, run: () => Promise<T>): Promise<T> {
+  async #withAuthRetry<T>(client: AcpClient, cli: string, authMethods: unknown[], env: NodeJS.ProcessEnv, auth: SessionAuth, run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (err: any) {
@@ -1335,6 +1335,20 @@ export class AgentSessionRunner {
         log(`[agent-session ${cli}] authentication required — trying ACP auth method ${apiKeyMethod.id}`);
         await client.authenticate(apiKeyMethod.id, { timeoutMs: this.#options.requestTimeoutMs });
         return await run();
+      }
+      if (auth.source === 'credential' && auth.cliHome) {
+        // The session runs on an AWB credential, so "log in on the host" is the wrong advice: the
+        // login in this cli-home was refused (expired, or its refresh token was spent elsewhere).
+        // Drop that copy so the next open starts from the one AWB holds now (rotating-login-sync.ts).
+        const dropped = await createRuntimeCliAdapter(cli).discardRejectedLogin(auth.cliHome).catch(() => false);
+        log(`[agent-session ${cli}] credential login rejected by the CLI${dropped ? ' — local copy dropped' : ''}: ${redactSecrets(message)}`);
+        throw Object.assign(
+          new Error(
+            `The ${cli} login in the AWB credential was rejected on this Runtime Host: its token expired or a newer login replaced it. `
+            + 'Open the session again to use the copy AWB holds now. If it fails again, log in once more and save the credential in Settings → Credentials.',
+          ),
+          { code: 'auth_required' },
+        );
       }
       const listed = methods.length ? ` Available methods: ${methods.map((m) => m.name || m.id).join(', ')}.` : '';
       throw Object.assign(

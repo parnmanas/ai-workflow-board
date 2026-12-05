@@ -270,6 +270,7 @@ test/room-messaging-chat-runtime-profile.test.mjs
 test/room-messaging-chat-workspace-folder-opt-in.test.mjs
 test/room-messaging-content-limit.test.mjs
 test/room-messaging-manager-capability-gate.test.mjs
+test/rotating-login.test.mjs
 test/run-budget-dispatch-gate.test.mjs
 test/run-budget-guard.test.mjs
 test/run-suite-argv-contract.test.mjs

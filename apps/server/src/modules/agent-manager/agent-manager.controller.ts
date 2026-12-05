@@ -13,7 +13,8 @@ import { Project } from '../../entities/Project';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
 import { Account } from '../../entities/Account';
 import { ActivityLog } from '../../entities/ActivityLog';
-import { decrypt } from '../../services/encryption.service';
+import { decrypt, encrypt } from '../../services/encryption.service';
+import { evaluateRotatedLogin } from '../../common/rotating-login';
 import { AgentStatusService } from '../agents/agent-status.service';
 import { TicketDispatchService } from '../agents/ticket-dispatch.service';
 import { RunSkillSnapshotService } from '../skills/run-skill-snapshot.service';
@@ -2176,6 +2177,75 @@ export class AgentManagerController {
       provider: cred.provider,
       fields,
     });
+  }
+
+  /**
+   * Manager → server: the login a CLI on this host just rotated to.
+   *
+   * A Codex subscription login is copied into a private cli-home per host and
+   * each Codex process rotates its own copy; this is the way back, so the next
+   * host to open that credential gets a pair that still works instead of the
+   * one saved weeks ago (common/rotating-login.ts has the failure it prevents).
+   *
+   * Authority is the Host key plus `base_sha256` — the hash of the copy this
+   * host was last served, which must match what is stored. One rule for every
+   * surface that reads a credential (sessions, tickets, chat, missions), so
+   * none of their binding checks is repeated here. The compare-and-set on the
+   * ciphertext keeps two hosts that rotated at the same moment from losing
+   * either write silently: the second is told `base_mismatch` and re-reads.
+   */
+  @ApiSecurity('agent-api-key')
+  @Post('api/agent-manager/credentials/:id/rotated-login')
+  @UseGuards(AgentAuthGuard)
+  @ApiOperation({ summary: 'Manager → server: store the login a CLI on this host rotated to' })
+  async storeRotatedLogin(
+    @Param('id') credentialId: string,
+    @Body() body: any,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const callerHostId = String((req as any).currentHostId || '').trim();
+    // An agent's runtime key shares the host but is not the manager.
+    if (!callerHostId || (req as any).currentRuntimeKey) {
+      return res.status(403).json({ error: 'a Runtime Host API key is required' });
+    }
+    const accountId = String((req as any).currentAccountId || '').trim();
+    const id = String(credentialId || '').trim();
+    const baseSha = typeof body?.base_sha256 === 'string' ? body.base_sha256 : '';
+    const uploaded = typeof body?.auth_json === 'string' ? body.auth_json : '';
+    if (!id || !baseSha || !uploaded) return res.status(400).json({ error: 'base_sha256 and auth_json are required' });
+
+    const cred = await this.credentialRepo.findOne({ where: { id } });
+    if (!cred) return res.status(404).json({ error: 'credential_not_found' });
+    if (cred.account_id !== null && cred.account_id !== accountId) {
+      return res.status(403).json({ error: 'credential belongs to another account' });
+    }
+    const ciphertext = cred.encrypted_data || '';
+    const plaintext = ciphertext ? decrypt(ciphertext) : '';
+    let stored: Record<string, string> = {};
+    try {
+      const decoded = plaintext ? JSON.parse(plaintext) : {};
+      if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+        for (const [k, v] of Object.entries(decoded)) if (typeof v === 'string') stored[k] = v;
+      }
+    } catch {
+      stored = {};
+    }
+    const verdict = evaluateRotatedLogin(cred.provider, stored, baseSha, uploaded);
+    if (!verdict.ok) return res.status(verdict.status).json({ error: verdict.error });
+
+    const updated = await this.credentialRepo.update(
+      { id, encrypted_data: ciphertext },
+      { encrypted_data: encrypt(JSON.stringify(verdict.fields)) },
+    );
+    if (updated.affected !== 1) return res.status(409).json({ error: 'base_mismatch' });
+    this.logService.info(
+      'AgentManager',
+      `Credential cred=${id.slice(0, 8)} (${cred.provider}) login rotated on host=${callerHostId.slice(0, 8)}: ` +
+        `${new Date(verdict.from).toISOString()} → ${new Date(verdict.to).toISOString()}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, sha256: verdict.sha256 });
   }
 
   /**

@@ -1,6 +1,7 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'smol-toml';
@@ -626,6 +627,58 @@ test('subscription preparation adopts a newer private auth file only for the sam
     await adapter.prepareCliHome(home, { provider: 'codex_subscription', fields: { auth_json: source } });
     assert.equal(await fsp.readFile(join(home, 'auth.json'), 'utf8'), accountId === 'account-a' ? local : source);
   }
+});
+
+// 회전한 사본과 AWB 사본 중 최신이 이긴다(rotating-login-sync.ts). 예전에는 AWB 사본이 바뀌기만 하면
+// 무조건 덮었고, 바뀌지 않으면 죽은 사본도 영원히 지켰다 — 다른 호스트의 회전을 받을 길이 없었다.
+test('subscription preparation takes the newest login whichever side holds it', async () => {
+  const adapter = new CodexCliAdapter();
+  const login = (lastRefresh, refresh) => JSON.stringify({ tokens: { account_id: 'account-a', refresh_token: refresh }, last_refresh: lastRefresh });
+  const original = login('2026-11-25T03:08:45Z', 'original');
+  const credential = (auth) => ({ credential_id: 'cred-1', provider: 'codex_subscription', fields: { auth_json: auth } });
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+
+  // 이 호스트는 원본 그대로인데 다른 호스트가 회전해 AWB 에 올렸다 → AWB 것을 받는다.
+  const stale = await freshDir();
+  await adapter.prepareCliHome(stale, credential(original));
+  const elsewhere = login('2026-12-05T03:04:14.376811800Z', 'rotated-elsewhere');
+  await adapter.prepareCliHome(stale, credential(elsewhere));
+  assert.equal(await fsp.readFile(join(stale, 'auth.json'), 'utf8'), elsewhere);
+  assert.equal(await fsp.readFile(join(stale, 'awb-auth-source.sha256'), 'utf8'), sha(elsewhere));
+
+  // 이 호스트가 더 최근에 회전했고 AWB 는 그보다 오래된 다른 호스트의 회전을 들고 있다 → 내 것을 지킨다.
+  const ahead = await freshDir();
+  await adapter.prepareCliHome(ahead, credential(original));
+  const mine = login('2026-12-05T03:05:31Z', 'rotated-here');
+  await fsp.writeFile(join(ahead, 'auth.json'), mine);
+  await adapter.prepareCliHome(ahead, credential(login('2026-12-05T03:05:10Z', 'rotated-elsewhere')));
+  assert.equal(await fsp.readFile(join(ahead, 'auth.json'), 'utf8'), mine);
+  // stamp 는 AWB 가 지금 들고 있는 사본이다 — 다르므로 동기화가 내 사본을 올린다.
+  assert.equal(await fsp.readFile(join(ahead, 'awb-auth-source.sha256'), 'utf8'), sha(login('2026-12-05T03:05:10Z', 'rotated-elsewhere')));
+
+  // 반쯤 쓰인(읽을 수 없는) 사본은 AWB 것으로 바꾼다.
+  const torn = await freshDir();
+  await adapter.prepareCliHome(torn, credential(original));
+  await fsp.writeFile(join(torn, 'auth.json'), '{"tokens":');
+  await adapter.prepareCliHome(torn, credential(original));
+  assert.equal(await fsp.readFile(join(torn, 'auth.json'), 'utf8'), original);
+});
+
+test('discardRejectedLogin removes only a subscription login AWB placed', async () => {
+  const adapter = new CodexCliAdapter();
+  const home = await freshDir();
+  await adapter.prepareCliHome(home, { credential_id: 'cred-1', provider: 'codex_subscription', fields: { auth_json: '{"tokens":{}}' } });
+  assert.equal(await adapter.discardRejectedLogin(home), true);
+  await assert.rejects(fsp.stat(join(home, 'auth.json')), { code: 'ENOENT' });
+  assert.equal(await adapter.discardRejectedLogin(home), false, 'nothing left to drop');
+
+  // 운영자 홈에서 물려받은 링크(credential 없는 모드)는 건드리지 않는다.
+  const operator = await freshDir();
+  const inherited = await freshDir();
+  await fsp.writeFile(join(operator, 'auth.json'), 'operator auth');
+  await fsp.symlink(join(operator, 'auth.json'), join(inherited, 'auth.json'));
+  assert.equal(await adapter.discardRejectedLogin(inherited), false);
+  assert.equal(await fsp.readFile(join(operator, 'auth.json'), 'utf8'), 'operator auth');
 });
 
 test('subscription preparation replaces an inherited auth symlink without touching operator auth', async () => {

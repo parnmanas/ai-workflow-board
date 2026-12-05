@@ -422,6 +422,17 @@ global Credential 갱신에는 global 관리 권한이 필요하다.
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`)를 만든다. `CLAUDE_CONFIG_DIR` / `CODEX_HOME` 을 그 홈으로 돌리고, 운영자
   셸의 API 키(`authEnvKeys`)는 걷어내며, 워크스페이스 trust 를 시드한다. **기록 디렉터리만**(`projects` / `sessions`)
   운영자 홈으로 심볼릭 링크해 장비의 기존 세션이 그대로 보이고 이어진다.
+- **회전하는 로그인(Codex 구독 `auth.json`)은 최신 사본이 이긴다.** 이 로그인은 10일짜리 access token 과 한 번만
+  쓸 수 있는 refresh token 이고, cli-home 마다 사본이 있어 Codex 가 그 사본을 회전시킨다. 호스트는 회전한 쌍을
+  AWB 로 올리고(`POST /api/agent-manager/credentials/:id/rotated-login`, 1분 주기), cli-home 을 준비할 때마다 AWB 사본과
+  자기 사본 중 `last_refresh` 가 더 최신인 쪽을 쓴다. 그래서 토큰이 만료되는 순간 Codex 가 떠 있지 않던 호스트도 다음에
+  열 때 살아 있는 쌍을 받는다. 서버는 호스트가 마지막으로 받은 사본의 해시(`base_sha256`)가 지금 저장된 것과 같고,
+  같은 ChatGPT 계정의 더 최신 로그인일 때만 받는다 — 다른 호스트의 회전이 먼저 들어왔으면 409 로 거절하고, 그 호스트는
+  다음 준비 때 그 사본을 받는다. 세션·티켓·채팅·미션이 모두 어댑터 `prepareCliHome` 아래의 같은 규칙을 쓴다
+  (`apps/agent-manager/src/lib/rotating-login-sync.ts`, `apps/server/src/common/rotating-login.ts`).
+  credential 로 도는 세션에서 CLI 가 로그인을 거부하면 매니저는 그 사본을 버리고 "AWB credential 의 로그인이
+  거부됐다"고 알린다 — 다시 열면 AWB 의 지금 사본으로 시작한다. 그래도 실패하면 AWB 사본 자체가 죽은 것이므로
+  새로 로그인해 credential 을 다시 저장한다.
 - **Backend(Claude backend profile)**: `agent_session_cli_settings.backend_profile_id` 로 이 호스트×CLI 세션이 말을 걸
   엔드포인트·모델을 고른다(Admin → Claude backends 의 인스턴스 전역 목록). 고르면 open/prompt payload 의 `runtime_profile`
   로 매니저에 실려 가고, 매니저가 디스패치와 **같은 기계**(`startRuntimeProfile` → `lease.claudeEnv()`)로 `ANTHROPIC_BASE_URL`·

@@ -956,6 +956,16 @@ export abstract class CliAdapter {
   ): Promise<{ extraEnv: Record<string, string> }> {
     return { extraEnv: {} };
   }
+
+  /**
+   * The CLI refused the credential login this adapter put in `cliHomeDir`.
+   * Adapters whose login rotates on the host remove their copy so the next
+   * `prepareCliHome` starts again from the one AWB holds. Returns whether a
+   * copy was removed.
+   */
+  async discardRejectedLogin(_cliHomeDir: string): Promise<boolean> {
+    return false;
+  }
 }
 
 /** Decrypted per-agent credential payload as it reaches the adapter. The

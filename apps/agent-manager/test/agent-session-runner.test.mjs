@@ -783,6 +783,29 @@ test('credential (codex_subscription): auth.json in the session home with sessio
   assert.ok((await lstat(join(home, 'sessions'))).isSymbolicLink());
 });
 
+// credential 로 도는 세션에서 CLI 가 로그인을 거부했다(만료된 사본 · 다른 호스트가 이미 쓴 refresh token).
+// "장비에서 codex login 하라"는 안내는 틀렸다 — 사본을 버리고 AWB 의 지금 사본으로 다시 열게 한다.
+test('credential (codex_subscription): a rejected login names the credential and drops the dead copy', async (t) => {
+  const login = '{"tokens":{"account_id":"a","access_token":"expired","refresh_token":"spent"},"last_refresh":"2026-11-25T03:08:45Z"}';
+  const h = await credentialHarness(t, 'codex_subscription', { auth_json: login, config_toml: '' }, 'codex', { FAKE_ACP_AUTH_REQUIRED: '1' });
+  await h.runner.handle({ ...request('open', { request_id: 'rpc-rejected', session_id: null, cwd: h.cwd, account_id: 'ws-1', credential_id: 'cred-dead' }), cli: 'codex' });
+  const opened = h.server.rpc('rpc-rejected');
+  assert.equal(opened.ok, false, JSON.stringify(opened));
+  assert.equal(opened.code, 'auth_required');
+  assert.match(opened.error, /login in the AWB credential was rejected/);
+  assert.doesNotMatch(opened.error, /run `codex login`/, 'a bound credential is not fixed by logging in on the host');
+  const home = join(h.sessionHomesDir, 'codex', 'cred-dead');
+  await assert.rejects(statFile(join(home, 'auth.json')), 'the rejected copy is gone, so the next open takes the copy AWB holds');
+});
+
+test('operator login: an unauthenticated CLI still gets the log-in-on-the-host guidance', async (t) => {
+  const h = await credentialHarness(t, null, {}, 'codex', { FAKE_ACP_AUTH_REQUIRED: '1' });
+  await h.runner.handle({ ...request('open', { request_id: 'rpc-operator', session_id: null, cwd: h.cwd }), cli: 'codex' });
+  const opened = h.server.rpc('rpc-operator');
+  assert.equal(opened.code, 'auth_required', JSON.stringify(opened));
+  assert.match(opened.error, /run `codex login` there, or bind a credential/);
+});
+
 test('Codex native MCP attribution overrides shared config for new and resumed sessions', async (t) => {
   const h = await credentialHarness(t, 'codex_api_key', { api_key: 'test-key' }, 'codex');
   const open = async (rpc, sessionId) => {
