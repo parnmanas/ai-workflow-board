@@ -223,6 +223,7 @@ describe('MCP tool schema wire-size budget — compact profile (ticket ee26302d)
     // update_board is the single largest full-profile tool (see the sibling
     // describe above) and is deliberately not on the allowlist — a concrete,
     // named negative check in addition to the set-difference above.
+    assert.ok(registeredNames.has('continue_unfinished_session'), 'native operators using compact backends must be able to finish their scheduled review');
     assert.ok(!registeredNames.has('update_board'), 'update_board must not appear in the compact tools/list');
   });
 
