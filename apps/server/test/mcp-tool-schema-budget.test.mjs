@@ -209,6 +209,8 @@ describe('MCP tool schema wire-size budget — compact profile (ticket ee26302d)
     const extra = [...registeredNames].filter((n) => !allowlistNames.has(n));
     assert.deepEqual(missing, [], `allowlisted tool(s) missing from compact tools/list: ${missing.join(', ')}`);
     assert.deepEqual(extra, [], `non-allowlisted tool(s) leaked into compact tools/list: ${extra.join(', ')}`);
+    assert.ok(registeredNames.has('get_knowledge'), 'compact sessions can discover their current skill assignments');
+    assert.ok(registeredNames.has('get_skill'), 'compact sessions can read an assigned skill');
 
     // 티켓 e14499eb: 소형 컨텍스트 Claude backend profile은 compact MCP를
     // 사용한다. 채팅 최종 응답 도구가 여기서 빠지면 CLI는 성공 종료해도

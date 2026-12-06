@@ -75,10 +75,12 @@ account에 복사한다. 그 순간부터 fork가 shadow하고, **그 아래의 
 - **MCP**: `get_knowledge({ ticket_id?, project_id?, account_id? })`, `get_skill({ slug, … })` — 읽기 전용,
   티어 `caller`. 계정은 티켓 → 프로젝트 → 키의 계정 → Agent Session 의 실행 계정 → (계정에 묶이지 않은 Host
   키만) `account_id` 순으로 정하고, 키가 묶인 계정과 다르면 거부한다. 실행 범위 skill 은 호출자의
-  `runtimeKey` 로 찾는다. 소형 컨텍스트 런의 compact 도구 표면(`tool-profiles.ts`)에도 `get_skill` 은 들어
-  있다 — 지시문이 그 도구를 가리키기 때문이다.
-- **사람이 여는 CLI 세션**: AWB 가 지시문을 쓰지 않으므로, Memory → Shared 의 "Sync to a host's CLI files"
-  가 공용 메모리 + 공용 skill 목차를 각 CLI 전역 지침 파일(CLAUDE.md · AGENTS.md · GEMINI.md …, AWB credential
+  `runtimeKey` 로 찾는다. 소형 컨텍스트 런의 compact 프로필도 두 도구를 제공한다.
+- **AWB에서 연 CLI 세션과 에이전트**는 작업 턴마다 work order의 목차를 사용하거나 Runtime Host MCP의
+  `get_knowledge`로 현재 배정을 확인하고, 해당 작업에 쓰는 skill 본문을 `get_skill`로 읽는다. 티켓 작업은
+  두 호출에 `ticket_id`를, 프로젝트 작업은 `project_id`를 전달한다. 일반 세션은 배정을 변경한 다음 턴부터 새 목차를 읽는다.
+- **호스트의 CLI 파일에 동기화**하려면 Memory → Shared 의 "Sync to a host's CLI files"를 사용한다.
+  공용 메모리와 공용 skill 목차를 각 CLI 전역 지침 파일(CLAUDE.md · AGENTS.md · GEMINI.md …, AWB credential
   세션 홈 포함)에 관리 블록(`awb-knowledge:<account_id>`)으로 넣는다. 나머지 내용은 그대로이고 다시 동기화하면
   블록만 바뀐다. 쓰기는 CLI Memory 경로(base_hash · 백업)를 그대로 탄다(docs/cli-memory.md). 프로젝트 지식은
   전역 파일에 넣지 않는다 — 블록이 `get_knowledge({project_id})` 를 안내한다.

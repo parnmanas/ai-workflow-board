@@ -479,6 +479,8 @@ for (const mode of ['folder', 'repository', 'existing']) {
       assert.match(sent.prompt[0].text, /only when the user explicitly requests ticket creation/);
       assert.match(sent.prompt[0].text, /missing tools and newly discovered work do not authorize ticket creation/);
       assert.ok(sent.prompt[0].text.includes(HOST_AWB_MCP_INSTRUCTION));
+      assert.match(sent.prompt[0].text, /each work turn, call `mcp__awb__get_knowledge`/);
+      assert.match(sent.prompt[0].text, /Load applicable skills with `mcp__awb__get_skill`/);
       assert.deepEqual(sent.prompt[1], { type: 'text', text }, 'the user message is preserved');
       if (mode === 'repository') assert.match(sent.prompt[0].text, /Session Git workflow: main/);
       else assert.doesNotMatch(sent.prompt[0].text, /Session Git workflow:/, 'policy also reaches sessions without managed Git metadata');

@@ -14,7 +14,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
-import { createAccount, createAgent, createApiKey, createProject, createTicket, createUser } from './helpers/fixtures.mjs';
+import { createAccount, createAgent, createApiKey, createProject, createTicket, createUser, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
 import { McpClient } from './helpers/mcp-client.mjs';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
@@ -132,6 +132,21 @@ test('knowledge: scoped skill assignments, shared memory, work order and MCP rea
   assert.equal(pinned.pinned_for_ticket, true);
   const live = await client.callTool('get_skill', { slug: 'shared-rules' });
   assert.equal(live.version, 1, 'outside the ticket the current assignment applies');
+
+  // An interactive session reuses its Host credential and MCP connection across work turns.
+  const session = new McpClient({
+    baseUrl: base,
+    apiKey: runtimeHostKeyForAgent(agent.id),
+    extraHeaders: { 'X-AWB-Client-Type': 'agent-session', 'X-AWB-Session-Id': 'pending-test-session', 'X-AWB-Tool-Profile': 'compact' },
+  });
+  t.after(() => session.close().catch(() => {}));
+  const sessionIndex = () => session.callTool('get_knowledge', {});
+  assert.deepEqual((await sessionIndex()).skills.map(s => [s.slug, s.version]), [['shared-rules', 1]]);
+  const sharedAssignment = byKey('account', 'shared-rules');
+  const repinShared = await api(`/skills/assignments/${sharedAssignment.id}`, { method: 'PATCH', body: JSON.stringify({ skill_version_id: sharedV2 }) });
+  assert.ok(repinShared.status < 300, repinShared.text);
+  assert.deepEqual((await sessionIndex()).skills.map(s => [s.slug, s.version]), [['shared-rules', 2]]);
+  assert.equal((await session.callTool('get_skill', { slug: 'shared-rules' })).body, '# Shared v2');
 
   // 해제
   const projAssignment = (await api('/skills/assignments')).body.find((a) => a.scope === 'project');

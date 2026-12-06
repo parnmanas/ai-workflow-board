@@ -1,4 +1,4 @@
-import { HOST_AWB_MCP_INSTRUCTION } from './awb-mcp-preference.js';
+import { HOST_AWB_MCP_INSTRUCTION, HOST_AWB_MCP_PREFERENCE } from './awb-mcp-preference.js';
 
 /** Shared by native sessions and chat, including persistent follow-up turns. */
 export const DIRECT_WORK_POLICY = [
@@ -15,6 +15,7 @@ export function stripDirectWorkPolicy(text: string): string {
   if (!rest.startsWith(DIRECT_WORK_POLICY)) return text;
   rest = rest.slice(DIRECT_WORK_POLICY.length).trimStart();
   if (rest.startsWith(HOST_AWB_MCP_INSTRUCTION)) rest = rest.slice(HOST_AWB_MCP_INSTRUCTION.length).trimStart();
+  else if (rest.startsWith(HOST_AWB_MCP_PREFERENCE)) rest = rest.slice(HOST_AWB_MCP_PREFERENCE.length).trimStart();
   if (rest.startsWith('Session Git workflow: ')) rest = rest.replace(/^Session Git workflow: [^\n]*(?:\n|$)/, '').trimStart();
   return rest;
 }

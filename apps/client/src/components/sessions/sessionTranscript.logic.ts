@@ -428,6 +428,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
           const at = promptText.indexOf(end);
           if (at >= 0) {
             promptText = promptText.slice(at + end.length).trimStart();
+            promptText = promptText.replace(/^Use the Runtime Host MCP server named `awb` for every AWB read and write[^\n]*(?:\n|$)/, '').trimStart();
             if (promptText.startsWith('Session Git workflow: ')) promptText = promptText.replace(/^Session Git workflow: [^\n]*(?:\n|$)/, '').trimStart();
             if (!promptText) break;
           }

@@ -94,8 +94,8 @@ export const COMPACT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   'list_session_folders',
   'list_sessions',
   'get_session_info',
-  // work order 의 Knowledge 섹션은 skill 목차만 싣고 본문은 이 도구로 읽으라고 한다
-  // (docs/skills.md "Knowledge") — 없으면 compact 런은 배정된 skill 을 못 읽는다.
+  // 일반 세션은 현재 배정 목차를 조회한다. 티켓 work order는 목차를 직접 준다.
+  'get_knowledge',
   'get_skill',
 ]);
 
