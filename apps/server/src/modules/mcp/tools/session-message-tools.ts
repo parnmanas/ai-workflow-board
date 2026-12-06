@@ -49,6 +49,8 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
       query: z.string().trim().min(1).max(200).optional().describe('Case-insensitive text in title, session ID or cwd.'),
       active_within_hours: z.number().positive().max(24 * 365).optional().describe('Only sessions used within this many hours.'),
       running_only: z.boolean().optional().describe('Only sessions with a live process.'),
+      opened_in_awb: z.boolean().optional().describe('Filter by whether this account opened the session in AWB.'),
+      cursor: z.string().min(1).max(1024).optional().describe('Pass next_cursor with the same filters to read the next page.'),
       details: z.boolean().optional().describe('Read model/effort/mode from native records for up to 20 results (slower).'),
       limit: z.number().int().min(1).max(200).optional().describe('Default 30.'),
     },

@@ -53,7 +53,9 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
 | `get_session_info` | 세션 하나 — 위 항목 + 설정별 출처, 기록 원문(CLI 버전·git branch·sandbox), AWB 상태(처음 연 시각·credential 이름·실행 snapshot) |
 
 - `list_sessions` 필터: `manager_id`·`cli`·`cwd`(그 폴더와 **하위 폴더** — 작업 트리 `.awb/wt/…` 도 포함, Windows 경로는
-  대소문자·구분자 무시)·`query`(제목·id·cwd)·`active_within_hours`·`running_only`·`limit`(기본 30, 최대 200).
+  대소문자·구분자 무시)·`query`(제목·id·cwd)·`active_within_hours`·`running_only`·`opened_in_awb`·`limit`(기본 30, 최대 200).
+  다음 페이지는 같은 필터에 `cursor: next_cursor`를 붙인다. 마지막 페이지의 `next_cursor`는 `null`이다.
+  `opened_in_awb: true`는 이 계정의 실행 기록을 사용해 호스트의 최근 목록에서 밀린 세션도 조회한다.
   `manager_id` 를 생략하면 연결된 모든 Host 에 묻고, 답하지 못한 Host×CLI 는 `unreachable` 로 따로 싣는다 — 한 곳의 실패가
   나머지를 가리지 않는다.
 - `get_session_info` 는 `session_id` 만으로도 찾는다: AWB 실행 snapshot → 서버가 아는 라이브 세션 → 연결된 Host 의 목록 순.

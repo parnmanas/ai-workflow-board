@@ -43,6 +43,8 @@ export interface SessionListInput {
   query?: string;
   active_within_hours?: number;
   running_only?: boolean;
+  opened_in_awb?: boolean;
+  cursor?: string;
   details?: boolean;
   limit?: number;
 }
@@ -76,9 +78,40 @@ interface HostView {
   clis: string[];
 }
 
+interface DirectoryIssue {
+  manager_id: string; host: string; cli: string; session_id?: string; error: string;
+}
+
 interface Listed {
   host: HostView;
   summary: AgentSessionSummary;
+}
+
+function listingAddress({ host, summary }: Listed): string {
+  return `${host.manager_id}/${summary.cli}/${summary.session_id}`;
+}
+
+type PageKey = [updatedAt: string, address: string];
+
+function pageKey(row: Listed): PageKey {
+  return [row.summary.updated_at, listingAddress(row)];
+}
+
+/** Newest activity first, with a stable address for sessions that share a timestamp. */
+function compareKeys([at, address]: PageKey, [otherAt, otherAddress]: PageKey): number {
+  if (at !== otherAt) return at > otherAt ? -1 : 1;
+  if (address === otherAddress) return 0;
+  return address < otherAddress ? -1 : 1;
+}
+
+function readCursor(raw: string): PageKey {
+  try {
+    const key: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (Array.isArray(key) && key.length === 2 && key.every(value => typeof value === 'string' && value.length)) {
+      return [key[0], key[1]];
+    }
+  } catch { /* Report the same error for every malformed cursor. */ }
+  throw new AgentSessionError(400, 'invalid_cursor', 'Use next_cursor returned by list_sessions.');
 }
 
 /**
@@ -270,20 +303,24 @@ export class SessionDirectoryService {
   async listSessions(caller: McpAgentContext | undefined, input: SessionListInput) {
     const who = await resolveSessionCaller(this.dataSource, caller);
     const hosts = await this.targetHosts(who, input.manager_id);
+    const cursor = input.cursor ? readCursor(input.cursor) : null;
     const { listed, unreachable } = await this.collect(scopeOf(who), hosts, input.cli);
+    const candidates = input.opened_in_awb === undefined ? listed
+      : await this.filterAwbSessions(who, hosts, listed, unreachable, input.opened_in_awb, input.cli);
     const query = input.query?.trim().toLowerCase() || '';
     const since = typeof input.active_within_hours === 'number' && input.active_within_hours > 0
       ? new Date(Date.now() - input.active_within_hours * 3_600_000).toISOString()
       : null;
-    const matched = listed.filter(({ summary }) => {
+    const matched = candidates.filter(({ summary }) => {
       if (input.cwd && !inFolder(summary.cwd, input.cwd)) return false;
       if (input.running_only && !(summary.live_status && RUNNING_STATUSES.has(summary.live_status))) return false;
       if (since && summary.updated_at < since) return false;
       if (query && ![summary.title, summary.session_id, summary.cwd].some((v) => v.toLowerCase().includes(query))) return false;
       return true;
-    }).sort((a, b) => b.summary.updated_at.localeCompare(a.summary.updated_at));
+    }).sort((a, b) => compareKeys(pageKey(a), pageKey(b)));
     const limit = Math.min(Math.max(1, Math.floor(input.limit ?? LIST_LIMIT_DEFAULT)), LIST_LIMIT_MAX);
-    const page = matched.slice(0, limit);
+    const remaining = cursor ? matched.filter(row => compareKeys(pageKey(row), cursor) > 0) : matched;
+    const page = remaining.slice(0, limit);
 
     const context = await this.sessionContext(who, caller, page);
     const details = new Map<string, { settings: AgentSessionRecordSettings | null; live: AgentSessionInfoLive | null }>();
@@ -328,6 +365,7 @@ export class SessionDirectoryService {
     return {
       total: matched.length,
       returned: sessions.length,
+      next_cursor: remaining.length > limit ? Buffer.from(JSON.stringify(pageKey(page[page.length - 1]))).toString('base64url') : null,
       sessions,
       ...(unreachable.length ? { unreachable } : {}),
       ...(input.details && page.length > DETAILS_MAX ? { note: `model/effort/mode were read from native records for the first ${DETAILS_MAX} sessions only.` } : {}),
@@ -447,13 +485,13 @@ export class SessionDirectoryService {
 
   /** Host × CLI 마다 `list` RPC 를 동시에 — 한 곳이 느리거나 실패해도 나머지는 답한다. */
   private async collect(scope: SessionScope, hosts: HostView[], cli: string | undefined): Promise<{
-    listed: Listed[]; unreachable: Array<{ manager_id: string; host: string; cli: string; error: string }>;
+    listed: Listed[]; unreachable: DirectoryIssue[];
   }> {
     const jobs = hosts.flatMap((host) => host.clis.filter((c) => !cli || c === cli).map((c) => ({ host, cli: c })));
     const results = await Promise.allSettled(jobs.map((job) =>
       this.sessions.listSessions(scope.accountId, scope.userId, job.host.manager_id, job.cli, [scope.accountId])));
     const listed: Listed[] = [];
-    const unreachable: Array<{ manager_id: string; host: string; cli: string; error: string }> = [];
+    const unreachable: DirectoryIssue[] = [];
     results.forEach((result, i) => {
       const { host, cli: jobCli } = jobs[i];
       if (result.status === 'fulfilled') {
@@ -462,10 +500,48 @@ export class SessionDirectoryService {
         unreachable.push({ manager_id: host.manager_id, host: host.name, cli: jobCli, error: result.reason?.message || String(result.reason) });
       }
     });
-    if (cli && !jobs.length && hosts.length) {
-      for (const host of hosts) unreachable.push({ manager_id: host.manager_id, host: host.name, cli, error: `No ${cli} session adapter on this Runtime Host.` });
+    if (cli) {
+      for (const host of hosts.filter(h => !h.clis.includes(cli))) unreachable.push({ manager_id: host.manager_id, host: host.name, cli, error: `No ${cli} session adapter on this Runtime Host.` });
     }
     return { listed, unreachable };
+  }
+
+  private async filterAwbSessions(
+    who: SessionCaller, hosts: HostView[], listed: Listed[], unreachable: DirectoryIssue[], opened: boolean, cli?: string,
+  ): Promise<Listed[]> {
+    const bindings = hosts.length ? await this.dataSource.getRepository(AgentSessionExecution).find({
+      where: { account_id: who.accountId, manager_id: In(hosts.map(host => host.manager_id)), ...(cli ? { cli } : {}) },
+      select: ['manager_id', 'cli', 'session_id'],
+    }) : [];
+    const addresses = new Set(bindings.map(row => `${row.manager_id}/${row.cli}/${row.session_id}`));
+    const candidates = listed.filter(row => addresses.has(listingAddress(row)) === opened);
+    if (!opened) return candidates;
+    // The native list is capped per CLI. Resolve older AWB bindings by address,
+    // using host timestamps and skipping records that have since been removed.
+    const seen = new Set(candidates.map(listingAddress));
+    const missing = bindings.filter(row => !seen.has(`${row.manager_id}/${row.cli}/${row.session_id}`));
+    const hostById = new Map(hosts.map(host => [host.manager_id, host]));
+    const failed = new Set(unreachable.map(issue => `${issue.manager_id}/${issue.cli}`));
+    for (let i = 0; i < missing.length; i += DETAILS_CONCURRENCY) {
+      await Promise.all(missing.slice(i, i + DETAILS_CONCURRENCY).map(async row => {
+        const host = hostById.get(row.manager_id)!;
+        const target = `${row.manager_id}/${row.cli}`;
+        if (failed.has(target)) return;
+        if (!host.clis.includes(row.cli)) {
+          failed.add(target);
+          unreachable.push({ manager_id: host.manager_id, host: host.name, cli: row.cli, error: `No ${row.cli} session adapter on this Runtime Host.` });
+          return;
+        }
+        try {
+          const info = await this.sessions.readSessionInfo(who.accountId, who.owner.id, row.manager_id, row.cli, row.session_id);
+          if (info.session) candidates.push({ host, summary: { ...info.session, live_status: info.live?.status ?? undefined } });
+        } catch (error) {
+          if (error instanceof AgentSessionError && error.code === 'not_found') return;
+          unreachable.push({ ...row, host: host.name, error: error instanceof Error ? error.message : String(error) });
+        }
+      }));
+    }
+    return candidates;
   }
 
   /** 목록 한 쪽에 필요한 AWB 쪽 사실(실행 snapshot · 선택지 · 나 · operator)을 한 번에 읽는다. */

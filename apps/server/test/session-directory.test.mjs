@@ -82,7 +82,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
   };
   const requests = [];
   const rpcErrors = [];
-  const flags = { outdatedInfo: false, failSecond: false };
+  const flags = { outdatedInfo: false, failSecond: false, hideWorktreeFromList: false };
   const respond = (p) => {
     if (!hosts.has(p.manager_id) || !p.request_id) return;
     requests.push(p);
@@ -91,7 +91,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     if (p.op === 'list') {
       reply = flags.failSecond && p.manager_id === second.id
         ? { ok: false, code: 'manager_error', error: 'scan failed' }
-        : { ok: true, result: { sessions: list } };
+        : { ok: true, result: { sessions: flags.hideWorktreeFromList ? list.filter(s => s.session_id !== 'cx-wt-2') : list } };
     } else if (p.op === 'info') {
       const found = list.find((s) => s.session_id === p.session_id);
       if (flags.outdatedInfo) reply = { ok: false, code: 'bad_request', error: 'Unknown RPC op info' };
@@ -195,6 +195,48 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     const limited = await client.callTool('list_sessions', { limit: 2 });
     assert.equal(limited.total, 5);
     assert.equal(limited.returned, 2);
+  });
+
+  await t.test('list_sessions pages tied timestamps by address after the boundary session disappears', async () => {
+    const fixtures = Object.values(native).flatMap(host => Object.values(host).flat());
+    const times = fixtures.map(row => row.updated_at);
+    for (const row of fixtures) row.updated_at = ago(1);
+    try {
+      const full = await client.callTool('list_sessions', {});
+      const firstPage = await client.callTool('list_sessions', { limit: 2 });
+      assert.deepEqual(ids(firstPage), ids(full).slice(0, 2));
+      const boundary = firstPage.sessions.at(-1);
+      const list = native[boundary.manager_id][boundary.cli];
+      const removed = list.splice(list.findIndex(row => row.session_id === boundary.session_id), 1)[0];
+      try {
+        const next = await client.callTool('list_sessions', { limit: 2, cursor: firstPage.next_cursor });
+        assert.deepEqual(ids(next), ids(full).slice(2, 4));
+        const last = await client.callTool('list_sessions', { limit: 2, cursor: next.next_cursor });
+        assert.deepEqual(ids(last), ids(full).slice(4));
+        assert.equal(last.next_cursor, null);
+      } finally { list.push(removed); }
+      denied(await client.callTool('list_sessions', { cursor: 'malformed' }), 'invalid_cursor');
+    } finally { fixtures.forEach((row, index) => { row.updated_at = times[index]; }); }
+  });
+
+  await t.test('opened_in_awb filters before paging and finds account-bound records beyond the native listing', async () => {
+    flags.hideWorktreeFromList = true;
+    try {
+      const result = await client.callTool('list_sessions', { manager_id: first.id, opened_in_awb: true, limit: 1 });
+      assert.deepEqual(ids(result), ['first:cx-wt-2']);
+      assert.equal(result.sessions[0].last_used_at, native[first.id].codex.find(row => row.session_id === 'cx-wt-2').updated_at);
+      assert.equal(result.next_cursor, null);
+      assert.deepEqual(ids(await client.callTool('list_sessions', { manager_id: first.id, opened_in_awb: false })),
+        ['first:cx-repo-1', 'first:cl-repo-3', 'first:shared-id']);
+      assert.deepEqual(ids(await client.callTool('list_sessions', { manager_id: first.id, opened_in_awb: true, running_only: true })), []);
+      flags.outdatedInfo = true;
+      const partial = await client.callTool('list_sessions', { manager_id: first.id, opened_in_awb: true });
+      assert.deepEqual(ids(partial), []);
+      assert.deepEqual(partial.unreachable.map(row => [row.manager_id, row.cli, row.session_id]), [[first.id, 'codex', 'cx-wt-2']]);
+    } finally {
+      flags.hideWorktreeFromList = false;
+      flags.outdatedInfo = false;
+    }
   });
 
   await t.test('details reads each session\'s native record; the running adapter wins over the record', async () => {
