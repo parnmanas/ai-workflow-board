@@ -34,6 +34,7 @@ import {
   AGENT_SESSION_RECORD_SETTING_KEYS,
   AGENT_SESSION_STATUSES,
   agentSessionAcceptsPrompt,
+  HOST_CHECK_TURN_PREFIX,
   type AgentSessionAuth,
   type AgentSessionCommand,
   type AgentSessionConfigOption,
@@ -63,6 +64,7 @@ export class AgentSessionError extends Error {
 /** Server-only provenance; never accepted from the REST prompt body. */
 export interface SessionPromptOptions {
   duringTurn?: boolean;
+  hostCheck?: boolean;
   messageChainDepth?: number;
   beforeDispatch?: (turnId: string) => void;
 }
@@ -1744,13 +1746,13 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (!text.trim() && images.length === 0) throw new AgentSessionError(400, 'text_required');
     const state = this.live.get(liveKey(managerId, cli, sessionId))
       ?? await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: 'idle', driver_user_id: userId });
+    const execution = await this.executionFor(accountId, managerId, cli, sessionId);
+    accountId = execution.account_id;
     const opensTurn = agentSessionAcceptsPrompt(state.status);
     if (!opensTurn && !options.duringTurn) {
       throw new AgentSessionError(409, 'session_busy', 'A turn is already in progress. Cancel it or wait for it to finish.');
     }
-    const execution = await this.executionFor(accountId, managerId, cli, sessionId);
-    accountId = execution.account_id;
-    const turnId = randomUUID();
+    const turnId = options.hostCheck ? HOST_CHECK_TURN_PREFIX + randomUUID() : randomUUID();
     options.beforeDispatch?.(turnId);
     state.messageChainDepth = options.messageChainDepth ?? 0;
     state.driver_user_id = userId;

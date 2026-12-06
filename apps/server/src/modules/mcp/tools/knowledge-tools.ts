@@ -146,6 +146,8 @@ export function registerKnowledgeTools(server: McpServer, ctx: ToolContext): voi
         description: entry.description || '',
         version: entry.version,
         scope: entry.scope ?? 'runtime',
+        skill_version_id: entry.skill_version_id,
+        digest: entry.digest,
         pinned_for_ticket: pinned,
         body: entry.body,
         support_files: entry.support_files || [],

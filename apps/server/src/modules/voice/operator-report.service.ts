@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { HOST_CHECK_TURN_PREFIX } from '../../common/types/agent-sessions';
 import { LogService } from '../../services/log.service';
 import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { announcementLanguage } from './announcement-text';
@@ -69,6 +70,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
   #lastConversation = new Map<string, number>();
   /** operator → 지금 돌고 있는 턴. 말로 받은 답을 전하는 도구가 "사용자가 시작한 턴인가" 를 여기서 본다. */
   #currentTurn = new Map<string, string>();
+  #hostCheckTurns = new Map<string, string>();
   /**
    * 다른 operator 가 시켜서 도는 작업 턴(승인된 제안으로 열린 턴 id → 받은 시각). 사용자와의 대화가
    * 아니라서 `userTurnInProgress` 에서 뺀다 — 이 턴에서 말로 승인·전달하면 승인 권한이 새는 길이 된다.
@@ -115,7 +117,10 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
   noteOperatorTurn(operatorId: string, turnId: string, phase: 'started' | 'finished'): void {
     if (phase === 'started') this.#currentTurn.set(operatorId, turnId);
     else if (this.#currentTurn.get(operatorId) === turnId) this.#currentTurn.delete(operatorId);
-    if (phase === 'finished') this.#operatorTaskTurns.delete(turnId);
+    if (phase === 'finished') {
+      this.#operatorTaskTurns.delete(turnId);
+      if (this.#hostCheckTurns.get(operatorId) === turnId) this.#hostCheckTurns.delete(operatorId);
+    }
   }
 
   /**
@@ -123,12 +128,32 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
    * 표시된 턴은 사용자와의 대화가 아니므로 말로 승인·전달하는 도구가 쓸 수 없다.
    */
   noteOperatorTaskTurn(turnId: string): void {
-    if (turnId) this.#operatorTaskTurns.set(turnId, Date.now());
+    if (!turnId) return;
+    this.#operatorTaskTurns.set(turnId, Date.now());
+    // Steering from an external app can change a review's instructions.
+    for (const [operatorId, checkTurn] of this.#hostCheckTurns) {
+      if (checkTurn === turnId) this.#hostCheckTurns.delete(operatorId);
+    }
+  }
+
+  /** Only the dispatcher can authorize a new check; a replayed started event cannot. */
+  noteHostCheckTurn(operatorId: string, turnId: string): void {
+    if (turnId.startsWith(HOST_CHECK_TURN_PREFIX)) {
+      this.#hostCheckTurns.set(operatorId, turnId);
+      // Invalidate privileges of any stale preceding user turn even before the
+      // manager's started event arrives. Only that event authorizes the check.
+      this.#currentTurn.delete(operatorId);
+    }
+  }
+
+  hostCheckTurnInProgress(operatorId: string): string | null {
+    const turnId = this.#hostCheckTurns.get(operatorId);
+    return turnId && this.#currentTurn.get(operatorId) === turnId ? turnId : null;
   }
 
   /** 승인된 operator 작업으로 열린 턴인가. */
   isOperatorTaskTurn(turnId: string): boolean {
-    return !!turnId && this.#operatorTaskTurns.has(turnId);
+    return !!turnId && (turnId.startsWith(HOST_CHECK_TURN_PREFIX) || this.#operatorTaskTurns.has(turnId));
   }
 
   /**
@@ -138,7 +163,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
    */
   userTurnInProgress(operatorId: string): string | null {
     const turnId = this.#currentTurn.get(operatorId);
-    return turnId && !this.#reportTurns.has(turnId) && !this.#operatorTaskTurns.has(turnId) ? turnId : null;
+    return turnId && !this.#reportTurns.has(turnId) && !this.isOperatorTaskTurn(turnId) ? turnId : null;
   }
 
   /** 지금 operator 가 AWB 의 보고 턴을 돌고 있으면 그 보고를 받는 사용자(작업 제안을 승인할 사람). */

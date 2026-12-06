@@ -30,10 +30,16 @@ export async function resolveSessionCaller(dataSource: DataSource, caller: McpAg
     const source = await dataSource.getRepository(RuntimeHost).findOneBy({ id: caller.agentId, account_id: caller.accountId, is_active: 1 });
     if (!source) throw new AgentSessionError(403, 'account_access_denied');
   }
-  const account = await dataSource.getRepository(Account).findOne({ where: { id: caller.accountId } });
+  const owner = await sessionAccountOwner(dataSource, caller.accountId, caller.source === 'oauth' ? caller.userId : undefined);
+  return { accountId: caller.accountId, hostId: caller.source === 'oauth' ? undefined : caller.agentId, owner };
+}
+
+/** The owner must still be allowed to use native sessions when a scheduled prompt runs. */
+export async function sessionAccountOwner(dataSource: DataSource, accountId: string, userId?: string): Promise<User> {
+  const account = await dataSource.getRepository(Account).findOne({ where: { id: accountId }, select: ['owner_user_id'] });
   const owner = account?.owner_user_id
     ? await dataSource.getRepository(User).findOne({ where: { id: account.owner_user_id } }) : null;
-  if (!owner || owner.status !== 'active' || (caller.source === 'oauth' && owner.id !== caller.userId)) throw new AgentSessionError(403, 'account_owner_required');
+  if (!owner || owner.status !== 'active' || (userId && owner.id !== userId)) throw new AgentSessionError(403, 'account_owner_required');
   let permissions: string[] = [];
   try {
     const parsed = JSON.parse(owner.permissions);
@@ -42,5 +48,5 @@ export async function resolveSessionCaller(dataSource: DataSource, caller: McpAg
   if (!hasPermission(owner.role, permissions, PERMISSIONS.USE_AGENT_SESSIONS)) {
     throw new AgentSessionError(403, 'session_permission_required', 'The account owner needs agent_sessions.use permission.');
   }
-  return { accountId: caller.accountId, hostId: caller.source === 'oauth' ? undefined : caller.agentId, owner };
+  return owner;
 }

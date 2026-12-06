@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { bootApp, closeTestApp } from './helpers/boot.mjs';
+import { createAccount, createAgent, createUser } from './helpers/fixtures.mjs';
+
+test('host checks coalesce hourly and startup triggers across concurrent schedulers and reconnects', async t => {
+  const { app, modules } = await bootApp();
+  t.after(() => closeTestApp(app));
+  const { OperatorHostCheckService, SESSION_CHECK_SKILL } = await import('../dist/modules/voice/operator-host-check.service.js');
+  const { OperatorReportService } = await import('../dist/modules/voice/operator-report.service.js');
+  const { InstanceRegistryService } = await import('../dist/modules/agent-manager/instance-registry.service.js');
+  const { AgentConnectivityRegistry } = await import('../dist/services/agent-connectivity.registry.js');
+  const { AgentSessionsService } = await import('../dist/modules/agent-sessions/agent-sessions.service.js');
+  const { LogService } = await import('../dist/services/log.service.js');
+  const { createOperatorEntry, writeOperators } = await import('../dist/modules/voice/operator-config.js');
+  const db = app.get(modules.getDataSourceToken());
+  const registry = app.get(InstanceRegistryService);
+  const channel = app.get(AgentConnectivityRegistry);
+  const sessions = app.get(AgentSessionsService);
+  const reports = app.get(OperatorReportService);
+  const log = app.get(LogService);
+  const scheduler = app.get(OperatorHostCheckService);
+  scheduler.onModuleDestroy();
+  const freshScheduler = () => new OperatorHostCheckService(db, registry, channel, sessions, reports, log);
+  const owner = await createUser(app, modules.getDataSourceToken, { name: 'owner' });
+  const other = await createUser(app, modules.getDataSourceToken, { name: 'other' });
+  const account = await createAccount(app, modules.getDataSourceToken, 'enabled', { ownerUserId: owner.id });
+  const host = await createAgent(app, modules.getDataSourceToken, account.id, { type: 'manager' });
+  const remote = await createAgent(app, modules.getDataSourceToken, account.id, { type: 'manager' });
+  const op = (name, managerId, userId) => createOperatorEntry({
+    name, session_id: name, manager_id: managerId, account_id: account.id, cli: 'codex',
+  }, userId, []);
+  const primary = op('primary', host.id, owner.id);
+  const backup = op('backup', host.id, owner.id);
+  const foreign = op('foreign', host.id, other.id);
+  const remoteOp = op('remote', remote.id, owner.id);
+  const storeOperators = (...ops) => writeOperators(db, ops);
+  await storeOperators(remoteOp, foreign, primary, backup);
+
+  const start = Date.UTC(2026, 11, 7, 5, 10);
+  const HOUR = 60 * 60_000;
+  const initial = { agent_id: host.id, account_id: account.id, instance_id: 'boot-1', mode: 'manager',
+    hostname: 'first', plugin_version: 'test', cli: 'codex', cli_adapters: ['codex'], acp_session_clis: ['codex'],
+    pid: 123, started_at: new Date(start).toISOString(), agent_sessions: [] };
+  registry.upsert(initial);
+  const prompts = [];
+  const listen = p => { if (p.op === 'prompt') prompts.push(p); };
+  modules.activityEvents.on('agent_session_request', listen);
+  t.after(() => modules.activityEvents.removeListener('agent_session_request', listen));
+  const finish = p => {
+    sessions.relayEvents(host.id, 'codex', p.session_id, [{ type: 'turn', turn_id: p.turn_id, payload: { phase: 'finished' } }], { status: 'ready', reason: 'test' });
+  };
+  const repo = db.getRepository('Skill');
+  const trusted = await repo.findOneBy({ slug: SESSION_CHECK_SKILL, source_kind: 'builtin', source_id: 'awb-builtin-pack' })
+    ?? await repo.save({ account_id: null, slug: SESSION_CHECK_SKILL, name: 'Session check', source_kind: 'builtin', source_id: 'awb-builtin-pack' });
+  const skillId = trusted.id;
+  const versions = db.getRepository('SkillVersion');
+  const version = await versions.findOneBy({ skill_id: skillId, created_by: 'builtin:awb-builtin-pack' })
+    ?? await versions.save({ account_id: null, skill_id: skillId, version: 1, digest: 'test', body: 'current instructions', created_by: 'builtin:awb-builtin-pack' });
+  const assignment = await db.getRepository('RuntimeSkillAssignment').save({
+    account_id: account.id, runtime_key: 'rt-abc', skill_id: skillId, skill_version_id: version.id,
+  });
+  channel.noteConnected('first-stream', host.id);
+  await scheduler.sweep(start);
+  assert.equal(prompts.length, 0, 'a runtime-only skill assignment cannot enable the host check');
+  await db.getRepository('RuntimeSkillAssignment').update(assignment.id, { runtime_key: '*' });
+  const localSkill = await repo.save({ account_id: account.id, slug: SESSION_CHECK_SKILL, name: 'Local same-slug check' });
+  const localVersion = await versions.save({ account_id: account.id, skill_id: localSkill.id, version: 1, digest: 'local', body: 'local' });
+  await db.getRepository('RuntimeSkillAssignment').update(assignment.id, { skill_id: localSkill.id, skill_version_id: localVersion.id });
+  await scheduler.sweep(start);
+  assert.equal(prompts.length, 0, 'a shared account-local lookalike cannot enable the scheduler');
+  await db.getRepository('RuntimeSkillAssignment').update(assignment.id, { skill_id: skillId, skill_version_id: version.id });
+  channel.noteDisconnected('first-stream');
+  await scheduler.sweep(start);
+  assert.equal(prompts.length, 0, 'heartbeat alone has no delivery channel');
+  channel.noteConnected('second-stream', host.id);
+  registry.upsert({ ...initial, agent_sessions: [{ cli: 'codex', session_id: 'primary', status: 'awaiting_input' }] });
+  await Promise.all([scheduler.sweep(start), freshScheduler().sweep(start)]);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].session_id, 'backup', 'an untracked busy operator, another owner and another host are excluded');
+  assert.equal(prompts[0].driver_user_id, owner.id);
+  assert.match(prompts[0].text, /manager process startup/);
+  assert.match(prompts[0].text, /get_skill with slug "awb-session-status-check"/);
+  assert.ok(prompts[0].text.includes(version.id) && prompts[0].text.includes(version.digest));
+  assert.match(prompts[0].turn_id, /^awb-host-check-/);
+  const first = prompts[0];
+  assert.equal(reports.hostCheckTurnInProgress(backup.id), null, 'dispatch alone cannot authorize a tool call');
+  reports.noteOperatorTurn(backup.id, first.turn_id, 'started');
+  assert.equal(reports.hostCheckTurnInProgress(backup.id), first.turn_id);
+  assert.equal(reports.userTurnInProgress(backup.id), null);
+  const freshReports = new OperatorReportService(db, sessions, log);
+  freshReports.noteOperatorTurn(backup.id, first.turn_id, 'started');
+  assert.equal(freshReports.hostCheckTurnInProgress(backup.id), null, 'replay after server restart grants no continuation');
+  assert.equal(freshReports.userTurnInProgress(backup.id), null, 'replay grants no user approval');
+  reports.noteOperatorTaskTurn(first.turn_id);
+  assert.equal(reports.hostCheckTurnInProgress(backup.id), null, 'steering by an app invalidates the active review');
+  await freshScheduler().sweep(start + HOUR);
+  assert.equal(prompts.length, 1, 'a long-running review suppresses parallel reviews even in the next hour');
+  finish(first);
+  registry.upsert(initial);
+  channel.noteDisconnected('second-stream');
+  channel.noteConnected('reconnect', host.id);
+  await freshScheduler().sweep(start + 60000);
+  assert.equal(prompts.length, 1, 'server restart / manager stream reconnect retain the same stamp');
+  await scheduler.sweep(start + HOUR);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].text, /hourly check/);
+  assert.equal(prompts[1].session_id, 'primary');
+  finish(prompts[1]);
+  const next = { ...initial, instance_id: 'boot-2', started_at: new Date(start + HOUR + 1000).toISOString() };
+  registry.upsert(next);
+  await scheduler.sweep(start + HOUR + 1000);
+  assert.equal(prompts.length, 3, 'a genuinely new manager within the hour triggers another review');
+  assert.match(prompts[2].text, /manager process startup/);
+  finish(prompts[2]);
+  await freshScheduler().sweep(start + HOUR + 2000);
+  registry.upsert(initial);
+  await freshScheduler().sweep(start + HOUR + 3000);
+  assert.equal(prompts.length, 3, 'a superseded heartbeat cannot reclaim a newer boot');
+  registry.upsert(next);
+  await db.getRepository('Skill').update(skillId, { status: 'quarantined' });
+  await scheduler.sweep(start + 2 * HOUR);
+  await db.getRepository('Skill').update(skillId, { status: 'active' });
+  await storeOperators(remoteOp, foreign);
+  await scheduler.sweep(start + 2 * HOUR);
+  assert.equal(prompts.length, 3, 'disabled skill and foreign/missing operators cannot dispatch');
+  await storeOperators(primary);
+  await db.getRepository('User').update(owner.id, { status: 'rejected' });
+  await scheduler.sweep(start + 2 * HOUR);
+  assert.equal(prompts.length, 3, 'a disabled owner cannot authorize a review');
+  await db.getRepository('User').update(owner.id, { status: 'active' });
+  await scheduler.sweep(start + 4 * HOUR);
+  assert.equal(prompts.length, 4, 'only the current hour is checked when access returns');
+});

@@ -26,6 +26,9 @@ export const AGENT_SESSION_STATUSES = [
 ] as const;
 export type AgentSessionStatus = (typeof AGENT_SESSION_STATUSES)[number];
 
+/** Server-issued automatic checks remain distinguishable after a server restart. */
+export const HOST_CHECK_TURN_PREFIX = 'awb-host-check-';
+
 /** 사용자 결정을 기다리는 상태 — 카드(permission / elicitation)에 답해야 턴이 이어진다. */
 export const AGENT_SESSION_WAITING_STATUSES: ReadonlySet<string> = new Set(['awaiting_permission', 'awaiting_input']);
 
