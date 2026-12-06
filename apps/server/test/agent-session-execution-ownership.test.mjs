@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAccount, createAgent, createUser, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
+import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
 
 process.env.AGENT_DEV_MODE = 'false';
 process.env.ENCRYPTION_KEY ||= 'isolated-agent-session-execution-test-key';
@@ -314,6 +315,21 @@ test('native execution pins ownership, credential and runtime settings across am
   });
 
   await t.test('database snapshot survives a complete server reboot with no live session cache', async () => {
+    const paused = async () => (await ds.getRepository('AgentSessionExecution').findOneByOrFail({
+      manager_id: managerId, cli: 'claude', session_id: nativeId,
+    })).session_check_paused;
+    assert.equal(await paused(), false);
+    await send('cancel');
+    assert.equal(await paused(), true, 'an explicit cancel pauses scheduled continuation');
+    await ready();
+    await send('prompt', { text: 'Continue again' });
+    assert.equal(await paused(), false);
+    const strangerStop = await call(`${base}${sessionPath}/close`, { method: 'POST', headers: headers(accountB.id, otherToken) });
+    assert.equal(strangerStop.status, 403, strangerStop.text);
+    assert.equal(await paused(), false);
+    const stop = await call(`${base}${sessionPath}/close`, { method: 'POST', headers: headers(accountA.id) });
+    assert.equal(stop.status, 200, stop.text);
+    assert.equal(await paused(), true);
     removeManagerMock();
     await closeTestApp(boot.app);
     boot = null;
@@ -324,7 +340,15 @@ test('native execution pins ownership, credential and runtime settings across am
     otherToken = boot.app.get(AuthService).createSession(otherUser.id);
     installManagerMock();
     await heartbeat();
+    assert.equal(await paused(), true, 'a closed session retains its exclusion after restart');
+    await boot.app.get(AgentSessionsService).promptOnBehalf(accountA.id, owner.id, managerId, 'claude', nativeId, '[AWB session message] test');
+    assert.equal(await paused(), true, 'an automated prompt cannot reactivate a stopped session');
+    await ready();
+    const empty = await call(`${base}${sessionPath}/prompt`, { method: 'POST', headers: headers(accountA.id), body: JSON.stringify({ text: '' }) });
+    assert.equal(empty.status, 400, empty.text);
+    assert.equal(await paused(), true, 'rejected input leaves the stop in effect');
     assertPinned(await send('prompt', { text: 'Continue after server restart' }), { ...originalConfig, model: 'model-explicit', __mode: 'agent' });
+    assert.equal(await paused(), false, 'an authenticated user prompt reactivates scheduled continuation');
     assertPinned(await send('restart'), { ...originalConfig, model: 'model-explicit', __mode: 'agent' });
     const response = await call(`${base}/api/agent/sessions/credential/${pinnedCredential.id}?account_id=${accountA.id}`, { headers: managerHeaders });
     assert.equal(response.status, 200, response.text);

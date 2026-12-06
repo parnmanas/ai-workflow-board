@@ -26,6 +26,9 @@ export class AgentSessionExecution {
   /** Last human request continued by a host session check (digest only). */
   @Column({ type: 'varchar', default: '' })
   session_check_request: string;
+  /** An explicit Cancel or Stop pauses automatic continuation until the user's next prompt. */
+  @Column({ type: 'boolean', default: false })
+  session_check_paused: boolean;
   @CreateDateColumn()
   created_at: Date;
 }

@@ -9,6 +9,7 @@ import { AgentSessionCliSetting } from '../../entities/AgentSessionCliSetting';
 import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
 import { ClaudeBackendProfile } from '../../entities/ClaudeBackendProfile';
 import { Credential } from '../../entities/Credential';
+import { flushSqljs } from '../../db';
 import { profileEntityToRuntime } from '../../common/claude-backend-registry';
 import { CLI_CATALOG } from '../../common/cli-catalog';
 import type { CliRuntimeProfile } from '../../common/cli-runtime-profiles';
@@ -64,6 +65,7 @@ export class AgentSessionError extends Error {
 /** Server-only provenance; never accepted from the REST prompt body. */
 export interface SessionPromptOptions {
   duringTurn?: boolean;
+  userPrompt?: boolean;
   hostCheck?: boolean;
   messageChainDepth?: number;
   beforeDispatch?: (turnId: string) => void;
@@ -582,6 +584,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (existing && existing.account_id !== accountId) throw new AgentSessionError(403, 'account_access_denied');
     if (existing) return {
       account_id: existing.account_id,
+      session_check_paused: existing.session_check_paused,
       credential_id: existing.credential_id,
       credential_override: existing.credential_override,
       config_defaults: this.parseDefaults(existing.config_defaults),
@@ -589,6 +592,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     };
     const execution = {
       account_id: accountId,
+      session_check_paused: false,
       credential_id: await this.boundCredentialId(accountId, managerId, cli),
       credential_override: false,
       config_defaults: await this.configDefaultsFor(accountId, managerId, cli) || {},
@@ -600,6 +604,20 @@ export class AgentSessionsService implements OnModuleDestroy {
       return this.executionFor(accountId, managerId, cli, sessionId);
     }
     return execution;
+  }
+
+  private async setSessionCheckPaused(accountId: string, managerId: string, cli: string, sessionId: string, paused: boolean): Promise<void> {
+    const changed = await this.dataSource.transaction(async manager => {
+      const executions = manager.getRepository(AgentSessionExecution);
+      const address = { manager_id: managerId, cli, session_id: sessionId };
+      const result = await executions.update({ ...address, account_id: accountId, session_check_paused: !paused }, { session_check_paused: paused });
+      if (!result.affected && paused) {
+        const existing = await executions.findOne({ where: address, select: ['account_id'] });
+        if (existing && existing.account_id !== accountId) throw new AgentSessionError(403, 'account_access_denied');
+      }
+      return result.affected;
+    });
+    if (changed) await flushSqljs(this.dataSource, true);
   }
 
   private async pinExecution(managerId: string, cli: string, sessionId: string, execution: {
@@ -1748,6 +1766,9 @@ export class AgentSessionsService implements OnModuleDestroy {
       ?? await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: 'idle', driver_user_id: userId });
     const execution = await this.executionFor(accountId, managerId, cli, sessionId);
     accountId = execution.account_id;
+    if (options.userPrompt && execution.session_check_paused) {
+      await this.setSessionCheckPaused(accountId, managerId, cli, sessionId, false);
+    }
     const opensTurn = agentSessionAcceptsPrompt(state.status);
     if (!opensTurn && !options.duringTurn) {
       throw new AgentSessionError(409, 'session_busy', 'A turn is already in progress. Cancel it or wait for it to finish.');
@@ -1925,6 +1946,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     this.assertSessionId(sessionId);
     const state = this.live.get(liveKey(managerId, cli, sessionId));
     if (!state) throw new AgentSessionError(409, 'session_not_live');
+    await this.setSessionCheckPaused(accountId, managerId, cli, sessionId, true);
     this.emitRequest({ manager_id: managerId, account_id: accountId, cli, op: 'cancel', session_id: sessionId, driver_user_id: userId });
     return this.snapshot(state);
   }
@@ -1999,6 +2021,7 @@ export class AgentSessionsService implements OnModuleDestroy {
   async close(accountId: string, userId: string, managerId: string, cli: string, sessionId: string): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
     this.assertSessionId(sessionId);
+    await this.setSessionCheckPaused(accountId, managerId, cli, sessionId, true);
     const state = this.live.get(liveKey(managerId, cli, sessionId))
       ?? await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: 'closed', driver_user_id: userId });
     state.status = 'closed';
