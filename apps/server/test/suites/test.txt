@@ -118,6 +118,7 @@ test/glob-dependency-compat.test.mjs
 test/hard-budget-config.test.mjs
 test/host-models-single-source.test.mjs
 test/host-models.test.mjs
+test/host-session-check-configuration.test.mjs
 test/inflight-strand-output-liveness.test.mjs
 test/instance-registry-list-for-agent.test.mjs
 test/instant-data-source.test.mjs

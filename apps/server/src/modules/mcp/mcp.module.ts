@@ -2,6 +2,7 @@ import { EventSubscriptionsService } from '../event-subscriptions/event-subscrip
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApiKey } from '../../entities/ApiKey';
+import { SkillsModule } from '../skills/skills.module';
 import { McpController } from './mcp.controller';
 import { AgentsModule } from '../agents/agents.module';
 import { McpServicesModule } from './mcp-services.module';
@@ -34,6 +35,7 @@ import { McpOAuthModule } from '../mcp-oauth/mcp-oauth.module';
     TypeOrmModule.forFeature([ApiKey]),
     AgentsModule,
     McpServicesModule,
+    SkillsModule,
     ChatRoomsModule,
     ActionsModule,
     // Provides QaService + QaRunService for the qa-tools MCP tools.

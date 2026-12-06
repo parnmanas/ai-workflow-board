@@ -188,6 +188,7 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   // (ticket → project → key → session execution) and refuses other accounts.
   get_knowledge: 'caller',
   get_skill: 'caller',
+  configure_host_session_checks: 'full',
   // Role/permission + credential-minting + cross-account-cascade tools —
   // d6b56237's originally-reported set. Every one of these unconditionally
   // calls requireFullScopeCaller (directly, or via

@@ -54,6 +54,14 @@ account에 복사한다. 그 순간부터 fork가 shadow하고, **그 아래의 
   (`target`: `{scope:'account'}` · `{scope:'project', project_id}` · `{scope:'runtime', runtime}`; `runtime` 만
   보내는 예전 호출도 된다), `PATCH …/skills/assignments/:id` `{ skill_version_id }`(재핀), `DELETE` (해제).
 
+### 호스트 오퍼레이터의 세션 점검
+
+AWB 네이티브 세션에서 `configure_host_session_checks({enabled: true})`를 호출하면 계정 공용 범위에
+내장 `awb-session-status-check`의 발행 버전을 배정한다. 호출한 Runtime Host가 현재 속한 계정의
+소유자에게 세션 사용, 에이전트 관리, 자동화 작업 관리 권한이 필요하다. 결과의 `enabled`, `version`은
+실제 사용 상태와 배정된 버전이다. 여러 번 켜도 기존 핀을 유지한다. `enabled: false`는 이 도구가
+만든 핀만 해제한다. Knowledge → Skills에서 직접 배정하거나 버전을 바꾼 핀은 그 화면에서 관리한다.
+
 ## Knowledge — 공용 메모리 · 프로젝트 메모리 · skill
 
 화면은 Knowledge → **Memory**(Shared / Projects / Host files) 와 **Skills**(배정 · 카탈로그 · 제안)다.

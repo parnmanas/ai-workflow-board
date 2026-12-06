@@ -94,6 +94,7 @@ import type { InterruptedSessionsService } from '../../voice/interrupted-session
 import type { SessionOpenService } from '../../agent-sessions/session-open.service';
 import type { McpOAuthService } from '../../mcp-oauth/mcp-oauth.service';
 import type { SessionMessagesService } from '../../agent-sessions/session-messages.service';
+import type { SkillsService } from '../../skills/skills.service';
 import type { SessionDirectoryService } from '../../agent-sessions/session-directory.service';
 
 /**
@@ -188,6 +189,7 @@ export interface ToolContext {
   // run-now). Standalone context omits it; the tools degrade to an explicit error
   // (no background tick in standalone mode).
   automationScheduleService?: AutomationScheduleService;
+  skillsService?: SkillsService;
   artifactRefsService?: ArtifactRefsService;
   // Ticket 48d14fff: prerequisite ("blocked-by ticket") mutations. Present in
   // both modes — the standalone builder constructs a thin instance directly

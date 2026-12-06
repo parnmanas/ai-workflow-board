@@ -514,7 +514,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   // background build) but never touches a ticket row.
   graph_status: 'non-ticket',
   graph_refresh: 'non-ticket',
-  propose_skill_change: 'non-ticket',
+  propose_skill_change: 'non-ticket', configure_host_session_checks: 'non-ticket',
   qa_run_heartbeat: 'non-ticket', record_outreach_classification: 'non-ticket',
   record_qa_step: 'non-ticket',
   record_security_finding: 'non-ticket', refresh_security_checklist: 'non-ticket',

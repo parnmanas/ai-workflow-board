@@ -1,3 +1,5 @@
+import { flushSqljs } from '../../db';
+import { BuiltinSkillPackService } from './builtin-skill-pack.service';
 import { normalizeRuntimeSpec, runtimeIdentityKey } from '../../common/runtime-spec';
 import { Project } from '../../entities/Project';
 import { ACCOUNT_TARGET_KEY, parseAssignmentTarget, projectTargetKey } from './skill-assignment-target';
@@ -246,6 +248,52 @@ export class SkillsService {
       assigned_by: actorId,
       target_label: targetLabel || existing?.target_label || '',
     }));
+  }
+
+  /** Account opt-in. An ordinary assign() repins by design; this operation may only insert a missing pin. */
+  async configureHostSessionChecks(accountId: string, enabled: boolean) {
+    const slug = 'awb-session-status-check';
+    const actor = 'automation:host-session-checks';
+    const sourceId = BuiltinSkillPackService.SOURCE_ID;
+    const state = await this.dataSource.transaction(async manager => {
+      const skill = await manager.findOneBy(Skill, {
+        account_id: IsNull(), slug, source_kind: 'builtin', source_id: sourceId,
+      });
+      if (!skill) {
+        if (enabled) throw httpError(409, 'builtin_skill_unavailable', 'The built-in session check skill is unavailable.');
+        return { account_id: accountId, slug, enabled: false, assignment_id: null, version: null, managed_by_tool: false };
+      }
+      const pinKey = { account_id: accountId, runtime_key: ACCOUNT_TARGET_KEY, skill_id: skill.id };
+      const assignments = manager.getRepository(RuntimeSkillAssignment);
+      const versions = manager.getRepository(SkillVersion);
+      const builtInVersion = { account_id: IsNull(), skill_id: skill.id, created_by: `builtin:${sourceId}` };
+      if (enabled) {
+        if (skill.status !== 'active') throw httpError(409, 'skill_quarantined', 'The built-in session check skill is quarantined.');
+        const shadow = await manager.findOne(Skill, { where: { account_id: accountId, slug }, select: ['id'] });
+        if (shadow && await assignments.existsBy({ account_id: accountId, skill_id: shadow.id })) {
+          throw httpError(409, 'skill_slug_conflict', 'A separately assigned account skill uses this slug. Review its assignments in Knowledge → Skills.');
+        }
+        const latest = await versions.findOne({ where: builtInVersion, order: { version: 'DESC' }, select: ['id'] });
+        if (!latest) throw httpError(409, 'builtin_version_unavailable', 'No published built-in version is available.');
+        await assignments.createQueryBuilder().insert()
+          .values({ ...pinKey, skill_version_id: latest.id, assigned_by: actor }).orIgnore().execute();
+      } else {
+        // Atomic predicate: a manual repin changes assigned_by and transfers ownership.
+        await assignments.delete({ ...pinKey, assigned_by: actor });
+      }
+      const assignment = await assignments.findOneBy(pinKey);
+      const version = assignment ? await versions.findOneBy({ id: assignment.skill_version_id, skill_id: skill.id }) : null;
+      return {
+        account_id: accountId, slug,
+        enabled: skill.status === 'active' && !!version && version.account_id === null && version.created_by === builtInVersion.created_by,
+        assignment_id: assignment?.id ?? null, version: version?.version ?? null, managed_by_tool: assignment?.assigned_by === actor,
+        ...(assignment && assignment.assigned_by !== actor ? { note: 'An existing shared pin is managed in Knowledge → Skills.' } : {}),
+      };
+    });
+    if (this.dataSource.options.type === 'sqljs' && !await flushSqljs(this.dataSource, true)) {
+      throw httpError(503, 'skill_assignment_not_persisted', 'The session check setting could not be saved. Retry the request.');
+    }
+    return state;
   }
 
   /** 이 계정의 배정 전부 — 범위·대상·skill·핀된 버전을 사람이 읽을 수 있게. */

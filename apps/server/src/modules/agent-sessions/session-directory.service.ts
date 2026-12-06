@@ -228,6 +228,14 @@ export class SessionDirectoryService {
     private readonly sessions: AgentSessionsService,
   ) {}
 
+  /** Some host-management operations require an actual native AWB session on the calling Host. */
+  async requireNativeExecution(who: SessionCaller, ref: string): Promise<void> {
+    const sessionId = who.hostId && (this.sessions.resolveMcpSessionRef(who.hostId, ref) ?? ref);
+    if (!sessionId || !await this.dataSource.getRepository(AgentSessionExecution).existsBy({
+      account_id: who.accountId, manager_id: who.hostId, session_id: sessionId,
+    })) throw new AgentSessionError(403, 'native_session_required', 'Open this native session in AWB first.');
+  }
+
   // ─── Hosts ──────────────────────────────────────────────────────────────
 
   async listHosts(caller: McpAgentContext | undefined) {
