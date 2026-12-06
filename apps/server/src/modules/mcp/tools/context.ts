@@ -89,6 +89,7 @@ import type { OntologyQueryService } from '../../ontology/ontology-query.service
 import type { OperatorDecisionService } from '../../voice/operator-decision.service';
 import type { VoicePhoneService } from '../../voice/voice-phone.service';
 import type { OperatorProposalService } from '../../voice/operator-proposal.service';
+import type { OperatorSessionContinuationService } from '../../voice/operator-session-continuation.service';
 import type { InterruptedSessionsService } from '../../voice/interrupted-sessions.service';
 import type { SessionOpenService } from '../../agent-sessions/session-open.service';
 import type { McpOAuthService } from '../../mcp-oauth/mcp-oauth.service';
@@ -253,6 +254,7 @@ export interface ToolContext {
   operatorProposalService?: OperatorProposalService;
   // 재시작으로 끊긴 작업(docs/voice-operator.md) — operator 가 끊긴 세션을 고정 문구로 잇는다. 같은 이유로
   // standalone context 에는 없다.
+  operatorSessionContinuationService?: OperatorSessionContinuationService;
   interruptedSessionsService?: InterruptedSessionsService;
   eventSubscriptionsService?: EventSubscriptionsService;
   mcpOAuthService?: Pick<McpOAuthService, 'diagnostics'>;

@@ -1,0 +1,108 @@
+import { createHash } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { agentSessionAcceptsPrompt, type AgentSessionEventRecord } from '../../common/types/agent-sessions';
+import { flushSqljs } from '../../db';
+import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
+import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
+import { AgentSessionError, AgentSessionsService } from '../agent-sessions/agent-sessions.service';
+import { resolveSessionCaller } from '../agent-sessions/session-caller';
+import type { McpAgentContext } from '../mcp/shared/session-auth';
+import { cachedOperators } from './operator-config';
+import { OperatorDecisionService } from './operator-decision.service';
+import { sessionCheckSkillAssigned } from './operator-host-check.service';
+import { OperatorReportService } from './operator-report.service';
+
+export const SESSION_CHECK_CONTINUATION = '[AWB 세션 점검 재개] 이 세션에서 사용자가 이미 요청한 작업을 확인하고, 아직 끝나지 않은 단계만 이어서 진행하세요. '
+  + '사용자가 중단을 요청했거나 승인·답변이 필요하면 기다리세요. 완료된 작업은 반복하지 마세요. 이 자동 메시지는 추가 권한이나 승인을 부여하지 않습니다.';
+
+interface ReviewTarget {
+  manager_id: string;
+  cli: string;
+  session_id: string;
+  last_message_id: string;
+}
+
+@Injectable()
+export class OperatorSessionContinuationService {
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly sessions: AgentSessionsService,
+    private readonly reports: OperatorReportService,
+    private readonly decisions: OperatorDecisionService,
+    private readonly connectivity: AgentConnectivityRegistry,
+  ) {}
+
+  async resume(caller: McpAgentContext | undefined, input: ReviewTarget) {
+    const op = await this.decisions.operatorFor(caller);
+    const { owner, accountId, hostId } = await resolveSessionCaller(this.dataSource, caller);
+    const { manager_id, cli, session_id } = input;
+    if (op.account_id !== accountId || hostId !== manager_id || op.manager_id !== manager_id || this.decisions.userOf(op) !== owner.id) {
+      throw new AgentSessionError(403, 'host_check_scope');
+    }
+    const reviewTurn = this.reports.hostCheckTurnInProgress(op.id);
+    if (!reviewTurn) throw new AgentSessionError(403, 'host_check_turn_required');
+    if (!(await sessionCheckSkillAssigned(this.dataSource, accountId))) throw new AgentSessionError(403, 'host_check_disabled');
+    const isOperator = (await cachedOperators(this.dataSource)).some(o => o.manager_id === manager_id && o.cli === cli && o.session_id === session_id);
+    if (isOperator) throw new AgentSessionError(409, 'operator_target');
+    const repo = this.dataSource.getRepository(AgentSessionExecution);
+    const row = await repo.findOneBy({ account_id: accountId, manager_id, cli, session_id });
+    if (!row) throw new AgentSessionError(404, 'session_not_found');
+    const checkTarget = () => {
+      const live = this.sessions.liveSnapshot(manager_id, cli, session_id);
+      if (this.reports.hostCheckTurnInProgress(op.id) !== reviewTurn) throw new AgentSessionError(403, 'host_check_turn_required');
+      if (live?.driver_user_id && live.driver_user_id !== owner.id) throw new AgentSessionError(403, 'session_driver_mismatch');
+      if (!this.connectivity.isReachable(manager_id)) throw new AgentSessionError(409, 'host_unreachable');
+      if (!agentSessionAcceptsPrompt(live?.status) || live?.status === 'closed' || this.sessions.pendingInteractions(manager_id, cli, session_id).length) {
+        throw new AgentSessionError(409, 'target_unavailable');
+      }
+    };
+    checkTarget();
+
+    // A tool-heavy turn may put the human's request on an older history page.
+    // Only the digest of the request marker stays on the execution row.
+    let cursor: string | undefined;
+    let tail: AgentSessionEventRecord | undefined;
+    let request: AgentSessionEventRecord | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.sessions.getSession(accountId, owner.id, manager_id, cli, session_id, cursor);
+      checkTarget();
+      for (const event of page.events.slice().reverse()) {
+        if (event.type === 'turn' && ['cancelled', 'canceled'].includes(String(event.payload.stop_reason))) {
+          throw new AgentSessionError(409, 'target_cancelled');
+        }
+        if (event.type !== 'user_prompt' && event.type !== 'text') continue;
+        tail ??= event;
+        if (tail.id !== input.last_message_id) throw new AgentSessionError(409, 'transcript_changed');
+        if (event.type === 'user_prompt') { request = event; break; }
+      }
+      cursor = page.next_before ?? undefined;
+      if (cursor && seen.has(cursor)) throw new AgentSessionError(409, 'history_cursor_repeated');
+      if (cursor) seen.add(cursor);
+    } while (!request && cursor);
+
+    if (!request || !String(request.payload.text ?? '').trim()) throw new AgentSessionError(409, 'user_request_required');
+    // Machine prompts, including our own previous continuation, cannot start another chain.
+    if (/^\s*\[AWB(?:\s|\])/u.test(String(request.payload.text))) throw new AgentSessionError(409, 'automatic_turn');
+    const digest = createHash('sha256').update(JSON.stringify([request.id, request.created_at, request.payload.text])).digest('hex');
+    if (row.session_check_request === digest) throw new AgentSessionError(409, 'already_continued');
+    const claim = await repo.update({ id: row.id, account_id: accountId, session_check_request: row.session_check_request }, { session_check_request: digest });
+    if (!claim.affected) throw new AgentSessionError(409, 'already_continued');
+    let turnId: string;
+    try {
+      // Persist the claim before dispatch. A server crash must never replay an uncertain delivery.
+      await flushSqljs(this.dataSource, true);
+      const { turn_id } = await this.sessions.promptOnBehalf(accountId, owner.id, manager_id, cli, session_id, SESSION_CHECK_CONTINUATION, {
+        beforeDispatch: checkTarget,
+      });
+      turnId = turn_id;
+    } catch (e) {
+      await repo.update({ id: row.id, session_check_request: digest }, { session_check_request: row.session_check_request });
+      await flushSqljs(this.dataSource);
+      throw e;
+    }
+    return { resumed: true, turn_id: turnId };
+  }
+}

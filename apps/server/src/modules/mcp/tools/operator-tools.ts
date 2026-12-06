@@ -169,6 +169,24 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
   );
 
   server.tool(
+    'continue_unfinished_session',
+    'During a scheduled host check, continue an idle non-operator AWB session on your own Host after reading its recent messages. '
+      + 'Pass the latest message id from get_session_messages. Sends a fixed prompt once per existing user request.',
+    {
+      manager_id: z.string().min(1), cli: z.string().min(1), session_id: z.string().min(1),
+      last_message_id: z.string().min(1).max(200),
+    },
+    async (args, extra) => {
+      if (!ctx.operatorSessionContinuationService) return unavailable();
+      try {
+        return ok(await ctx.operatorSessionContinuationService.resume(getCallerAgent(extra), args));
+      } catch (e: any) {
+        return failure(e);
+      }
+    },
+  );
+
+  server.tool(
     'resume_interrupted_session',
     `${WHO} Continues an Agent Session whose turn was cut off when its Runtime Host's agent-manager restarted (an update ` +
     'or restart_manager) — only the sessions an AWB work report listed as "interrupted", within 6 hours, once each. AWB ' +

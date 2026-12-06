@@ -71,6 +71,7 @@ import { OperatorProposalService } from '../voice/operator-proposal.service';
 import { SessionOpenService } from '../agent-sessions/session-open.service';
 import { SessionMessagesService } from '../agent-sessions/session-messages.service';
 import { SessionDirectoryService } from '../agent-sessions/session-directory.service';
+import { OperatorSessionContinuationService } from '../voice/operator-session-continuation.service';
 import { InterruptedSessionsService } from '../voice/interrupted-sessions.service';
 
 // Module-level log reference, set from McpController.onModuleInit
@@ -194,6 +195,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly operatorDecisionService: OperatorDecisionService,
     // 작업 제안 — operator 가 다른 세션에 시킬 일을 제안하고, 사용자 승인 뒤 보낸다(VoiceModule).
     private readonly operatorProposalService: OperatorProposalService,
+    private readonly operatorSessionContinuationService: OperatorSessionContinuationService,
     private readonly interruptedSessionsService: InterruptedSessionsService,
     private readonly eventSubscriptionsService: EventSubscriptionsService,
     private readonly sessionMessagesService: SessionMessagesService,
@@ -324,6 +326,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       sessionMessagesService: this.sessionMessagesService,
       sessionOpenService: this.sessionOpenService,
       sessionDirectoryService: this.sessionDirectoryService,
+      operatorSessionContinuationService: this.operatorSessionContinuationService,
       interruptedSessionsService: this.interruptedSessionsService,
       businessMailService: this.businessMailService,
       businessWorkflowService: this.businessWorkflowService,

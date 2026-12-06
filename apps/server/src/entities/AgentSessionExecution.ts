@@ -23,6 +23,9 @@ export class AgentSessionExecution {
   config_defaults: string;
   @Column({ type: 'text', nullable: true, default: null })
   runtime_profile: string | null;
+  /** Last human request continued by a host session check (digest only). */
+  @Column({ type: 'varchar', default: '' })
+  session_check_request: string;
   @CreateDateColumn()
   created_at: Date;
 }

@@ -530,6 +530,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   answer_session_question: 'non-ticket',
   propose_session_prompt: 'non-ticket',
   send_session_prompt_proposal: 'non-ticket',
+  continue_unfinished_session: 'non-ticket',
   resume_interrupted_session: 'non-ticket',
   withdraw_session_prompt_proposal: 'non-ticket',
   list_session_prompt_proposals: 'non-ticket',
