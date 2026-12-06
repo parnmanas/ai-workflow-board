@@ -203,7 +203,7 @@ export class SessionMessagesService {
     return { status: 'submitted', from, to, turn_id: result.turn_id, chain_depth: depth, ...(opened ? { opened: true } : {}) };
   }
 
-  async history(caller: McpAgentContext | undefined, input: Omit<SessionMessageInput, 'content'> & { before?: string }) {
+  async history(caller: McpAgentContext | undefined, input: Omit<SessionMessageInput, 'content'> & { before?: string; limit?: number }) {
     const { accountId, owner } = await resolveSessionCaller(this.dataSource, caller);
     const to = await this.locateTarget(accountId, owner.id, input);
     const live = this.sessions.liveSnapshot(to.manager_id, to.cli, to.session_id);
@@ -212,6 +212,10 @@ export class SessionMessagesService {
     const messages = page.events.filter(e => e.type === 'user_prompt' || e.type === 'text').map(e => ({
       id: e.id, turn_id: e.turn_id, created_at: e.created_at, role: e.type === 'user_prompt' ? 'user' : 'assistant', text: e.payload.text,
     }));
+    if (input.limit && messages.length > input.limit) {
+      const tail = messages.slice(-input.limit);
+      return { ...to, status: page.live.status, messages: tail, next_before: tail[0].id };
+    }
     return { ...to, status: page.live.status, messages, next_before: page.next_before };
   }
 }

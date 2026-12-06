@@ -111,6 +111,9 @@ test('an authorized host check can continue an existing human request once', asy
       await deny('target_unavailable');
     }
     targetState.status = 'ready';
+    await executions.update(target, { session_check_paused: true });
+    await deny('target_unavailable');
+    await executions.update(target, { session_check_paused: false });
     pending = [{ id: 'pending-question', async: true }];
     await deny('target_unavailable');
     pending = [];

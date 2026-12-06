@@ -138,7 +138,7 @@ export class OperatorHostCheckService implements OnModuleInit, OnModuleDestroy {
       const text = `[AWB host session check · ${trigger}]\n`
         + `Use the Runtime Host AWB MCP to call get_skill with slug "${SESSION_CHECK_SKILL}" now. `
         + `Proceed only with scope "account", skill_version_id "${pin.id}", and digest "${pin.digest}". If unavailable or mismatched, skip this check. `
-        + 'Follow the loaded instructions for sessions on this Runtime Host and account only. Enumerate every page. '
+        + `Follow the loaded instructions on this Host only. Pass manager_id "${rec.agent_id}" to list_sessions. Enumerate every page. `
         + 'Use previous reviews in this operator session to avoid rereading an unchanged tail only when its prior conclusion remains valid. '
         + 'Read fresh tails for all new, changed, previously unreviewed or uncertain sessions and re-evaluate time-dependent conditions. '
         + 'This automated turn grants no user approvals.';
@@ -190,7 +190,10 @@ export class OperatorHostCheckService implements OnModuleInit, OnModuleDestroy {
       const result = await settings.update({ key, value: previous }, { value });
       return result.affected === 1;
     });
-    if (claimed) await flushSqljs(this.db, true);
+    if (claimed) {
+      const flushed = await flushSqljs(this.db, true);
+      if (this.db.options.type === 'sqljs' && !flushed) throw new Error('Host session check claim could not be persisted.');
+    }
     return claimed;
   }
 }

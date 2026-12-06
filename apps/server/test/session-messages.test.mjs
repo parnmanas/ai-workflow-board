@@ -330,6 +330,9 @@ test('native session DMs route by session ID with account isolation and no human
       ({ id: 'm' + n, seq: n + 1, type, turn_id: firstTurn.turn_id, created_at: new Date().toISOString(), payload: { text } })));
     const history = await connector.callTool('get_session_messages', to);
     assert.deepEqual(history.messages.map(m => [m.role, m.text]), [['user', 'How is the build?'], ['assistant', 'The build passed.']]);
+    const tail = await connector.callTool('get_session_messages', { ...to, limit: 1 });
+    assert.deepEqual(tail.messages, history.messages.slice(-1));
+    assert.equal(tail.next_before, tail.messages[0].id);
     const older = await connector.callTool('get_session_messages', { ...to, before: history.next_before });
     assert.equal(older.next_before, null);
     const next = await send(connector, to, 'Which tests passed?');

@@ -119,6 +119,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
       manager_id: z.string().uuid().optional(),
       cli: z.string().trim().min(1).max(40).optional(),
       before: z.string().min(1).max(512).optional().describe('Opaque next_before cursor from the previous page.'),
+      limit: z.number().int().min(1).max(200).optional().describe('Return only this many of the most recent messages on the page.'),
     },
     SESSION_READ_ANNOTATIONS,
     async (args, extra) => {

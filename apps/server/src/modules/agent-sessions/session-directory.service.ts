@@ -366,6 +366,7 @@ export class SessionDirectoryService {
         effort: settings.effort?.value ?? null,
         mode: settings.mode?.value ?? null,
         opened_in_awb: !!execution,
+        ...(execution?.session_check_paused ? { session_check_paused: true } : {}),
         ...(context.isYou(address) ? { is_you: true } : {}),
         ...(context.operator(address) ? { operator: context.operator(address)!.name } : {}),
       };

@@ -9,7 +9,7 @@ import { AgentConnectivityRegistry } from '../../services/agent-connectivity.reg
 import { AgentSessionError, AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { resolveSessionCaller } from '../agent-sessions/session-caller';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
-import { cachedOperators } from './operator-config';
+import { readOperators } from './operator-config';
 import { OperatorDecisionService } from './operator-decision.service';
 import { sessionCheckSkillAssigned } from './operator-host-check.service';
 import { OperatorReportService } from './operator-report.service';
@@ -43,12 +43,20 @@ export class OperatorSessionContinuationService {
     }
     const reviewTurn = this.reports.hostCheckTurnInProgress(op.id);
     if (!reviewTurn) throw new AgentSessionError(403, 'host_check_turn_required');
-    if (!(await sessionCheckSkillAssigned(this.dataSource, accountId))) throw new AgentSessionError(403, 'host_check_disabled');
-    const isOperator = (await cachedOperators(this.dataSource)).some(o => o.manager_id === manager_id && o.cli === cli && o.session_id === session_id);
-    if (isOperator) throw new AgentSessionError(409, 'operator_target');
+    const checkAssignment = async () => {
+      const operators = await readOperators(this.dataSource);
+      if (!operators.some(o => o.id === op.id && o.manager_id === manager_id && o.account_id === accountId
+        && o.session_id === op.session_id && o.cli === op.cli && o.created_by === owner.id)) throw new AgentSessionError(403, 'host_check_scope');
+      if (operators.some(o => o.manager_id === manager_id && o.cli === cli && o.session_id === session_id)) {
+        throw new AgentSessionError(409, 'operator_target');
+      }
+      if (!(await sessionCheckSkillAssigned(this.dataSource, accountId))) throw new AgentSessionError(403, 'host_check_disabled');
+    };
+    await checkAssignment();
     const repo = this.dataSource.getRepository(AgentSessionExecution);
     const row = await repo.findOneBy({ account_id: accountId, manager_id, cli, session_id });
     if (!row) throw new AgentSessionError(404, 'session_not_found');
+    if (row.session_check_paused) throw new AgentSessionError(409, 'target_unavailable');
     const checkTarget = () => {
       const live = this.sessions.liveSnapshot(manager_id, cli, session_id);
       if (this.reports.hostCheckTurnInProgress(op.id) !== reviewTurn) throw new AgentSessionError(403, 'host_check_turn_required');
@@ -85,22 +93,40 @@ export class OperatorSessionContinuationService {
 
     if (!request || !String(request.payload.text ?? '').trim()) throw new AgentSessionError(409, 'user_request_required');
     // Machine prompts, including our own previous continuation, cannot start another chain.
-    if (/^\s*\[AWB(?:\s|\])/u.test(String(request.payload.text))) throw new AgentSessionError(409, 'automatic_turn');
+    const requestText = String(request.payload.text).trim().replace(/\s+/gu, ' ');
+    if (/^\[AWB(?:\s|\])/u.test(requestText)
+      || requestText === '[Your previous response had no visible output. Please continue and produce a user-visible response.]') {
+      throw new AgentSessionError(409, 'automatic_turn');
+    }
     const digest = createHash('sha256').update(JSON.stringify([request.id, request.created_at, request.payload.text])).digest('hex');
     if (row.session_check_request === digest) throw new AgentSessionError(409, 'already_continued');
-    const claim = await repo.update({ id: row.id, account_id: accountId, session_check_request: row.session_check_request }, { session_check_request: digest });
+    const claim = await this.dataSource.transaction(manager => manager.getRepository(AgentSessionExecution).update(
+      { id: row.id, account_id: accountId, session_check_paused: false, session_check_request: row.session_check_request }, { session_check_request: digest },
+    ));
     if (!claim.affected) throw new AgentSessionError(409, 'already_continued');
+    let dispatchStarted = false;
     let turnId: string;
     try {
       // Persist the claim before dispatch. A server crash must never replay an uncertain delivery.
-      await flushSqljs(this.dataSource, true);
+      const flushed = await flushSqljs(this.dataSource, true);
+      if (this.dataSource.options.type === 'sqljs' && !flushed) throw new AgentSessionError(503, 'claim_not_persisted');
+      const current = await resolveSessionCaller(this.dataSource, caller);
+      if (current.owner.id !== owner.id || current.accountId !== accountId) throw new AgentSessionError(403, 'host_check_scope');
+      await checkAssignment();
+      if (!await repo.existsBy({ id: row.id, account_id: accountId, session_check_paused: false, session_check_request: digest })) {
+        throw new AgentSessionError(409, 'target_unavailable');
+      }
       const { turn_id } = await this.sessions.promptOnBehalf(accountId, owner.id, manager_id, cli, session_id, SESSION_CHECK_CONTINUATION, {
-        beforeDispatch: checkTarget,
+        beforeDispatch: () => { checkTarget(); dispatchStarted = true; },
       });
       turnId = turn_id;
     } catch (e) {
-      await repo.update({ id: row.id, session_check_request: digest }, { session_check_request: row.session_check_request });
-      await flushSqljs(this.dataSource);
+      if (!dispatchStarted) {
+        await this.dataSource.transaction(manager => manager.getRepository(AgentSessionExecution).update(
+          { id: row.id, session_check_request: digest }, { session_check_request: row.session_check_request },
+        ));
+        await flushSqljs(this.dataSource);
+      }
       throw e;
     }
     return { resumed: true, turn_id: turnId };
