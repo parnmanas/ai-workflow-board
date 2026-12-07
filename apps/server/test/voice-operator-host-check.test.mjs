@@ -112,6 +112,11 @@ test('host checks coalesce hourly and startup triggers across concurrent schedul
   await scheduler.sweep(start + HOUR + 1000);
   assert.equal(prompts.length, 3, 'a genuinely new manager within the hour triggers another review');
   assert.match(prompts[2].text, /manager process startup/);
+  for (const { text } of [prompts[1], prompts[2]]) {
+    assert.match(text, /prefer a lightweight, low-cost model/i);
+    assert.match(text, /multiple lightweight subagents in parallel/i);
+    assert.match(text, /call continue_unfinished_session yourself in this operator turn/i);
+  }
   finish(prompts[2]);
   await freshScheduler().sweep(start + HOUR + 2000);
   registry.upsert(initial);

@@ -139,6 +139,8 @@ export class OperatorHostCheckService implements OnModuleInit, OnModuleDestroy {
         + `Use the Runtime Host AWB MCP to call get_skill with slug "${SESSION_CHECK_SKILL}" now. `
         + `Proceed only with scope "account", skill_version_id "${pin.id}", and digest "${pin.digest}". If unavailable or mismatched, skip this check. `
         + `Follow the loaded instructions on this Host only. Pass manager_id "${rec.agent_id}" to list_sessions. Enumerate every page. `
+        + 'Prefer a lightweight, low-cost model for this review. When several sessions need review, delegate separate batches to multiple lightweight subagents in parallel if available. '
+        + 'Make the final continuation decisions and call continue_unfinished_session yourself in this operator turn. '
         + 'Use previous reviews in this operator session to avoid rereading an unchanged tail only when its prior conclusion remains valid. '
         + 'Read fresh tails for all new, changed, previously unreviewed or uncertain sessions and re-evaluate time-dependent conditions. '
         + 'This automated turn grants no user approvals.';
