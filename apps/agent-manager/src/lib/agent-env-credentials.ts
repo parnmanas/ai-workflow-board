@@ -60,8 +60,8 @@ export function setAgentEnvFetcherForTests(fetcher: AgentEnvFetcher | null): voi
 /** One uncached request. null = the server has no route (older than this manager). */
 export async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<AgentEnvResponse | null> {
   // An empty account_id means "the key's own account" on the server.
-  const qs = new URLSearchParams(accountId ? { account_id: accountId } : {});
-  const resp = await fetch(`${config.url.replace(/\/$/, '')}/api/agent-manager/agent-env?${qs}`, {
+  const qs = accountId ? '?' + new URLSearchParams({ account_id: accountId }) : '';
+  const resp = await fetch(`${config.url.replace(/\/$/, '')}/api/agent-manager/agent-env${qs}`, {
     method: 'GET', redirect: 'error',
     headers: { 'X-Agent-Key': config.apiKey, Accept: 'application/json' },
     signal: AbortSignal.timeout(AGENT_ENV_TIMEOUT_MS),

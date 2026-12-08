@@ -80,7 +80,9 @@ test('runs the command with the logins granted now, not the launch-time ones', a
   });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].key, KEY);
-  assert.equal(requests[0].url, '/api/agent-manager/agent-env?');
+  const asked = new URL(requests[0].url, url);
+  assert.equal(asked.pathname, '/api/agent-manager/agent-env');
+  assert.equal(asked.searchParams.has('account_id'), false, 'no account_id: the server uses the key account');
   assert.match(result.stderr, /with-logins: 2 current login\(s\)/);
   for (const secret of ['edited-secret', 'added-secret', 'launch-secret', 'revoked-secret']) {
     assert.ok(!result.stderr.includes(secret), 'wrapper output must not carry login values');
