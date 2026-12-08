@@ -118,7 +118,8 @@ test('authenticated navigation switches live while user names and project conten
   for (const [locale, tickets] of [['ko', '티켓'], ['ja', 'チケット'], ['zh-CN', '工单'], ['en', 'Tickets']]) {
     await sidebar.getByTestId('language-select').selectOption(locale);
     await expect(sidebar.getByText(tickets, { exact: true })).toBeVisible();
-    await expect(sidebar.getByText('저장', { exact: true })).toBeVisible();
+    // The signed-in user's name lives in the header account menu (docs/app-modes.md "화면 틀과 모바일").
+    await expect(page.getByTestId('account-menu')).toHaveAccessibleName(/저장$/);
     await expect(page.getByText('설정 / Settings / 日本語', { exact: true })).toBeVisible();
   }
   expect(errors).toEqual([]);
@@ -165,13 +166,16 @@ test.describe('Password manager', () => {
       await page.goto('/library');
       if (mobile) await page.getByRole('button', { name: 'Open navigation' }).click();
       const sidebar = page.getByTestId('app-sidebar');
-      await expect(sidebar.getByRole('button', { name: 'Password manager', exact: true })).toBeVisible();
+      // Settings › Security groups the personal vault, credentials and API keys (docs/app-modes.md "보안").
+      await expect(sidebar.getByRole('button', { name: 'Security', exact: true })).toBeVisible();
       await sidebar.getByTestId('language-select').selectOption('ko');
       const settings = sidebar.getByRole('region', { name: '설정', exact: true });
       const title = '비밀번호 관리자';
-      const credentials = settings.getByRole('button', { name: '인증 정보', exact: true });
-      await expect(credentials.locator('xpath=following-sibling::*[1]')).toHaveAccessibleName(title);
+      await settings.getByRole('button', { name: '보안', exact: true }).click();
+      await expect(page).toHaveURL(/\/settings\/security$/);
+      if (mobile) await page.getByRole('button', { name: '개방형 탐색' }).click();
       const menuItem = settings.getByRole('button', { name: title, exact: true });
+      await expect(menuItem.locator('xpath=following-sibling::*[1]')).toHaveAccessibleName('인증 정보');
       await menuItem.click();
       await expect(page).toHaveURL(/\/settings\/password-manager$/);
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
@@ -187,7 +191,7 @@ test.describe('Password manager', () => {
       } else {
         await expect(menuItem).toHaveAttribute('aria-current', 'page');
         await settings.getByRole('button', { name: '설정 개요', exact: true }).click();
-        await page.getByRole('region', { name: '계정', exact: true }).getByRole('button', { name: new RegExp(title) }).click();
+        await page.getByRole('region', { name: '보안', exact: true }).getByRole('button', { name: new RegExp(title) }).click();
         await expect(page).toHaveURL(/\/settings\/password-manager$/);
         await expect(setup).toBeVisible();
       }
