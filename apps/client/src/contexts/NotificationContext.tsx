@@ -16,6 +16,7 @@ import { useToast } from './ToastContext';
 import { useBoardStreamEvent } from './BoardStreamContext';
 import { renderMentionPreview } from '../utils/mentionPreview';
 import { ticketPath } from '../utils/ticketPath';
+import { useBaseTitle } from '../modes/title';
 import { ticketStatusLabel } from '../tickets/status';
 import {
   getNotificationPrefs,
@@ -659,12 +660,14 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   // and never restore it, so the tab claimed exactly one unread forever.
   const totalUnread =
     counts.mentions + counts.chat.total + counts.tickets.total;
+  // The base carries the current workspace ("Dev · AWB", src/modes/title.ts).
+  const baseTitle = useBaseTitle();
   useEffect(() => {
-    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${BASE_TITLE}` : BASE_TITLE;
+    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${baseTitle}` : baseTitle;
     return () => {
       document.title = BASE_TITLE;
     };
-  }, [totalUnread]);
+  }, [totalUnread, baseTitle]);
 
   // ─── Prefs + permission ─────────────────────────────────────────────
   const setPref = useCallback(<K extends keyof NotificationPrefs,>(key: K, value: NotificationPrefs[K]) => {

@@ -1,5 +1,6 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
+import { Link } from 'react-router-dom';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import type { Credential, Project } from '../../types';
@@ -192,7 +193,11 @@ export default function ProjectForm({ project, accountId, credentials, hosts, on
               : []),
           ]}
         />
-        <div style={HELP}>{translate('clone·push 에 쓰는 계정 Credential. 연결 테스트도 이 값으로 인증합니다.')}</div>
+        <div style={HELP}>
+          {translate('clone·push 에 쓰는 계정 Credential. 연결 테스트도 이 값으로 인증합니다.')}{' '}
+          {/* The project only names its credential; values are kept and edited in Settings → Security. */}
+          <Link to="/settings/credentials" style={{ color: 'inherit', textDecoration: 'underline' }}>{translate('Add or manage credentials in Settings → Security')}</Link>
+        </div>
       </div>
 
       <div>

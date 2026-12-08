@@ -17,6 +17,7 @@ export default function BusinessLayout() {
     <div className="business-topbar">
       <div className="business-brand"><span className="business-brand-icon"><BusinessIcon name="formation" /></span><span>{translate('Business')} <small>{translate('설립부터 성장까지')}</small></span></div>
       <nav className="business-nav" aria-label={translate('Business 메뉴')}>
+        {(business || marketing) && <NavLink to="/business/home" end><BusinessIcon name="home" size={17} /><span>{translate('Home')}</span></NavLink>}
         {business && <>
           <NavLink to={`/business${suffix}`} end><BusinessIcon name="overview" size={17} /><span>{translate('전체 흐름')}</span></NavLink>
           <NavLink to={`/business/operations${suffix}`}><BusinessIcon name="workflow" size={17} /><span>{translate('운영')}</span></NavLink>

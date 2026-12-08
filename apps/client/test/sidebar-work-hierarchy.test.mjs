@@ -1,5 +1,9 @@
 import { ui } from './helpers/i18n.mjs';
-// 사이드바 WORK 계층 실렌더 회귀 테스트 (티켓 03ca8b5b → board-less, docs/tickets.md).
+// 사이드바 작업 공간 메뉴의 계층(Teams / Missions) 실렌더 회귀 테스트
+// (티켓 03ca8b5b → board-less, docs/tickets.md → 작업 공간, docs/app-modes.md).
+//
+// 작업 공간이 생긴 뒤: Teams / Missions 는 '자동화·AI' 작업 공간 메뉴에, Tickets 는 '개발'
+// 메뉴에 있다. 메뉴는 <section aria-labelledby="sidebar-workspace"> 하나이고 URL 이 고른다.
 //
 // 소스 정규식이나 모델 단위 테스트(work-navigation.test.mjs)만으로는 "실제로 그려지고
 // 클릭하면 이동하는가"를 고정하지 못한다 — 목록은 훅이 fetch 로 가져오고, 접기/펼치기와
@@ -7,8 +11,8 @@ import { ui } from './helpers/i18n.mjs';
 // provider 스택(Router > Toast > Auth > BoardStream > Notification) 위에 마운트한다.
 //
 // 여기서 고정하는 계약:
-//   1. WORK 에 Tickets(평평한 한 줄) / Teams / Missions 가 그 순서로, 단수
-//      'Orchestration' 도 Boards 도 없이 보인다
+//   1. 자동화·AI 메뉴에 Teams / Missions 가 그 순서로, 단수 'Orchestration' 도 Boards 도
+//      없이 보이고, Tickets(평평한 한 줄)는 개발 메뉴에 있다
 //   2. Teams / Missions 아래 실제 팀/미션이 서브메뉴로 뜨고, 클릭하면 기존 상세 경로로 이동한다
 //   3. Teams 화면에서 Missions 가 같이 active 로 보이지 않는다
 //   4. 접기/펼치기가 두 계층 메뉴 모두에서 같게 동작한다
@@ -141,7 +145,7 @@ async function flush(times = 8) {
 
 async function mountSidebar(t, options = {}) {
   const {
-    entry = `${BASE}/tickets`,
+    entry = `${BASE}/automation`,
     teams = DEFAULT_TEAMS,
     missions = DEFAULT_MISSIONS,
     ticketUnread = 0,
@@ -247,10 +251,10 @@ function orchestrationUpdateWire(overrides = {}) {
   };
 }
 
-/** WORK 섹션(<section aria-labelledby="sidebar-work">) 안의 요소만 본다. */
+/** 지금 작업 공간 메뉴(<section aria-labelledby="sidebar-workspace">) 안의 요소만 본다. */
 function workSection(view) {
-  const section = view.container.querySelector('section[aria-labelledby="sidebar-work"]');
-  assert.ok(section, 'WORK 섹션이 렌더되지 않았다');
+  const section = view.container.querySelector('section[aria-labelledby="sidebar-workspace"]');
+  assert.ok(section, '작업 공간 메뉴가 렌더되지 않았다');
   return section;
 }
 
@@ -273,7 +277,7 @@ function findByText(root, text) {
 
 function groupRow(view, label) {
   const button = findByText(workSection(view), label);
-  assert.ok(button, `WORK 에 '${label}' 메뉴가 없다`);
+  assert.ok(button, `작업 공간 메뉴에 '${label}' 이 없다`);
   return button;
 }
 
@@ -290,17 +294,29 @@ function subItemLabels(view, label) {
     .filter((text) => !text.startsWith(ui("더보기")) && text !== ui('접기'));
 }
 
-test('① WORK 에 Tickets / Teams / Missions 가 그 순서로 보이고 단수 표기도 Boards 도 없다', async (t) => {
+test('① 자동화·AI 메뉴에 Teams / Missions 가 그 순서로 보이고 단수 표기도 Boards 도 없다', async (t) => {
   const { view } = await mountSidebar(t);
   const section = workSection(view);
+  assert.equal(section.getAttribute('data-workspace'), 'automation');
   const labels = buttonsIn(section)
     .map(labelOf)
     .filter((text) => ['Tickets', 'Teams', 'Missions', 'Boards', 'Orchestration'].includes(text));
 
-  assert.deepEqual(labels, ['Tickets', 'Teams', 'Missions']);
+  assert.deepEqual(labels, ['Teams', 'Missions']);
   assert.equal(Boolean(subList(view, 'Boards')), false, 'Boards 서브메뉴는 없어졌다');
   assert.ok(!section.textContent.includes('Orchestration '), '단수 Orchestration 표기가 남아 있다');
   assert.doesNotMatch(section.textContent, /Orchestration(?!s)/);
+});
+
+test('①-b Tickets 는 개발 메뉴의 평평한 한 줄이고 Teams / Missions 는 거기 없다', async (t) => {
+  const { view } = await mountSidebar(t, { entry: `${BASE}/tickets` });
+  const section = workSection(view);
+  assert.equal(section.getAttribute('data-workspace'), 'dev');
+  const labels = buttonsIn(section)
+    .map(labelOf)
+    .filter((text) => ['Tickets', 'Teams', 'Missions', 'Boards', 'Orchestration'].includes(text));
+  assert.deepEqual(labels, ['Tickets']);
+  assert.equal(Boolean(subList(view, 'Teams')), false, 'Teams 서브메뉴는 개발 메뉴에 없다');
 });
 
 test('② 계층 메뉴 아래 실제 팀/미션이 서브메뉴로 뜬다', async (t) => {
@@ -311,7 +327,7 @@ test('② 계층 메뉴 아래 실제 팀/미션이 서브메뉴로 뜬다', asy
 });
 
 test('②-b Tickets 줄은 계정 전체 읽지 않은 티켓 코멘트 수를 배지로 보인다', async (t) => {
-  const { view } = await mountSidebar(t, { ticketUnread: 4 });
+  const { view } = await mountSidebar(t, { ticketUnread: 4, entry: `${BASE}/tickets` });
   const row = groupRow(view, 'Tickets');
   assert.match(row.textContent, /4/);
   assert.ok(row.querySelector(`[aria-label="${ui('읽지 않은 티켓 코멘트 {0}건', {0: 4})}"]`), '배지 라벨에 건수가 실린다');
@@ -337,8 +353,8 @@ test('④ 최상위 메뉴를 누르면 각자의 목록 화면으로 이동한�
   click(groupRow(view, 'Missions'));
   assert.equal(probe.pathname, `${BASE}/missions`);
 
-  click(groupRow(view, 'Tickets'));
-  assert.equal(probe.pathname, `${BASE}/tickets`);
+  click(groupRow(view, 'Runs'));
+  assert.equal(probe.pathname, `${BASE}/automation`);
 });
 
 test('⑤ Teams 화면에서 Missions 가 같이 active 로 보이지 않는다', async (t) => {
@@ -346,7 +362,7 @@ test('⑤ Teams 화면에서 Missions 가 같이 active 로 보이지 않는다'
 
   assert.equal(groupRow(view, 'Teams').getAttribute('aria-current'), 'page');
   assert.equal(groupRow(view, 'Missions').getAttribute('aria-current'), null);
-  assert.equal(groupRow(view, 'Tickets').getAttribute('aria-current'), null);
+  assert.equal(groupRow(view, 'Runs').getAttribute('aria-current'), null);
 
   // 선택된 팀 서브 항목만 active.
   const teamButtons = buttonsIn(subList(view, 'Teams'));
@@ -469,8 +485,8 @@ test('⑬ 접어둔 그룹이라도 그 영역으로 이동하면 다시 펴져 
   assert.equal(Boolean(subList(view, 'Missions')), false, 'Missions 를 접었는데 서브메뉴가 남아 있다');
 
   // 그 상태에서 미션 목록으로 이동하면 접힘이 풀려 활성 항목이 드러나야 한다.
-  click(groupRow(view, 'Tickets'));
-  assert.equal(probe.pathname, `${BASE}/tickets`);
+  click(groupRow(view, 'Schedules'));
+  assert.equal(probe.pathname, `${BASE}/schedules`);
   click(groupRow(view, 'Missions'));
   assert.equal(probe.pathname, `${BASE}/missions`);
 
@@ -481,7 +497,7 @@ test('⑬ 접어둔 그룹이라도 그 영역으로 이동하면 다시 펴져 
   // 다른 그룹의 사용자 접힘은 그대로 유지된다.
   click(workSection(view).querySelector('button[aria-label="Collapse Teams list"]'));
   assert.equal(Boolean(subList(view, 'Teams')), false, 'Teams 를 접었는데 서브메뉴가 남아 있다');
-  click(groupRow(view, 'Tickets'));
+  click(groupRow(view, 'Schedules'));
   assert.equal(Boolean(subList(view, 'Teams')), false, 'Teams 접힘이 임의로 풀렸다');
 });
 
@@ -590,32 +606,35 @@ test('missions owned by another accessible account stay live in the global sideb
   assert.deepEqual(subItemLabels(view, 'Missions'), []);
 });
 
-// 2026-10-17: 모바일 드로어 머리에 종이 두 개(알림 설정 🔔 + 소리 끄기 🔔) 나란히 있었고, 알림 설정
-// 팝업은 260px 드로어 가운데의 종에 오른쪽 정렬돼 화면 왼쪽 밖에서 시작해 잘렸다.
-function headerButtons(view) {
+// 2026-10-17: 모바일 드로어 머리에 종이 두 개 나란히 있었다. 작업 공간 이후(docs/app-modes.md) 알림 · 소리 ·
+// Artifact · 계정은 모든 화면의 고정 머리줄(shell/AppHeader)에 한 번만 있고, 사이드바는 메뉴만 갖는다.
+function sidebarButtons(view) {
   const aside = view.container.querySelector('[data-testid="app-sidebar"]');
-  return [...aside.firstElementChild.querySelectorAll('button')].map((b) => ({
+  return [...aside.querySelectorAll('button')].map((b) => ({
     label: b.getAttribute('aria-label') || '',
     glyph: (b.textContent || '').trim(),
   }));
 }
 
-test('사이드바 머리의 종은 하나 — 소리 끄기는 스피커 모양이고, 드로어에서는 톱바에 맡긴다', async (t) => {
+test('데스크톱 사이드바에는 종 · 소리 끄기 · Artifact 버튼이 없다 — 고정 머리줄에 한 번만 있다', async (t) => {
   const desktop = await mountSidebar(t);
-  const buttons = headerButtons(desktop.view);
-  assert.equal(buttons.filter((b) => /🔔|🔕/.test(b.glyph)).length, 1, `bell once, got ${JSON.stringify(buttons)}`);
-  assert.ok(buttons.some((b) => b.label === 'Notification settings'));
-  const mute = buttons.find((b) => /notification sound/.test(b.label));
-  assert.ok(mute, '데스크톱은 한 번에 끄는 버튼을 머리에 둔다');
-  assert.match(mute.glyph, /🔊|🔇/);
-});
-
-test('드로어 머리에는 소리 끄기 · Artifact 버튼이 없다 — 모바일 톱바에 이미 있다', async (t) => {
-  const drawer = await mountSidebar(t, { overlay: true });
-  const buttons = headerButtons(drawer.view);
-  assert.ok(buttons.some((b) => b.label === 'Notification settings'));
+  const buttons = sidebarButtons(desktop.view);
+  assert.equal(buttons.some((b) => b.label === 'Notification settings'), false, JSON.stringify(buttons));
   assert.equal(buttons.some((b) => /notification sound/.test(b.label)), false, JSON.stringify(buttons));
   assert.equal(buttons.some((b) => /Artifact/.test(b.label)), false, JSON.stringify(buttons));
+});
+
+test('드로어 머리는 지금 작업 공간과 닫기 버튼(44px)만 갖는다', async (t) => {
+  const drawer = await mountSidebar(t, { overlay: true });
+  const aside = drawer.view.container.querySelector('[data-testid="app-sidebar"]');
+  const header = aside.firstElementChild;
+  assert.match(header.textContent, new RegExp(ui('Automation & AI').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const buttons = [...header.querySelectorAll('button')];
+  assert.deepEqual(buttons.map((b) => b.getAttribute('aria-label')), [ui('Close navigation')]);
+  assert.equal(buttons[0].style.width, '44px');
+  assert.equal(buttons[0].style.height, '44px');
+  click(buttons[0]);
+  assert.equal(drawer.closed.count, 1);
 });
 
 test('알림 설정 팝업은 화면 안에 놓인다 — 오른쪽 정렬을 하되 넘치면 안쪽으로 민다', () => {

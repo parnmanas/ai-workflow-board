@@ -1,0 +1,335 @@
+import { matchPath } from 'react-router-dom';
+import { t } from '../i18n/core';
+
+/**
+ * Workspaces (작업 공간) — docs/app-modes.md.
+ *
+ * One login, one domain, one server. A workspace only chooses the frame: its
+ * home, title, menu and accent. It never changes the account or a permission;
+ * every screen keeps its own permission check and REST/MCP keep theirs.
+ *
+ * ROUTES is the single classification of every client route. Each route is
+ * owned by exactly one workspace, or is common, a setting, or an alias. The
+ * route-classification test fails when App.tsx or AdminPage.tsx gains a route
+ * that is not listed here.
+ *
+ * Adding a workspace (e.g. the inventory branch): edit its WORKSPACES entry
+ * (released, nav) and its ROUTES rows here, then add the routes in App.tsx.
+ */
+
+export type WorkspaceId = 'assistant' | 'dev' | 'business' | 'inventory' | 'automation';
+
+export interface WorkspaceNavItem {
+  key: string;
+  path: string;
+  label: () => string;
+  icon: string;
+  /** Active only on this exact path (homes). */
+  exact?: boolean;
+  /** Shown when the user has any of these permissions. Omitted = everyone. */
+  anyPermission?: string[];
+  /** Sidebar widget rendered in this place instead of a plain row. */
+  widget?: 'teams' | 'missions';
+}
+
+export interface WorkspaceDefinition {
+  id: WorkspaceId;
+  /**
+   * false = defined but hidden: not offered in the switcher, not inferred from
+   * a URL, never remembered. The inventory branch flips this when it ships.
+   */
+  released: boolean;
+  title: () => string;
+  /** Short header label (mobile). */
+  shortTitle: () => string;
+  description: () => string;
+  /** Text glyph; status and meaning never rely on the accent colour alone. */
+  icon: string;
+  home: string;
+  /** Offered in the switcher when the user has any of these. Omitted = everyone. */
+  anyPermission?: string[];
+  nav: WorkspaceNavItem[];
+}
+
+export const WORKSPACES: WorkspaceDefinition[] = [
+  {
+    id: 'assistant',
+    released: true,
+    title: () => t('Assistant'),
+    shortTitle: () => t('Assistant'),
+    description: () => t('One request box that files work in the right workspace'),
+    icon: '✦',
+    home: '/assistant',
+    nav: [
+      { key: 'assistant-home', path: '/assistant', label: () => t('Requests'), icon: '✦', exact: true },
+    ],
+  },
+  {
+    id: 'dev',
+    released: true,
+    title: () => t('Dev'),
+    shortTitle: () => t('Dev'),
+    description: () => t('Projects, tickets, sessions, terminals and quality checks'),
+    icon: '⌘',
+    home: '/dev',
+    nav: [
+      { key: 'dev-home', path: '/dev', label: () => t('Dev home'), icon: '⌂', exact: true },
+      { key: 'projects', path: '/projects', label: () => t('Projects'), icon: 'P' },
+      { key: 'tickets', path: '/tickets', label: () => t('Tickets'), icon: '#' },
+      { key: 'terminals', path: '/terminals', label: () => t('Terminals'), icon: '>', anyPermission: ['terminals.use'] },
+      { key: 'qa', path: '/qa', label: () => t('QA'), icon: 'Q' },
+      { key: 'security', path: '/security', label: () => t('Project security checks'), icon: '🛡' },
+      { key: 'ontology-graph', path: '/ontology-graph', label: () => t('Code ontology'), icon: 'G' },
+    ],
+  },
+  {
+    id: 'business',
+    released: true,
+    title: () => t('Business operations'),
+    shortTitle: () => t('Business'),
+    description: () => t('Companies, operations, mail, connectors and marketing'),
+    icon: '◈',
+    home: '/business/home',
+    anyPermission: ['business.manage', 'marketing.manage', 'marketing.approve_spend'],
+    nav: [
+      { key: 'business-home', path: '/business/home', label: () => t('Business home'), icon: '⌂', exact: true, anyPermission: ['business.manage', 'marketing.manage', 'marketing.approve_spend'] },
+      { key: 'business', path: '/business', label: () => t('회사 · 전체 흐름'), icon: '◈', exact: true, anyPermission: ['business.manage'] },
+      { key: 'business-operations', path: '/business/operations', label: () => t('운영 워크플로'), icon: '↗', anyPermission: ['business.manage'] },
+      { key: 'business-mail', path: '/business/mail', label: () => t('메일'), icon: '✉', anyPermission: ['business.manage'] },
+      { key: 'business-connectors', path: '/business/connectors', label: () => t('커넥터'), icon: '⇄', anyPermission: ['business.manage'] },
+      { key: 'marketing', path: '/marketing', label: () => t('Marketing'), icon: 'M', anyPermission: ['marketing.manage', 'marketing.approve_spend'] },
+    ],
+  },
+  {
+    // Built on feat/inventory-mvp. Hidden until that branch sets released: true
+    // and adds its routes; see docs/app-modes.md "물품 관리 연결".
+    id: 'inventory',
+    released: false,
+    title: () => t('Inventory'),
+    shortTitle: () => t('Inventory'),
+    description: () => t('Items, quantities and storage locations'),
+    icon: '▦',
+    home: '/inventory',
+    nav: [
+      { key: 'inventory-home', path: '/inventory', label: () => t('Inventory home'), icon: '⌂', exact: true },
+    ],
+  },
+  {
+    id: 'automation',
+    released: true,
+    title: () => t('Automation & AI'),
+    shortTitle: () => t('Automation'),
+    description: () => t('Runs, schedules, teams, missions, skills and memory'),
+    icon: '⟳',
+    home: '/automation',
+    nav: [
+      { key: 'automation-home', path: '/automation', label: () => t('Runs'), icon: '⌂', exact: true },
+      { key: 'actions', path: '/actions', label: () => t('Actions'), icon: 'A' },
+      { key: 'functions', path: '/functions', label: () => t('Functions'), icon: 'F' },
+      { key: 'schedules', path: '/schedules', label: () => t('Schedules'), icon: 'S' },
+      { key: 'teams', path: '/teams', label: () => t('Teams'), icon: 'T', widget: 'teams' },
+      { key: 'missions', path: '/missions', label: () => t('Missions'), icon: 'O', widget: 'missions' },
+      { key: 'skills', path: '/skills', label: () => t('Skills'), icon: 'S', anyPermission: ['admin.agents'] },
+      { key: 'memory', path: '/memory', label: () => t('Memory'), icon: 'M', anyPermission: ['cli_memory.use', 'admin.agents'] },
+    ],
+  },
+];
+
+export const DEFAULT_WORKSPACE: WorkspaceId = 'assistant';
+
+export function workspaceById(id: string | null | undefined): WorkspaceDefinition | null {
+  return WORKSPACES.find((w) => w.id === id) ?? null;
+}
+
+export function isWorkspaceAvailable(w: WorkspaceDefinition, can: (perm: string) => boolean): boolean {
+  return w.released && (!w.anyPermission || w.anyPermission.some(can));
+}
+
+export function availableWorkspaces(can: (perm: string) => boolean): WorkspaceDefinition[] {
+  return WORKSPACES.filter((w) => isWorkspaceAvailable(w, can));
+}
+
+export function navItemVisible(item: WorkspaceNavItem, can: (perm: string) => boolean): boolean {
+  return !item.anyPermission || item.anyPermission.some(can);
+}
+
+// ─── Route classification ──────────────────────────────────────────────────
+
+export type SettingsArea = 'overview' | 'account' | 'security' | 'connections' | 'admin';
+export type CommonArea = 'chat' | 'voice' | 'docs';
+
+export type RouteClass =
+  | { kind: 'workspace'; workspace: WorkspaceId }
+  | { kind: 'common'; area: CommonArea }
+  | { kind: 'settings'; area: SettingsArea }
+  /** Old address kept as a redirect; `to` is where it lands. */
+  | { kind: 'alias'; to: string };
+
+export interface RouteEntry {
+  /** Path exactly as written in App.tsx (`admin/` prefix for AdminPage children). */
+  path: string;
+  cls: RouteClass;
+}
+
+const ws = (workspace: WorkspaceId): RouteClass => ({ kind: 'workspace', workspace });
+const common = (area: CommonArea): RouteClass => ({ kind: 'common', area });
+const settings = (area: SettingsArea): RouteClass => ({ kind: 'settings', area });
+const alias = (to: string): RouteClass => ({ kind: 'alias', to });
+
+/**
+ * Every route, most specific first (matching stops at the first hit).
+ * `''` is the index route; `*` the not-found fallback.
+ */
+export const ROUTES: RouteEntry[] = [
+  { path: '', cls: alias('workspace home (remembered, else /assistant)') },
+
+  // Assistant
+  { path: 'assistant', cls: ws('assistant') },
+
+  // Dev
+  { path: 'dev', cls: ws('dev') },
+  { path: 'projects', cls: ws('dev') },
+  { path: 'tickets', cls: ws('dev') },
+  { path: 'sessions', cls: ws('dev') },
+  { path: 'sessions/:managerId', cls: ws('dev') },
+  { path: 'sessions/:managerId/:cli/:sessionId', cls: ws('dev') },
+  { path: 'sessions/:managerId/:cli/:sessionId/web-preview', cls: ws('dev') },
+  { path: 'terminals', cls: ws('dev') },
+  { path: 'terminals/:managerId', cls: ws('dev') },
+  { path: 'terminals/:managerId/:terminalId', cls: ws('dev') },
+  { path: 'qa', cls: ws('dev') },
+  { path: 'security', cls: ws('dev') },
+  { path: 'ontology-graph', cls: ws('dev') },
+
+  // Business
+  { path: 'business/home', cls: ws('business') },
+  { path: 'business', cls: ws('business') },
+  { path: 'business/operations', cls: ws('business') },
+  { path: 'business/mail', cls: ws('business') },
+  { path: 'business/connectors', cls: ws('business') },
+  { path: 'marketing', cls: ws('business') },
+  { path: 'marketing/contacts', cls: ws('business') },
+  { path: 'marketing/:campaignId', cls: ws('business') },
+
+  // Inventory (unreleased — the inventory branch adds these routes to App.tsx)
+  { path: 'inventory', cls: ws('inventory') },
+  { path: 'inventory/*', cls: ws('inventory') },
+
+  // Automation & AI
+  { path: 'automation', cls: ws('automation') },
+  { path: 'actions', cls: ws('automation') },
+  { path: 'functions', cls: ws('automation') },
+  { path: 'schedules', cls: ws('automation') },
+  { path: 'teams', cls: ws('automation') },
+  { path: 'missions', cls: ws('automation') },
+  { path: 'missions/:missionId', cls: ws('automation') },
+  { path: 'skills', cls: ws('automation') },
+  { path: 'memory', cls: ws('automation') },
+  { path: 'memory/:managerId', cls: ws('automation') },
+
+  // Common in every workspace
+  { path: 'chat', cls: common('chat') },
+  { path: 'chat/:roomId', cls: common('chat') },
+  { path: 'voice', cls: common('voice') },
+  { path: 'library', cls: common('docs') },
+  { path: 'resources', cls: common('docs') },
+
+  // Settings (common)
+  { path: 'settings', cls: settings('overview') },
+  { path: 'settings/defaults', cls: settings('account') },
+  { path: 'settings/users', cls: settings('account') },
+  { path: 'settings/security', cls: settings('security') },
+  { path: 'settings/password-manager', cls: settings('security') },
+  { path: 'settings/credentials', cls: settings('security') },
+  { path: 'settings/api-keys', cls: settings('security') },
+  { path: 'settings/connections', cls: settings('connections') },
+  { path: 'settings/channels', cls: settings('connections') },
+  { path: 'settings/mcp', cls: settings('connections') },
+  { path: 'settings/claude-profiles', cls: settings('connections') },
+  { path: 'settings/admin', cls: settings('admin') },
+  { path: 'hosts', cls: settings('admin') },
+  { path: 'admin/users', cls: settings('admin') },
+  { path: 'admin/settings', cls: settings('admin') },
+  { path: 'admin/voice', cls: settings('admin') },
+  { path: 'admin/migration', cls: settings('admin') },
+  { path: 'admin/workflow-health', cls: settings('admin') },
+  { path: 'admin/skill-registry', cls: settings('admin') },
+  { path: 'admin/logs', cls: settings('admin') },
+  { path: 'admin/agent-logs', cls: settings('admin') },
+
+  // Old addresses kept as redirects
+  { path: 'ws/:wsId/*', cls: alias('same path without /ws/:wsId') },
+  { path: 'agents/*', cls: alias('/sessions') },
+  { path: 'dashboard', cls: alias('/sessions') },
+  { path: 'boards/*', cls: alias('/tickets') },
+  { path: 'board/settings', cls: alias('/tickets') },
+  { path: 'orchestration/*', cls: alias('/teams or /missions') },
+  { path: 'settings/agent-site-access', cls: alias('/settings/password-manager') },
+  { path: 'settings/members', cls: alias('/settings/users') },
+  { path: 'settings/ownership', cls: alias('/settings/defaults') },
+  { path: 'settings/workspace', cls: alias('/settings/defaults') },
+  { path: 'users', cls: alias('/settings/users') },
+  { path: 'channels', cls: alias('/settings/channels') },
+  { path: 'api-keys', cls: alias('/settings/api-keys') },
+  { path: 'credentials', cls: alias('/settings/credentials') },
+  { path: 'catalog', cls: alias('/functions') },
+  { path: 'claude-backend-profiles', cls: alias('/settings/claude-profiles') },
+  { path: 'admin', cls: alias('/admin/users') },
+  { path: 'admin/agent-manager', cls: alias('/hosts') },
+  { path: 'admin/skills', cls: alias('/skills') },
+  { path: 'admin/global-credentials', cls: alias('/settings/credentials') },
+  { path: 'admin/claude-backend-profiles', cls: alias('/settings/claude-profiles') },
+  { path: 'admin/functions', cls: alias('/functions') },
+  { path: 'admin/*', cls: alias('/admin/users') },
+  { path: '*', cls: alias('not found page') },
+];
+
+/** Classify a pathname. Unknown paths return null. */
+export function classifyPath(pathname: string): RouteEntry | null {
+  for (const entry of ROUTES) {
+    if (entry.path === '*') continue;
+    const pattern = `/${entry.path}`;
+    if (matchPath({ path: pattern, end: true }, pathname)) return entry;
+  }
+  return null;
+}
+
+/**
+ * The released workspace that owns this URL, or null for common, settings,
+ * aliases and unknown paths (those keep the current workspace frame).
+ */
+export function workspaceForPath(pathname: string): WorkspaceId | null {
+  const entry = classifyPath(pathname);
+  if (!entry || entry.cls.kind !== 'workspace') return null;
+  return workspaceById(entry.cls.workspace)?.released ? entry.cls.workspace : null;
+}
+
+/**
+ * Frame workspace for a location: the URL owner first, then the workspace the
+ * user was in when this history entry was opened, then the remembered one,
+ * then the default. Unreleased or unavailable workspaces are skipped except
+ * when the URL itself names a released one (the page shows its own
+ * permission notice).
+ */
+export function resolveWorkspace(input: {
+  pathname: string;
+  entryWorkspace?: string | null;
+  remembered?: string | null;
+  can: (perm: string) => boolean;
+}): WorkspaceId {
+  const owned = workspaceForPath(input.pathname);
+  if (owned) return owned;
+  for (const candidate of [input.entryWorkspace, input.remembered]) {
+    const w = workspaceById(candidate);
+    if (w && isWorkspaceAvailable(w, input.can)) return w.id;
+  }
+  const fallback = workspaceById(DEFAULT_WORKSPACE)!;
+  if (isWorkspaceAvailable(fallback, input.can)) return fallback.id;
+  return availableWorkspaces(input.can)[0]?.id ?? 'dev';
+}
+
+/** Active state of a nav item for a pathname. */
+export function navItemActive(item: Pick<WorkspaceNavItem, 'path' | 'exact'>, pathname: string): boolean {
+  if (item.exact) return pathname === item.path;
+  return pathname === item.path || pathname.startsWith(`${item.path}/`);
+}

@@ -8,8 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const [sidebarSource, appSource, apiSource, typesSource, pageSource, canvasSource] = await Promise.all([
-  readFile(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'),
+const [registrySource, appSource, apiSource, typesSource, pageSource, canvasSource] = await Promise.all([
+  readFile(new URL('../src/modes/registry.ts', import.meta.url), 'utf8'),
   readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/api.ts', import.meta.url), 'utf8'),
   readFile(new URL('../src/types.ts', import.meta.url), 'utf8'),
@@ -17,9 +17,12 @@ const [sidebarSource, appSource, apiSource, typesSource, pageSource, canvasSourc
   readFile(new URL('../src/components/ontology/OntologyGraphCanvas.tsx', import.meta.url), 'utf8'),
 ]);
 
-test('사이드바 Knowledge 섹션에 Ontology Graph 항목이 Resources/Prompt Templates와 같은 그룹으로 있다', () => {
-  assert.match(sidebarSource, /title: 'Knowledge'[\s\S]*?key: 'ontology-graph'[\s\S]*?\],\s*\},/);
-  assert.match(sidebarSource, /path: `\$\{basePath\}\/ontology-graph`/);
+test('코드 온톨로지(Ontology Graph)는 Dev 작업 공간 메뉴에 있다', () => {
+  // docs/app-modes.md — 사이드바 메뉴는 src/modes/registry.ts 의 작업 공간 정의에서 그린다.
+  const dev = registrySource.slice(registrySource.indexOf("id: 'dev',"), registrySource.indexOf("id: 'business',"));
+  assert.match(dev, /key: 'ontology-graph', path: '\/ontology-graph'/);
+  assert.match(registrySource, /\{ path: 'ontology-graph', cls: ws\('dev'\) \}/);
+  assert.match(appSource, /path="ontology-graph"/);
 });
 
 test('ready/stale 그래프는 전용 snapshot API로 조회해 Sigma/Graphology 캔버스에 마운트한다', () => {

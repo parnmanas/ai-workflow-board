@@ -24,11 +24,14 @@ test('legacy Agent Manager URL redirects into account HOSTS management', () => {
   assert.doesNotMatch(adminPageSource, /path="column-policies"/);
 });
 
-test('HOSTS is reachable above Sessions and uses the guarded runtime management page', async () => {
+test('Host management is an admin setting (Settings → Admin system) and uses the guarded runtime management page', async () => {
+  // docs/app-modes.md — hosts are instance administration, not a Dev menu row.
   const hostsPage = await readFile(new URL('../src/components/HostsPage.tsx', import.meta.url), 'utf8');
-  const nav = sidebarSource.slice(sidebarSource.indexOf('<nav'));
-  assert.match(nav, /canAdmin && renderNavItem\(\{[\s\S]*?path: `\$\{basePath\}\/hosts`,[\s\S]*?label: translate\(["']HOSTS["']\)/);
-  assert.ok(nav.search(/label: translate\(["']HOSTS["']\)/) < nav.indexOf('sidebar-sessions-heading'));
+  const settingsMap = await readFile(new URL('../src/modes/settingsMap.ts', import.meta.url), 'utf8');
+  const admin = settingsMap.slice(settingsMap.indexOf("area: 'admin'"));
+  assert.match(admin, /permission: 'admin\.access'/);
+  assert.match(admin, /key: 'hosts', path: '\/hosts'/);
+  assert.doesNotMatch(sidebarSource, /label: translate\(["']HOSTS["']\)/);
   assert.match(appSource, /path="hosts" element=\{<HostsPage \/>\}/);
   assert.match(hostsPage, /hasPermission\('admin.access'\)/);
   assert.match(hostsPage, /canManage \? \([\s\S]*<AgentManagerPage \/>/);

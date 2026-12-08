@@ -20,7 +20,7 @@ const [app, stream, api, page] = await Promise.all([
   read('../src/components/sessions/SessionsPage.tsx'),
 ]);
 
-test('routes: hosts index, host projects view, and session detail render SessionsPage; default lands on sessions', () => {
+test('routes: hosts index, host projects view, and session detail render SessionsPage; old agent links land on sessions', () => {
   assert.match(app, /path="sessions" element=\{<SessionsPage \/>\}/);
   // 중간 레벨: managerId 단위 (cwd 기준 그룹 뷰) — 이전의 :managerId/:cli 라우트를 대체
   assert.match(app, /path="sessions\/:managerId" element=\{<SessionsPage \/>\}/);
@@ -29,8 +29,9 @@ test('routes: hosts index, host projects view, and session detail render Session
   assert.match(app, /<GlobalRedirect to="sessions" \/>/);
   // 옛 `/ws/:wsId/...` 북마크는 계약상 유지된다(docs/ownership.md) — 파라미터 이름도 그대로다.
   assert.match(app, /path="ws\/:wsId\/\*" element=\{<LegacyPathRedirect \/>\}/);
-  // Chat-first 홈은 사라지지 않는다 — Chat 섹션에서 여전히 도달 가능.
-  assert.match(app, /path="assistant" element=\{<ChatFirstHome \/>\}/);
+  // /assistant 는 비서 작업 공간 홈이다(docs/app-modes.md) — 요청 하나 · 채팅 · 음성 · operator 를 한 화면에.
+  assert.match(app, /path="assistant" element=\{<AssistantHome \/>\}/);
+  assert.doesNotMatch(app, /ChatFirstHome/);
 });
 
 test('SSE context subscribes to both agent_session frames', () => {
