@@ -239,7 +239,7 @@ const USAGE_LABELS: Record<string, string> = {
   get schedules() { return translate('스케줄'); },
   get automation_schedules() { return translate('스케줄'); },
   get ontology_graphs() { return translate('온톨로지 그래프'); },
-  get references() { return translate('QA·보안·Action·미션·outreach 설정'); },
+  get references() { return translate('QA, security, action, mission and outreach settings or active inventory reservations'); },
 };
 
 export function usageLabel(key: string): string {

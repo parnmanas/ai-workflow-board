@@ -9,7 +9,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과 | 모든 사용자 |
 | 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지 | 모든 사용자 |
 | 2 | 회사 운영 (`business`) | `/business/home` | 회사·전체 흐름, 운영 워크플로, 비즈니스 메일, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
-| 3 | 물품 관리 (`inventory`) | `/inventory` | `feat/inventory-mvp`가 채운다. **출시 전까지 숨김** | 출시 후 그 브랜치가 정한다 |
+| 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
 
 **공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
@@ -54,7 +54,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/marketing` | 캠페인 목록 | 회사 운영 소유 | `marketing.manage` 또는 `marketing.approve_spend` | 변경 없음 |
 | `/marketing/contacts` | 연락처 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
 | `/marketing/:campaignId` (`?tab=`) | 캠페인 상세 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
-| `/inventory`, `/inventory/*` | (미출시) | 물품 관리 소유 | 그 브랜치가 정함 | 라우트 없음 → 화면 없음 |
+| `/inventory`, `/inventory/*` | (신규) | 물품 관리 소유 | 계정 접근, 기록은 `inventory.manage` | 신규 |
 | `/automation` | (신규) | 자동화·AI 홈 = 실행 목록 | 각 목록 API 권한 | 신규 |
 | `/actions`, `/functions`, `/schedules` | Actions · Functions · Schedules | 자동화·AI 소유 | 기존 | 변경 없음 |
 | `/teams` (`?team=`), `/missions`, `/missions/:missionId` (`?step=&tab=`) | 팀·미션 | 자동화·AI 소유 | 기존 | 변경 없음 |
@@ -259,8 +259,8 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | --- | --- | --- |
 | “로그인 버그 고쳐 줘” | 개발 티켓(`POST /api/tickets` → `TicketService`) | **실제 생성** |
 | “거래처 회신 확인” | 회사 운영 업무(`POST /api/business/companies/:id/tasks` → 기존 업무 서비스) | **실제 생성** |
-| “모터 재고 확인” | 물품 조회(기록 없음) | **미리 보기** — 물품 관리 출시 전. 화면에 “아직 조회하지 않음”으로 표시 |
-| “모터 3개 예약” | 프로젝트 예약 | **미리 보기** — 물품 관리 서비스가 생기면 연결 |
+| “모터 재고 확인” | 물품 조회(기록 없음) | **미리 보기** — 비서 연결 전. 화면에 “아직 조회하지 않음”으로 표시. 서비스는 준비됨(`GET /api/inventory/lookup`, [inventory.md](inventory.md) “비서(Assistant) 진입점”) |
+| “모터 3개 예약” | 프로젝트 예약 | **미리 보기** — 비서 연결 전. 서비스는 준비됨(`POST /api/inventory/reservations`, 멱등 키) |
 | “테스트를 매주 실행” | 자동화 일정 초안 | **미리 보기** — 일정은 실행 대상(RuntimeSpec)이 필수이고 초안 저장 경로가 없다. Schedules 화면으로 이어서 만든다 |
 
 - 대상·프로젝트·회사·계정이 하나로 정해지고 입력이 충분하면 바로 만들고 결과 카드를 보인다. 애매하면 선택지를 묻는다.
@@ -276,6 +276,11 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 - 구현: 판단은 `apps/client/src/assistant/intake.ts`(순수 함수), 호출은 `assistant/run.ts`(API 주입), 화면은 `components/assistant/AssistantHome.tsx`.
 
 ## 물품 관리 연결 (`feat/inventory-mvp`)
+
+**연결됨** — `feat/inventory-mvp`(PR #41)가 이 브랜치 위로 rebase 해서 1–6, 9, 10 을 했다:
+메뉴 행 다섯 개를 레지스트리 `inventory.nav` 에 직접 적었다(`navigation.ts` 삭제, 첫 행 키는 다른 작업 공간처럼 `inventory-home`). `released: true`, `anyPermission` 없음, `ROUTES` 는 `inventory/*` 하나, App.tsx 주석 자리의 라우트, 사이드바 섹션 제거.
+화면 안 탭은 `max-width: 767px` 에서만 보이고(같은 레지스트리 행), 계정 선택은 뺐다(`useAuth().currentAccountId`). `--inv-*` → `--awb-*` 는 `inventory.css` 맨 위 블록이다(`theme.ts` 삭제). 위 6번 블록 그대로이되 입력 테두리만 3:1 을 위해 `color-mix(text-muted 60%, border-strong)` 이다.
+충돌 파일·테스트 기대값도 반영했다. 7(템플릿)은 쓰지 않았다 — 물품 화면이 같은 내용(사진·위치·큰 수량·예약)을 이미 그린다. 8(비서)은 아직 미리 보기다. 아래는 원래 절차다.
 
 물품 관리 브랜치(`feat/inventory-mvp`, PR #41, 커밋 `181e4035` 기준 — `1ddbbdfd` 위)는 이 브랜치가 main 에 들어간 뒤 main 으로 rebase 하고 다음만 바꾼다. 물품 화면(`apps/client/src/inventory/*`)과 서버는 그대로 둔다.
 
@@ -349,7 +354,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 
 - **계정 전환**: AWB에는 소유 계정 선택기가 없다([소유권](ownership.md)). 머리줄의 “계정 전환”은 계정 메뉴(새 작업이 만들어지는 계정 표시 + 다른 사용자로 로그인)로 두었다. 한 사용자가 여러 계정을 오가는 선택기가 필요하면 인증·소유권 쪽의 별도 작업이다.
 - **최근 작업 공간 기억 위치**: 브라우저(localStorage)에 두었다. 기기 간 동기화가 필요하면 계정 기본값(서버)으로 옮긴다.
-- **물품 관리 화면 안의 계정 선택**(`.inv-account`): 빼기를 권장했다(위 5번). 남기면 머리줄 계정 메뉴와 실제 기록 계정이 달라질 수 있다.
+- **물품 관리 화면 안의 계정 선택**(`.inv-account`): 빼기를 권장했다(위 5번). 남기면 머리줄 계정 메뉴와 실제 기록 계정이 달라질 수 있다. `feat/inventory-mvp` 는 권장대로 뺐다 — 되살리려면 그 브랜치에서 결정한다.
 - **비서의 미리 보기 범위**: 물품 조회·예약과 자동화 일정 초안은 미리 보기다. 일정 초안을 실제로 저장하려면 실행 대상(RuntimeSpec) 없는 초안 저장 경로가 서버에 있어야 한다.
 - **비밀번호 관리자 브라우저 테스트**: `test/i18n.e2e.mjs` 의 비밀번호 관리자 테스트 두 개가 예전 사이드바 순서(“인증 정보” 다음 “비밀번호 관리자”)와 설정 개요의 “계정” 묶음을 따라가고 있었다. 이 브랜치에서 **탐색 줄만** 설정 › 보안 경로로 바꿨다(보관함 화면·요청·계정 검사는 그대로). 비밀번호 관리자 작업과 합칠 때 이 부분만 확인하면 된다.
 - **기본 테마**: 시스템 설정을 따른다(라이트·다크). 라이트를 기본으로 고정하려면 `design/theme.ts` 의 기본값만 바꾼다.

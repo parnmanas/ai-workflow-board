@@ -220,17 +220,16 @@ test('the URL picks the workspace: header label, <html data-workspace>, title an
 test('the switcher offers released workspaces in order; Business needs a business permission', async (t) => {
   const member = await mountShell(t, { entry: '/assistant' });
   click($(member.view, '[data-testid="workspace-switcher"]'));
-  assert.deepEqual([...member.view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'automation']);
+  assert.deepEqual([...member.view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'inventory', 'automation']);
   const current = $(member.view, '[data-workspace-option="assistant"]');
   assert.equal(current.getAttribute('role'), 'menuitemradio');
   assert.equal(current.getAttribute('aria-checked'), 'true');
 });
 
-test('a business user also gets Business; Inventory stays hidden until it is released', async (t) => {
+test('a business user also gets Business; Inventory is offered to every member (reading needs account access only)', async (t) => {
   const { view } = await mountShell(t, { entry: '/assistant', permissions: ['business.manage'] });
   click($(view, '[data-testid="workspace-switcher"]'));
-  assert.deepEqual([...view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'business', 'automation']);
-  assert.equal(Boolean($(view, '[data-workspace-option="inventory"]')), false, 'no Inventory option');
+  assert.deepEqual([...view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'business', 'inventory', 'automation']);
 });
 
 test('switching returns to the last place in a workspace; common and settings keep the frame; Back restores it', async (t) => {
@@ -259,7 +258,7 @@ test('Alt+digit switches workspace, but never while typing', async (t) => {
     window.dispatchEvent(new window.KeyboardEvent('keydown', { key: '¡', code: 'Digit3', altKey: true, bubbles: true }));
   });
   await flush(3);
-  assert.equal(probe.pathname, '/automation', 'Alt+3 is the third workspace this user has (code works when Option changes the key)');
+  assert.equal(probe.pathname, '/inventory', 'Alt+3 is the third workspace this user has (code works when Option changes the key)');
 
   await go('/assistant');
   const input = $(view, '#assistant-request');

@@ -87,13 +87,16 @@ test('the workspace is inferred from a direct URL; common, settings and alias UR
     '/memory/h1': 'automation',
     '/schedules': 'automation',
     '/assistant': 'assistant',
+    '/inventory': 'inventory',
+    '/inventory/items/i1': 'inventory',
+    '/inventory/reservations': 'inventory',
   };
   for (const [path, workspace] of Object.entries(cases)) assert.equal(workspaceForPath(path), workspace, path);
   for (const path of ['/chat', '/chat/r1', '/voice', '/library', '/resources', '/settings', '/settings/credentials',
-    '/settings/password-manager', '/hosts', '/admin/logs', '/boards/x', '/inventory', '/inventory/items', '/nope']) {
+    '/settings/password-manager', '/hosts', '/admin/logs', '/boards/x', '/nope']) {
     assert.equal(workspaceForPath(path), null, path);
   }
-  assert.equal(classifyPath('/inventory/items')?.cls.kind, 'workspace', 'inventory is classified even while hidden');
+  assert.equal(classifyPath('/inventory/items')?.cls.kind, 'workspace');
 });
 
 test('resolveWorkspace: URL owner, then this history entry, then remembered, then the assistant', () => {
@@ -103,8 +106,8 @@ test('resolveWorkspace: URL owner, then this history entry, then remembered, the
   assert.equal(resolveWorkspace({ pathname: '/chat', entryWorkspace: 'automation', remembered: 'business', can: all }), 'automation');
   assert.equal(resolveWorkspace({ pathname: '/chat', remembered: 'business', can: all }), 'business');
   assert.equal(resolveWorkspace({ pathname: '/chat', remembered: 'business', can: none }), 'assistant', 'unavailable remembered workspace is skipped');
-  assert.equal(resolveWorkspace({ pathname: '/chat', remembered: 'inventory', can: all }), 'assistant', 'hidden workspace is never restored');
-  assert.equal(resolveWorkspace({ pathname: '/inventory', remembered: 'dev', can: all }), 'dev', 'hidden workspace URL keeps the frame');
+  assert.equal(resolveWorkspace({ pathname: '/chat', remembered: 'inventory', can: none }), 'inventory', 'Inventory needs no workspace permission');
+  assert.equal(resolveWorkspace({ pathname: '/inventory/history', remembered: 'dev', can: all }), 'inventory', 'the URL owner wins');
   assert.equal(resolveWorkspace({ pathname: '/business/mail', remembered: 'dev', can: none }), 'business', 'URL owner wins; the page shows its own permission notice');
   assert.equal(resolveWorkspace({ pathname: '/settings', remembered: 'nonsense', can: all }), 'assistant');
 });
@@ -112,7 +115,7 @@ test('resolveWorkspace: URL owner, then this history entry, then remembered, the
 test('workspace order and homes are fixed', () => {
   assert.deepEqual(WORKSPACES.map((w) => w.id), ['assistant', 'dev', 'business', 'inventory', 'automation']);
   assert.deepEqual(WORKSPACES.map((w) => w.home), ['/assistant', '/dev', '/business/home', '/inventory', '/automation']);
-  assert.equal(WORKSPACES.find((w) => w.id === 'inventory').released, false, 'inventory stays hidden until its branch ships');
+  assert.equal(WORKSPACES.find((w) => w.id === 'inventory').released, true, 'inventory ships with its own pages');
   for (const w of WORKSPACES.filter((x) => x.released)) {
     assert.equal(workspaceForPath(w.home), w.id, `${w.id} home belongs to it`);
     for (const item of w.nav) assert.equal(workspaceForPath(item.path.split('?')[0]), w.id, `${w.id} menu item ${item.path} belongs to it`);

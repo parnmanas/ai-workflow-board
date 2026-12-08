@@ -9,12 +9,13 @@ import { relativeTime } from '../../utils/time';
 import ProjectForm from './ProjectForm';
 import ProjectHostFolders from './ProjectHostFolders';
 import ProjectRepoTabs, { type ProjectRepoTab } from './ProjectRepoTabs';
+import ProjectInventoryTab from '../../inventory/ProjectInventoryTab';
 
 // 우측 detail 패널 — 선택된 프로젝트(또는 새 프로젝트 초안)를 탭으로 보여준다.
 // 호출 측(ProjectsPage)이 project id 를 key 로 넘겨 선택이 바뀌면 remount 되므로
 // 폼 초안·브랜치 조회 같은 in-flight 상태가 다른 프로젝트로 새지 않는다.
 
-type DetailTab = 'settings' | 'folders' | ProjectRepoTab;
+type DetailTab = 'settings' | 'folders' | ProjectRepoTab | 'inventory';
 
 const TABS: Array<{ key: DetailTab; label: string; needsSaved: boolean }> = [
   { key: 'settings', get label() { return translate('설정'); }, needsSaved: false },
@@ -22,6 +23,8 @@ const TABS: Array<{ key: DetailTab; label: string; needsSaved: boolean }> = [
   { key: 'branches', get label() { return translate('Branches'); }, needsSaved: true },
   { key: 'history', get label() { return translate('History'); }, needsSaved: true },
   { key: 'files', get label() { return translate('Files'); }, needsSaved: true },
+  // 이 프로젝트의 물품 예약 · 대여(docs/inventory.md). 품목은 계정 소유이고 프로젝트는 참조만 한다.
+  { key: 'inventory', get label() { return translate('Inventory'); }, needsSaved: true },
 ];
 
 interface ProjectDetailPanelProps {
@@ -147,6 +150,7 @@ export default function ProjectDetailPanel({
       {project && (tab === 'branches' || tab === 'history' || tab === 'files') && (
         <ProjectRepoTabs project={project} accountId={accountId} tab={tab} />
       )}
+      {project && tab === 'inventory' && <ProjectInventoryTab projectId={project.id} accountId={project.account_id || accountId} />}
     </div>
   );
 }

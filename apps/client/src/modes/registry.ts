@@ -101,17 +101,21 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     ],
   },
   {
-    // Built on feat/inventory-mvp. Hidden until that branch sets released: true
-    // and adds its routes; see docs/app-modes.md "물품 관리 연결".
+    // docs/inventory.md — reading needs account access only, so no workspace permission.
     id: 'inventory',
-    released: false,
+    released: true,
     title: () => t('Inventory'),
     shortTitle: () => t('Inventory'),
     description: () => t('Items, quantities and storage locations'),
     icon: '▦',
     home: '/inventory',
+    // Labels are functions so they follow the locale. InventoryApp shows the same rows as tabs on phones.
     nav: [
-      { key: 'inventory-home', path: '/inventory', label: () => t('Inventory home'), icon: '⌂', exact: true },
+      { key: 'inventory-home', path: '/inventory', label: () => t('Items & equipment'), icon: '▦', exact: true },
+      { key: 'inventory-locations', path: '/inventory/locations', label: () => t('Storage locations'), icon: '⌂' },
+      { key: 'inventory-reservations', path: '/inventory/reservations', label: () => t('Reservations & loans'), icon: '◆' },
+      { key: 'inventory-history', path: '/inventory/history', label: () => t('Stock history'), icon: '≡' },
+      { key: 'inventory-export', path: '/inventory/export', label: () => t('Export'), icon: '⇩' },
     ],
   },
   {
@@ -211,8 +215,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'marketing/contacts', cls: ws('business') },
   { path: 'marketing/:campaignId', cls: ws('business') },
 
-  // Inventory (unreleased — the inventory branch adds these routes to App.tsx)
-  { path: 'inventory', cls: ws('inventory') },
+  // Inventory — one App.tsx route; InventoryApp routes its own pages
   { path: 'inventory/*', cls: ws('inventory') },
 
   // Automation & AI
