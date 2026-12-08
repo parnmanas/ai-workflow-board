@@ -245,7 +245,11 @@ test('Marketing-only permissions keep Business navigation and menus scoped', asy
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto('/marketing/campaign-header?tab=audit');
   await expect(page.locator('.business-page-heading h1')).toHaveText(longName);
-  await expect(page.getByRole('navigation', { name: ui("Business 메뉴") }).getByRole('link')).toHaveCount(1);
+  // Home(승인 대기 요약) + Marketing 뿐 — business.manage 화면 탭은 없다(docs/app-modes.md 회사 운영 홈).
+  const businessTabs = page.getByRole('navigation', { name: ui("Business 메뉴") }).getByRole('link');
+  await expect(businessTabs).toHaveCount(2);
+  await expect(businessTabs.nth(0)).toHaveAttribute('href', '/business/home');
+  await expect(businessTabs.nth(1)).toHaveAttribute('href', /\/marketing/);
   await page.getByRole('button', { name: ui("{0} 메뉴", {0: longName}), exact: true }).click();
   await expect(page.locator('.business-heading-menu-actions').getByRole('link', { name: ui("← 목록") })).toBeVisible();
   await expect(page.locator('.business-page-heading').getByRole('button', { name: new RegExp([ui('지금 실행'), ui('설정'), ui('삭제')].join('|')) })).toHaveCount(0);
@@ -302,7 +306,8 @@ test('left Business menu exposes Mail and opens the same inbox as the top naviga
   const f = await fixture(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/business?company=company-header');
-  const sidebar = page.locator('section[aria-labelledby="sidebar-business"]');
+  // 회사 운영 작업 공간 메뉴(docs/app-modes.md) — URL 이 작업 공간을 고른다.
+  const sidebar = page.locator('section[aria-labelledby="sidebar-workspace"][data-workspace="business"]');
   const mail = sidebar.getByRole('button', { name: ui('메일'), exact: true });
   await expect(mail).toBeVisible();
   await mail.click();

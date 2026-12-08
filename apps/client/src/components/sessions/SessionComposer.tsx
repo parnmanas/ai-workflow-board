@@ -1,7 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { AgentSessionCommand } from '../../types';
 import { applySlashCommand, matchSlashCommands, sessionComposerCommands, type ComposerCommand } from './sessionTranscript.logic';
 import { readFileAsBase64 } from '../chat/utils/attachments';
@@ -571,12 +571,12 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
             style={{
               height: 40, minWidth: 40, padding: '0 10px', borderRadius: tokens.radii.lg,
               border: `1px solid ${conversing ? tokens.colors.danger : tokens.colors.border}`,
-              background: conversing ? `${tokens.colors.danger}22` : tokens.colors.surface,
+              background: conversing ? `${alpha(tokens.colors.danger, 0x22)}` : tokens.colors.surface,
               color: conversing ? tokens.colors.dangerLight : disabled ? tokens.colors.textMuted : tokens.colors.textSecondary,
               fontSize: 16, cursor: disabled ? 'not-allowed' : 'pointer',
               // 입력 크기를 테두리 그림자로 — 듣고 있다는 것을 눈으로 확인한다.
               boxShadow: conversation.phase === 'hearing' || conversation.phase === 'listening'
-                ? `0 0 0 ${Math.round(2 + conversation.level * 8)}px ${tokens.colors.danger}33` : 'none',
+                ? `0 0 0 ${Math.round(2 + conversation.level * 8)}px ${alpha(tokens.colors.danger, 0x33)}` : 'none',
               transition: 'box-shadow 80ms linear',
             }}
           >

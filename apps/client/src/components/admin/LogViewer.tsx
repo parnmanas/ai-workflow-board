@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { useToast } from '../../contexts/ToastContext';
 
 interface LogEntry {
@@ -406,7 +406,7 @@ export default function LogViewer() {
                       padding: '6px 12px',
                       background: bgColor,
                       cursor: hasMeta ? 'pointer' : 'default',
-                      borderLeft: `2px solid ${levelColor}20`,
+                      borderLeft: `2px solid ${alpha(levelColor, 0x20)}`,
                     }}
                     onClick={() => hasMeta && toggleRow(index)}
                   >
@@ -423,7 +423,7 @@ export default function LogViewer() {
                     <span style={{
                       fontSize: '10px', fontWeight: 700,
                       padding: '2px 6px', borderRadius: tokens.radii.sm,
-                      background: `${levelColor}20`,
+                      background: `${alpha(levelColor, 0x20)}`,
                       color: levelColor,
                       textTransform: 'uppercase',
                       flexShrink: 0, minWidth: 40, textAlign: 'center',
@@ -436,7 +436,7 @@ export default function LogViewer() {
                     <span style={{
                       fontSize: '10px', fontWeight: 600,
                       padding: '2px 6px', borderRadius: tokens.radii.sm,
-                      background: `${tokens.colors.accent}15`,
+                      background: `${alpha(tokens.colors.accent, 0x15)}`,
                       color: tokens.colors.accentMid,
                       flexShrink: 0, maxWidth: 100,
                       overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -471,7 +471,7 @@ export default function LogViewer() {
                     <div style={{
                       padding: '8px 12px 8px 107px',
                       background: tokens.colors.surface,
-                      borderLeft: `2px solid ${levelColor}20`,
+                      borderLeft: `2px solid ${alpha(levelColor, 0x20)}`,
                     }}>
                       <pre style={{
                         fontFamily: 'monospace', fontSize: '11px',

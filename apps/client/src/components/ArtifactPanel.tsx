@@ -7,7 +7,7 @@ import {
   ARTIFACT_PANEL_DEFAULT_WIDTH,
   clampArtifactPanelWidth,
 } from '../contexts/artifactPanel';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import { useDialogFocus } from './useDialogFocus';
 
 /**
@@ -136,7 +136,7 @@ export function ArtifactPanelView({
               width: 40,
               height: 40,
               borderRadius: tokens.radii.lg,
-              background: `${tokens.colors.border}60`,
+              background: `${alpha(tokens.colors.border, 0x60)}`,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

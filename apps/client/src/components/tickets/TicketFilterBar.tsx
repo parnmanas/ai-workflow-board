@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { Project } from '../../types';
 import { TICKET_STATUSES, TICKET_STATUS_LABELS, ticketStatusColor } from '../../tickets/status';
 import { EMPTY_TICKET_FILTERS, hasActiveFilters, toggleInList, type TicketFilters } from '../../tickets/ticketFilters';
@@ -30,7 +30,7 @@ const chipStyle = (active: boolean, color?: string): React.CSSProperties => ({
   display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 10px',
   borderRadius: tokens.radii.md,
   border: `1px solid ${active ? (color || tokens.colors.accent) : tokens.colors.border}`,
-  background: active ? `${color || tokens.colors.accent}26` : 'transparent',
+  background: active ? alpha(color || tokens.colors.accent, 0x26) : 'transparent',
   color: active ? tokens.colors.textPrimary : tokens.colors.textSecondary,
   fontSize: 12, fontWeight: active ? 600 : 500, cursor: 'pointer', fontFamily: 'inherit',
   maxWidth: '100%', overflowWrap: 'anywhere',

@@ -18,13 +18,16 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      /* 번들 로드 전 flash 방지용 fallback. 권위 원천은 tokens.ts
-         (surface=#0f172a / textStrong=#e2e8f0) — main.tsx 주입 CSS 의 body 규칙과
-         미러링한다. 토큰을 바꾸면 이 두 값도 함께 갱신할 것(F2-2). */
+      font-family: 'Pretendard Variable', Pretendard, 'Noto Sans KR', 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      /* 번들 로드 전 flash 방지용 fallback. 권위 원천은 design/palette.ts
+         (dark surface=#0f172a / textStrong=#e2e8f0, light surface=#f5f7fa / textStrong=#1f2a37).
+         실제 테마(시스템·라이트·다크)는 main.tsx 의 initializeTheme() 이 정한다. */
       background: #0f172a;
       color: #e2e8f0;
       overflow-x: auto;
+    }
+    @media (prefers-color-scheme: light) {
+      body { background: #f5f7fa; color: #1f2a37; }
     }
     #root { min-height: 100vh; }
     @keyframes loadingSlide {

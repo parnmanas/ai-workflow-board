@@ -8,7 +8,7 @@ import { useConfirm } from '../../contexts/ConfirmContext';
 import { useToast } from '../../contexts/ToastContext';
 import { AGENT_SESSIONS_CHANGED_EVENT, useAgentSessionsNav } from '../../hooks/useAgentSessionsNav';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type {
   AgentSessionConfigOption,
   AgentSessionEventEvent,
@@ -98,7 +98,7 @@ function CliBadge({ cli }: { cli: string }) {
     <span
       style={{
         fontSize: 10.5, fontWeight: 600, color: tokens.colors.accentSubtle, background: tokens.colors.badgeAgentBg,
-        border: `1px solid ${tokens.colors.accent}55`, borderRadius: 999, padding: '1px 8px', whiteSpace: 'nowrap',
+        border: `1px solid ${alpha(tokens.colors.accent, 0x55)}`, borderRadius: 999, padding: '1px 8px', whiteSpace: 'nowrap',
       }}
     >
       {runtimeLabel(cli)}
@@ -185,7 +185,7 @@ function HostsIndex({ accountId, hosts, loading, error, onReload, onNew }: {
                             key={cli}
                             title={bound ? translate('Signs in with "{0}"', { 0: bound.name }) : translate('Uses the host\'s own login')}
                             style={{
-                              border: `1px solid ${tokens.colors.accent}55`, background: tokens.colors.badgeAgentBg, color: tokens.colors.accentSubtle,
+                              border: `1px solid ${alpha(tokens.colors.accent, 0x55)}`, background: tokens.colors.badgeAgentBg, color: tokens.colors.accentSubtle,
                               borderRadius: 999, padding: '3px 10px', fontSize: 11.5, fontWeight: 600,
                             }}
                           >
@@ -200,7 +200,7 @@ function HostsIndex({ accountId, hosts, loading, error, onReload, onNew }: {
                     type="button"
                     onClick={() => navigate(`/sessions/${host.manager_id}`)}
                     style={{
-                      border: `1px solid ${tokens.colors.accent}66`, background: 'transparent', color: tokens.colors.accentSubtle,
+                      border: `1px solid ${alpha(tokens.colors.accent, 0x66)}`, background: 'transparent', color: tokens.colors.accentSubtle,
                       borderRadius: tokens.radii.md, padding: '5px 14px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
                     }}
                   >
@@ -234,7 +234,7 @@ function CwdGroupCard({ group, accountId, managerId, operators, onNew }: {
       {/* 그룹 헤더 */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px',
-        borderBottom: `1px solid ${tokens.colors.border}`, background: `${tokens.colors.surface}88`,
+        borderBottom: `1px solid ${tokens.colors.border}`, background: `${alpha(tokens.colors.surface, 0x88)}`,
       }}>
         <span
           style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: tokens.colors.textPrimary, fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -247,7 +247,7 @@ function CwdGroupCard({ group, accountId, managerId, operators, onNew }: {
           type="button"
           onClick={() => onNew(group.cwd)}
           style={{
-            border: `1px solid ${tokens.colors.accent}66`, background: 'transparent', color: tokens.colors.accentSubtle,
+            border: `1px solid ${alpha(tokens.colors.accent, 0x66)}`, background: 'transparent', color: tokens.colors.accentSubtle,
             borderRadius: tokens.radii.md, padding: '2px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
           }}
         >
@@ -285,7 +285,7 @@ function CwdGroupCard({ group, accountId, managerId, operators, onNew }: {
           style={{
             width: '100%', textAlign: 'center', border: 'none',
             borderTop: `1px solid ${tokens.colors.border}`,
-            background: `${tokens.colors.surface}55`, padding: '6px 14px',
+            background: `${alpha(tokens.colors.surface, 0x55)}`, padding: '6px 14px',
             color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 11.5, fontFamily: 'inherit',
           }}
         >
@@ -392,7 +392,7 @@ function HostProjectsView({ accountId, managerId, host, onNew, onNewWithCwd }: {
       )}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 20 }}>
         {errors.length > 0 && (
-          <div style={{ marginBottom: 12, padding: '8px 12px', background: `${tokens.colors.warningBg}55`, border: `1px solid ${tokens.colors.warningLight}44`, borderRadius: tokens.radii.md, fontSize: 12, color: tokens.colors.warningLight }}>
+          <div style={{ marginBottom: 12, padding: '8px 12px', background: `${alpha(tokens.colors.warningBg, 0x55)}`, border: `1px solid ${alpha(tokens.colors.warningLight, 0x44)}`, borderRadius: tokens.radii.md, fontSize: 12, color: tokens.colors.warningLight }}>
             {errors.join(' · ')}
           </div>
         )}
@@ -1217,7 +1217,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       {/* 오류 배너 — 서버가 상태에 적어 둔 사유(last_error)와, 그게 도착하기 전의
           연결 실패 사유(connectError) 중 있는 것을 보여 준다. 둘 다 비어 있을 때만 숨긴다. */}
       {((status === 'error' && live?.last_error) || connectError) && (
-        <div role="alert" style={{ padding: '8px 16px', fontSize: 12, color: tokens.colors.dangerLight, background: `${tokens.colors.dangerBg}66`, borderBottom: `1px solid ${tokens.colors.border}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div role="alert" style={{ padding: '8px 16px', fontSize: 12, color: tokens.colors.dangerLight, background: `${alpha(tokens.colors.dangerBg, 0x66)}`, borderBottom: `1px solid ${tokens.colors.border}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{ flex: 1, minWidth: 0 }}>{missingCredential
             ? translate('This session\'s saved credential no longer exists. Choose a login in CLI settings, then reconnect using those settings.')
             : (status === 'error' && live?.last_error) || connectError}</span>

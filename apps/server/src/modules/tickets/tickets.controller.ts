@@ -18,6 +18,7 @@ import { PresenceService } from '../../services/presence.service';
 import { TicketDispatchService } from '../agents/ticket-dispatch.service';
 import { TicketPrerequisitesService } from './ticket-prerequisites.service';
 import { TicketInputError, TicketService, type TicketActor } from './ticket.service';
+import { intakeKeyOf, intakeReplayDecision, isUniqueViolation } from './ticket-intake-replay';
 import {
   MAX_COMMENT_ATTACHMENT_SIZE,
   MAX_COMMENT_ATTACHMENTS,
@@ -133,13 +134,33 @@ export class TicketsController {
 
   @Post(['tickets', 'accounts/:accountId/tickets'])
   async create(@Param('accountId') accountId: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
+    const ownerAccountId = accountId || (req as any).currentAccountId;
+    const actor = this.actorOf(req);
+    // Assistant intake retries return the ticket the same request already made (ticket-intake-replay.ts).
+    const intakeKey = intakeKeyOf(body);
+    if (intakeKey) {
+      const prior = await this.ticketRepo.findOne({ where: { operational_dedupe_key: intakeKey } });
+      if (prior) return this.replayIntake(res, prior, ownerAccountId, actor);
+    }
     try {
-      const { ticket, duplicate_candidates } = await this.tickets.create(accountId || (req as any).currentAccountId, body, this.actorOf(req));
+      const { ticket, duplicate_candidates } = await this.tickets.create(ownerAccountId, body, actor);
       const full = await loadTicketFull(this.dataSource, ticket.id, { commentLimit: DETAIL_COMMENT_PAGE });
       return res.status(201).json({ ...full, duplicate_candidates });
     } catch (err) {
+      if (intakeKey && isUniqueViolation(err)) {
+        const prior = await this.ticketRepo.findOne({ where: { operational_dedupe_key: intakeKey } });
+        if (prior) return this.replayIntake(res, prior, ownerAccountId, actor);
+      }
       return this.fail(res, err);
     }
+  }
+
+  private async replayIntake(res: Response, prior: Ticket, accountId: string, actor: TicketActor): Promise<Response> {
+    if (intakeReplayDecision(prior, accountId, actor.id) !== 'replay') {
+      return res.status(409).json({ error: 'This request key was already used.', code: 'intake_key_used' });
+    }
+    const full = await loadTicketFull(this.dataSource, prior.id, { commentLimit: DETAIL_COMMENT_PAGE });
+    return res.status(200).json({ ...full, duplicate_candidates: [], replayed: true });
   }
 
   @Post('tickets/:id/duplicate-decision')

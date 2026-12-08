@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { AgentErrorLog, AgentErrorLogAgentSummary } from '../../types';
 import { useNotifications } from '../../contexts/NotificationContext';
 
@@ -351,7 +351,7 @@ export default function AgentLogViewer() {
                       padding: '6px 12px',
                       background: bgColor,
                       cursor: hasRaw ? 'pointer' : 'default',
-                      borderLeft: `2px solid ${levelColor}40`,
+                      borderLeft: `2px solid ${alpha(levelColor, 0x40)}`,
                     }}
                     onClick={() => hasRaw && toggleRow(index)}
                   >
@@ -395,7 +395,7 @@ export default function AgentLogViewer() {
                         fontWeight: 700,
                         padding: '2px 6px',
                         borderRadius: tokens.radii.sm,
-                        background: `${levelColor}20`,
+                        background: `${alpha(levelColor, 0x20)}`,
                         color: levelColor,
                         textTransform: 'uppercase',
                         flexShrink: 0,
@@ -414,7 +414,7 @@ export default function AgentLogViewer() {
                         fontWeight: 600,
                         padding: '2px 6px',
                         borderRadius: tokens.radii.sm,
-                        background: `${tokens.colors.accent}15`,
+                        background: `${alpha(tokens.colors.accent, 0x15)}`,
                         color: tokens.colors.accentMid,
                         flexShrink: 0,
                         minWidth: 90,
@@ -469,7 +469,7 @@ export default function AgentLogViewer() {
                       style={{
                         padding: '8px 12px 8px 108px',
                         background: tokens.colors.surface,
-                        borderLeft: `2px solid ${levelColor}40`,
+                        borderLeft: `2px solid ${alpha(levelColor, 0x40)}`,
                       }}
                     >
                       <div

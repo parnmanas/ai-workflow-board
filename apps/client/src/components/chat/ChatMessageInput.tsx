@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api, getActiveAccountId } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatRoomMessageItem } from '../../types';
 import { MentionTextarea, MentionCandidate, MentionTextareaHandle } from '../common/MentionTextarea';
 import { formatAgentDisplayName } from '../../utils/agentName';
@@ -336,7 +336,7 @@ export default function ChatMessageInput({ roomId, participants, onSent, isMobil
           style={{
             position: 'absolute',
             inset: 0,
-            background: `${tokens.colors.accent}1f`,
+            background: `${alpha(tokens.colors.accent, 0x1f)}`,
             border: `2px dashed ${tokens.colors.accent}`,
             borderRadius: tokens.radii.md,
             display: 'flex',

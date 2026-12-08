@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatMessageTicketAction } from '../../types';
 
 export default function TicketUnpendActionCard({ action }: { action: ChatMessageTicketAction }) {
@@ -43,7 +43,7 @@ export default function TicketUnpendActionCard({ action }: { action: ChatMessage
       data-ticket-unpend-action={action.ticket_id}
       style={{
         width: 'min(460px, 100%)',
-        border: `1px solid ${resolved ? `${tokens.colors.success}66` : tokens.colors.border}`,
+        border: `1px solid ${resolved ? `${alpha(tokens.colors.success, 0x66)}` : tokens.colors.border}`,
         borderRadius: tokens.radii.lg,
         background: tokens.colors.surfaceCard,
         padding: 12,
@@ -67,7 +67,7 @@ export default function TicketUnpendActionCard({ action }: { action: ChatMessage
           border: 0,
           borderRadius: tokens.radii.md,
           padding: '7px 12px',
-          background: resolved ? `${tokens.colors.success}22` : tokens.colors.accent,
+          background: resolved ? `${alpha(tokens.colors.success, 0x22)}` : tokens.colors.accent,
           color: resolved ? tokens.colors.success : '#fff',
           fontWeight: 700,
           cursor: resolved || submitting ? 'default' : 'pointer',

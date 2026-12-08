@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { api } from '../../api';
 import type { OrchestrationStep, OrchestrationStepArtifact } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button } from '../common';
 import MediaLightbox from '../common/MediaLightbox';
 
@@ -200,8 +200,8 @@ function ConfirmCard({
       data-testid="confirm-card"
       data-step-key={step.step_key}
       style={{
-        border: `1px solid ${tokens.colors.warningLight}66`,
-        background: `${tokens.colors.warningBg}22`,
+        border: `1px solid ${alpha(tokens.colors.warningLight, 0x66)}`,
+        background: `${alpha(tokens.colors.warningBg, 0x22)}`,
         borderRadius: 8,
         padding: 14,
         display: 'flex',

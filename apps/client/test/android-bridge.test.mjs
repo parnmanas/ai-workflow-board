@@ -7,7 +7,7 @@
 //   3. 웹이 부르는 요청 이름이 앱(WebBridge.java)에 모두 있다 — 한쪽만 바꾸면 조용히 unknown_type 이 된다.
 //   4. 화면 쪽 배선: 부팅 · 401 · 로그인 · 로그아웃이 앱에 묻고 알리며, 숨은 동안 웹은 듣지도 읽지도 않는다.
 //   5. 알림 링크 파서: 세션 경로만 받는다.
-//   6. 서버 여러 개: 사이드바가 지금 서버를 보이고 앱의 서버 목록을 열며, 알림 링크는 어느 서버의 소식인지 싣는다.
+//   6. 서버 여러 개: 머리줄 계정 메뉴가 지금 서버를 보이고 앱의 서버 목록을 열며, 알림 링크는 어느 서버의 소식인지 싣는다.
 //   7. 내려받기 · 클립보드: 화면의 바이트(blob: · data:)는 조각으로 앱에 넘겨 다운로드 폴더에, http(s) 는 앱의
 //      DownloadManager 로, 이미지는 앱의 클립보드로. 앱 안의 `<a download>` 는 전부 이 길을 탄다.
 
@@ -119,10 +119,11 @@ test('화면 쪽 배선 — 부팅 · 401 · 로그인 · 로그아웃 · 구글
   assert.match(read('apps/client/src/components/AppLayout.tsx'), /<AndroidAppBridge \/>/);
 });
 
-test('서버 여러 개 — 사이드바는 지금 서버를 보이고 앱의 서버 목록을 연다', () => {
-  const sidebar = read('apps/client/src/components/Sidebar.tsx');
-  assert.match(sidebar, /useNativeServerLabel\(\)/, '사용자 줄에 지금 서버 이름');
-  assert.match(sidebar, /onClick=\{\(\) => changeNativeServer\(\)\}/, '서버 전환 단추');
+test('서버 여러 개 — 머리줄 계정 메뉴는 지금 서버를 보이고 앱의 서버 목록을 연다', () => {
+  // 사용자 줄은 사이드바에서 머리줄 계정 메뉴로 옮겨졌다(docs/app-modes.md "프레임").
+  const menu = read('apps/client/src/components/shell/AccountMenu.tsx');
+  assert.match(menu, /useNativeServerLabel\(\)/, '계정 메뉴에 지금 서버 이름');
+  assert.match(menu, /onClick=\{\(\) => \{[^}]*changeNativeServer\(\)/, '서버 전환 단추');
   // 앱은 예전 이름(server.change)으로 서버 목록을 연다 — 이름을 바꾸면 이미 깔린 웹 · 앱이 서로 못 알아듣는다.
   const java = read('apps/android/app/src/main/java/com/parnmanas/awb/WebBridge.java');
   assert.match(java, /case "server\.change":[\s\S]*?showServers/);

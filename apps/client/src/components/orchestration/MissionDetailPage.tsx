@@ -14,7 +14,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { usePageQuery } from '../../hooks/usePageQuery';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { SessionMenuItem } from '../sessions/SessionHeaderMenu';
 import { Button, ConfirmDialog, EmptyState, Modal } from '../common';
 import { relativeTime } from '../../utils/time';
@@ -604,7 +604,7 @@ function StatusStrip({ mission }: { mission: OrchestrationMissionDetail }) {
             minWidth: 90,
             height: 4,
             borderRadius: 999,
-            background: `${tokens.colors.border}80`,
+            background: `${alpha(tokens.colors.border, 0x80)}`,
             overflow: 'hidden',
           }}
         >
@@ -642,10 +642,10 @@ function missionTimeLabel(mission: OrchestrationMissionDetail) {
 }
 
 function postActionStyle(status: string): { color: string; background: string } {
-  if (status === 'dispatched') return { color: tokens.colors.successLight, background: `${tokens.colors.success}22` };
-  if (status === 'dispatch_failed') return { color: tokens.colors.dangerLight, background: `${tokens.colors.danger}22` };
-  if (status === 'skipped') return { color: tokens.colors.textMuted, background: `${tokens.colors.border}55` };
-  return { color: tokens.colors.warningLight, background: `${tokens.colors.warning}22` };
+  if (status === 'dispatched') return { color: tokens.colors.successLight, background: `${alpha(tokens.colors.success, 0x22)}` };
+  if (status === 'dispatch_failed') return { color: tokens.colors.dangerLight, background: `${alpha(tokens.colors.danger, 0x22)}` };
+  if (status === 'skipped') return { color: tokens.colors.textMuted, background: `${alpha(tokens.colors.border, 0x55)}` };
+  return { color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warning, 0x22)}` };
 }
 
 function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {

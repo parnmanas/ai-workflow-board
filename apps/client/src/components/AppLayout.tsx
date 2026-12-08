@@ -1,4 +1,3 @@
-import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Outlet } from 'react-router-dom';
@@ -18,8 +17,8 @@ import { SessionProposalNotifier } from './sessions/SessionProposalCards';
 import WakeListener from '../voice/WakeListener';
 import AndroidAppBridge from '../native/AndroidAppBridge';
 import { useAuth } from '../contexts/AuthContext';
-import { NotificationMuteButton } from '../contexts/ToastContext';
-import { tokens } from '../tokens';
+import AppHeader from './shell/AppHeader';
+import { WorkspaceProvider } from '../modes/WorkspaceContext';
 import type { ChatRoomListItem } from '../types';
 
 /**
@@ -64,7 +63,7 @@ export default function AppLayout() {
       shell.style.removeProperty('--awb-viewport-height');
     };
   }, []);
-  const { currentAccountId } = useAuth();
+  const { currentAccountId, user } = useAuth();
   const [sidebarRooms, setSidebarRooms] = useState<ChatRoomListItem[]>([]);
   const [sidebarRoomsLoading, setSidebarRoomsLoading] = useState(false);
 
@@ -138,6 +137,7 @@ export default function AppLayout() {
     // badge. The provider itself is a singleton — moving it up does NOT add an
     // extra EventSource connection. ArtifactPanelProvider(에픽 bf65ca00 S1)는 셸
     // 하나만 마운트해 채팅 카드(S2/S3)가 우측 패널을 구동하게 한다.
+    <WorkspaceProvider>
     <BoardStreamProvider>
     <NotificationProvider>
     {/* 음성 알림 · 음성 지원 — 화면을 그리지 않고 모든 화면에서 산다(docs/voice-operator.md). */}
@@ -150,69 +150,43 @@ export default function AppLayout() {
     <TicketMetaProvider>
     <TicketArtifactController>
     <div ref={shellRef} className="awb-shell" data-testid="app-shell">
-      <Sidebar
-        overlay={drawerMode}
-        isOpen={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        accountId={currentAccountId}
-        rooms={sidebarRooms}
-        roomsLoading={sidebarRoomsLoading}
-        containerRef={drawerRef}
-      />
-      {drawerMode && drawerOpen && (
-        <div
-          className="awb-sidebar-backdrop"
-          onClick={() => setDrawerOpen(false)}
-          aria-hidden="true"
+      {/* Fixed header in every workspace: workspace switcher and label, command/search,
+          Assistant · Chat · Voice, mentions, notifications, Settings · Security, account. */}
+      <AppHeader drawerMode={drawerMode} drawerOpen={drawerOpen} onOpenDrawer={() => setDrawerOpen(true)} />
+      <div className="awb-body">
+        <Sidebar
+          overlay={drawerMode}
+          isOpen={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          accountId={currentAccountId}
+          rooms={sidebarRooms}
+          roomsLoading={sidebarRoomsLoading}
+          containerRef={drawerRef}
         />
-      )}
-      <div className="awb-main">
-        {/* 모바일 톱바 — 햄버거로 전체 내비게이션을 오버레이로 연다. */}
-        {drawerMode && (
-          <div className="awb-topbar" data-testid="app-header">
-            <button
-              onClick={() => setDrawerOpen(true)}
-              aria-label={translate('Open navigation')}
-              aria-expanded={drawerOpen}
-              style={{
-                width: 44,
-                height: 44,
-                background: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 0,
-              }}
-            >
-              {/* Three horizontal bars */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div style={{ width: 20, height: 2, background: tokens.colors.textSecondary, borderRadius: 1 }} />
-                <div style={{ width: 20, height: 2, background: tokens.colors.textSecondary, borderRadius: 1 }} />
-                <div style={{ width: 20, height: 2, background: tokens.colors.textSecondary, borderRadius: 1 }} />
-              </div>
-            </button>
-            <div style={{ flex: 1 }} />
-            <NotificationMuteButton />
-            <ArtifactToggleButton />
-          </div>
+        {drawerMode && drawerOpen && (
+          <div
+            className="awb-sidebar-backdrop"
+            onClick={() => setDrawerOpen(false)}
+            aria-hidden="true"
+          />
         )}
-
-        {/* The desktop AWB brand bar is gone — Sidebar already carries the
-            brand, and its header now holds the mute/artifact buttons. */}
-        <PullToRefresh disabled={drawerMode && drawerOpen}>
-          <Outlet />
-        </PullToRefresh>
+        {/* The frame is keyed by the signed-in user and account: a different sign-in
+            remounts every page so nothing from the previous account stays on screen. */}
+        <div className="awb-main" key={`${user?.id ?? 'anon'}:${currentAccountId ?? 'none'}`}>
+          <PullToRefresh disabled={drawerMode && drawerOpen}>
+            <Outlet />
+          </PullToRefresh>
+        </div>
+        {/* 우측 Artifact 패널 — 데스크톱은 본문 옆 영역, 모바일은 오버레이 시트.
+            닫혀 있으면 null 을 반환해 레이아웃에 영향 없음. */}
+        <ArtifactPanel isMobile={artifactOverlay} />
       </div>
-      {/* 우측 Artifact 패널 — 데스크톱은 본문 옆 영역, 모바일은 오버레이 시트.
-          닫혀 있으면 null 을 반환해 레이아웃에 영향 없음. */}
-      <ArtifactPanel isMobile={artifactOverlay} />
     </div>
     </TicketArtifactController>
     </TicketMetaProvider>
     </ArtifactPanelProvider>
     </NotificationProvider>
     </BoardStreamProvider>
+    </WorkspaceProvider>
   );
 }

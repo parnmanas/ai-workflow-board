@@ -1,0 +1,454 @@
+// Workspace frame, mounted for real (docs/app-modes.md "프레임", "비서 접수").
+//
+// Real WorkspaceProvider + AppHeader + Sidebar + pages on the production
+// provider stack, with fetch stubbed by URL. Fixed here:
+//   1. the URL picks the workspace: header label, <html data-workspace>, title, menu
+//   2. the switcher offers released workspaces in order; Business needs a business permission
+//   3. switching returns to the last place in a workspace; common and settings keep the frame; Back restores it
+//   4. Alt+digit switches; a different user on the tab starts from their own home
+//   5. the account menu names the account new work goes to; admin settings show a notice without admin
+//   6. workspace homes never call secret endpoints and never print secret fields
+//   7. Assistant: create, account ambiguity, permission denied, error + retry without duplicates,
+//      Business task, previews create nothing, the draft survives leaving the page
+//
+// 실행: node --import tsx --test --test-force-exit test/app-modes-shell.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { setupDom, mount, click, typeInto, React, act } from './helpers/jsdom.mjs';
+import { installFakeEventSource } from './helpers/boardStream.mjs';
+import { ui } from './helpers/i18n.mjs';
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import { AuthProvider, useAuth } from '../src/contexts/AuthContext.tsx';
+import { ToastProvider } from '../src/contexts/ToastContext.tsx';
+import { BoardStreamProvider } from '../src/contexts/BoardStreamContext.tsx';
+import { NotificationProvider } from '../src/contexts/NotificationContext.tsx';
+import { ArtifactPanelProvider } from '../src/contexts/ArtifactPanelContext.tsx';
+import { WorkspaceProvider, WorkspaceHomeRedirect } from '../src/modes/WorkspaceContext.tsx';
+import AppHeader from '../src/components/shell/AppHeader.tsx';
+import Sidebar from '../src/components/Sidebar.tsx';
+import AssistantHome from '../src/components/assistant/AssistantHome.tsx';
+import DevHome from '../src/components/workspace/DevHome.tsx';
+import BusinessHome from '../src/components/workspace/BusinessHome.tsx';
+import AutomationHome from '../src/components/workspace/AutomationHome.tsx';
+import SettingsOverviewPage from '../src/components/SettingsOverviewPage.tsx';
+
+const h = React.createElement;
+const SECRET = 'sk-SENTINEL-do-not-render';
+const SECRET_ENDPOINT = /credential|password|vault|api-keys|secret/i;
+
+const probe = { pathname: null, search: null, navigate: null };
+function LocationProbe() {
+  const location = useLocation();
+  probe.pathname = location.pathname;
+  probe.search = location.search;
+  probe.navigate = useNavigate();
+  return null;
+}
+
+/** App.tsx renders the frame only once signed in (LoginPage otherwise). */
+function SignedIn({ children }) {
+  const { user, isAuthenticated } = useAuth();
+  return user && isAuthenticated ? children : null;
+}
+
+function Page() {
+  const location = useLocation();
+  return h('div', { 'data-testid': 'page' }, location.pathname);
+}
+
+async function flush(times = 8) {
+  for (let i = 0; i < times; i += 1) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
+}
+
+const ACCOUNTS = [
+  { id: 'acc-1', name: 'Main', slug: null, relations: ['owner'] },
+  { id: 'acc-2', name: 'Partner', slug: null, relations: ['member'] },
+];
+
+function json(body, status = 200) {
+  return Promise.resolve({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+}
+
+/**
+ * A small fake of the endpoints the frame and homes read, plus a ticket and
+ * business-task service with the same idempotency rules as the server.
+ */
+function installServer(options) {
+  const state = {
+    userId: options.userId ?? 'u1',
+    permissions: options.permissions ?? [],
+    projects: options.projects ?? [],
+    companies: options.companies ?? [],
+    ticketFailures: options.ticketFailures ?? 0,
+    tickets: [],
+    tasks: [],
+    revision: 1,
+    requests: [],
+  };
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const path = String(url).replace(/^https?:\/\/[^/]+/, '').replace(/^\/api/, '');
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : null;
+    const headers = init.headers || {};
+    state.requests.push({ method, path, body, headers });
+    if (path.startsWith('/auth/me')) {
+      return json({ id: state.userId, name: 'Tester', email: 't@example.com', role: 'user', status: 'active', permissions: [], resolved_permissions: state.permissions, accounts: ACCOUNTS });
+    }
+    if (path.startsWith('/projects')) return json(state.projects.map((p) => ({ ...p, secret: SECRET, credential_value: SECRET })));
+    if (method === 'POST' && path === '/tickets') {
+      const accountId = headers['X-Account-Id'];
+      const existing = state.tickets.find((t) => t.key === body.operational_dedupe_key);
+      if (existing) {
+        if (existing.accountId !== accountId) return json({ error: 'This request key was already used.', code: 'intake_key_used' }, 409);
+        return json({ id: existing.id, title: existing.title, account_id: accountId, replayed: true });
+      }
+      const ticket = { id: `t${state.tickets.length + 1}`, title: body.title, accountId, key: body.operational_dedupe_key };
+      state.tickets.push(ticket);
+      if (state.ticketFailures > 0) { state.ticketFailures -= 1; return json({ error: 'Bad gateway' }, 502); }
+      return json({ id: ticket.id, title: ticket.title, account_id: accountId }, 201);
+    }
+    if (path.startsWith('/tickets')) return json([]);
+    if (path === '/business/companies') return json(state.companies);
+    const company = /^\/business\/companies\/([^/?]+)$/.exec(path);
+    if (company) {
+      const c = state.companies.find((x) => x.id === decodeURIComponent(company[1]));
+      if (!c) return json({ error: 'Not found' }, 404);
+      return json({ company: { ...c, revision: state.revision }, tasks: state.tasks.filter((t) => t.company_id === c.id), connections: [], campaigns: [], events: [] });
+    }
+    const taskPost = /^\/business\/companies\/([^/]+)\/tasks$/.exec(path);
+    if (taskPost && method === 'POST') {
+      if (body.revision !== state.revision) return json({ error: 'Revision changed' }, 409);
+      state.revision += 1;
+      const task = { id: `bt${state.tasks.length + 1}`, company_id: decodeURIComponent(taskPost[1]), account_id: 'acc-1', ...body };
+      state.tasks.push(task);
+      return json(task, 201);
+    }
+    if (path.startsWith('/business/mail')) return json({ messages: [], total: 0 });
+    if (path.startsWith('/marketing/inbox')) return json({ total: 0, campaigns: [] });
+    if (path.startsWith('/qa/scenarios')) return json([]);
+    if (path.startsWith('/orchestration/missions') || path.startsWith('/teams')) return json([]);
+    if (path.startsWith('/functions/runs') || path.startsWith('/automation/schedules') || path.startsWith('/schedules')) return json([]);
+    if (path.startsWith('/tickets/unread-counts')) return json({ total: 0, perTicket: {} });
+    if (path.startsWith('/chat/unread-counts')) return json({ total: 0, perRoom: {} });
+    return json({ count: 0, items: [] });
+  };
+  return { state, restore: () => { globalThis.fetch = previous; } };
+}
+
+async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, seed } = {}) {
+  const dom = setupDom({ width });
+  const previousAudio = globalThis.Audio;
+  globalThis.Audio = class { constructor() { this.volume = 0; this.currentTime = 0; } play() { return Promise.resolve(); } pause() {} };
+  const { uninstall } = installFakeEventSource();
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  localStorage.setItem('auth_token', 'test-token');
+  if (lastUser) sessionStorage.setItem('awb.ws.lastUser', lastUser);
+  seed?.();
+  const server = installServer({ permissions, userId, projects, companies, ticketFailures });
+  probe.pathname = null;
+  probe.search = null;
+
+  const view = mount(
+    h(MemoryRouter, { initialEntries: [entry] },
+      h(ToastProvider, null,
+        h(AuthProvider, null, h(SignedIn, null,
+          h(WorkspaceProvider, null,
+            h(BoardStreamProvider, null,
+              h(NotificationProvider, null,
+                h(ArtifactPanelProvider, null,
+                  h(LocationProbe),
+                  h(AppHeader, { drawerMode: width <= 767, drawerOpen: false, onOpenDrawer() {} }),
+                  h(Sidebar, { overlay: false, isOpen: false, onClose() {}, accountId: 'acc-1', rooms: [], roomsLoading: false }),
+                  h(Routes, null,
+                    h(Route, { index: true, element: h(WorkspaceHomeRedirect) }),
+                    h(Route, { path: '/assistant', element: h(AssistantHome) }),
+                    h(Route, { path: '/dev', element: h(DevHome) }),
+                    h(Route, { path: '/business/home', element: h(BusinessHome) }),
+                    h(Route, { path: '/automation', element: h(AutomationHome) }),
+                    h(Route, { path: '/settings/admin', element: h(SettingsOverviewPage, { area: 'admin' }) }),
+                    h(Route, { path: '/settings/security', element: h(SettingsOverviewPage, { area: 'security' }) }),
+                    h(Route, { path: '*', element: h(Page) }),
+                  ),
+                )))))))),
+  );
+  await flush();
+  t.after(() => {
+    view.unmount();
+    server.restore();
+    uninstall();
+    globalThis.Audio = previousAudio;
+    dom.cleanup();
+  });
+  return { view, server, dom };
+}
+
+const $ = (view, selector) => view.container.querySelector(selector);
+const label = (view) => $(view, '[data-testid="workspace-label"] .awb-desktop-only')?.textContent.trim();
+const menuWorkspace = (view) => $(view, 'section[aria-labelledby="sidebar-workspace"]')?.getAttribute('data-workspace');
+
+async function go(path) {
+  await act(async () => { probe.navigate(path); });
+  await flush(3);
+}
+
+async function chooseWorkspace(view, id) {
+  click($(view, '[data-testid="workspace-switcher"]'));
+  const option = $(view, `[data-workspace-option="${id}"]`);
+  assert.ok(option, `switcher offers ${id}`);
+  click(option);
+  await flush(3);
+}
+
+test('the URL picks the workspace: header label, <html data-workspace>, title and menu', async (t) => {
+  const { view } = await mountShell(t, { entry: '/tickets?ticket=T1' });
+  assert.equal(label(view), ui('Dev'));
+  assert.equal(document.documentElement.getAttribute('data-workspace'), 'dev');
+  assert.match(document.title, new RegExp(`^${ui('Dev')} · AWB`));
+  assert.equal(menuWorkspace(view), 'dev');
+
+  await go('/missions/m1');
+  assert.equal(label(view), ui('Automation & AI'));
+  assert.equal(document.documentElement.getAttribute('data-workspace'), 'automation');
+  assert.equal(menuWorkspace(view), 'automation');
+});
+
+test('the switcher offers released workspaces in order; Business needs a business permission', async (t) => {
+  const member = await mountShell(t, { entry: '/assistant' });
+  click($(member.view, '[data-testid="workspace-switcher"]'));
+  assert.deepEqual([...member.view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'automation']);
+  const current = $(member.view, '[data-workspace-option="assistant"]');
+  assert.equal(current.getAttribute('role'), 'menuitemradio');
+  assert.equal(current.getAttribute('aria-checked'), 'true');
+});
+
+test('a business user also gets Business; Inventory stays hidden until it is released', async (t) => {
+  const { view } = await mountShell(t, { entry: '/assistant', permissions: ['business.manage'] });
+  click($(view, '[data-testid="workspace-switcher"]'));
+  assert.deepEqual([...view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'business', 'automation']);
+  assert.equal(Boolean($(view, '[data-workspace-option="inventory"]')), false, 'no Inventory option');
+});
+
+test('switching returns to the last place in a workspace; common and settings keep the frame; Back restores it', async (t) => {
+  const { view } = await mountShell(t, { entry: '/tickets?ticket=T1' });
+  await chooseWorkspace(view, 'automation');
+  assert.equal(probe.pathname, '/automation');
+  assert.equal(menuWorkspace(view), 'automation');
+
+  await go('/chat');
+  assert.equal(menuWorkspace(view), 'automation', 'Chat is common: the frame stays');
+  await go('/settings/credentials');
+  assert.equal(menuWorkspace(view), 'automation', 'Settings are common: the frame stays');
+  assert.equal(label(view), ui('Automation & AI'));
+
+  await chooseWorkspace(view, 'dev');
+  assert.equal(`${probe.pathname}${probe.search}`, '/tickets?ticket=T1', 'Dev reopens the ticket that was open');
+
+  await go(-1);
+  assert.equal(probe.pathname, '/settings/credentials');
+  assert.equal(menuWorkspace(view), 'automation', 'Back shows the settings page in the frame it was opened from');
+});
+
+test('Alt+digit switches workspace, but never while typing', async (t) => {
+  const { view } = await mountShell(t, { entry: '/assistant' });
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: '¡', code: 'Digit3', altKey: true, bubbles: true }));
+  });
+  await flush(3);
+  assert.equal(probe.pathname, '/automation', 'Alt+3 is the third workspace this user has (code works when Option changes the key)');
+
+  await go('/assistant');
+  const input = $(view, '#assistant-request');
+  await act(async () => {
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: '2', code: 'Digit2', altKey: true, bubbles: true }));
+  });
+  await flush(3);
+  assert.equal(probe.pathname, '/assistant');
+});
+
+test('a different user signing in on this tab starts from their own home, not the page left open', async (t) => {
+  await mountShell(t, { entry: '/tickets?ticket=T1', lastUser: 'someone-else', userId: 'u2' });
+  assert.equal(probe.pathname, '/assistant');
+  const remembered = JSON.parse(localStorage.getItem('awb.ws.v1:u2:acc-1:last-paths') || '{}');
+  assert.equal(remembered.dev, undefined, "the previous user's page is not remembered for the new user");
+  assert.equal(localStorage.getItem('awb.ws.v1:u2:acc-1:workspace'), JSON.stringify('assistant'));
+});
+
+test('the same user keeps the remembered workspace on /', async (t) => {
+  await mountShell(t, {
+    entry: '/',
+    seed: () => localStorage.setItem('awb.ws.v1:u1:acc-1:workspace', JSON.stringify('automation')),
+  });
+  assert.equal(probe.pathname, '/automation');
+});
+
+test('the account menu names the account new work goes to', async (t) => {
+  const { view } = await mountShell(t, { entry: '/assistant' });
+  click($(view, '[data-testid="account-menu"]'));
+  const dialog = view.container.querySelector('[role="dialog"]');
+  assert.ok(dialog, 'account menu opens');
+  assert.match(dialog.textContent, new RegExp(ui('New work is created in: {0}', { 0: 'Main' })));
+});
+
+test('Settings → Admin system without admin shows a notice and no admin rows; Security is reachable from the header', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/settings/admin' });
+  assert.match(view.container.textContent, new RegExp(ui('Only admins can open this settings group.')));
+  assert.equal([...view.container.querySelectorAll('nav button')].some((b) => b.textContent.includes(ui('Admin system'))), false);
+  const security = [...view.container.querySelectorAll('[data-testid="app-header"] button, [data-testid="app-header"] a')].find((b) => (b.getAttribute('aria-label') || b.title || '').includes(ui('Security')));
+  assert.ok(security, 'Security is in the header');
+  click(security);
+  await flush(3);
+  assert.equal(probe.pathname, '/settings/security');
+  assert.equal(server.state.requests.some((r) => SECRET_ENDPOINT.test(r.path)), false, 'the hub lists screens; it does not load secrets');
+});
+
+for (const [entry, testId] of [['/assistant', 'assistant-home'], ['/dev', 'dev-home'], ['/business/home', 'business-home'], ['/automation', 'automation-home']]) {
+  test(`${entry} never calls a secret endpoint and never prints a secret field`, async (t) => {
+    const { view, server } = await mountShell(t, {
+      entry,
+      permissions: ['business.manage', 'marketing.manage', 'tickets.create', 'admin.agents'],
+      projects: [{ id: 'p1', name: 'Mobile app', account_id: 'acc-1', credential_id: 'cred-1' }],
+      seed: () => localStorage.setItem('awb.ws.v1:u1:acc-1:projects', JSON.stringify(['p1'])),
+    });
+    assert.ok($(view, `[data-testid="${testId}"]`), `${testId} rendered`);
+    const secretCalls = server.state.requests.filter((r) => SECRET_ENDPOINT.test(r.path)).map((r) => r.path);
+    assert.deepEqual(secretCalls, []);
+    assert.equal(document.body.textContent.includes(SECRET), false);
+  });
+}
+
+// ─── Assistant ───────────────────────────────────────────────────────────────
+
+async function ask(view, text) {
+  typeInto($(view, '#assistant-request'), text);
+  await flush(1);
+  await act(async () => { $(view, '[data-testid="assistant-intake"]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await flush(4);
+  return $(view, '[data-testid="assistant-result"]');
+}
+
+const ticketPosts = (server) => server.state.requests.filter((r) => r.method === 'POST' && r.path === '/tickets');
+
+test('Assistant: a bug with one project becomes a Dev ticket and the card links to it', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['tickets.create'],
+    projects: [{ id: 'p1', name: 'Mobile app', account_id: 'acc-1' }],
+  });
+  const card = await ask(view, 'Login button crashes on Android, please fix');
+  assert.equal(card.getAttribute('data-status'), 'created');
+  assert.equal(server.state.tickets.length, 1);
+  const post = ticketPosts(server)[0];
+  assert.equal(post.headers['X-Account-Id'], 'acc-1');
+  assert.equal(post.body.project_id, 'p1');
+  assert.match(post.body.operational_dedupe_key, /^intake:[A-Za-z0-9-]{8,80}$/);
+  assert.equal(card.querySelector('a').getAttribute('href'), '/tickets?ticket=t1');
+  assert.equal($(view, '#assistant-request').value, '', 'the box is cleared after a result');
+  assert.match($(view, '[data-testid="assistant-recent"]').textContent, /Login button crashes/);
+});
+
+test('Assistant: projects in two accounts → it asks which account; nothing is created until chosen', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['tickets.create'],
+    projects: [{ id: 'p1', name: 'Mobile app', account_id: 'acc-1' }, { id: 'p2', name: 'Partner portal', account_id: 'acc-2' }],
+  });
+  const card = await ask(view, 'Login crashes, please fix');
+  assert.equal(card.getAttribute('data-status'), 'choose');
+  assert.equal(ticketPosts(server).length, 0);
+  const options = [...card.querySelectorAll('[role="group"] button')];
+  assert.deepEqual(options.map((b) => b.textContent), ['Mobile app · Main', 'Partner portal · Partner']);
+  click(options[1]);
+  await flush(4);
+  const done = $(view, '[data-testid="assistant-result"]');
+  assert.equal(done.getAttribute('data-status'), 'created');
+  assert.equal(ticketPosts(server).length, 1);
+  assert.equal(ticketPosts(server)[0].headers['X-Account-Id'], 'acc-2', 'the ticket goes to the chosen project’s account');
+});
+
+test('Assistant: without tickets.create the card says so and nothing is sent', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: [], projects: [{ id: 'p1', name: 'Mobile app', account_id: 'acc-1' }] });
+  const card = await ask(view, 'Login crashes, please fix');
+  assert.equal(card.getAttribute('data-status'), 'denied');
+  assert.equal(card.getAttribute('role'), 'alert');
+  assert.equal(ticketPosts(server).length, 0);
+  assert.equal(Boolean(card.querySelector('a')), false, 'no link to a record that does not exist');
+});
+
+test('Assistant: an error offers a retry that reuses the request key — still one ticket', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['tickets.create'],
+    projects: [{ id: 'p1', name: 'Mobile app', account_id: 'acc-1' }],
+    ticketFailures: 1,
+  });
+  const card = await ask(view, 'Login crashes, please fix');
+  assert.equal(card.getAttribute('data-status'), 'failed');
+  const retry = [...card.querySelectorAll('button')].find((b) => b.textContent === ui('다시 시도'));
+  assert.ok(retry, 'retry button');
+  click(retry);
+  await flush(4);
+  assert.equal($(view, '[data-testid="assistant-result"]').getAttribute('data-status'), 'replayed');
+  const keys = ticketPosts(server).map((p) => p.body.operational_dedupe_key);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], 'the retry sent the same key');
+  assert.equal(server.state.tickets.length, 1, 'exactly one ticket exists');
+
+  // Submitting the same text again right away is the same request, not a new ticket.
+  const again = await ask(view, 'Login crashes, please fix');
+  assert.ok(['created', 'replayed'].includes(again.getAttribute('data-status')));
+});
+
+test('Assistant: a vendor follow-up becomes a Business task in the chosen company', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['business.manage'],
+    companies: [{ id: 'c1', name: 'Acme Korea', account_id: 'acc-1' }, { id: 'c2', name: 'Beta Labs', account_id: 'acc-1' }],
+  });
+  const card = await ask(view, 'Check whether the vendor replied about the quote');
+  assert.equal(card.getAttribute('data-status'), 'choose');
+  assert.match(card.textContent, new RegExp(ui('Choose the company — this is a business record, not your sign-in account.')));
+  click([...card.querySelectorAll('[role="group"] button')].find((b) => b.textContent.startsWith('Beta Labs')));
+  await flush(4);
+  const done = $(view, '[data-testid="assistant-result"]');
+  assert.equal(done.getAttribute('data-status'), 'created');
+  assert.equal(server.state.tasks.length, 1);
+  assert.equal(server.state.tasks[0].company_id, 'c2');
+  assert.match(server.state.tasks[0].notes, /\[intake:[^\]]+\] via Assistant/);
+  assert.match(done.querySelector('a').getAttribute('href'), /^\/business\/operations\?company=c2&stage=payments&task=bt1$/);
+});
+
+test('Assistant: stock, reservation and schedule requests are previews and send nothing', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['tickets.create', 'business.manage'] });
+  const before = server.state.requests.filter((r) => r.method !== 'GET').length;
+  for (const text of ['Reserve 4 motors for the demo', 'How many motors are in stock?', 'Run the tests every Monday']) {
+    const card = await ask(view, text);
+    assert.equal(card.getAttribute('data-status'), 'preview', text);
+  }
+  assert.equal(server.state.requests.filter((r) => r.method !== 'GET').length, before, 'no write request of any kind');
+});
+
+test('Assistant: an unclear request asks for a workspace instead of guessing', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['tickets.create', 'business.manage'] });
+  const card = await ask(view, 'The vendor invoice export has a bug');
+  assert.equal(card.getAttribute('data-status'), 'choose');
+  assert.equal(server.state.requests.filter((r) => r.method !== 'GET').length, 0);
+  const radios = [...view.container.querySelectorAll('[role="radiogroup"] [role="radio"]')];
+  assert.equal(radios.length, 4);
+  assert.equal(radios.every((r) => r.getAttribute('aria-checked') === 'false'), true);
+});
+
+test('Assistant: the draft survives leaving the page and coming back in this tab', async (t) => {
+  const { view } = await mountShell(t, { entry: '/assistant' });
+  typeInto($(view, '#assistant-request'), 'half-written request');
+  await flush(1);
+  await go('/tickets');
+  assert.equal(Boolean($(view, '#assistant-request')), false, 'the Assistant page is gone');
+  await go('/assistant');
+  assert.equal($(view, '#assistant-request').value, 'half-written request');
+  assert.equal(localStorage.getItem('awb.assistant.draft:u1:acc-1'), null, 'the draft is not written to persistent storage');
+});

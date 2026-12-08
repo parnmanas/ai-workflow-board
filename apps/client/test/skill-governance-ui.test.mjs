@@ -12,14 +12,15 @@ test('skill surface (Knowledge → Skills) exposes scoped assignments, catalog, 
   const api = read('api.ts');
   const routes = read('components/admin/AdminPage.tsx');
   const app = read('App.tsx');
-  const sidebar = read('components/Sidebar.tsx');
+  const registry = read('modes/registry.ts');
   const panel = read('components/knowledge/SkillAssignmentsPanel.tsx');
 
   // Skills 는 Knowledge 아래 /skills — 예전 /admin/skills 는 그리로 보낸다.
   assert.match(app, /path="skills" element=\{<SkillsKnowledgePage \/>\}/);
   assert.match(routes, /path="skills" element=\{<WorkRouteRedirect path="skills" \/>\}/);
-  assert.match(sidebar, /key: 'skills',\s*path: `\$\{basePath\}\/skills`/);
-  assert.doesNotMatch(sidebar, /path: '\/admin\/skills'/);
+  // 메뉴는 Automation & AI 작업 공간(docs/app-modes.md) — 서버 Skill Registry 와 별개.
+  assert.match(registry, /key: 'skills', path: '\/skills'/);
+  assert.doesNotMatch(registry, /path: '\/admin\/skills'/);
   assert.match(page, /Publish immutable version/);
   assert.match(page, /Assign this version/);
   // 배정 범위: 공용 · 프로젝트 · 특정 실행

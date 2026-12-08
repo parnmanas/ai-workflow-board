@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api';
 import type { MarketingAuditEvent } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, EmptyState } from '../common';
 import { actorLabel, auditCursor, auditEventTone, formatDateTime } from './marketing.logic';
 import { JsonBlock, useMarketingCtx } from './MarketingUi';
@@ -65,7 +65,7 @@ export default function MarketingAuditTab({ refreshKey }: { refreshKey: number }
               border: `1px solid ${border}`,
               borderLeftWidth: tone === 'normal' ? 1 : 4,
               borderRadius: tokens.radii.sm,
-              background: tone === 'warning' ? `${tokens.colors.warningBg}30` : tone === 'danger' ? `${tokens.colors.dangerBg}30` : tokens.colors.surfaceCard,
+              background: tone === 'warning' ? `${alpha(tokens.colors.warningBg, 0x30)}` : tone === 'danger' ? `${alpha(tokens.colors.dangerBg, 0x30)}` : tokens.colors.surfaceCard,
               padding: '8px 10px',
             }}
           >

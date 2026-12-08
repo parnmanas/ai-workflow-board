@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatMessageArtifactRef } from '../../types';
 
 /**
@@ -25,9 +25,9 @@ const KIND_ICON: Record<string, string> = {
 
 // 결과물 상태 → 톤. 실패는 위험, 진행 중은 무음, 성공/배포는 성공 톤.
 function statusTone(status?: string): { bg: string; fg: string } {
-  if (status === 'failed') return { bg: `${tokens.colors.danger}1A`, fg: tokens.colors.danger };
-  if (status === 'building') return { bg: `${tokens.colors.border}60`, fg: tokens.colors.textMuted };
-  return { bg: `${tokens.colors.success}22`, fg: tokens.colors.success };
+  if (status === 'failed') return { bg: `${alpha(tokens.colors.danger, 0x1a)}`, fg: tokens.colors.danger };
+  if (status === 'building') return { bg: `${alpha(tokens.colors.border, 0x60)}`, fg: tokens.colors.textMuted };
+  return { bg: `${alpha(tokens.colors.success, 0x22)}`, fg: tokens.colors.success };
 }
 
 export default function ArtifactRefCard({ artifact }: { artifact: ChatMessageArtifactRef }) {
@@ -49,7 +49,7 @@ export default function ArtifactRefCard({ artifact }: { artifact: ChatMessageArt
           fontWeight: 700,
           padding: '0 5px',
           borderRadius: tokens.radii.sm,
-          background: `${tokens.colors.border}60`,
+          background: `${alpha(tokens.colors.border, 0x60)}`,
           color: tokens.colors.textMuted,
           flexShrink: 0,
         }}

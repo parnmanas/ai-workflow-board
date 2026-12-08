@@ -30,7 +30,7 @@ const PAGE_INFO: Record<AccountManagementKind, { title: string; description: str
   resources: { get title() { return translate('Resources'); }, get description() { return translate('Documents, files and links.'); } },
   actions: { get title() { return translate('Actions'); }, get description() { return translate('Manage automated actions.'); } },
   qa: { get title() { return translate('QA'); }, get description() { return translate('Manage QA scenarios and schedules.'); } },
-  security: { get title() { return translate('Security'); }, get description() { return translate('Manage security profiles and schedules.'); } },
+  security: { get title() { return translate('Project security checks'); }, get description() { return translate('Security inspection profiles, runs and schedules for your projects. Secrets and access are in Settings → Security.'); } },
   schedules: { get title() { return translate('Schedules'); }, get description() { return translate('Manage scheduled agent tasks.'); } },
   'claude-backend-profiles': { get title() { return translate('Claude Backend Profiles'); }, get description() { return translate('Profiles are global. Manage CLI backend settings.'); } },
 };

@@ -436,7 +436,7 @@ export const api = {
   listTicketTags: async (accountId: string) =>
     request<{ tags: TicketTagCount[] }>('/ticket-tags'),
   createTicket: async (accountId: string, data: TicketCreateInput) =>
-    request<Ticket>('/tickets', {
+    request<Ticket & { replayed?: boolean }>('/tickets', {
       method: 'POST',
       headers: accountHeaders(accountId),
       body: JSON.stringify(data),
@@ -3185,6 +3185,11 @@ export interface TicketCreateInput {
   assignee?: Record<string, any> | null;
   prompt_text?: string;
   position?: number;
+  /**
+   * Assistant intake key (`intake:<uuid>`). A retry with the same key returns
+   * the ticket it already made (`replayed: true`) instead of a second one.
+   */
+  operational_dedupe_key?: string;
 }
 
 export interface TicketPatch {

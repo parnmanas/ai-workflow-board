@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React from 'react';
 import type { OrchestrationGraphSpec, OrchestrationGraphEdge, OrchestrationStep } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { stepStyle } from './status';
 import { relativeTime, shortDuration } from '../../utils/time';
 import {
@@ -302,7 +302,7 @@ function StepCard({
                   fontFamily: 'monospace',
                   padding: '1px 5px',
                   borderRadius: 4,
-                  background: `${tokens.colors.border}70`,
+                  background: `${alpha(tokens.colors.border, 0x70)}`,
                   color: tokens.colors.textMuted,
                 }}
               >
@@ -358,7 +358,7 @@ function LiveActivity({
         marginTop: 7,
         padding: '5px 6px',
         borderRadius: 6,
-        background: view.stalled ? `${tokens.colors.warningBg}40` : `${tokens.colors.border}45`,
+        background: view.stalled ? `${alpha(tokens.colors.warningBg, 0x40)}` : `${alpha(tokens.colors.border, 0x45)}`,
         borderLeft: `2px solid ${view.stalled ? tokens.colors.warningLight : tokens.colors.infoLight}`,
       }}
     >
@@ -455,8 +455,8 @@ function EdgeChip({ edge, direction }: { edge: OrchestrationGraphEdge; direction
         fontFamily: 'monospace',
         padding: '1px 5px',
         borderRadius: 4,
-        background: `${tokens.colors.border}70`,
-        border: edge.kind === 'sequence' ? 'none' : `1px solid ${color}55`,
+        background: `${alpha(tokens.colors.border, 0x70)}`,
+        border: edge.kind === 'sequence' ? 'none' : `1px solid ${alpha(color, 0x55)}`,
         color,
       }}
     >

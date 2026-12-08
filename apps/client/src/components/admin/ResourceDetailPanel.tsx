@@ -2,7 +2,7 @@ import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useMemo } from 'react';
 import type { Resource, Credential } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Badge } from '../common';
 import { relativeTime } from '../../utils/time';
 
@@ -197,7 +197,7 @@ export default function ResourceDetailPanel({
                 fontSize: 11,
                 padding: '2px 8px',
                 borderRadius: tokens.radii.sm,
-                background: `${tokens.colors.border}80`,
+                background: `${alpha(tokens.colors.border, 0x80)}`,
                 color: tokens.colors.textSecondary,
               }}
             >

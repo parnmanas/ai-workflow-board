@@ -1,5 +1,6 @@
 import { toneStyle, isNoteworthy } from '../../activity';
 import type { ActivityTone, ActivityView } from '../../activity';
+import { alpha } from '../../tokens';
 
 /**
  * 진행 상태를 그리는 **유일한** 프리미티브 쌍. session / chat / board / mission 이
@@ -64,7 +65,7 @@ export function ActivityPill({
       title={title}
       style={{
         display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, color,
-        border: `1px solid ${color}55`, borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap',
+        border: `1px solid ${alpha(color, 0x55)}`, borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap',
       }}
     >
       <span

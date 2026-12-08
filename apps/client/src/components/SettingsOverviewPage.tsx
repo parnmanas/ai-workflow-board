@@ -4,140 +4,55 @@ import LanguageSelect from './LanguageSelect';
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import PageHeader from './PageHeader';
 import ServerConfigField, { PwaInstallButton } from './ServerConfigField';
 import AndroidVoiceCard from './AndroidVoiceCard';
 import ApkDownloadButton from './ApkDownloadButton';
+import { PermissionNotice } from './common/PermissionNotice';
+import { visibleSettingsGroups } from '../modes/settingsMap';
+import { setThemePreference, useThemePreference, type ThemePreference } from '../design/theme';
 
-interface SettingsDestination {
-  title: string;
-  description: string;
-  path: string;
-  icon: string;
-  adminOnly?: boolean;
-}
+type HubArea = 'security' | 'connections' | 'admin';
 
-interface SettingsGroup {
-  title: string;
-  description: string;
-  items: SettingsDestination[];
-}
+const HUB_INTRO: Record<HubArea, () => string> = {
+  security: () => translate('Personal passwords, account/team/project credentials and API keys are separate screens with their existing owners and role permissions. Workspaces only show which credential is assigned and link here — never a secret value.'),
+  connections: () => translate('Channels, MCP connections and Claude profiles are shared by every workspace. A business connector a company uses is managed in Business; its credential is kept here.'),
+  admin: () => translate('Instance-wide administration. Only admins see these screens; each still checks its own permission.'),
+};
 
-export default function SettingsOverviewPage() {
+/**
+ * Common settings — the same from every workspace (docs/app-modes.md).
+ * Without `area`: the overview (this device, then every group). With `area`:
+ * the hub for Security, Connections or Admin system. Groups and screens come
+ * from src/modes/settingsMap.ts; each screen keeps its own route and checks.
+ */
+export default function SettingsOverviewPage({ area }: { area?: HubArea } = {}) {
   useLocale();
   const { hasPermission } = useAuth();
   const navigate = useNavigate();
-  const isAdmin = hasPermission('admin.access');
-
-  const groups: SettingsGroup[] = [
-    {
-      title: 'Account',
-      description: translate('Manage your personal vault and account settings.'),
-      items: [
-        {
-          title: translate('Password manager'),
-          description: translate('Server-stored logins and agent access by host.'),
-          path: '/settings/password-manager',
-          icon: 'P',
-        },
-        {
-          title: translate('Work defaults'),
-          description: translate('Ticket dispatch, agent response language, harness and clone policy defaults.'),
-          path: `/settings/defaults`,
-          icon: 'W',
-        },
-        {
-          title: translate('Login users'),
-          description: translate('Approve or disable login users. Each user has a personal account.'),
-          path: `/settings/users`,
-          icon: 'M',
-          adminOnly: true,
-        },
-      ],
-    },
-    {
-      title: 'Connections & secrets',
-      description: translate('Credentials and external connections used by agents and notifications.'),
-      items: [
-        {
-          title: translate('MCP connections'),
-          description: translate('Connect ChatGPT or Claude to AWB with Google.'),
-          path: '/settings/mcp',
-          icon: 'M',
-        },
-        {
-          title: translate('Credentials'),
-          description: translate('Global and account credentials used by resources and agents.'),
-          path: `/settings/credentials`,
-          icon: 'C',
-        },
-        {
-          title: translate('Channels'),
-          description: translate('Notification channels connected to this account.'),
-          path: `/settings/channels`,
-          icon: 'N',
-        },
-        {
-          title: translate('API Keys'),
-          description: translate('MCP API keys for agents and external clients.'),
-          path: `/settings/api-keys`,
-          icon: 'K',
-        },
-        {
-          title: translate('Claude Profiles'),
-          description: translate('Claude backend definitions and account settings.'),
-          path: `/settings/claude-profiles`,
-          icon: 'C',
-        },
-      ],
-    },
-    {
-      title: 'Administration',
-      description: translate('Instance-wide accounts and platform configuration.'),
-      items: [
-        {
-          title: translate('User Administration'),
-          description: translate('Approve and manage user accounts across the instance.'),
-          path: '/admin/users',
-          icon: 'U',
-          adminOnly: true,
-        },
-        {
-          title: translate('System Settings'),
-          description: translate('Embedding, MCP session, and self-improvement configuration.'),
-          path: '/admin/settings',
-          icon: 'S',
-          adminOnly: true,
-        },
-        {
-          title: translate('Live Import'),
-          description: translate('Pull this instance\'s data from a live source AWB server.'),
-          path: '/admin/migration',
-          icon: 'M',
-          adminOnly: true,
-        },
-      ],
-    },
-  ];
-
-  const visibleGroups = groups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => !item.adminOnly || isAdmin),
-    }))
-    .filter((group) => group.items.length > 0);
+  const theme = useThemePreference();
+  const allGroups = visibleSettingsGroups(hasPermission);
+  const hub = area ? allGroups.find((g) => g.area === area) ?? null : null;
+  const denied = !!area && !hub;
+  const visibleGroups = (area ? (hub ? [hub] : []) : allGroups).map((group) => ({
+    title: group.title(),
+    description: area ? HUB_INTRO[area]() : group.description(),
+    items: group.items.map((item) => ({ title: item.title(), description: item.description(), path: item.path, icon: item.icon })),
+  }));
+  const pageTitle = hub ? hub.title() : translate('Settings');
+  const pageDescription = hub
+    ? hub.description()
+    : translate('Common to every workspace: this device, security, connections, account defaults and system administration');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <PageHeader
-        title={translate('Settings')}
-        description={translate('Account access, connections, agent defaults, and system administration')}
-      />
+      <PageHeader title={pageTitle} description={pageDescription} />
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 24 }}>
         <div style={{ maxWidth: 1040, display: 'flex', flexDirection: 'column', gap: 28 }}>
+          {denied && <PermissionNotice message={translate('Only admins can open this settings group.')} />}
           {/* PWA 기기 설정 — 계정 소유와 무관한 이 단말만의 선택 */}
-          <section aria-labelledby="settings-device">
+          {!area && <section aria-labelledby="settings-device">
             <h2
               id="settings-device"
               style={{ margin: 0, fontSize: 15, fontWeight: 700, color: tokens.colors.textPrimary }}
@@ -154,6 +69,20 @@ export default function SettingsOverviewPage() {
               maxWidth: 560,
             }}>
               <LanguageSelect />
+              <div role="group" aria-label={translate('Theme')} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, color: tokens.colors.textSecondary }}>
+                <span>{translate('Theme')}</span>
+                {([['system', translate('System')], ['light', translate('Light')], ['dark', translate('Dark')]] as Array<[ThemePreference, string]>).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="ui-chip"
+                    aria-pressed={theme === value}
+                    onClick={() => setThemePreference(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <ServerConfigField />
               <div style={{
                 borderTop: `1px solid ${tokens.colors.border}`,
@@ -161,7 +90,7 @@ export default function SettingsOverviewPage() {
               }}>
                 <PwaInstallButton />
                 <span style={{ fontSize: 11, color: tokens.colors.textMuted, lineHeight: 1.5 }}>
-                  {translate('알림은 사이드바 🔔에서, 음성 지원은 OPERATORS 👂에서 켭니다. 화면이 꺼지면 마이크도 멈추니 웨이크용 단말은 충전기에 꽂아 두세요.')}</span>
+                  {translate('Turn on notifications from the bell in the header and voice support from OPERATORS 👂. The microphone stops when the screen turns off; keep a wake-listening device on a charger.')}</span>
               </div>
               <div style={{
                 borderTop: `1px solid ${tokens.colors.border}`,
@@ -171,14 +100,14 @@ export default function SettingsOverviewPage() {
               </div>
             </div>
             <AndroidVoiceCard />
-          </section>
-          {visibleGroups.map((group) => (
-            <section key={group.title} aria-labelledby={`settings-${group.title.replace(/\W+/g, '-').toLowerCase()}`}>
+          </section>}
+          {visibleGroups.map((group, groupIndex) => (
+            <section key={group.title} aria-labelledby={`settings-group-${groupIndex}`}>
               <h2
-                id={`settings-${group.title.replace(/\W+/g, '-').toLowerCase()}`}
+                id={`settings-group-${groupIndex}`}
                 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: tokens.colors.textPrimary }}
               >
-                {translate(group.title)}
+                {group.title}
               </h2>
               <p style={{ margin: '4px 0 12px', fontSize: 12, color: tokens.colors.textMuted }}>
                 {group.description}
@@ -224,7 +153,7 @@ export default function SettingsOverviewPage() {
                         width: 34,
                         height: 34,
                         borderRadius: tokens.radii.md,
-                        background: `${tokens.colors.accent}20`,
+                        background: `${alpha(tokens.colors.accent, 0x20)}`,
                         color: tokens.colors.accentLight,
                         display: 'flex',
                         alignItems: 'center',

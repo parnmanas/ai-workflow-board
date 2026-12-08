@@ -5,7 +5,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { ProjectMemoryPanel, SharedMemoryPanel } from '../knowledge/KnowledgeMemoryPanels';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { MemoryHostInfo } from '../../types';
 import { EmptyState, ErrorState } from '../common';
 import PageHeader from '../PageHeader';
@@ -122,7 +122,7 @@ export default function MemoryPage() {
                       type="button"
                       onClick={() => navigate(`/memory/${encodeURIComponent(host.manager_id)}`)}
                       style={{
-                        border: `1px solid ${tokens.colors.accent}66`, background: 'transparent', color: tokens.colors.accentSubtle,
+                        border: `1px solid ${alpha(tokens.colors.accent, 0x66)}`, background: 'transparent', color: tokens.colors.accentSubtle,
                         borderRadius: tokens.radii.md, padding: '5px 14px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
                       }}
                     >

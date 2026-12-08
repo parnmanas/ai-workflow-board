@@ -1,5 +1,5 @@
 import { t as translate } from './i18n/core';
-import { tokens } from './tokens';
+import { tokens, alpha } from './tokens';
 
 /**
  * 진행 상태의 **단일 어휘**. session / chat / board / mission 은 서로 다른 데이터를
@@ -34,17 +34,17 @@ export interface ActivityToneStyle {
 
 export const ACTIVITY_TONES: Record<ActivityTone, ActivityToneStyle> = {
   // 아무 일도 없음. 점을 찍지 않는 쪽이 목록을 읽기 쉽게 한다(ActivityDot 참고).
-  idle: { color: tokens.colors.textMuted, background: `${tokens.colors.border}40` },
+  idle: { color: tokens.colors.textMuted, background: `${alpha(tokens.colors.border, 0x40)}` },
   // 시작을 기다리는 중 — 아직 아무것도 안 하고 있다. 정적인 점.
-  queued: { color: tokens.colors.accentSubtle, background: `${tokens.colors.accent}18` },
+  queued: { color: tokens.colors.accentSubtle, background: `${alpha(tokens.colors.accent, 0x18)}` },
   // 지금 돌고 있다. 네 표면이 공유하는 **핵심 tone** — 이 색 하나만 익히면 된다.
-  live: { color: tokens.colors.infoLight, background: `${tokens.colors.info}22` },
+  live: { color: tokens.colors.infoLight, background: `${alpha(tokens.colors.info, 0x22)}` },
   // 사람이 답해야 진행된다. 화면에서 가장 눈에 띄어야 하는 상태.
-  attention: { color: tokens.colors.warningLight, background: `${tokens.colors.warningBg}55`, attention: true },
+  attention: { color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warningBg, 0x55)}`, attention: true },
   // 멈춰 있다(차단·일시정지). 판단이 필요하지만 즉답을 요구하지는 않는다.
-  stalled: { color: tokens.colors.warningLight, background: `${tokens.colors.warningBg}30` },
-  done: { color: tokens.colors.successLight, background: `${tokens.colors.successBg}40` },
-  failed: { color: tokens.colors.dangerLight, background: `${tokens.colors.dangerBg}40` },
+  stalled: { color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warningBg, 0x30)}` },
+  done: { color: tokens.colors.successLight, background: `${alpha(tokens.colors.successBg, 0x40)}` },
+  failed: { color: tokens.colors.dangerLight, background: `${alpha(tokens.colors.dangerBg, 0x40)}` },
 };
 
 export function toneStyle(tone: ActivityTone): ActivityToneStyle {

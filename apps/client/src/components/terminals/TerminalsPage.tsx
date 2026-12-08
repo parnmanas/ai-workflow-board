@@ -7,7 +7,7 @@ import { api } from '../../api';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { TerminalHost, TerminalSummary, TerminalUpdateEvent } from '../../types';
 import { ActivityPill, Button, EmptyState, ErrorState } from '../common';
 import PageHeader from '../PageHeader';
@@ -92,7 +92,7 @@ function HostsIndex({ accountId, hosts, loading, error, onReload, onNew }: {
                       key={s.id}
                       title={s.path}
                       style={{
-                        border: `1px solid ${tokens.colors.accent}55`, background: tokens.colors.badgeAgentBg, color: tokens.colors.accentSubtle,
+                        border: `1px solid ${alpha(tokens.colors.accent, 0x55)}`, background: tokens.colors.badgeAgentBg, color: tokens.colors.accentSubtle,
                         borderRadius: 999, padding: '3px 10px', fontSize: 11.5, fontWeight: 600,
                       }}
                     >
@@ -105,7 +105,7 @@ function HostsIndex({ accountId, hosts, loading, error, onReload, onNew }: {
                     type="button"
                     onClick={() => navigate(`/terminals/${host.manager_id}`)}
                     style={{
-                      border: `1px solid ${tokens.colors.accent}66`, background: 'transparent', color: tokens.colors.accentSubtle,
+                      border: `1px solid ${alpha(tokens.colors.accent, 0x66)}`, background: 'transparent', color: tokens.colors.accentSubtle,
                       borderRadius: tokens.radii.md, padding: '5px 14px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
                     }}
                   >

@@ -4,7 +4,8 @@ await setLocale('ko', false);
 // 사이드바 "Marketing" 배지(docs/marketing.md) — GET /api/marketing/inbox 의 total 을 그대로 쓴다.
 //
 // 진짜 Sidebar 를 프로덕션과 같은 provider 스택(Router > Toast > Auth > BoardStream > Notification) 위에 띄우고
-// fetch 를 URL 로 스텁한다(sidebar-work-hierarchy.test.mjs 와 같은 방식).
+// fetch 를 URL 로 스텁한다(sidebar-work-hierarchy.test.mjs 와 같은 방식). Marketing 행은 회사 운영 작업 공간
+// 메뉴에 있으므로(docs/app-modes.md) /business/home 에서 띄운다.
 //
 // 고정하는 계약:
 //   1. 마케팅 권한이 있으면 Marketing 행에 승인 대기 수 배지가 붙고, 읽는 이에게 "승인 대기 N건" 이라고 말한다.
@@ -67,7 +68,7 @@ async function mountSidebar(t, { permissions, inbox }) {
   const state = { permissions, inbox, requests: [] };
   const restoreFetch = installFetchStub(state);
   const view = mount(
-    h(MemoryRouter, { initialEntries: ['/tickets'] },
+    h(MemoryRouter, { initialEntries: ['/business/home'] },
       h(ToastProvider, null,
         h(AuthProvider, null,
           h(BoardStreamProvider, null,
@@ -80,9 +81,9 @@ async function mountSidebar(t, { permissions, inbox }) {
   return { view, state, FakeEventSource };
 }
 
-/** Business 섹션의 Marketing 행 — 기존 승인 배지 계약은 그대로 유지한다. */
+/** 회사 운영 작업 공간 메뉴의 Marketing 행 — 기존 승인 배지 계약은 그대로 유지한다. */
 function marketingRow(view) {
-  const section = view.container.querySelector('section[aria-labelledby="sidebar-business"]');
+  const section = view.container.querySelector('section[aria-labelledby="sidebar-workspace"][data-workspace="business"]');
   if (!section) return null;
   return [...section.querySelectorAll('button')].find((b) => {
     const span = [...b.querySelectorAll('span')].find((s) => s.getAttribute('aria-hidden') !== 'true');

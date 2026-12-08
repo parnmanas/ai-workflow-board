@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePageQuery } from '../../hooks/usePageQuery';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { installedVersionBadge, managerUpdateAction, updateFailureBadge } from './managerUpdateAction';
 import type {
   AgentManagerInstance,
@@ -131,7 +131,7 @@ function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
               fontWeight: 700,
               padding: '2px 6px',
               borderRadius: 4,
-              background: `${tokens.colors.accent}20`,
+              background: `${alpha(tokens.colors.accent, 0x20)}`,
               color: tokens.colors.accent,
               textTransform: 'uppercase',
               letterSpacing: '0.05em',
@@ -456,7 +456,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
               fontWeight: 700,
               padding: '3px 8px',
               borderRadius: 4,
-              background: `${tokens.colors.accent}20`,
+              background: `${alpha(tokens.colors.accent, 0x20)}`,
               color: tokens.colors.accent,
               textTransform: 'uppercase',
               letterSpacing: '0.05em',

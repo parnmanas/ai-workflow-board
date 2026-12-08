@@ -2,39 +2,53 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const [sidebarSource, appSource, appLayoutSource, chatPageSource] = await Promise.all([
+const [sidebarSource, appSource, appLayoutSource, chatPageSource, registrySource, settingsMapSource] = await Promise.all([
   readFile(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/AppLayout.tsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/chat/ChatPage.tsx', import.meta.url), 'utf8'),
+  readFile(new URL('../src/modes/registry.ts', import.meta.url), 'utf8'),
+  readFile(new URL('../src/modes/settingsMap.ts', import.meta.url), 'utf8'),
 ]);
 
-test('sidebar keeps the chat-first category order', () => {
-  const labels = ["title: 'Work'", "title: 'Business'", "title: 'Automation'", "title: 'Knowledge'", "title: 'Quality'", "title: 'Settings'"];
-  let previousIndex = -1;
-
-  for (const label of labels) {
-    const index = sidebarSource.indexOf(label);
-    assert.ok(index > previousIndex, `${label} should follow the previous sidebar category`);
-    previousIndex = index;
+test('sidebar shows the current workspace menu first, then the common part (operators, voice, chat), docs and settings', () => {
+  // docs/app-modes.md "프레임" — the workspace menu comes from src/modes/registry.ts; the rest is the same in every workspace.
+  assert.match(sidebarSource, /const workspaceItems = workspace\.nav\.filter\(\(item\) => navItemVisible\(item, hasPermission\)\)/);
+  const order = [
+    '<section aria-labelledby="sidebar-workspace"',
+    '<section aria-labelledby="sidebar-sessions-heading"',
+    'id="sidebar-common"',
+    'aria-controls="sidebar-operators-list"',
+    "key: 'voice-assistant'",
+    '<section aria-labelledby="sidebar-chat-heading"',
+    '<section aria-labelledby="sidebar-docs"',
+    '<section aria-labelledby="sidebar-settings"',
+  ];
+  let previous = -1;
+  for (const marker of order) {
+    const index = sidebarSource.indexOf(marker);
+    assert.ok(index > previous, `${marker} should follow the previous sidebar part`);
+    previous = index;
   }
-
-  const chatSectionIndex = sidebarSource.indexOf('<section aria-labelledby="sidebar-chat-heading"');
-  const featureSectionsIndex = sidebarSource.indexOf('featureSections.map');
-  const operationsIndex = sidebarSource.indexOf('id="sidebar-operations"');
-  assert.ok(chatSectionIndex >= 0 && chatSectionIndex < featureSectionsIndex);
-  assert.ok(featureSectionsIndex < operationsIndex);
+  // Sessions belong to Dev; the list is not repeated in every workspace.
+  assert.match(sidebarSource, /workspace\.id === 'dev' && canUseSessions && \(\s*<section aria-labelledby="sidebar-sessions-heading"/);
+  // The old fixed categories are gone — the switcher chooses the menu.
+  for (const gone of ["title: 'Work'", "title: 'Automation'", "title: 'Knowledge'", "title: 'Quality'", 'featureSections']) {
+    assert.ok(!sidebarSource.includes(gone), `${gone} is no longer a sidebar category`);
+  }
 });
 
-test('OPERATORS is a menu row at the level of HOSTS, with the registered operators nested under it', () => {
-  // 섹션 머리(SESSIONS · CHAT 과 같은 모양)로 두면 그 아래 오는 HOSTS 줄까지 operator 묶음처럼 보였다.
+test('OPERATORS is a common menu row with the registered operators nested under it', () => {
+  // 섹션 머리(SESSIONS · CHAT 과 같은 모양)로 두면 그 아래 오는 줄까지 operator 묶음처럼 보였다.
   assert.ok(!sidebarSource.includes('sidebar-operators-heading'), 'OPERATORS is not a section header');
   const operatorsRow = sidebarSource.indexOf('aria-controls="sidebar-operators-list"');
   const operatorsList = sidebarSource.indexOf('id="sidebar-operators-list"');
-  const hostsRow = sidebarSource.indexOf("key: 'hosts'");
-  assert.ok(operatorsRow > 0 && operatorsRow < operatorsList && operatorsList < hostsRow, 'OPERATORS row, its list, then HOSTS');
-  assert.match(sidebarSource.slice(operatorsList, hostsRow), /\}, true\);/, 'each operator renders as a nested row');
+  const voiceRow = sidebarSource.indexOf("key: 'voice-assistant'");
+  assert.ok(operatorsRow > 0 && operatorsRow < operatorsList && operatorsList < voiceRow, 'OPERATORS row, its list, then Voice assistant');
+  assert.match(sidebarSource.slice(operatorsList, voiceRow), /\}, true\);/, 'each operator renders as a nested row');
   assert.match(sidebarSource, /collapsedGroups\.operators/, 'the list folds like the WORK lists and the fold is saved with them');
+  // HOSTS moved to Settings → Admin system → Host management.
+  assert.match(settingsMapSource, /key: 'hosts', path: '\/hosts', title: \(\) => t\('Host management'\)/);
 });
 
 test('sidebar nav is a single scroll container (no nested chat-room scroll area) with canonical room paths', () => {
@@ -65,6 +79,8 @@ test('the main chat surface does not duplicate the sidebar room list', () => {
 });
 
 test('settings remain one click away and own canonical nested routes', () => {
+  // Common settings are grouped in src/modes/settingsMap.ts and rendered by the sidebar and the hubs.
+  assert.match(sidebarSource, /visibleSettingsGroups\(hasPermission\)/);
   for (const segment of [
     'defaults',
     'users',
@@ -72,16 +88,24 @@ test('settings remain one click away and own canonical nested routes', () => {
     'channels',
     'api-keys',
     'claude-profiles',
+    'password-manager',
+    'mcp',
   ]) {
-    assert.match(sidebarSource, new RegExp(`settings/${segment}`));
+    assert.match(settingsMapSource, new RegExp(`path: '/settings/${segment}'`));
     assert.match(appSource, new RegExp(`path="settings/${segment}"`));
   }
+  for (const hub of ['security', 'connections', 'admin']) {
+    assert.match(settingsMapSource, new RegExp(`path: '/settings/${hub}'`));
+    assert.match(appSource, new RegExp(`path="settings/${hub}" element=\\{<SettingsOverviewPage area="${hub}" />\\}`));
+  }
 
-  assert.match(sidebarSource, /label:\s*translate\(["\x27]User Administration["\x27]\)/);
-  assert.match(sidebarSource, /label:\s*translate\(["\x27]System Settings["\x27]\)/);
+  assert.match(settingsMapSource, /title: \(\) => t\(["\x27]User Administration["\x27]\)/);
+  assert.match(settingsMapSource, /title: \(\) => t\(["\x27]System Settings["\x27]\)/);
+  // The admin group is admin-only as a whole; each screen still checks its own permission.
+  assert.match(settingsMapSource, /area: 'admin',[\s\S]*?permission: 'admin\.access'/);
 
   // Account roles 는 보드와 함께 없어졌다(docs/tickets.md) — 메뉴도 라우트도 없다.
-  assert.doesNotMatch(sidebarSource, /settings\/roles/);
+  assert.doesNotMatch(settingsMapSource, /settings\/roles/);
   assert.doesNotMatch(appSource, /path="settings\/roles"/);
   assert.doesNotMatch(appSource, /AccountRolesPage/);
 });
@@ -112,8 +136,8 @@ test('보드가 없어졌다: /tickets · /projects 라우트가 있고 예전 /
   for (const gone of ['BoardsIndexPage', 'BoardSettingsPage', 'BoardArchivePage', 'BoardFeaturesPage', 'BenchmarkLeaderboardPage', 'prompt-templates']) {
     assert.doesNotMatch(appSource, new RegExp(gone), `${gone} 라우트가 남아 있다`);
   }
-  // 사이드바: Knowledge 에 Projects, Prompt Templates 는 없다.
-  assert.match(sidebarSource, /key: 'projects', path: `\$\{basePath\}\/projects`/);
+  // 메뉴: Projects 는 Dev 작업 공간에 있고, Prompt Templates 는 없다.
+  assert.match(registrySource, /key: 'projects', path: '\/projects'/);
   assert.doesNotMatch(sidebarSource, /Prompt Templates/);
   // 계정를 바꿀 때 섹션이 없으면 기본 랜딩(sessions)으로 간다 — 'boards' 가 아니다.
   assert.doesNotMatch(appLayoutSource, /\/boards/);
@@ -122,17 +146,17 @@ test('보드가 없어졌다: /tickets · /projects 라우트가 있고 예전 /
 test('Business groups company workflows and Marketing while preserving permissions and existing routes', () => {
   // docs/marketing.md — 캠페인 운영(marketing.manage) 또는 지출 승인(marketing.approve_spend) 중 하나면 행을 그린다.
   assert.match(sidebarSource, /hasPermission\('marketing\.manage'\) \|\| hasPermission\('marketing\.approve_spend'\)/);
-  const work = sidebarSource.indexOf("title: 'Business'");
-  const automation = sidebarSource.indexOf("title: 'Automation'");
-  const marketingRow = sidebarSource.indexOf("key: 'marketing'");
-  assert.ok(work < marketingRow && marketingRow < automation, 'Marketing 행은 Business 섹션 안에 있다');
-  assert.match(sidebarSource.slice(work, automation), /canUseBusiness/);
+  const business = registrySource.indexOf("id: 'business',");
+  const inventory = registrySource.indexOf("id: 'inventory',");
+  assert.ok(business > 0 && business < inventory);
+  const section = registrySource.slice(business, inventory);
+  assert.match(section, /anyPermission: \['business\.manage', 'marketing\.manage', 'marketing\.approve_spend'\]/, 'the workspace is offered only with a business or marketing permission');
   for (const path of ['business', 'business/operations', 'business/mail', 'business/connectors']) {
     assert.ok(appSource.includes(`path="${path}"`));
-    assert.ok(sidebarSource.slice(work, automation).includes(`path: '/${path}'`), `${path} is reachable from the left Business menu`);
+    assert.match(section, new RegExp(`path: '/${path}',[^\\n]*anyPermission: \\['business\\.manage'\\]`), `${path} is in the Business menu, only with business.manage`);
   }
+  assert.match(section, /key: 'marketing', path: '\/marketing',[^\n]*anyPermission: \['marketing\.manage', 'marketing\.approve_spend'\]/, '권한이 없으면 행 자체를 그리지 않는다');
   assert.ok(appSource.includes('element={<BusinessLayout />}'));
-  assert.match(sidebarSource.slice(work, automation), /\.\.\.\(canUseMarketing\s*\?/, '권한이 없으면 행 자체를 그리지 않는다');
   // 배지는 서버 승인함 합계(이 사용자가 처리할 수 있는 것) — 렌더 계약은 marketing-inbox-badge.test.mjs 가 본다.
   assert.match(sidebarSource, /useMarketingInbox\(canUseMarketing\)/);
   assert.match(sidebarSource, /badgeLabel: translate\(["\x27]승인 대기 \{0\}건["\x27], \{ 0: marketingPending \}\)/);

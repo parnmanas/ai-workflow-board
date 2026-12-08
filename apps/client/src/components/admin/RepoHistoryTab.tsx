@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../api';
 import type { RepoCommitSummary, RepoCommitDetail } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Badge } from '../common';
 import { relativeTime } from '../../utils/time';
 import { MONO, ErrorBox } from './repoTabCommon';
@@ -321,8 +321,8 @@ function DiffView({ diff, truncated }: { diff: string; truncated: boolean }) {
         {lines.map((line, i) => {
           let color: string = tokens.colors.textStrong;
           let bg: string = 'transparent';
-          if (line.startsWith('+') && !line.startsWith('+++')) { color = tokens.colors.success; bg = `${tokens.colors.success}12`; }
-          else if (line.startsWith('-') && !line.startsWith('---')) { color = tokens.colors.danger; bg = `${tokens.colors.danger}12`; }
+          if (line.startsWith('+') && !line.startsWith('+++')) { color = tokens.colors.success; bg = `${alpha(tokens.colors.success, 0x12)}`; }
+          else if (line.startsWith('-') && !line.startsWith('---')) { color = tokens.colors.danger; bg = `${alpha(tokens.colors.danger, 0x12)}`; }
           else if (line.startsWith('@@')) { color = tokens.colors.accentSubtle; }
           else if (line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('+++') || line.startsWith('---')) { color = tokens.colors.textMuted; }
           return (

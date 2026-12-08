@@ -1,20 +1,16 @@
 import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
-import LanguageSelect from './LanguageSelect';
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotifications } from '../contexts/NotificationContext';
-import { NotificationMuteButton, useToast } from '../contexts/ToastContext';
-import { ArtifactToggleButton } from './ArtifactPanel';
+import { useToast } from '../contexts/ToastContext';
 import { api } from '../api';
 import type { AgentSessionUpdateEvent, AgentSessionHost, AgentSessionSummary, ChatRoomListItem, VoiceOperator } from '../types';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import type { ActivityView } from '../activity';
-import { MentionInboxBadge } from './common/MentionInboxBadge';
 import { NavBadge } from './common/NavBadge';
 import { ActivityDot } from './common/ActivityIndicator';
-import { NotificationSettingsPanel } from './common/NotificationSettingsPanel';
 import {
   SIDEBAR_ROOMS_BASE_COUNT,
   nextVisibleCount,
@@ -32,6 +28,7 @@ import {
 import { useWorkNavLists } from '../hooks/useWorkNavLists';
 import { useAgentSessionsNav } from '../hooks/useAgentSessionsNav';
 import { useMarketingInbox } from '../hooks/useMarketingInbox';
+import LanguageSelect from './LanguageSelect';
 import { useRoomActivity } from '../hooks/useRoomActivity';
 import { sessionActivity } from '../activity';
 import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentCwdGroups, splitRecentSessions, upsertSessionInGroups, type CwdGroup } from './sessions/sessionList.logic';
@@ -42,8 +39,9 @@ import { runtimeLabel, sessionDisplayTitle } from './sessions/sessionTranscript.
 import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamContext';
 
 import { loadSidebarFold, saveSidebarFold } from './sidebarFold';
-import { useNativeServerLabel } from '../native/AndroidAppBridge';
-import { changeNativeServer } from '../native/androidBridge';
+import { useWorkspace } from '../modes/WorkspaceContext';
+import { navItemVisible } from '../modes/registry';
+import { settingsGroupForPath, visibleSettingsGroups } from '../modes/settingsMap';
 
 /** 호스트 세션 목록이 실패했을 때 다시 묻는 간격·횟수 — 매니저가 서버 재시작 뒤 다시 붙는 데 걸리는 시간을 덮는다. */
 const SESSION_LIST_RETRY_MS = 5_000;
@@ -110,9 +108,7 @@ export default function Sidebar({
   containerRef,
 }: SidebarProps) {
   useLocale();
-  const { user, availableAccounts, logout, hasPermission } = useAuth();
-  // Android 앱 안에서만 — 앱은 서버를 여러 개 둔다. 사용자 줄에 지금 서버를 보이고 앱의 서버 목록을 연다.
-  const nativeServer = useNativeServerLabel();
+  const { user, availableAccounts, hasPermission } = useAuth();
   const { counts, countsLoaded, markAllTicketsReadLocal } = useNotifications();
   const { showToast } = useToast();
   const { teams, missions, teamsLoading, missionsLoading } = useWorkNavLists(accountId);
@@ -162,19 +158,13 @@ export default function Sidebar({
   };
 
   const basePath = '';
-  const canAdmin = hasPermission('admin.access');
   // Agent Session(CLI 직접 세션) — Chat 위에 오는 주 작업 표면. 행은 (Runtime Host × CLI)
   // 이고 세션 자체는 그 장비에 있다. 권한이 없는 사용자에겐 섹션을 그리지 않는다.
   const canUseSessions = hasPermission('agent_sessions.use');
-  const canUseTerminals = hasPermission('terminals.use');
-  const canUseMemory = hasPermission('cli_memory.use');
   // Marketing(docs/marketing.md) — 캠페인 운영(manage) 또는 지출 승인(approve_spend) 중 하나면 행을 그린다.
   // 배지는 이 사용자가 처리할 수 있는 승인 대기 수(서버 GET /api/marketing/inbox 가 계정을 합쳐 센다).
   const canUseMarketing = hasPermission('marketing.manage') || hasPermission('marketing.approve_spend');
-  const canUseBusiness = hasPermission('business.manage');
   const marketingPending = useMarketingInbox(canUseMarketing).summary?.total ?? 0;
-  // Knowledge — 공용·프로젝트 메모리와 skill 배정은 Agent 를 관리하는 사람이 다룬다(서버 MANAGE_AGENTS).
-  const canManageKnowledge = hasPermission('admin.agents');
   // Operators(이름 붙은 Agent Session) — 등록돼 있으면 맨 위에서 어디서든 바로 연다. 머리의 스위치가
   // 음성 지원("헤이 <이름>" 듣기 + 답 낭독)을 켠다(docs/voice-operator.md "음성 지원 · 잠들기").
   const operators = useVoiceOperators(canUseSessions && hasPermission('voice.use'));
@@ -215,162 +205,19 @@ export default function Sidebar({
     if (overlay) onClose();
   };
 
-  const featureSections: Array<{ title: string; items: NavItem[] }> = [
-    {
-      // Tickets(계정 전체 티켓 풀)는 맨 위 평평한 행으로, Teams /
-      // Orchestrations 는 목록을 서브메뉴로 펴는 계층형 그룹이라 평평한 items 가
-      // 아니라 workGroups 로 따로 그린다(티켓 03ca8b5b).
-      title: 'Work',
-      items: [
-        // P4c-4: AI Agents 표면 제거 (Agent 테이블 삭제) — 실행 주체는
-        // Sessions/Runtime Hosts 에서 본다.
-        // Terminal(Runtime Host 셸) — 기본 admin 전용 권한이라 없는 사용자에게는 행 자체를
-        // 그리지 않는다(눌러도 403 인 행을 남겨 두지 않는다).
-        ...(canUseTerminals
-          ? [{
-            key: 'terminals',
-            path: `${basePath}/terminals`,
-            label: translate('Terminals'),
-            icon: 'T',
-          }]
-          : []),
-      ],
-    },
-    {
-      title: 'Business',
-      items: [
-        ...(canUseBusiness ? [
-          { key: 'business', path: '/business', label: translate('회사 · 전체 흐름'), icon: '◈', exact: true },
-          { key: 'business-operations', path: '/business/operations', label: translate('운영 워크플로'), icon: '↗' },
-          { key: 'business-mail', path: '/business/mail', label: translate('메일'), icon: '✉' },
-          { key: 'business-connectors', path: '/business/connectors', label: translate('커넥터'), icon: '⌘' },
-        ] : []),
-        ...(canUseMarketing
-          ? [{
-            key: 'marketing',
-            path: `${basePath}/marketing`,
-            label: translate('Marketing'),
-            icon: 'M',
-            badge: marketingPending,
-            badgeLabel: translate('승인 대기 {0}건', { 0: marketingPending }),
-          }]
-          : []),
-      ],
-    },
-    {
-      title: 'Automation',
-      items: [
-        { key: 'functions', path: `${basePath}/functions`, label: translate('Functions'), icon: 'F' },
-        { key: 'actions', path: `${basePath}/actions`, label: translate('Actions'), icon: 'A' },
-        { key: 'schedules', path: `${basePath}/schedules`, label: translate('Schedules'), icon: 'S' },
-      ],
-    },
-    {
-      title: 'Knowledge',
-      items: [
-        // 저장소(repository) — 티켓/미션/QA 가 가리키는 프로젝트와 Host 별 메인 클론 폴더.
-        { key: 'projects', path: `${basePath}/projects`, label: translate('Projects'), icon: 'P' },
-        { key: 'resources', path: `${basePath}/resources`, label: translate('Resources'), icon: 'R' },
-        // 설치물(APK)·공유 파일 자료실 — 바이트는 Resource, 겉장은 LibraryItem.
-        { key: 'library', path: `${basePath}/library`, label: translate('Library'), icon: 'L' },
-        {
-          key: 'ontology-graph',
-          path: `${basePath}/ontology-graph`,
-          label: translate('Ontology Graph'),
-          icon: 'G',
-        },
-        // Memory · Skills — Agent 가 아는 것(docs/skills.md "Knowledge"): 공용 / 프로젝트별 메모리와 호스트 CLI 파일,
-        // 범위별 skill 배정. 권한이 없는 사용자에게는 행 자체를 그리지 않는다.
-        ...(canUseMemory || canManageKnowledge
-          ? [{
-            key: 'memory',
-            path: `${basePath}/memory`,
-            label: translate('Memory'),
-            icon: 'M',
-          }]
-          : []),
-        ...(canManageKnowledge
-          ? [{
-            key: 'skills',
-            path: `${basePath}/skills`,
-            label: translate('Skills'),
-            icon: 'S',
-          }]
-          : []),
-      ],
-    },
-    {
-      title: 'Quality',
-      items: [
-        { key: 'qa', path: `${basePath}/qa`, label: translate('QA'), icon: 'Q' },
-        { key: 'security', path: `${basePath}/security`, label: translate('Security'), icon: 'S' },
-      ],
-    },
-    {
-      title: 'Settings',
-      items: [
-        {
-          key: 'settings-overview',
-          path: `${basePath}/settings`,
-          label: translate('Settings Overview'),
-          icon: 'S',
-          exact: true,
-        },
-        { key: 'work-defaults', path: `${basePath}/settings/defaults`, label: translate('Work defaults'), icon: 'O' },
-        { key: 'users', path: `${basePath}/settings/users`, label: translate('Users'), icon: 'U' },
-        { key: 'credentials', path: `${basePath}/settings/credentials`, label: translate('Credentials'), icon: 'C' },
-        { key: 'password-manager', path: `${basePath}/settings/password-manager`, label: translate('Password manager'), icon: 'P' },
-        { key: 'channels', path: `${basePath}/settings/channels`, label: translate('Channels'), icon: 'N' },
-        { key: 'api-keys', path: `${basePath}/settings/api-keys`, label: translate('API Keys'), icon: 'K' },
-        { key: 'mcp-connections', path: `${basePath}/settings/mcp`, label: translate('MCP connections'), icon: 'M' },
-        {
-          key: 'claude-profiles',
-          path: `${basePath}/settings/claude-profiles`,
-          label: translate('Claude Profiles'),
-          icon: 'C',
-        },
-        ...(canAdmin
-          ? [
-              {
-                key: 'admin-users',
-                path: '/admin/users',
-                label: translate('User Administration'),
-                icon: 'U',
-                badge: counts.pendingUsers,
-                badgeLabel: translate('승인 대기 중인 가입 요청 {0}건', { 0: counts.pendingUsers }),
-              },
-              { key: 'system-settings', path: '/admin/settings', label: translate('System Settings'), icon: 'S' },
-              { key: 'voice', path: '/admin/voice', label: translate('Voice'), icon: 'V' },
-              { key: 'migration', path: '/admin/migration', label: translate('Live Import'), icon: 'M' },
-            ]
-          : []),
-      ],
-    },
-  ];
-
-  const operations: NavItem[] = [
-    {
-      key: 'workflow-health',
-      path: '/admin/workflow-health',
-      label: translate('Workflow Health'),
-      icon: 'H',
-    },
-    {
-      key: 'skill-registry',
-      path: '/admin/skill-registry',
-      label: translate('Skill Registry'),
-      icon: 'R',
-    },
-    { key: 'server-logs', path: '/admin/logs', label: translate('Server Logs'), icon: 'L' },
-    {
-      key: 'agent-logs',
-      path: '/admin/agent-logs',
-      label: translate('Agent Logs'),
-      icon: 'G',
-      badge: counts.agentErrors,
-      badgeLabel: translate('마지막 확인 이후 새 에러 로그 {0}건', { 0: counts.agentErrors }),
-    },
-  ];
+  // 작업 공간(docs/app-modes.md) — 왼쪽 메뉴의 첫 묶음은 지금 작업 공간의 메뉴다. 항목·순서·권한은
+  // src/modes/registry.ts 하나에서 온다. 행을 그리지 않는 것은 편의일 뿐이고, 각 화면과 API 는
+  // 자기 권한 검사를 그대로 한다.
+  const { workspace } = useWorkspace();
+  const workspaceItems = workspace.nav.filter((item) => navItemVisible(item, hasPermission));
+  // 공통 설정 — 어느 작업 공간에서나 같은 자리. 지금 보고 있는 묶음만 하위 화면을 편다.
+  const settingsGroups = visibleSettingsGroups(hasPermission);
+  const activeSettingsGroup = settingsGroupForPath(location.pathname);
+  const settingsBadge = (badge?: 'pendingUsers' | 'agentErrors') => {
+    if (badge === 'pendingUsers') return { badge: counts.pendingUsers, badgeLabel: translate('승인 대기 중인 가입 요청 {0}건', { 0: counts.pendingUsers }) };
+    if (badge === 'agentErrors') return { badge: counts.agentErrors, badgeLabel: translate('마지막 확인 이후 새 에러 로그 {0}건', { 0: counts.agentErrors }) };
+    return {};
+  };
 
   const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
@@ -591,7 +438,7 @@ export default function Sidebar({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-    background: active ? `${tokens.colors.accent}26` : `${tokens.colors.border}70`,
+    background: active ? `${alpha(tokens.colors.accent, 0x26)}` : `${alpha(tokens.colors.border, 0x70)}`,
     color: active ? tokens.colors.accentLight : tokens.colors.textSecondary,
     fontSize: 10,
     fontWeight: 700,
@@ -841,127 +688,85 @@ export default function Sidebar({
       aria-modal={overlay ? true : undefined}
       aria-label={overlay ? translate('Navigation') : undefined}
     >
-      <div
-        style={{
-          minHeight: 64,
-          padding: '12px 12px',
-          borderBottom: `1px solid ${tokens.colors.border}`,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          boxSizing: 'border-box',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => handleNavClick('/sessions')}
-          aria-label={translate('AWB home')}
+      {/* 드로어(모바일)의 머리 — 지금 작업 공간과 닫기. 브랜드 · 알림 · 소리 · 계정은 모든 화면의
+          고정 헤더(shell/AppHeader)에 있다. */}
+      {overlay && (
+        <div
           style={{
-            width: 34,
-            height: 34,
-            border: 'none',
-            borderRadius: 10,
-            background: tokens.gradients.accent,
-            color: 'white',
-            fontSize: 16,
-            fontWeight: 700,
-            cursor: 'pointer',
+            minHeight: 56,
+            padding: '6px 6px 6px 12px',
+            borderBottom: `1px solid ${tokens.colors.border}`,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
           }}
         >
-          {translate('W')}</button>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 14, fontWeight: 700, color: tokens.colors.textPrimary }}>AWB</div>
-          <div style={{ marginTop: 1, fontSize: 10, color: tokens.colors.textMuted }}>AI Workflow Board</div>
+          <span className="awb-ws-glyph" aria-hidden="true">{workspace.icon}</span>
+          <strong style={{ flex: 1, minWidth: 0, fontSize: 14, color: tokens.colors.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {workspace.title()}
+          </strong>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={translate('Close navigation')}
+            style={{ width: 44, height: 44, border: 'none', borderRadius: 8, background: 'transparent', color: tokens.colors.textSecondary, cursor: 'pointer', fontSize: 18 }}
+          >
+            ×
+          </button>
         </div>
-        <MentionInboxBadge accountId={accountId} />
-        <NotificationSettingsPanel />
-        {/* Former main-frame header buttons — the desktop AWB brand bar is
-            gone, so mute/artifact toggles live here on desktop. The drawer
-            leaves them to the mobile top bar, which already shows both: in a
-            260px header they doubled up and squeezed the brand. */}
-        {!overlay && <NotificationMuteButton />}
-        {!overlay && <ArtifactToggleButton />}
-      </div>
+      )}
 
       <nav
         aria-label={translate('Primary navigation')}
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
       >
-        {/* OPERATORS — HOSTS 와 같은 높이의 메뉴 줄이고, 등록된 operator 들이 그 아래 한 단계 들여 나온다
-            (WORK 의 Teams/Orchestrations 목록과 같은 모양). 섹션 머리(SESSIONS · CHAT …)로 두면 그 아래 오는
-            HOSTS 줄까지 operator 묶음처럼 보인다. 줄을 누르면 목록을 펴고 접는다 — operator 를 모아 보는
-            화면은 따로 없다(관리는 Admin → Voice). */}
-        {operators.length > 0 && accountId && (() => {
-          const expanded = !collapsedGroups.operators;
-          const awakeOperator = wake.mode === 'awake' ? operators.find((op) => op.id === wake.operatorId) ?? null : null;
-          const awakeActivity: ActivityView = { label: translate('깨어 있음'), tone: 'live', live: true };
-          const rows = operators.map(op => {
-            const groups = sessionListHosts.has(op.manager_id) ? hostSessions[op.manager_id]?.groups : undefined;
-            return { op, activity: sessionActivity(operatorSessionStatus(groups, op)) };
-          });
-          const active = rows.find(row => row.activity.tone === 'attention')
-            ?? rows.find(row => row.activity.tone === 'live') ?? rows.find(row => row.activity.live);
-          const foldedActivity = active
-            ? { ...active.activity, label: `${active.op.name} · ${active.activity.label}` }
-            : awakeOperator && { ...awakeActivity, label: translate('{0} 깨어 있음', { 0: awakeOperator.name }) };
-          const toggle = () => setCollapsedGroups((prev) => ({ ...prev, operators: expanded }));
-          return (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  onClick={toggle}
-                  aria-expanded={expanded}
-                  aria-controls="sidebar-operators-list"
-                  title={awakeOperator ? translate('Operators — {0} 깨어 있음', { 0: awakeOperator.name }) : translate('Operators — 이름을 불러 깨우는 세션들')}
-                  style={{ ...navRowStyle(false), width: 'auto', flex: 1, minWidth: 0 }}
-                  onMouseEnter={(event) => { event.currentTarget.style.background = tokens.colors.surfaceHover; }}
-                  onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
-                >
-                  <span style={iconStyle(false)} aria-hidden="true">🎙</span>
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {translate('OPERATORS')}</span>
-                  {!expanded && foldedActivity && <ActivityDot view={foldedActivity} size={6} />}
-                </button>
-                <WakeToggle operators={operators} />
-                <button
-                  type="button"
-                  aria-label={expanded ? translate('Collapse Operators list') : translate('Expand Operators list')}
-                  aria-expanded={expanded}
-                  onClick={toggle}
-                  style={{ width: 24, height: 24, marginRight: 8, border: 'none', borderRadius: 6, background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 10, flexShrink: 0 }}
-                >
-                  {expanded ? '\u25BC' : '\u25B6'}
-                </button>
-              </div>
-              {expanded && (
-                <div id="sidebar-operators-list" aria-label={translate('Operators list')}>
-                  {rows.map(({ op, activity }) => {
-                    const awake = awakeOperator?.id === op.id;
-                    return renderNavItem({
-                      key: `operator-${op.id}`,
-                      path: sessionPath(``, op.manager_id, op.cli, op.session_id),
-                      label: op.name,
-                      icon: (op.name.trim()[0] || 'O').toUpperCase(),
-                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
-                      activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
-                    }, true);
-                  })}
-                </div>
-              )}
-            </>
-          );
-        })()}
-        {(hasPermission('voice.use') || hasPermission('voice.call')) && renderNavItem({
-          key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
-        })}
-        {canAdmin && renderNavItem({
-          key: 'hosts',
-          path: `${basePath}/hosts`,
-          label: translate('HOSTS'),
-          icon: 'H',
-        })}
-        {canUseSessions && (
+        <section aria-labelledby="sidebar-workspace" data-workspace={workspace.id}>
+          <div style={sectionHeaderStyle}>
+            <span id="sidebar-workspace" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span aria-hidden="true">{workspace.icon}</span>
+              {workspace.title()}
+            </span>
+            {workspace.id === 'dev' && counts.tickets.total > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllTicketsRead}
+                disabled={markingAllTicketsRead}
+                title={translate('읽지 않은 티켓 코멘트 {0}건을 모두 읽음으로 표시', { 0: counts.tickets.total })}
+                style={{
+                  border: 'none', background: 'transparent', color: tokens.colors.accentLight,
+                  fontSize: 10, fontWeight: 700, textTransform: 'none', letterSpacing: 'normal',
+                  cursor: markingAllTicketsRead ? 'default' : 'pointer',
+                  opacity: markingAllTicketsRead ? 0.5 : 1, padding: '2px 4px',
+                }}
+              >
+                {translate('{0}건 모두 읽음', { 0: counts.tickets.total })}
+              </button>
+            )}
+          </div>
+          {workspaceItems.map((item) => {
+            if (item.widget) {
+              const group = workGroups.find((g) => g.key === (item.widget === 'missions' ? 'orchestrations' : 'teams'));
+              return group ? renderWorkGroup(group) : null;
+            }
+            if (item.key === 'tickets') return renderNavItem(ticketsNav);
+            return renderNavItem({
+              key: item.key,
+              path: item.path,
+              label: item.label(),
+              icon: item.icon,
+              exact: item.exact,
+              ...(item.key === 'marketing'
+                ? { badge: marketingPending, badgeLabel: translate('승인 대기 {0}건', { 0: marketingPending }) }
+                : {}),
+            });
+          })}
+          {workspaceItems.length === 0 && (
+            <div style={subListTextStyle}>{translate('This workspace has no screens for your role.')}</div>
+          )}
+        </section>
+
+        {workspace.id === 'dev' && canUseSessions && <div style={{ height: 1, margin: '6px 12px 0', background: tokens.colors.border }} />}
+        {workspace.id === 'dev' && canUseSessions && (
           <section aria-labelledby="sidebar-sessions-heading">
             {/* 섹션 헤더 — 폴드 토글 + 새 세션 버튼 */}
             <div style={sectionHeaderStyle}>
@@ -1177,7 +982,78 @@ export default function Sidebar({
           </section>
         )}
 
-        {canUseSessions && <div style={{ height: 1, margin: '6px 12px 0', background: tokens.colors.border }} />}
+        <div style={{ height: 1, margin: '6px 12px 0', background: tokens.colors.border }} />
+
+        {/* 공통 — 어느 작업 공간에서나 같다: operator 깨우기 · 음성 · 채팅 · 문서. */}
+        <div style={sectionHeaderStyle}><span id="sidebar-common">{translate('Common')}</span></div>
+        {/* OPERATORS — HOSTS 와 같은 높이의 메뉴 줄이고, 등록된 operator 들이 그 아래 한 단계 들여 나온다
+            (WORK 의 Teams/Orchestrations 목록과 같은 모양). 섹션 머리(SESSIONS · CHAT …)로 두면 그 아래 오는
+            HOSTS 줄까지 operator 묶음처럼 보인다. 줄을 누르면 목록을 펴고 접는다 — operator 를 모아 보는
+            화면은 따로 없다(관리는 Admin → Voice). */}
+        {operators.length > 0 && accountId && (() => {
+          const expanded = !collapsedGroups.operators;
+          const awakeOperator = wake.mode === 'awake' ? operators.find((op) => op.id === wake.operatorId) ?? null : null;
+          const awakeActivity: ActivityView = { label: translate('깨어 있음'), tone: 'live', live: true };
+          const rows = operators.map(op => {
+            const groups = sessionListHosts.has(op.manager_id) ? hostSessions[op.manager_id]?.groups : undefined;
+            return { op, activity: sessionActivity(operatorSessionStatus(groups, op)) };
+          });
+          const active = rows.find(row => row.activity.tone === 'attention')
+            ?? rows.find(row => row.activity.tone === 'live') ?? rows.find(row => row.activity.live);
+          const foldedActivity = active
+            ? { ...active.activity, label: `${active.op.name} · ${active.activity.label}` }
+            : awakeOperator && { ...awakeActivity, label: translate('{0} 깨어 있음', { 0: awakeOperator.name }) };
+          const toggle = () => setCollapsedGroups((prev) => ({ ...prev, operators: expanded }));
+          return (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={toggle}
+                  aria-expanded={expanded}
+                  aria-controls="sidebar-operators-list"
+                  title={awakeOperator ? translate('Operators — {0} 깨어 있음', { 0: awakeOperator.name }) : translate('Operators — 이름을 불러 깨우는 세션들')}
+                  style={{ ...navRowStyle(false), width: 'auto', flex: 1, minWidth: 0 }}
+                  onMouseEnter={(event) => { event.currentTarget.style.background = tokens.colors.surfaceHover; }}
+                  onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
+                >
+                  <span style={iconStyle(false)} aria-hidden="true">🎙</span>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {translate('OPERATORS')}</span>
+                  {!expanded && foldedActivity && <ActivityDot view={foldedActivity} size={6} />}
+                </button>
+                <WakeToggle operators={operators} />
+                <button
+                  type="button"
+                  aria-label={expanded ? translate('Collapse Operators list') : translate('Expand Operators list')}
+                  aria-expanded={expanded}
+                  onClick={toggle}
+                  style={{ width: 24, height: 24, marginRight: 8, border: 'none', borderRadius: 6, background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 10, flexShrink: 0 }}
+                >
+                  {expanded ? '\u25BC' : '\u25B6'}
+                </button>
+              </div>
+              {expanded && (
+                <div id="sidebar-operators-list" aria-label={translate('Operators list')}>
+                  {rows.map(({ op, activity }) => {
+                    const awake = awakeOperator?.id === op.id;
+                    return renderNavItem({
+                      key: `operator-${op.id}`,
+                      path: sessionPath(``, op.manager_id, op.cli, op.session_id),
+                      label: op.name,
+                      icon: (op.name.trim()[0] || 'O').toUpperCase(),
+                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
+                      activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
+                    }, true);
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()}
+        {(hasPermission('voice.use') || hasPermission('voice.call')) && renderNavItem({
+          key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
+        })}
 
         <section aria-labelledby="sidebar-chat-heading">
           <div style={sectionHeaderStyle}>
@@ -1322,173 +1198,64 @@ export default function Sidebar({
 
         <div style={{ height: 1, margin: '6px 12px 0', background: tokens.colors.border }} />
 
-        <div style={{ paddingBottom: 8 }}>
-          {featureSections.map((section) => {
-            if (section.title === 'Business' && !section.items.length) return null;
-            const sKey = section.title.toLowerCase();
-            const isCollapsed = sectionCollapsed[sKey] ?? false;
-            return (
-              <section key={section.title} aria-labelledby={`sidebar-${sKey}`}>
-                <div style={sectionHeaderStyle}>
-                  <button
-                    type="button"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => toggleSection(sKey)}
-                    style={sectionFoldButtonStyle}
-                  >
-                    <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
-                      {isCollapsed ? '▶' : '▼'}
-                    </span>
-                    <span id={`sidebar-${sKey}`}>{translate(section.title)}</span>
-                  </button>
-                  {section.title === 'Work' && !isCollapsed && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      {counts.tickets.total > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleMarkAllTicketsRead}
-                          disabled={markingAllTicketsRead}
-                          title={translate('읽지 않은 티켓 코멘트 {0}건을 모두 읽음으로 표시', { 0: counts.tickets.total })}
-                          style={{
-                            border: 'none', background: 'transparent', color: tokens.colors.accent,
-                            fontSize: 10, fontWeight: 700, textTransform: 'none', letterSpacing: 'normal',
-                            cursor: markingAllTicketsRead ? 'default' : 'pointer',
-                            opacity: markingAllTicketsRead ? 0.5 : 1, padding: '2px 4px',
-                          }}
-                        >
-                          {translate('{0}건 모두 읽음', { 0: counts.tickets.total })}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+        <section aria-labelledby="sidebar-docs">
+          <div style={sectionHeaderStyle}><span id="sidebar-docs">{translate('Docs')}</span></div>
+          {renderNavItem({ key: 'library', path: `${basePath}/library`, label: translate('Library'), icon: 'L' })}
+          {renderNavItem({ key: 'resources', path: `${basePath}/resources`, label: translate('Resources'), icon: 'R' })}
+        </section>
 
-                {!isCollapsed && section.title === 'Work' && renderNavItem(ticketsNav)}
-                {!isCollapsed && section.title === 'Work' && workGroups.map(renderWorkGroup)}
-                {!isCollapsed && section.items.map((item) => renderNavItem(item))}
-              </section>
-            );
-          })}
+        <div style={{ height: 1, margin: '6px 12px 0', background: tokens.colors.border }} />
 
-          {canAdmin && (
-            <section aria-labelledby="sidebar-operations">
-              <div style={sectionHeaderStyle}>
-                <button
-                  type="button"
-                  aria-expanded={!(sectionCollapsed['operations'] ?? false)}
-                  onClick={() => toggleSection('operations')}
-                  style={sectionFoldButtonStyle}
-                >
-                  <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
-                    {(sectionCollapsed['operations'] ?? false) ? '▶' : '▼'}
-                  </span>
-                  <span id="sidebar-operations">{translate('Operations')}</span>
-                </button>
-              </div>
-              {!(sectionCollapsed['operations'] ?? false) && operations.map((item) => renderNavItem(item))}
-            </section>
+        <section aria-labelledby="sidebar-settings" style={{ paddingBottom: 8 }}>
+          <div style={sectionHeaderStyle}>
+            <button
+              type="button"
+              aria-expanded={!(sectionCollapsed['settings'] ?? false)}
+              onClick={() => toggleSection('settings')}
+              style={sectionFoldButtonStyle}
+            >
+              <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
+                {(sectionCollapsed['settings'] ?? false) ? '▶' : '▼'}
+              </span>
+              <span id="sidebar-settings">{translate('Settings')}</span>
+            </button>
+          </div>
+          {!(sectionCollapsed['settings'] ?? false) && (
+            <>
+              {renderNavItem({ key: 'settings-overview', path: `${basePath}/settings`, label: translate('Settings Overview'), icon: '⚙', exact: true })}
+              {settingsGroups.map((group) => {
+                const open = activeSettingsGroup?.area === group.area;
+                const groupBadge = group.items.reduce((sum, item) => sum + (settingsBadge(item.badge).badge ?? 0), 0);
+                return (
+                  <React.Fragment key={group.area}>
+                    {renderNavItem({
+                      key: `settings-${group.area}`,
+                      path: group.path,
+                      label: group.title(),
+                      icon: group.icon,
+                      exact: true,
+                      active: location.pathname === group.path,
+                      ...(groupBadge > 0 && !open ? { badge: groupBadge, badgeLabel: translate('{0}: {1} to check', { 0: group.title(), 1: groupBadge }) } : {}),
+                    })}
+                    {open && group.items.filter((item) => item.path !== group.path).map((item) => renderNavItem({
+                      key: item.key,
+                      path: item.path,
+                      label: item.title(),
+                      icon: item.icon,
+                      ...settingsBadge(item.badge),
+                    }, true))}
+                  </React.Fragment>
+                );
+              })}
+            </>
           )}
-        </div>
+        </section>
       </nav>
 
+      {/* 언어 — 모든 작업 공간에서 같은 자리(예전과 같다). 화면 테마는 계정 메뉴에 있다. */}
       <div style={{ padding: '8px 12px', borderTop: `1px solid ${tokens.colors.border}` }}>
         <LanguageSelect />
       </div>
-      {user && (
-        <div
-          style={{
-            padding: '10px 12px',
-            borderTop: `1px solid ${tokens.colors.border}`,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 9,
-          }}
-        >
-          <div
-            aria-hidden="true"
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: '50%',
-              background: tokens.colors.border,
-              color: tokens.colors.textStrong,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 12,
-              fontWeight: 700,
-              flexShrink: 0,
-            }}
-          >
-            {user.name?.[0]?.toUpperCase() || '?'}
-          </div>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: tokens.colors.textStrong,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {user.name || translate('User')}
-            </div>
-            <div
-              style={{
-                marginTop: 1,
-                fontSize: 9,
-                color: tokens.colors.textMuted,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {(user.role || '').toUpperCase()}
-              {nativeServer ? ` · ${nativeServer}` : ''}
-            </div>
-          </div>
-          {nativeServer !== null && (
-            <button
-              type="button"
-              onClick={() => changeNativeServer()}
-              title={translate('서버 전환 · 관리 (현재 {0})', { 0: nativeServer })}
-              aria-label={translate('서버 전환')}
-              style={{
-                width: 30,
-                height: 30,
-                border: `1px solid ${tokens.colors.border}`,
-                borderRadius: 7,
-                background: 'transparent',
-                color: tokens.colors.textMuted,
-                cursor: 'pointer',
-                fontSize: 13,
-              }}
-            >
-              {'\u21C4'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={async () => logout()}
-            title={translate('Logout')}
-            aria-label={translate('Logout')}
-            style={{
-              width: 30,
-              height: 30,
-              border: `1px solid ${tokens.colors.border}`,
-              borderRadius: 7,
-              background: 'transparent',
-              color: tokens.colors.textMuted,
-              cursor: 'pointer',
-              fontSize: 13,
-            }}
-          >
-            {'\u2192'}
-          </button>
-        </div>
-      )}
     </aside>
   );
 }

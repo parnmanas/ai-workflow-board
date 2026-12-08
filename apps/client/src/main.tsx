@@ -8,7 +8,9 @@ import './components/admin/inspection.css';
 import './components/sessions/sessionWorkspaceFiles.css';
 import 'katex/dist/katex.min.css';
 import './components/common/markdown.css';
-import { tokens } from './tokens';
+import './design/ui.css';
+import { tokens, alpha } from './tokens';
+import { initializeTheme } from './design/theme';
 import { shouldReloadForChunkError } from './utils/chunkReload';
 import { initializeLocale } from './i18n/core';
 import { LocaleProvider } from './i18n/react';
@@ -24,12 +26,14 @@ window.addEventListener('vite:preloadError', () => {
   }
 });
 
+// Light/dark theme and the --awb-* colour variables (design/palette.ts) before the first paint.
+initializeTheme();
+
 // Inject global keyframes + AppLayout responsive sidebar CSS
 const style = document.createElement('style');
 style.textContent = `
-  /* 문서 배경/기본 텍스트의 권위 원천은 토큰이다(F2-2). index.html 의 인라인
-     body 규칙은 번들 로드 전 flash 방지용 fallback 이며 이 값과 미러링한다. */
-  :root { --awb-border: ${tokens.colors.border}; }
+  /* 문서 배경/기본 텍스트의 권위 원천은 토큰이다(F2-2). 값은 design/palette.ts 가 만든
+     --awb-* 변수이고 index.html 의 인라인 body 규칙은 번들 로드 전 flash 방지용 fallback 이다. */
   body { background: ${tokens.colors.surface}; color: ${tokens.colors.textStrong}; }
 
   /* 키보드 포커스 가시성 통일(F2-5). 인라인 스타일 위주라 전역 :focus-visible 규칙으로
@@ -48,8 +52,8 @@ style.textContent = `
      Subtle background flash so the badge catches the eye without becoming
      distracting on a board with multiple parked tickets. */
   @keyframes awb-pending-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 ${tokens.colors.warning}80; transform: scale(1); }
-    50%      { box-shadow: 0 0 0 4px ${tokens.colors.warning}00; transform: scale(1.04); }
+    0%, 100% { box-shadow: 0 0 0 0 ${alpha(tokens.colors.warning, 0x80)}; transform: scale(1); }
+    50%      { box-shadow: 0 0 0 4px ${alpha(tokens.colors.warning, 0x00)}; transform: scale(1.04); }
   }
   .awb-pending-pulse { animation: awb-pending-pulse 1.8s ease-in-out infinite; }
 
@@ -65,6 +69,7 @@ style.textContent = `
   /* AppLayout responsive sidebar (D-12 / UI-SPEC) */
   .awb-shell {
     display: flex;
+    flex-direction: column;
     height: 100vh;
     height: min(100dvh, var(--awb-viewport-height, 100dvh));
     overflow: hidden;
@@ -99,7 +104,7 @@ style.textContent = `
   }
   .awb-sidebar--overlay.awb-sidebar--open {
     transform: translateX(0);
-    box-shadow: 4px 0 20px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--awb-shadow-dropdown);
   }
   /* backdrop / topbar 는 drawerMode 에서만 JSX 로 렌더되므로 기본 display 를 노출로 둔다. */
   .awb-sidebar-backdrop {

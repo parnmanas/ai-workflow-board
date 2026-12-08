@@ -4,7 +4,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../api';
 import { MigrationRun } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Badge, Card } from '../common';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -106,7 +106,7 @@ export default function MigrationManager() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {quiesce?.quiesced && (
-        <Card padding={14} style={{ border: `1px solid ${tokens.colors.warningLight}`, background: `${tokens.colors.warningBg}20` }}>
+        <Card padding={14} style={{ border: `1px solid ${tokens.colors.warningLight}`, background: `${alpha(tokens.colors.warningBg, 0x20)}` }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div>
               <div style={{ fontSize: 13, fontWeight: 700, color: tokens.colors.warningLight }}>

@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { useOpenTicketArtifact } from '../../contexts/ticketArtifactOpener';
 import { useTicketMeta } from '../../contexts/TicketMetaContext';
 
@@ -41,9 +41,9 @@ const APPROVAL_ACTIONS = new Set(['propose', 'consensus']);
 
 // ⓐ 우선순위 칩 톤(TicketArtifact 와 동일 의미론).
 const PRIORITY_CHIP_TONE: Record<string, { bg: string; fg: string }> = {
-  high: { bg: `${tokens.colors.danger}1A`, fg: tokens.colors.danger },
+  high: { bg: `${alpha(tokens.colors.danger, 0x1a)}`, fg: tokens.colors.danger },
   medium: { bg: tokens.overlays.accentSoft, fg: tokens.colors.accentSubtle },
-  low: { bg: `${tokens.colors.border}60`, fg: tokens.colors.textMuted },
+  low: { bg: `${alpha(tokens.colors.border, 0x60)}`, fg: tokens.colors.textMuted },
 };
 
 function MetaChip({ label, tone }: { label: string; tone: { bg: string; fg: string } }) {
@@ -113,13 +113,13 @@ export default function TicketRefCard({
         // 승인 변형은 accent 대신 성공(승인) 톤으로 구분한다.
         color: isApproval ? tokens.colors.success : tokens.colors.accentSubtle,
         background: isApproval
-          ? `${tokens.colors.success}14`
+          ? `${alpha(tokens.colors.success, 0x14)}`
           : hover
             ? tokens.overlays.accentStrong
             : tokens.overlays.accentSoft,
         border: `1px solid ${
           isApproval
-            ? `${tokens.colors.success}66`
+            ? `${alpha(tokens.colors.success, 0x66)}`
             : hover
               ? tokens.colors.accent
               : 'rgba(99,102,241,0.30)'
@@ -139,7 +139,7 @@ export default function TicketRefCard({
             fontWeight: 700,
             padding: '0 5px',
             borderRadius: tokens.radii.sm,
-            background: isApproval ? `${tokens.colors.success}22` : tokens.overlays.accentStronger,
+            background: isApproval ? `${alpha(tokens.colors.success, 0x22)}` : tokens.overlays.accentStronger,
             color: isApproval ? tokens.colors.success : tokens.colors.accentSubtle,
             flexShrink: 0,
           }}
@@ -161,7 +161,7 @@ export default function TicketRefCard({
       {isApproval && detail && (
         <MetaChip
           label={`→ ${detail}`}
-          tone={{ bg: `${tokens.colors.success}22`, fg: tokens.colors.success }}
+          tone={{ bg: `${alpha(tokens.colors.success, 0x22)}`, fg: tokens.colors.success }}
         />
       )}
       {/* ⓐ 상태 카드: 현재 우선순위/컬럼 칩(메타 있을 때만). */}
@@ -172,7 +172,7 @@ export default function TicketRefCard({
         />
       )}
       {meta?.status && (
-        <MetaChip label={meta.status} tone={{ bg: `${tokens.colors.border}60`, fg: tokens.colors.textMuted }} />
+        <MetaChip label={meta.status} tone={{ bg: `${alpha(tokens.colors.border, 0x60)}`, fg: tokens.colors.textMuted }} />
       )}
     </button>
   );

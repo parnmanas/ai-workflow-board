@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type ApiError } from '../../api';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { CliMemorySnapshot, MemoryFileInfo } from '../../types';
 import { Button } from '../common';
 import { renderMarkdown } from '../common/Markdown';
@@ -37,7 +37,7 @@ function Chip({ children, tone = 'muted', title }: { children: React.ReactNode; 
   useLocale();
   const color = tone === 'accent' ? tokens.colors.accentSubtle : tone === 'warning' ? tokens.colors.warning : tone === 'danger' ? tokens.colors.danger : tokens.colors.textMuted;
   return (
-    <span title={title} style={{ border: `1px solid ${color}55`, color, borderRadius: 999, padding: '1px 8px', fontSize: 10.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
+    <span title={title} style={{ border: `1px solid ${alpha(color, 0x55)}`, color, borderRadius: 999, padding: '1px 8px', fontSize: 10.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
       {children}
     </span>
   );
@@ -317,7 +317,7 @@ export default function MemoryEditor({ managerId, cli, file, template, findings,
       </div>
 
       {conflict && (
-        <div style={{ margin: '10px 16px 0', padding: '10px 12px', borderRadius: tokens.radii.md, border: `1px solid ${tokens.colors.warning}66`, background: tokens.colors.warningBg, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ margin: '10px 16px 0', padding: '10px 12px', borderRadius: tokens.radii.md, border: `1px solid ${alpha(tokens.colors.warning, 0x66)}`, background: tokens.colors.warningBg, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ fontSize: 12.5, color: tokens.colors.textPrimary }}>
             <b>{file.label} {translate('changed on the host')}</b> {translate('since you opened it — the CLI may have updated its own memory. Your edit was not saved.')}</div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

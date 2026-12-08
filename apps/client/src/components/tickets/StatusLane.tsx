@@ -6,7 +6,7 @@ import type { TicketCard as TicketCardRow } from '../../types';
 import { TICKET_STATUS_LABELS, ticketStatusColor, type TicketStatus } from '../../tickets/status';
 import TicketCard from '../TicketCard';
 import { useDragToScroll } from '../../hooks/useDragToScroll';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 
 export const LANE_DROPPABLE_PREFIX = 'lane-';
 
@@ -169,7 +169,7 @@ export default function StatusLane({
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
-              background: snapshot.isDraggingOver ? `${tokens.colors.surfaceCard}40` : 'transparent',
+              background: snapshot.isDraggingOver ? `${alpha(tokens.colors.surfaceCard, 0x40)}` : 'transparent',
               borderRadius: 8,
               transition: 'background 0.2s',
               minHeight: 60,

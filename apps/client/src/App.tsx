@@ -12,6 +12,7 @@ import AppLayout from './components/AppLayout';
 import { ChunkLoadErrorBoundary } from './components/common';
 import { tokens } from './tokens';
 import ServerConfigField from './components/ServerConfigField';
+import { WorkspaceHomeRedirect } from './modes/WorkspaceContext';
 
 // 라우트 단위 코드 스플리팅: 무거운 페이지 컴포넌트를 지연 로드해 초기 번들을
 // 작게 유지한다 (티켓 33a8ccc4 — 1.18MB 단일 청크 경고 해소).
@@ -29,7 +30,12 @@ const AccountManagementPage = lazy(() => import('./components/AccountManagementP
 const AccountSettingsPage = lazy(() => import('./components/AccountSettingsPage'));
 const SettingsOverviewPage = lazy(() => import('./components/SettingsOverviewPage'));
 const PersonalPasswordManager = lazy(() => import('./components/PersonalPasswordManager'));
-const ChatFirstHome = lazy(() => import('./components/ChatFirstHome'));
+// Workspace homes (docs/app-modes.md). The Assistant is the default home on a first visit.
+const AssistantHome = lazy(() => import('./components/assistant/AssistantHome'));
+const DevHome = lazy(() => import('./components/workspace/DevHome'));
+const BusinessHome = lazy(() => import('./components/workspace/BusinessHome'));
+const AutomationHome = lazy(() => import('./components/workspace/AutomationHome'));
+const NotFoundPage = lazy(() => import('./components/workspace/NotFoundPage'));
 const VoiceAssistantPage = lazy(() => import('./voice/VoiceAssistantPage'));
 // Agent Session(CLI 직접 세션) — Chat 과 나란한 별개 표면이자 기본 랜딩.
 const SessionsPage = lazy(() => import('./components/sessions/SessionsPage'));
@@ -78,9 +84,10 @@ export function GlobalRedirect({ to }: { to: string }) {
   return <Navigate to={`/${to}${search}${hash}`} replace />;
 }
 
+/** `/` — the remembered workspace's home, or the Assistant on a first visit. Deep links are untouched. */
 export function DefaultRedirect() {
   useLocale();
-  return <GlobalRedirect to="sessions" />;
+  return <WorkspaceHomeRedirect />;
 }
 
 export function LegacyPathRedirect() {
@@ -209,10 +216,13 @@ function AppContent() {
             <Route index element={<DefaultRedirect />} />
             <Route path="ws/:wsId/*" element={<LegacyPathRedirect />} />
             <Route path="agents/*" element={<GlobalRedirect to="sessions" />} />
-            <Route path="dashboard" element={<DefaultRedirect />} />
-            <Route path="assistant" element={<ChatFirstHome />} />
+            <Route path="dashboard" element={<GlobalRedirect to="sessions" />} />
+            {/* Assistant (비서) */}
+            <Route path="assistant" element={<AssistantHome />} />
+            {/* Common in every workspace */}
             <Route path="voice" element={<VoiceAssistantPage />} />
-            <Route path="hosts" element={<HostsPage />} />
+            {/* Dev (개발) */}
+            <Route path="dev" element={<DevHome />} />
             <Route path="sessions" element={<SessionsPage />} />
             <Route path="sessions/:managerId" element={<SessionsPage />} />
             <Route path="sessions/:managerId/:cli/:sessionId" element={<SessionsPage />} />
@@ -220,16 +230,16 @@ function AppContent() {
             <Route path="terminals" element={<TerminalsPage />} />
             <Route path="terminals/:managerId" element={<TerminalsPage />} />
             <Route path="terminals/:managerId/:terminalId" element={<TerminalsPage />} />
-            <Route path="memory" element={<MemoryPage />} />
-            <Route path="memory/:managerId" element={<MemoryPage />} />
-            <Route path="skills" element={<SkillsKnowledgePage />} />
             <Route path="tickets" element={<TicketsPage />} />
             <Route path="boards/*" element={<LegacyBoardsRedirect />} />
             <Route path="board/settings" element={<LegacyBoardsRedirect />} />
-            <Route path="teams" element={<OrchestrationTeamsPage />} />
-            <Route path="missions" element={<OrchestrationPage />} />
-            <Route path="missions/:missionId" element={<MissionDetailPage />} />
+            <Route path="projects" element={<ProjectsPage />} />
+            <Route path="qa" element={<AccountManagementPage kind="qa" />} />
+            <Route path="security" element={<AccountManagementPage kind="security" />} />
+            <Route path="ontology-graph" element={<OntologyGraphPage />} />
+            {/* Business (회사 운영) */}
             <Route element={<BusinessLayout />}>
+              <Route path="business/home" element={<BusinessHome />} />
               <Route path="business" element={<BusinessPage view="overview" />} />
               <Route path="business/operations" element={<BusinessPage view="operations" />} />
               <Route path="business/mail" element={<BusinessMailPage />} />
@@ -238,19 +248,30 @@ function AppContent() {
               <Route path="marketing/contacts" element={<MarketingContactsPage />} />
               <Route path="marketing/:campaignId" element={<MarketingCampaignPage />} />
             </Route>
-            <Route path="orchestration/*" element={<LegacyPathRedirect />} />
-            <Route path="chat" element={<ChatPage />} />
-            <Route path="chat/:roomId" element={<ChatPage />} />
-            <Route path="projects" element={<ProjectsPage />} />
-            <Route path="resources" element={<AccountManagementPage kind="resources" />} />
-            <Route path="library" element={<LibraryPage />} />
-            <Route path="ontology-graph" element={<OntologyGraphPage />} />
+            {/* Inventory workspace routes — added by feat/inventory-mvp (docs/app-modes.md "물품 관리 연결") */}
+            {/* Automation & AI (자동화·AI) */}
+            <Route path="automation" element={<AutomationHome />} />
             <Route path="actions" element={<AccountManagementPage kind="actions" />} />
             <Route path="functions" element={<AccountManagementPage kind="functions" />} />
-            <Route path="qa" element={<AccountManagementPage kind="qa" />} />
-            <Route path="security" element={<AccountManagementPage kind="security" />} />
             <Route path="schedules" element={<AccountManagementPage kind="schedules" />} />
+            <Route path="teams" element={<OrchestrationTeamsPage />} />
+            <Route path="missions" element={<OrchestrationPage />} />
+            <Route path="missions/:missionId" element={<MissionDetailPage />} />
+            <Route path="orchestration/*" element={<LegacyPathRedirect />} />
+            <Route path="skills" element={<SkillsKnowledgePage />} />
+            <Route path="memory" element={<MemoryPage />} />
+            <Route path="memory/:managerId" element={<MemoryPage />} />
+            {/* Common: chat and docs */}
+            <Route path="chat" element={<ChatPage />} />
+            <Route path="chat/:roomId" element={<ChatPage />} />
+            <Route path="library" element={<LibraryPage />} />
+            <Route path="resources" element={<AccountManagementPage kind="resources" />} />
+            {/* Settings (common in every workspace). Security, Connections and Admin system are hubs
+                over the existing screens; each screen keeps its route, owner and permission check. */}
             <Route path="settings" element={<SettingsOverviewPage />} />
+            <Route path="settings/security" element={<SettingsOverviewPage area="security" />} />
+            <Route path="settings/connections" element={<SettingsOverviewPage area="connections" />} />
+            <Route path="settings/admin" element={<SettingsOverviewPage area="admin" />} />
             <Route path="settings/defaults" element={<AccountSettingsPage />} />
             <Route path="settings/users" element={<UsersPage />} />
             <Route path="settings/credentials" element={<AccountManagementPage kind="credentials" />} />
@@ -260,13 +281,18 @@ function AppContent() {
             <Route path="settings/api-keys" element={<AccountApiKeysPage />} />
             <Route path="settings/mcp" element={<McpConnectionsPage />} />
             <Route path="settings/claude-profiles" element={<AccountManagementPage kind="claude-backend-profiles" />} />
-            <Route path="users" element={<GlobalRedirect to="settings/members" />} />
+            <Route path="settings/members" element={<GlobalRedirect to="settings/users" />} />
+            <Route path="settings/ownership" element={<GlobalRedirect to="settings/defaults" />} />
+            <Route path="settings/workspace" element={<GlobalRedirect to="settings/defaults" />} />
+            <Route path="hosts" element={<HostsPage />} />
+            <Route path="users" element={<GlobalRedirect to="settings/users" />} />
             <Route path="channels" element={<GlobalRedirect to="settings/channels" />} />
             <Route path="api-keys" element={<GlobalRedirect to="settings/api-keys" />} />
             <Route path="credentials" element={<GlobalRedirect to="settings/credentials" />} />
             <Route path="catalog" element={<GlobalRedirect to="functions" />} />
             <Route path="claude-backend-profiles" element={<GlobalRedirect to="settings/claude-profiles" />} />
             <Route path="admin/*" element={<AdminPage />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
       </Suspense>
