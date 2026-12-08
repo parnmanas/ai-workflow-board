@@ -54,4 +54,5 @@ test/qa-flows/ticket-lifecycle.test.mjs
 test/session-messages.test.mjs
 test/site-access-entry.test.mjs
 test/ticket-create-assignee-inheritance.test.mjs
+test/ticket-intake-idempotency.test.mjs
 test/voice-operator-host-check.test.mjs
