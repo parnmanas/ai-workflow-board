@@ -67,13 +67,13 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/settings/defaults` | 업무 기본값 | 설정 › 계정·기본값 | 계정 소유자 | 변경 없음 |
 | `/settings/users` | 로그인 사용자 | 설정 › 계정·기본값 | 관리자 | 변경 없음 |
 | `/settings/security` | (신규) | 설정 › 보안 개요 | 로그인 | 신규 허브. 비밀 값을 표시하지 않는다 |
-| `/settings/password-manager` | 개인 비밀번호 관리자 | 설정 › 보안 | 개인 계정 소유자 | URL 유지, 보안 탭으로 감싸기만 한다(내부 변경 없음) |
-| `/settings/credentials` | 계정·팀·프로젝트 자격 증명 | 설정 › 보안 | `admin.credentials`, Global 은 `admin.global_credentials` | URL 유지, 탭으로 감싸기 |
-| `/settings/api-keys` | API 키 | 설정 › 보안 | `admin.api_keys` | URL 유지, 탭으로 감싸기 |
+| `/settings/password-manager` | 개인 비밀번호 관리자 | 설정 › 보안 | 개인 계정 소유자 | URL·화면 내부 변경 없음. 보안 허브와 사이드바 보안 묶음에서 연다 |
+| `/settings/credentials` | 계정·팀·프로젝트 자격 증명 | 설정 › 보안 | `admin.credentials`, Global 은 `admin.global_credentials` | URL·화면 변경 없음, 보안 묶음 |
+| `/settings/api-keys` | API 키 | 설정 › 보안 | `admin.api_keys` | URL·화면 변경 없음, 보안 묶음 |
 | `/settings/connections` | (신규) | 설정 › 연결 개요 | 로그인 | 신규 허브 |
-| `/settings/channels` | 알림 채널 | 설정 › 연결 | 기존 | URL 유지, 탭으로 감싸기 |
+| `/settings/channels` | 알림 채널 | 설정 › 연결 | 기존 | URL·화면 변경 없음, 연결 묶음 |
 | `/settings/mcp` | MCP 연결(ChatGPT·Claude) | 설정 › 연결 | 기존 | URL 유지. 서버 `resource_documentation` 링크 그대로 |
-| `/settings/claude-profiles` | Claude 백엔드 프로필 | 설정 › 연결 | 관리자 | URL 유지, 탭으로 감싸기 |
+| `/settings/claude-profiles` | Claude 백엔드 프로필 | 설정 › 연결 | 관리자 | URL·화면 변경 없음, 연결 묶음 |
 | `/settings/admin` | (신규) | 설정 › 관리 시스템 | `admin.access` 항목만 보임 | 신규 허브 |
 | `/hosts` (`?tab=templates`) | Runtime Host 관리 | 설정 › 관리 시스템 | `admin.access` | 변경 없음 |
 | `*` | (없음) | “화면 없음” + 현재 작업 공간 홈 링크 | — | 신규. 예전에는 빈 본문 |
@@ -122,7 +122,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | WORK | Tickets(읽지 않음 배지·모두 읽음) | 개발 |
 | WORK | Teams · Missions(하위 목록) | 자동화·AI |
 | WORK | Terminals | 개발 |
-| BUSINESS | 회사·전체 흐름, 운영 워크플로, 메일, 커넥터, Marketing(승인 대기 배지) | 회사 운영. 다른 작업 공간에서는 전환기에 승인 대기 수 표시 |
+| BUSINESS | 회사·전체 흐름, 운영 워크플로, 메일, 커넥터, Marketing(승인 대기 배지) | 회사 운영(배지 유지). 답장·마케팅 승인 대기는 비서 홈 “내 확인을 기다리는 일”에도 보인다 |
 | AUTOMATION | Functions, Actions, Schedules | 자동화·AI |
 | KNOWLEDGE | Projects | 개발 |
 | KNOWLEDGE | Resources, Library | 공통 자료실 |
@@ -134,7 +134,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | SETTINGS | Channels, MCP connections, Claude Profiles | 설정 › 연결 |
 | SETTINGS(관리자) | User Administration, System Settings, Voice, Live Import | 설정 › 관리 시스템 |
 | OPERATIONS(관리자) | Workflow Health, Skill Registry, Server Logs, Agent Logs | 설정 › 관리 시스템 |
-| 바닥 | 언어 선택 | 사이드바 바닥(공통) |
+| 바닥 | 언어 선택 | 사이드바 바닥(공통, 그대로) |
 | 바닥 | 사용자·역할, 서버 전환(Android), 로그아웃 | 헤더 계정 메뉴 |
 
 ### E. 설정 개요 카드 (`SettingsOverviewPage.tsx`)
@@ -205,29 +205,49 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 
 ## 화면 틀과 모바일
 
-- **고정 헤더(모든 작업 공간)**: 로고(현재 홈) · 작업 공간 전환기와 현재 작업 공간 이름 · 명령 검색(⌘K / Ctrl+K) · 비서 요청 · 채팅 · 음성 · 멘션 · 알림 설정 · 설정(보안 바로가기 포함) · 계정 메뉴.
-  계정 메뉴는 로그인 사용자·소유 계정을 보여 주고 **다른 계정으로 로그인**(로그아웃 후 로그인)과 Android 서버 전환을 제공한다.
-  AWB에는 소유 계정 선택기가 없다([소유권](ownership.md)); 이 변경도 계정 선택기를 만들지 않는다.
+- **고정 헤더(모든 작업 공간, `shell/AppHeader.tsx`)**: 로고(현재 작업 공간 홈) · 작업 공간 전환기와 현재 작업 공간 이름 · 명령 검색(⌘K / Ctrl+K, “비서에게 요청” 포함) · 비서 · 채팅 · 음성 · 멘션 · 알림 설정 · 알림음 · Artifact · 🔒 보안 · ⚙ 설정 · 계정 메뉴.
+  헤더 윗변 3px 선과 전환기 글리프가 작업 공간 강조색을 보이지만, 현재 위치는 항상 **이름**으로도 보인다. 문서 제목도 `<작업 공간> · AWB`로 바뀐다.
+- **계정 메뉴**: 로그인 사용자·역할, **“새 작업이 만들어지는 곳: <계정 이름>”**, 화면 테마(시스템·라이트·다크), 설정·보안, Android 서버 전환, 로그아웃(“다른 사용자로 로그인”).
+  AWB에는 소유 계정 선택기가 없다([소유권](ownership.md)); 이 변경도 계정 선택기를 만들지 않는다. 요구된 “계정 전환”은 이 메뉴의 계정 표시와 다른 사용자 로그인으로 충족하고, 회사 선택(회사 운영 안의 “Company” 필터 — “AWB 계정이 아님”이라고 읽힌다)과 모양·위치·이름을 다르게 둔다.
+- **전환기**: `role="menu"` + `menuitemradio`, 화살표·Home·End·Esc, **Alt+1…N**(입력 중에는 무시, macOS Option 은 `event.code`로 처리). 출시된 작업 공간만, 권한이 없는 작업 공간(회사 운영)은 보이지 않는다.
+- **사이드바**: 위에서부터 현재 작업 공간 메뉴(개발이면 세션 트리 포함) → 공통(OPERATORS·음성 지원·채팅) → 문서(Library·Resources) → 설정(개요와 보안·연결·계정·관리 시스템 묶음, 현재 묶음만 펼침) → 언어 선택(바닥, 예전과 같은 자리).
 - **데스크톱**: 헤더 + 왼쪽 메뉴 + 본문 + 필요할 때만 오른쪽 상세(Artifact) 패널.
-- **모바일(≤767px)**: 헤더에 메뉴(☰)·작업 공간 전환기·비서·채팅·더보기. 전환기는 전체 폭 목록으로 열리며 모든 터치 영역은 44px 이상이다. 홈 → 목록 → 상세 순서로 이동한다.
-- 작업 공간을 바꾸면 그 작업 공간의 홈으로 간다. 세션 화면의 보내지 않은 입력은 세션별 로컬 초안으로 남으므로 다른 작업 공간을 다녀와도 그대로다.
+- **모바일(≤767px)**: 헤더 56px에 메뉴(☰)·전환기(짧은 이름)·검색·비서·채팅(431px 이상)·멘션·계정 메뉴. 430px 이하에서는 채팅이 계정 메뉴로 들어가고 전환기 글리프를 숨겨 이름에 자리를 준다(320–430px에서 헤더가 넘치지 않음을 e2e가 확인). 음성·알림음·Artifact·설정·보안은 계정 메뉴에 있다. 전환기·계정 메뉴는 전체 폭 목록으로 열리며 모든 터치 영역은 44px 이상이다.
+- **작업 공간 전환은 탐색만 한다**: 그 작업 공간에서 마지막으로 연 화면(없으면 홈)으로 돌아간다. 로고는 홈으로 간다. 세션 화면의 보내지 않은 입력은 기존 세션별 초안으로, 비서 요청 초안은 탭 단위 `sessionStorage`로 남으므로 다른 작업 공간을 다녀와도 그대로다. 전환은 기록을 하나 추가하므로 뒤로 가기로 돌아온다.
+- **화면 없음**: 알 수 없는 주소는 틀 안에서 “없는 페이지” + 현재 작업 공간 홈 링크를 보인다(예전에는 빈 본문).
 
 ## 최근 작업 공간 기억
 
-**결정: 브라우저 저장소에 “로그인 사용자 ID + 계정 ID”를 키로 저장한다.** (`awb.ws.v1:<user>:<account>:…`)
+**결정: 브라우저 저장소에 “로그인 사용자 ID + 계정 ID”를 키로 저장한다.** (`awb.ws.v1:<user>:<account>:<이름>`, `apps/client/src/modes/memory.ts`)
+
+| 이름 | 값 | 저장소 |
+| --- | --- | --- |
+| `workspace` | 최근 작업 공간 ID | localStorage |
+| `last-paths` | 작업 공간별 마지막 경로(같은 출처 `/…`, 512자 이하, 그 작업 공간이 소유한 URL만 — 읽을 때 다시 검사) | localStorage |
+| `projects`, `sessions` | 최근 프로젝트 ID, 최근 세션 주소(개발 홈 “다시 열 세션”) | localStorage |
+| `assistant-results` | 비서가 만든 기록의 제목·상태·소유 경로 링크(최대 12개) | localStorage |
+| `awb.ws.entries` | 기록 항목(router location key) → 그 항목을 연 작업 공간. 뒤로 가기용 | 탭(sessionStorage) |
+| `awb.ws.lastUser` | 이 탭의 마지막 로그인 사용자 ID. 바뀌면 `/`로 보낸다 | 탭(sessionStorage) |
+| `awb.assistant.draft:<user>:<account>` | 비서 요청 초안(개인 문구일 수 있어 탭에만) | 탭(sessionStorage) |
+| `awb.theme` | 화면 테마(system·light·dark) — 기기 선호 | localStorage |
 
 - 작업 공간은 화면 선호이며 권한이 아니다. 서버에 두면 새 테이블·이관 등록·SQLite/PostgreSQL 검증과 REST/MCP 표면이 생기는데, 그만큼의 가치가 없다.
 - 키에 사용자와 계정을 모두 넣어 같은 브라우저에서 다른 사용자로 로그인해도 서로의 기억을 읽지 않는다. 값은 작업 공간 ID, 최근 프로젝트 ID, 최근 세션 주소, 비서가 만든 기록의 링크뿐이며 비밀 값이 없다.
 - 이름·상태는 항상 현재 계정의 권한 있는 API로 다시 읽는다. 다른 계정의 ID가 남아 있어도 화면에 나오지 않는다.
-- 다른 사용자로 로그인하면 이전 사용자의 URL(회사·티켓 ID 등)에 머무르지 않고 그 사용자의 홈으로 이동한다. 계정이 바뀌면 화면 틀 전체를 다시 마운트해 이전 계정의 화면 상태를 버린다.
+- 다른 사용자로 로그인하면 이전 사용자의 URL(회사·티켓 ID 등)에 머무르지 않고 그 사용자의 기억(없으면 비서) 홈으로 이동하며, 떠나는 그 URL은 새 사용자의 기억에 쓰지 않는다. 사용자·계정이 바뀌면 본문(`awb-main`)을 다시 마운트해 이전 계정의 화면 상태를 버린다.
+- 새로 연 문서의 첫 기록 항목은 React Router 가 항상 `default` 키를 주므로 저장하지 않고 그 문서 안에서만 기억한다(다른 새로고침의 작업 공간이 섞이지 않게).
 - 기기 간 동기화는 하지 않는다(Android 앱은 서버마다 별도 저장소). 필요해지면 계정 기본값으로 옮길 수 있다.
 
 ## 보안: 비밀 정보와 접근 (설정 › 보안)
 
-- **설정 › 보안**은 모든 작업 공간의 헤더(설정 메뉴)에서 열린다. 화면은 따로 둔다: 개인 비밀번호(`/settings/password-manager`), 계정·팀·프로젝트 자격 증명(`/settings/credentials`), API 키(`/settings/api-keys`). 연결 설정(채널·MCP·Claude 프로필)은 **설정 › 연결**이다.
-- 이번 변경은 **탐색과 문맥만** 바꾼다. 비밀 데이터 이동, 암호화·키 변경, 권한 확대, 자동 공유가 없다. 비밀번호 관리자 내부 코드는 바꾸지 않고 라우트를 탭으로 감싸기만 한다.
+- **설정 › 보안**(`/settings/security`)은 모든 작업 공간의 헤더에서 한 번에 열린다(데스크톱 🔒 버튼, 모바일 계정 메뉴).
+  허브는 화면 목록만 보이고 비밀 API를 부르지 않는다. 화면은 따로 둔다: 개인 비밀번호(`/settings/password-manager`), 계정·팀·프로젝트 자격 증명(`/settings/credentials`), API 키(`/settings/api-keys`). 연결 설정(채널·MCP·Claude 프로필)은 **설정 › 연결**이다.
+- 이번 변경은 **탐색과 문맥만** 바꾼다. 비밀 데이터 이동, 암호화·키 변경, 권한 확대, 자동 공유가 없다. 비밀번호 관리자·자격 증명·API 키 화면의 코드는 바꾸지 않았고 URL도 그대로다(허브·사이드바 묶음·헤더에서 연결만 한다).
+- 설정 › 관리 시스템 묶음은 `admin.access` 가 있어야 보이고, 권한 없이 `/settings/admin` 을 열면 안내만 보인다. 각 화면은 자기 권한을 그대로 다시 확인한다.
 - 작업 공간 화면(프로젝트·팀·미션·비즈니스 커넥터·마케팅)은 **참조·배정 상태(이름·제공자·범위)** 만 보이고 관리 화면으로 링크한다. 값은 보이지 않는다. 마스킹된 값과 재인증 후 보기는 자격 증명 관리 화면에만 있다.
-- 개발의 **프로젝트 보안 점검**(`/security`, 🛡)은 코드 점검 기능이다. 설정의 **보안 · 비밀·접근**(🔑)과 이름·아이콘·위치가 다르다.
+- 개발의 **프로젝트 보안 점검**(`/security`, 🛡)은 코드 점검 기능이다. 설정의 **보안**(🔒, 비밀·접근)과 이름·아이콘·위치가 다르고, 점검 화면 설명이 “비밀과 접근은 설정 › 보안”이라고 안내한다.
+- 프로젝트 편집 화면의 자격 증명은 이름으로 고르는 참조이며 “설정 → 보안에서 추가·관리” 링크를 둔다. 개발·회사 운영 홈은 설정 › 보안으로 가는 안내만 둔다.
+- 검사: `test/app-modes-shell.test.mjs`(각 홈이 비밀 API를 부르지 않고, API 응답에 끼운 비밀 필드를 그리지 않음 · 관리 허브 권한 안내) · `test/app-modes.e2e.mjs`(모든 홈에서 헤더 보안 버튼 → 허브, 비밀 요청·표시 없음 · 다른 사용자 로그인 시 이전 사용자의 결과·초안·URL이 보이지 않음). 로그·내보내기 경로는 바꾸지 않았다(서버 변경은 티켓 재시도 처리뿐).
 - 비즈니스 커넥터의 키 연결은 `business.manage` + 키 등록 `admin.credentials` 이고, 전역 연결 설정은 각 설정 화면의 권한을 그대로 쓴다. 두 권한을 합치지 않는다.
 
 ## 비서 (`/assistant`)
@@ -246,22 +266,41 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 - 대상·프로젝트·회사·계정이 하나로 정해지고 입력이 충분하면 바로 만들고 결과 카드를 보인다. 애매하면 선택지를 묻는다.
 - 권한·확인 정책은 그대로다. 결제·외부 발송·비밀 접근·재고 변경 권한을 넓히지 않는다. 권한이 없으면 만들지 않고 이유를 보인다.
 - 결과 카드: 어디(작업 공간·프로젝트/회사)에 무엇을 만들었는지, 상태, 원본 링크.
-- **재시도 중복 방지**: 티켓은 요청마다 `operational_dedupe_key = intake:<uuid>` 를 보내며, 같은 사용자·계정의 같은 키로 다시 보내면 서버가 새 티켓 대신 처음 만든 티켓을 돌려준다(`replayed: true`). 회사 업무는 회사 `revision` 조건부 쓰기라 같은 요청을 다시 보내면 충돌로 거부되고, 화면이 처음 요청의 업무를 찾아 같은 결과 카드를 보인다.
+- **재시도 중복 방지**: 요청마다 키 `intake:<uuid>` 를 만들고, 같은 글·같은 대상으로 다시 보내거나 “다시 시도”를 누르면 같은 키를 쓴다.
+  - 티켓: `operational_dedupe_key` 로 보낸다. 서버(`tickets.controller.ts`, `ticket-intake-replay.ts`)는 같은 계정·같은 작성자의 같은 키면 새 티켓 대신 처음 티켓을 `200 { …, replayed: true }` 로 돌려준다. 다른 계정·다른 사용자의 키면 `409 intake_key_used`(그 티켓의 내용은 보내지 않는다). 동시에 두 번 들어와 유일 제약에 걸리면 다시 찾아 같은 티켓을 돌려준다. `intake:` 형식이 아닌 키는 예전 그대로 처리한다.
+  - 회사 업무: 업무 메모에 `[intake:<uuid>] via Assistant` 표시를 남긴다. 다시 시도하면 회사를 읽어 그 표시가 있는 업무를 찾아 같은 결과 카드를 보이고, 없을 때만 회사 `revision` 조건부로 만든다. 409(다른 변경과 겹침)는 한 번만 다시 읽고, 그래도 겹치면 만들지 않고 알린다.
+- **결과 카드 상태**: 만들었음 · 이미 만들어짐(재시도) · 미리 보기 · 선택 필요(작업 공간/프로젝트·계정/회사) · 권한 없음 · 만들지 못함(다시 시도). 상태는 아이콘·글자·색으로 함께 보이고, 실패·권한 없음은 `role="alert"`.
+- **계정 모호성**: 프로젝트가 둘 이상의 계정에 있고 글에 이름이 없으면 “어느 프로젝트(계정)에 넣을까요?”를 묻고 선택지에 계정 이름을 붙인다. 티켓은 고른 프로젝트의 소유 계정으로 만든다(헤더 계정 추측 없음). 회사도 같은 규칙이며 “회사는 업무 기록이지 로그인 계정이 아님”을 적는다.
+- **권한**: 개발 티켓은 `tickets.create`, 회사 업무는 `business.manage` 가 없으면 요청을 보내지 않고 “권한 없음”을 보인다(서버도 다시 검사).
+- 비서가 저장하는 것은 브라우저의 최근 결과 링크와 탭의 입력 초안뿐이다. 명령 검색의 “비서에게 요청”은 글을 URL이 아닌 내비게이션 상태로 넘긴다.
+- 구현: 판단은 `apps/client/src/assistant/intake.ts`(순수 함수), 호출은 `assistant/run.ts`(API 주입), 화면은 `components/assistant/AssistantHome.tsx`.
 
 ## 물품 관리 연결 (`feat/inventory-mvp`)
 
-물품 관리 브랜치는 이 브랜치 위로 rebase한 뒤 다음만 바꾼다.
+물품 관리 브랜치(`/mnt/data/awb-worktrees/inventory`, 커밋 `436b1ca8` 기준)는 이 브랜치가 들어간 뒤 rebase하고 다음만 바꾼다.
 
-1. `apps/client/src/modes/registry.ts` — `WORKSPACES`의 `inventory` 항목: `released: true`, `nav`(메뉴 항목), 필요하면 `anyPermission`. `ROUTES`의 `inventory`, `inventory/*` 행은 이미 있다(하위 경로를 더 쪼개면 행 추가).
-2. `apps/client/src/App.tsx` — `{/* Inventory workspace routes */}` 표시 자리에 라우트 추가. 홈은 `WorkspaceHome` 틀을 쓴다.
-3. 화면은 `ws-inventory` 템플릿 클래스와 공통 토큰(`--awb-*`)을 쓴다. 강조색은 `--awb-accent`(물품 관리에서는 amber `#9A5400`)이고 경고색으로 쓰지 않는다.
-4. 비서 연결: 재고 조회·멱등 예약 서비스가 생기면 `apps/client/src/assistant/intake.ts`의 `inventory.lookup`·`inventory.reserve` 미리 보기를 실제 호출로 바꾼다.
+1. **작업 공간 등록** — `apps/client/src/modes/registry.ts`
+   - `WORKSPACES` 의 `inventory` 항목: `released: true`, `nav` 를 `inventory/navigation.ts` 의 행으로 채운다(라벨은 함수로: `label: () => t('Items & equipment')`, 경로는 `inventoryPaths`). 권한이 필요하면 `anyPermission`.
+   - `ROUTES`: App.tsx 에 `inventory/*` 하나만 두면 `{ path: 'inventory', … }` 행을 지운다(`inventory/*` 가 `/inventory` 도 덮는다). 라우트 분류 테스트가 “출시된 작업 공간의 행은 App.tsx 에 라우트가 있어야 한다”를 검사한다.
+2. **라우트** — `apps/client/src/App.tsx` 의 `{/* Inventory workspace routes — added by feat/inventory-mvp … */}` 자리에 `<Route path="inventory/*" element={<InventoryApp />} />` 를 둔다.
+3. **메뉴** — 그 브랜치의 `Sidebar.tsx` 변경(“Inventory” 섹션)은 버린다. 사이드바는 레지스트리의 `nav` 를 그리므로 `inventoryNavItems` 는 레지스트리로 옮기고 지워도 된다. 화면 안의 `.inv-nav` 링크 줄은 사이드바와 겹치므로 빼거나(권장) 모바일 하위 탭으로만 둔다. 화면 안의 계정 선택(`.inv-account`)은 헤더 계정 메뉴와 겹치므로 두지 않는다 — 새 기록은 헤더 계정 메뉴가 말하는 계정에 만든다.
+4. **토큰** — `inventory/theme.ts` 의 `INVENTORY_TOKENS` 대신 `--inv-*` 를 공통 변수에 연결한다(`<html data-workspace="inventory">` 이면 공통 변수가 이미 물품 관리 값이다):
+   `bg → --awb-surface`, `surface → --awb-surface-card`, `surfaceSunken → --awb-surface-subtle`, `border → --awb-border`, `borderStrong → --awb-border-strong`, `text → --awb-text-primary`, `textSecondary → --awb-text-secondary`, `textMuted → --awb-text-muted`, `accent → --awb-accent`(라이트 `#9A5400`), `accentText → #fff`, `accentSoft → color-mix(in srgb, var(--awb-accent) 14%, transparent)`, `accentOnSoft → --awb-accent-text`, `focus → --awb-focus-ring`, `danger → --awb-danger`, `success → --awb-success`, `info → --awb-info`, `*Soft → color-mix(in srgb, var(--awb-<색>) 14%, transparent)`, `shadow → --awb-shadow-dropdown`. 대비는 `test/contrast.test.mjs` 가 두 테마에서 검사한다. 재고 부족·경고는 amber 가 아니라 `danger` + 글자·아이콘이다.
+5. **템플릿** — 홈과 목록은 `components/workspace/WorkspacePage.tsx`(`WorkspacePage workspace="inventory"`, `Section`, `StatusBadge`, `LoadableList`, 로딩·빈·오류·권한 없음 상태)와 `components/workspace/InventoryHomeTemplate.tsx`(`InventoryItemRow`: 사진 `ui-thumb` · 위치 · 큰 수량 `ui-qty` · 예약 수 · 재고 부족 배지)를 쓴다. 템플릿 클래스는 `ui.css` 의 `.ws-inventory`. i18n 키(‘Inventory’, ‘Inventory home’, ‘Items’, ‘Low stock’, ‘Quantity {0}’, ‘Reserved {0}’, ‘ea’)는 네 언어에 이미 있다.
+6. **비서** — 재고 조회·멱등 예약 서비스를 비서에 연결할 때 `assistant/intake.ts` 의 `INTAKE_CREATES['inventory.lookup'|'inventory.reserve']` 를 `true` 로, `INTAKE_PERMISSION` 에 권한을 넣고 `assistant/run.ts` 에 `createDevTicket` 과 같은 모양(키 재사용·403·409 처리)의 함수를 더한다. 예약은 프로젝트·수량이 정해질 때만 만들고 모호하면 묻는다. 재고 변경 권한을 넓히지 않는다.
+7. **테스트 갱신** — `test/app-modes-shell.test.mjs`·`test/app-modes.e2e.mjs` 의 전환기 목록 기대값에 `inventory` 를 넣는다(현재 “출시 전에는 숨김”을 고정하고 있다). `test/app-modes-routes.test.mjs` 는 그대로 통과해야 한다.
 
 ## 디자인 시스템
 
-- 공통 의미 토큰(`apps/client/src/design/palette.ts` → CSS 변수 `--awb-*`)과 공통 컴포넌트, 작업 공간별 템플릿(`ws-<id>`). 디자인 코드베이스를 나누지 않는다. 작업 공간 색은 선택·강조 역할에만 쓴다.
-- 라이트·다크(설정 › 기기 › 화면 테마: 시스템·라이트·다크), WCAG AA 대비는 `test/contrast.test.mjs` 가 두 테마·다섯 강조색 모두 검사한다. 상태는 색만으로 표시하지 않는다(아이콘·글자 함께).
-- 글꼴: Pretendard → Noto Sans KR → 시스템 글꼴. 4/8 간격, 8–12px 모서리, 얇은 테두리, 장식용 그라디언트 없음.
+- **토큰**: `apps/client/src/design/palette.ts` 가 두 테마의 의미 색(바탕·글자·테두리·상태·배지·그림자), 작업 공간별 강조색·바탕(`WORKSPACE_ACCENTS`, `WORKSPACE_SURFACES`), 범주색 7개(`--awb-cat-1..7`, 회사 운영 단계·티켓 상태처럼 글자로도 쓰는 구분색)를 정의하고 `themeCss()` 가 `--awb-*` 변수로 낸다. `<html data-theme data-workspace>` 가 값을 고른다.
+  `tokens.colors.*` 는 이제 이 변수를 가리키므로 기존 인라인 스타일 화면도 테마·작업 공간을 따른다. `${색}NN` 식 hex 알파 접미사 129곳은 `alpha(색, 0xNN)`(변수면 `color-mix`)로 바꿨다. Ontology 캔버스는 `resolvedColor()` 로 현재 테마 값을 읽는다.
+- **공통 컴포넌트**: `design/ui.css`(머리줄·전환기·명령 검색·팝오버·`ui-page`·`ui-section`·`ui-row`·`ui-status`·`ui-chip`·`ui-field`·`ui-callout`·`ui-state`·`ui-skeleton`)와 `components/workspace/WorkspacePage.tsx`(페이지 틀, 섹션, 상태 배지 ○계획 ▶실행 ⏸대기 ✕실패 !주의 ✓완료, 로딩·빈·오류·권한 없음 목록 상태). 작업 공간 템플릿은 `.ws-assistant/.ws-dev/.ws-business/.ws-inventory/.ws-automation` 이 밀도·바탕만 바꾼다. 디자인 코드베이스를 나누지 않는다. 작업 공간 색은 선택·강조 역할에만 쓴다.
+- **단계적 적용**: 새 홈 4개·비서·설정 허브·화면 없음은 템플릿으로 만들었다. 기존 화면은 토큰 변수화로 라이트·다크·작업 공간 색을 따르게 했고(`business.css`, `McpConnectionsPage.css`, `markdown.css` 의 hex 를 변수로, 티켓 상태·회사 운영 단계 색을 변수로), 화면 구조는 바꾸지 않았다. 비밀번호 관리자 CSS(`personalVault.css`)는 다른 작업과 충돌을 피하려고 건드리지 않았다.
+- **라이트·다크**: 설정 › 기기와 계정 메뉴의 화면 테마(시스템·라이트·다크, `awb.theme`). 첫 그리기 전에 적용하고(`initializeTheme`), `index.html` 은 시스템 테마에 맞는 바탕색을 먼저 칠한다. WCAG AA 대비는 `test/contrast.test.mjs` 가 두 테마 × 기본·다섯 작업 공간 바탕 × 본문·상태·강조·포커스·범주색, 그리고 칩·배너 배경(`*Bg`) 위 글자를 모두 검사한다. 상태는 색만으로 표시하지 않는다(아이콘·글자 함께).
+  `successBg`·`dangerBg`·`warningBg`·`badgeAgentBg`·`badgeUserBg`·`badgeSystemBg` 는 칩·배너의 **틴트**다(다크는 깊은 색, 라이트는 옅은 색). 그 위 글자는 같은 계열 상태색(`successLight` on `successBg`, `accentSubtle` on `badgeAgentBg` 등)이나 본문색이고 흰 글자(`textInverse`)는 얹지 않는다 — 라이트에서 세션 CLI 배지·도구 상태 칩이 읽히지 않던 문제를 이 규칙과 테스트로 막는다.
+- **머리줄 버튼**: 아이콘 버튼은 모두 같은 얇은 테두리·36px(모바일 44px) 버튼이다(`.awb-hbtn`; 메뉴 열기·계정 아바타만 테두리 없음). 멘션·알림·산출물 버튼은 각자 컴포넌트의 테두리 스타일을 그대로 쓰고 높이만 맞춘다.
+- **글꼴**: `--awb-font-sans` = Pretendard Variable → Pretendard → Noto Sans KR → Inter → 시스템 글꼴, `--awb-font-mono` 는 고정폭(로그·코드·ID). 글꼴 파일을 새로 싣거나 새 CDN 을 열지 않는다(운영 CSP 유지) — 설치된 글꼴을 쓰고 없으면 다음으로 넘어간다.
+- 4/8 간격, 8–12px 모서리(`--awb-radius`), 얇은 테두리, 장식용 그라디언트·카드 남용 없음(목록은 줄, 섹션은 테두리 한 겹). 포커스는 2px 링, 메뉴·팝오버는 Esc 로 닫고 여는 버튼으로 포커스를 돌린다.
 
 | 작업 공간 | 바탕 | 강조 | 성격 |
 | --- | --- | --- | --- |
