@@ -59,7 +59,10 @@ test('catalog lists scope by an explicit account only, never by the default one'
 
 test('client exposes direct management routes with Global + accessible-Account catalog ownership', () => {
   const app = fs.readFileSync(path.join(ROOT, 'App.tsx'), 'utf8');
-  const sidebar = fs.readFileSync(path.join(ROOT, 'components', 'Sidebar.tsx'), 'utf8');
+  // Menu rows live in the workspace registry and the common settings map; the sidebar draws
+  // them and keeps the docs rows (docs/app-modes.md).
+  const sidebar = ['components/Sidebar.tsx', 'modes/registry.ts', 'modes/settingsMap.ts']
+    .map((file) => fs.readFileSync(path.join(ROOT, ...file.split('/')), 'utf8')).join('\n');
   const management = fs.readFileSync(path.join(ROOT, 'components', 'AccountManagementPage.tsx'), 'utf8');
   assert.doesNotMatch(app, /AccountCatalogPage|function CatalogRedirect/);
   assert.match(app, /path="catalog" element={<GlobalRedirect to="functions"/);
@@ -68,8 +71,10 @@ test('client exposes direct management routes with Global + accessible-Account c
   }
   assert.match(app, /path="settings\/credentials" element={<AccountManagementPage kind="credentials"/);
   assert.match(app, /path="settings\/claude-profiles" element={<AccountManagementPage kind="claude-backend-profiles"/);
-  for (const label of ['Functions', 'Credentials', 'Resources', 'Actions', 'QA', 'Security', 'Schedules', 'Claude Profiles']) {
-    assert.match(sidebar, new RegExp(`label: translate\\('${label}'\\)`));
+  // The code-inspection screen (kind="security") is "Project security checks" in Dev, apart
+  // from Settings › Security (secrets and access).
+  for (const label of ['Functions', 'Credentials', 'Resources', 'Actions', 'QA', 'Project security checks', 'Schedules', 'Claude Profiles']) {
+    assert.match(sidebar, new RegExp(`(?:label: translate|label: \\(\\) => t|title: \\(\\) => t)\\('${label}'\\)`), label);
   }
   assert.doesNotMatch(sidebar, /label: 'Automation Catalog'/);
   assert.doesNotMatch(sidebar, /label: 'Global Functions'/);
