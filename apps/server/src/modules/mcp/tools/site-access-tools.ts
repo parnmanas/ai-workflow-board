@@ -9,7 +9,7 @@ export function registerSiteAccessTools(server: McpServer, ctx: ToolContext) {
   const vault = new PersonalVaultService(ctx.dataSource);
   server.tool(
     'site_action',
-    'List central logins granted to this Runtime Host. Use the returned environment variable names in a new agent process to sign in to the matching target. Keep their values and verification codes out of tool arguments and output.',
+    'List central logins granted to this Runtime Host. Run the login program as `awb-agent-manager with-logins -- <command>` so it gets current grants (session env keeps launch-time values), and read the returned environment variable names there. Keep their values and verification codes out of tool arguments and output.',
     { mode: z.literal('logins') },
     async (_args, extra) => {
       const auth = getCallerAgent(extra);

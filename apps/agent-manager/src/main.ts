@@ -189,6 +189,8 @@ function printHelp(): void {
 Usage:
   awb-agent-manager                       start the manager (uses saved config)
   awb-agent-manager setup [opts]          first-run pairing wizard
+  awb-agent-manager with-logins -- CMD    run CMD with the password-manager logins
+                                          granted to this host now (not at session start)
   awb-agent-manager service install [..]  register as a background service (auto-detects host)
   awb-agent-manager service uninstall     remove the registered service
   awb-agent-manager mcp-host              run the host-tools MCP server over stdio
@@ -286,6 +288,13 @@ function parseSetupArgs(argv: string[]): SetupOptions {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // An agent runs its login program through this so logins added, edited or
+  // revoked after the session started apply without restarting the session.
+  if (argv[0] === 'with-logins') {
+    const { runWithLogins } = await import('./lib/with-logins.js');
+    process.exitCode = await runWithLogins(argv.slice(1));
+    return;
+  }
 
   // ── Subcommand dispatch ───────────────────────────────────────────
   // `awb-agent-manager mcp-host` runs the stdio MCP host-tools server and

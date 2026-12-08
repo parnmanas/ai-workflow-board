@@ -7,7 +7,10 @@
  * server contract: apps/server/src/modules/credentials/credentials-agent-env.controller.ts.
  * The values never ride an SSE payload and are never written to disk here.
  * A process keeps the env it was started with, so an edited credential
- * reaches persistent sessions on their next spawn.
+ * reaches persistent sessions on their next spawn. Password-manager logins
+ * are the exception an agent can refresh mid-session: `awb-agent-manager
+ * with-logins -- <command>` (with-logins.ts) asks this route again and runs
+ * the login program with the current grants.
  *
  * Every spawn site (one-shot subagent, persistent ticket/chat session, Agent
  * Session) merges the result right after the base env, below AWB_API_KEY /
@@ -54,8 +57,10 @@ export function setAgentEnvFetcherForTests(fetcher: AgentEnvFetcher | null): voi
   gitCache.clear();
 }
 
-async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<AgentEnvResponse | null> {
-  const qs = new URLSearchParams({ account_id: accountId });
+/** One uncached request. null = the server has no route (older than this manager). */
+export async function fetchAgentEnv(config: AwbConfig, accountId: string): Promise<AgentEnvResponse | null> {
+  // An empty account_id means "the key's own account" on the server.
+  const qs = new URLSearchParams(accountId ? { account_id: accountId } : {});
   const resp = await fetch(`${config.url.replace(/\/$/, '')}/api/agent-manager/agent-env?${qs}`, {
     method: 'GET', redirect: 'error',
     headers: { 'X-Agent-Key': config.apiKey, Accept: 'application/json' },
