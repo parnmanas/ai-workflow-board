@@ -3,11 +3,15 @@
 //
 // Fixed here:
 //   1. the five example requests reach the right workspace; recurring wins
-//   2. only Dev tickets and Business tasks are really created in this release
+//   2. Dev tickets, Business tasks and Inventory reservations are created and a
+//      stock check is answered; schedules stay previews
 //   3. project/company targets are never guessed across accounts
 //   4. per-workspace creation: created → link to the owning screen
 //   5. retries never create a second record (ticket dedupe key / task marker)
 //   6. permission denied and errors produce a card and create nothing
+//   7. Inventory: a stock check records nothing; a reservation needs project,
+//      item and quantity settled, uses the request key as its idempotency key
+//      and leaves the available-stock decision to the server
 //
 // 실행: node --import tsx --test test/assistant-intake.test.mjs
 import test from 'node:test';
@@ -20,14 +24,17 @@ import {
   classifyIntake,
   decideCompany,
   decideProject,
+  decideStockItem,
   dueDateFor,
   intakeMarker,
   newIntakeKey,
+  reservationInput,
   scheduleDraft,
+  stockQueries,
   stockRequest,
   ticketInput,
 } from '../src/assistant/intake.ts';
-import { businessTaskPath, createBusinessTask, createDevTicket } from '../src/assistant/run.ts';
+import { businessTaskPath, createBusinessTask, createDevTicket, findStock, lookupInventory, reserveInventory } from '../src/assistant/run.ts';
 
 test('the example requests go to the workspace that owns them', () => {
   const cases = [
@@ -65,11 +72,13 @@ test('a request that fits two workspaces, or none, asks instead of guessing', ()
   assert.equal(classifyIntake('   ').kind, null);
 });
 
-test('only Dev tickets and Business tasks are created; the rest are previews', () => {
-  assert.deepEqual(Object.entries(INTAKE_CREATES).filter(([, v]) => v).map(([k]) => k).sort(), ['business.task', 'dev.ticket']);
+test('Dev, Business and Inventory act through their own services; schedules stay previews', () => {
+  assert.deepEqual(Object.entries(INTAKE_CREATES).filter(([, v]) => !v).map(([k]) => k), ['automation.schedule']);
   // Creation uses the workspace's own permission — never a wider one.
   assert.equal(INTAKE_PERMISSION['dev.ticket'], 'tickets.create');
   assert.equal(INTAKE_PERMISSION['business.task'], 'business.manage');
+  assert.equal(INTAKE_PERMISSION['inventory.reserve'], 'inventory.manage', 'reserving needs the Inventory write permission');
+  assert.equal(INTAKE_PERMISSION['inventory.lookup'], undefined, 'a stock check needs account access only, like the Inventory list');
   // Previews describe, they do not act.
   assert.deepEqual(scheduleDraft('Run the tests every Monday'), { name: 'Run the tests every Monday', cron: '0 9 * * 1', cadence: 'weekly' });
   assert.equal(scheduleDraft('매일 백업').cadence, 'daily');
@@ -272,4 +281,133 @@ test('Business: permission denied and unknown company create nothing', async () 
   const missing = await createBusinessTask(businessServer({ missing: true }), { text: 'x', key: 'intake:b6', company });
   assert.equal(missing.status, 'failed');
   assert.match(missing.message, /not available/);
+});
+
+// ─── Inventory ───────────────────────────────────────────────────────────────
+
+test('stock requests: quantity, item and project are told apart; digits in a name stay in the name', () => {
+  assert.deepEqual(stockRequest('Reserve 4 motors for Rover', ['Rover']), { item: 'motors', quantity: 4 });
+  assert.deepEqual(stockRequest('로버 프로젝트에 모터 3개 잡아줘', ['로버']), { item: '모터', quantity: 3 });
+  assert.deepEqual(stockRequest('모터 4개예약'), { item: '모터', quantity: 4 });
+  assert.deepEqual(stockRequest('Is there any M3 hex bolt left?'), { item: 'M3 hex bolt', quantity: null });
+  assert.deepEqual(stockRequest('reserve 2 12V motors'), { item: '12V motors', quantity: 2 });
+  assert.deepEqual(stockRequest('How many motors are in stock?'), { item: 'motors', quantity: null });
+  assert.deepEqual(stockRequest('모터 재고 몇 개 남았어?'), { item: '모터', quantity: null });
+  assert.deepEqual(stockQueries('motors demo'), ['motors demo', 'motors', 'motor', 'demo']);
+  assert.deepEqual(stockQueries('모터를'), ['모터를', '모터']);
+  assert.deepEqual(stockQueries(''), []);
+});
+
+const motor = { item_id: 'i-motor', sku: 'MOT-12', name: 'Motor', model: '12V', kind: 'quantity', unit: 'pcs', available: 6, reserved: 2, on_hand: 8, lent: 0, low_stock: false, locations: [], link: '/inventory/items/i-motor' };
+const motorMount = { ...motor, item_id: 'i-mount', sku: 'MOT-MNT', name: 'Motor mount', model: '', available: 1, reserved: 0, on_hand: 1, low_stock: true, link: '/inventory/items/i-mount' };
+
+test('reservation item: one match, an exact name, or ask — look-alikes are never picked', () => {
+  assert.deepEqual(decideStockItem('motor', [motor]), { state: 'ready', target: motor });
+  assert.deepEqual(decideStockItem('motor', [motor, motorMount]), { state: 'ready', target: motor }, 'the exact name wins');
+  assert.deepEqual(decideStockItem('mot', [motor, motorMount]), { state: 'choose', reason: 'target', options: [motor, motorMount] });
+  assert.deepEqual(decideStockItem('mot', [motor, motorMount], 'i-mount'), { state: 'ready', target: motorMount });
+  assert.equal(decideStockItem('mot', [motor, motorMount], 'gone').state, 'choose', 'an unknown choice asks again');
+  const body = reservationInput('Reserve 4 motors for Rover', 'intake:r1', { projectId: 'p-rover', itemId: 'i-motor', quantity: 4 });
+  assert.deepEqual(Object.keys(body).sort(), ['item_id', 'note', 'project_id', 'quantity']);
+  assert.match(body.note, /\[intake:r1\] via Assistant$/);
+});
+
+function inventoryServer({ items = [motor, motorMount], deny = false, failOnce = false, readDenied = false } = {}) {
+  const reservations = [];
+  let failures = failOnce ? 1 : 0;
+  return {
+    reservations,
+    lookups: [],
+    calls: [],
+    async lookupStock(accountId, q) {
+      this.lookups.push({ accountId, q });
+      if (readDenied) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      const needle = q.toLowerCase();
+      return { query: q, matches: items.filter((i) => [i.name, i.sku, i.model].some((v) => v.toLowerCase().includes(needle))), truncated: false };
+    },
+    async reserveStock(accountId, key, input) {
+      this.calls.push({ accountId, key, input });
+      if (deny) throw Object.assign(new Error('Permission required: inventory.manage'), { status: 403 });
+      const item = items.find((i) => i.item_id === input.item_id);
+      const existing = reservations.find((r) => r.key === key);
+      if (existing) {
+        if (existing.input.item_id !== input.item_id || existing.input.quantity !== input.quantity) throw Object.assign(new Error('같은 idempotency_key 로 다른 요청을 보냈습니다.'), { status: 409 });
+        return { replayed: true, link: `/inventory/reservations/${existing.id}`, reservation: { id: existing.id, quantity: input.quantity, project_id: input.project_id }, item: { name: item.name, unit: item.unit, available: item.available } };
+      }
+      if (item.available < input.quantity) throw Object.assign(new Error('가용 수량이 부족합니다.'), { status: 409 });
+      item.available -= input.quantity;
+      const reservation = { id: `r${reservations.length + 1}`, key, accountId, input };
+      reservations.push(reservation);
+      // Stored, but the response is lost.
+      if (failures > 0) { failures -= 1; throw Object.assign(new Error('Network error'), { status: 502 }); }
+      return { replayed: false, link: `/inventory/reservations/${reservation.id}`, reservation: { id: reservation.id, quantity: input.quantity, project_id: input.project_id }, item: { name: item.name, unit: item.unit, available: item.available } };
+    },
+  };
+}
+
+test('Inventory: a stock check answers from the lookup, links to the item and records nothing', async () => {
+  const server = inventoryServer({ items: [{ ...motor }] });
+  const one = await lookupInventory(server, { text: 'How many motors are in stock?', key: 'intake:l1', accountId: 'acct-1' });
+  assert.equal(one.status, 'answered');
+  assert.equal(one.workspace, 'inventory');
+  assert.equal(one.path, '/inventory/items/i-motor');
+  assert.match(one.message, /Motor: 6 pcs available, 2 reserved, 8 on hand/);
+  assert.deepEqual(server.lookups.map((l) => l.q), ['motors', 'motor'], 'the plural is retried as a word');
+  assert.equal(server.lookups.every((l) => l.accountId === 'acct-1'), true);
+  assert.equal(server.calls.length, 0, 'a stock check never reserves');
+
+  const many = await lookupInventory(inventoryServer(), { text: 'Is there any motor left?', key: 'intake:l2', accountId: 'acct-1' });
+  assert.equal(many.status, 'answered');
+  assert.equal(many.message.includes('Motor mount'), true);
+  assert.match(many.message, /Low stock/, 'low stock is said in words');
+
+  const none = await lookupInventory(inventoryServer(), { text: 'Do we have any servo in stock?', key: 'intake:l3', accountId: 'acct-1' });
+  assert.equal(none.status, 'answered');
+  assert.equal(none.path, '/inventory?q=servo');
+  const vague = await lookupInventory(inventoryServer(), { text: 'check stock', key: 'intake:l4', accountId: 'acct-1' });
+  assert.equal(vague.status, 'choose');
+  const denied = await lookupInventory(inventoryServer({ readDenied: true }), { text: 'motor stock', key: 'intake:l5', accountId: 'acct-2' });
+  assert.equal(denied.status, 'denied');
+  assert.equal(denied.path, null);
+});
+
+test('Inventory: a reservation goes through the reservation service with the request key and links to it', async () => {
+  const server = inventoryServer({ items: [{ ...motor }] });
+  const found = await findStock(server, 'acct-1', 'motors');
+  const result = await reserveInventory(server, { text: 'Reserve 4 motors for Rover', key: 'intake:r1', accountId: 'acct-1', project: { id: 'p-rover', name: 'Rover' }, item: found.matches[0], quantity: 4 });
+  assert.equal(result.status, 'created');
+  assert.equal(result.path, '/inventory/reservations/r1');
+  assert.match(result.message, /Reserved Motor × 4 pcs for Rover\. 2 pcs still available\./);
+  assert.deepEqual(server.calls.map((c) => [c.accountId, c.key, c.input.project_id, c.input.item_id, c.input.quantity]), [['acct-1', 'intake:r1', 'p-rover', 'i-motor', 4]]);
+});
+
+test('Inventory: a retry after a lost response returns the same reservation; stock is reserved once', async () => {
+  const server = inventoryServer({ items: [{ ...motor }], failOnce: true });
+  const input = { text: 'Reserve 4 motors for Rover', key: 'intake:r2', accountId: 'acct-1', project: { id: 'p-rover', name: 'Rover' }, item: motor, quantity: 4 };
+  const first = await reserveInventory(server, input);
+  assert.equal(first.status, 'failed');
+  assert.match(first.message, /Retrying is safe/);
+  const second = await reserveInventory(server, input);
+  assert.equal(second.status, 'replayed');
+  assert.equal(second.path, '/inventory/reservations/r1');
+  assert.equal(server.reservations.length, 1);
+  assert.deepEqual(server.calls.map((c) => c.key), ['intake:r2', 'intake:r2']);
+});
+
+test('Inventory: no permission, not enough stock and a reused key reserve nothing and say so', async () => {
+  const base = { text: 'Reserve 4 motors for Rover', accountId: 'acct-1', project: { id: 'p-rover', name: 'Rover' }, item: motor, quantity: 4 };
+  const denied = await reserveInventory(inventoryServer({ deny: true }), { ...base, key: 'intake:r3' });
+  assert.equal(denied.status, 'denied');
+  assert.equal(denied.path, null);
+  const short = inventoryServer({ items: [{ ...motor, available: 3 }] });
+  const tooMany = await reserveInventory(short, { ...base, key: 'intake:r4', item: { ...motor, available: 3 } });
+  assert.equal(tooMany.status, 'failed');
+  assert.match(tooMany.message, /Not enough available stock for Motor × 4 pcs \(3 available when checked\)/);
+  assert.equal(short.reservations.length, 0);
+  const reused = inventoryServer({ items: [{ ...motor }] });
+  await reserveInventory(reused, { ...base, key: 'intake:r5' });
+  const other = await reserveInventory(reused, { ...base, key: 'intake:r5', quantity: 1 });
+  assert.equal(other.status, 'failed');
+  assert.match(other.message, /already used for different work/);
+  assert.equal(reused.reservations.length, 1);
 });

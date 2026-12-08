@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import { api } from '../../api';
+import { inventoryApi } from '../../inventory/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../modes/WorkspaceContext';
 import { workspaceById } from '../../modes/registry';
@@ -14,14 +15,16 @@ import {
   classifyIntake,
   decideCompany,
   decideProject,
+  decideStockItem,
   intakeTitle,
+  mentioned,
   newIntakeKey,
   scheduleDraft,
   stockRequest,
   type IntakeKind,
   type IntakeResult,
 } from '../../assistant/intake';
-import { createBusinessTask, createDevTicket, type IntakeApi } from '../../assistant/run';
+import { createBusinessTask, createDevTicket, findStock, lookupInventory, reserveInventory, type IntakeApi } from '../../assistant/run';
 import { useVoiceOperators } from '../../voice/operator';
 import { sessionPath } from '../sessions/sessionList.logic';
 import { LoadableList, RowLink, Section, StatusBadge, WorkspacePage, relativeTime, useLoad, type StatusTone } from '../workspace/WorkspacePage';
@@ -37,8 +40,11 @@ import { LoadableList, RowLink, Section, StatusBadge, WorkspacePage, relativeTim
  *    to the record's own screen;
  *  - an unclear workspace, project, company or account is asked, never guessed;
  *  - permissions and confirmations are those of the owning screen; payments,
- *    sending, secrets and stock changes are never done from here;
- *  - schedules and inventory are previews in this release;
+ *    sending, secrets and stock movements are never done from here;
+ *  - a stock check answers from Inventory and records nothing; a reservation
+ *    goes through Inventory's own service (inventory.manage, its available-stock
+ *    guard) only once project, item and quantity are each settled;
+ *  - schedules are previews in this release;
  *  - a retry reuses the request key, so it never creates a second record;
  *  - nothing is stored for the assistant itself except recent result links.
  */
@@ -54,6 +60,7 @@ const KIND_LABEL: Record<IntakeKind, () => string> = {
 const STATUS: Record<IntakeResult['status'], { tone: StatusTone; label: () => string }> = {
   created: { tone: 'done', label: () => translate('Created') },
   replayed: { tone: 'done', label: () => translate('Already created') },
+  answered: { tone: 'done', label: () => translate('Checked') },
   preview: { tone: 'plan', label: () => translate('Preview only') },
   choose: { tone: 'wait', label: () => translate('Needs your choice') },
   denied: { tone: 'fail', label: () => translate('No permission') },
@@ -64,9 +71,13 @@ interface Pending {
   key: string;
   text: string;
   kind: IntakeKind;
+  /** Answers to earlier questions of this request (reservation: project, then item). Same key throughout. */
+  picked?: { project?: string; item?: string };
 }
 
 interface Choice {
+  /** Set when the answer is one of several steps; it is kept on the request instead of passed once. */
+  step?: 'project' | 'item';
   reason: 'target' | 'account';
   label: string;
   options: Array<{ id: string; name: string; hint: string }>;
@@ -76,6 +87,8 @@ const intakeApi: IntakeApi = {
   createTicket: (accountId, data) => api.createTicket(accountId, data),
   getBusinessCompany: (id) => api.getBusinessCompany(id),
   saveBusinessTask: (companyId, taskId, input) => api.saveBusinessTask(companyId, taskId, input),
+  lookupStock: (accountId, q, limit) => inventoryApi.lookup(accountId, q, limit),
+  reserveStock: (accountId, key, input) => inventoryApi.reserve(accountId, key, input),
 };
 
 function draftKey(userId?: string | null, accountId?: string | null): string | null {
@@ -122,7 +135,7 @@ export default function AssistantHome() {
   const finish = (next: IntakeResult) => {
     setResult(next);
     setChoice(null);
-    if (next.status === 'created' || next.status === 'replayed' || next.status === 'preview') {
+    if (next.status === 'created' || next.status === 'replayed' || next.status === 'answered' || next.status === 'preview') {
       setPending(null);
       setText('');
       setOverride(null);
@@ -138,6 +151,7 @@ export default function AssistantHome() {
   const run = async (request: Pending, chosenId?: string | null) => {
     setBusy(true);
     setResult(null);
+    setChoice(null);
     try {
       const base = { key: request.key, kind: request.kind, workspace: INTAKE_WORKSPACE[request.kind], title: intakeTitle(request.text) };
       if (!canKind(request.kind)) {
@@ -190,16 +204,51 @@ export default function AssistantHome() {
         finish({ ...base, status: 'preview', path: '/schedules', message: translate('Schedule draft — {0}, cron {1}. Not created: a schedule needs a runtime and your confirmation in Schedules.', { 0: draft.cadence, 1: draft.cron }) });
         return;
       }
-      const stock = stockRequest(request.text);
-      const what = stock.quantity ? `${stock.item || translate('item')} × ${stock.quantity}` : (stock.item || translate('item'));
-      finish({
-        ...base,
-        status: 'preview',
-        path: null,
-        message: request.kind === 'inventory.reserve'
-          ? translate('Reservation preview — {0}. Inventory is not released yet, so nothing was reserved and no stock changed.', { 0: what })
-          : translate('Stock check preview — {0}. Inventory is not released yet, so there is no stock to look up.', { 0: what }),
-      });
+      // Inventory belongs to the account chosen in the header account menu, like the Inventory screens.
+      const accountId = currentAccountId ?? '';
+      if (request.kind === 'inventory.lookup') {
+        finish(await lookupInventory(intakeApi, { text: request.text, key: request.key, accountId }));
+        return;
+      }
+      const ask = (message: string) => setResult({ ...base, status: 'choose', path: null, message });
+      const projects = (await api.listProjects(accountId)).filter((p) => !p.account_id || p.account_id === accountId);
+      const stock = stockRequest(request.text, mentioned(request.text, projects).map((p) => p.name));
+      if (!stock.quantity) { ask(translate('How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.')); return; }
+      if (!stock.item) { ask(translate('Which item? Add its name, model or SKU. Nothing was reserved.')); return; }
+      if (projects.length === 0) {
+        finish({ ...base, status: 'failed', path: '/projects', message: translate('There is no project in this account. A reservation is always for a project. Nothing was reserved.') });
+        return;
+      }
+      const project = decideProject(request.text, projects, request.picked?.project);
+      if (project.state === 'choose' || !project.target) {
+        setChoice({
+          step: 'project',
+          reason: 'target',
+          label: translate('Which project is this reservation for?'),
+          options: (project.state === 'choose' ? project.options : projects).map((p) => ({ id: p.id, name: p.name, hint: '' })),
+        });
+        ask(translate('Choose the project — nothing is reserved until you do.'));
+        return;
+      }
+      const found = await findStock(intakeApi, accountId, stock.item);
+      if (found.matches.length === 0) {
+        finish({ ...base, status: 'failed', path: `/inventory?q=${encodeURIComponent(stock.item)}`, message: translate('No item matches “{0}” in Inventory. Nothing was reserved.', { 0: stock.item }) });
+        return;
+      }
+      // The exact-name check uses the term that found the matches ("motors" found "Motor" through "motor").
+      const item = decideStockItem(found.query, found.matches, request.picked?.item);
+      if (item.state === 'choose' || !item.target) {
+        const options = item.state === 'choose' ? item.options : found.matches;
+        setChoice({
+          step: 'item',
+          reason: 'target',
+          label: translate('Which item should be reserved?'),
+          options: options.map((m) => ({ id: m.item_id, name: m.name, hint: translate('{0} {1} available', { 0: m.available, 1: m.unit }) })),
+        });
+        ask(translate('Several items match “{0}”. Choose one — nothing is reserved until you do.', { 0: found.query }));
+        return;
+      }
+      finish(await reserveInventory(intakeApi, { text: request.text, key: request.key, accountId, project: project.target, item: item.target, quantity: stock.quantity }));
     } catch (err) {
       const status = (err as { status?: number }).status;
       const base = { key: request.key, kind: request.kind, workspace: INTAKE_WORKSPACE[request.kind], title: intakeTitle(request.text) };
@@ -303,9 +352,9 @@ export default function AssistantHome() {
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <button type="submit" className="ui-btn ui-btn-primary" disabled={!text.trim() || busy}>
-            {busy ? translate('Working…') : kind && !INTAKE_CREATES[kind] ? translate('Show preview') : translate('Create')}
+            {busy ? translate('Working…') : kind && !INTAKE_CREATES[kind] ? translate('Show preview') : kind === 'inventory.lookup' ? translate('Check stock') : kind === 'inventory.reserve' ? translate('Reserve') : translate('Create')}
           </button>
-          <span style={{ fontSize: 12, color: 'var(--awb-text-muted)' }}>{translate('Ctrl+Enter to send. Payments, sending mail, secrets and stock changes are never done from here.')}</span>
+          <span style={{ fontSize: 12, color: 'var(--awb-text-muted)' }}>{translate('Ctrl+Enter to send. Payments, sending mail, secrets and moving or using stock are never done from here.')}</span>
         </div>
 
         {result && (
@@ -332,7 +381,12 @@ export default function AssistantHome() {
                 <span style={{ fontWeight: 700, color: 'var(--awb-text-primary)' }}>{choice.label}</span>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {choice.options.map((o) => (
-                    <button key={o.id || 'none'} type="button" className="ui-chip" onClick={() => void run(pending, o.id)} disabled={busy}>
+                    <button key={o.id || 'none'} type="button" className="ui-chip" disabled={busy} onClick={() => {
+                      if (!choice.step) { void run(pending, o.id); return; }
+                      const next = { ...pending, picked: { ...pending.picked, [choice.step]: o.id } };
+                      setPending(next);
+                      void run(next);
+                    }}>
                       {o.name}{o.hint && <small style={{ color: 'var(--awb-text-muted)' }}> · {o.hint}</small>}
                     </button>
                   ))}

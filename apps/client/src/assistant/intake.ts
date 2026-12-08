@@ -10,11 +10,15 @@ import type { BusinessStage, BusinessTaskStatus } from '../business.types';
  * existing API. It never stores work of its own and never widens a
  * permission — the caller passes `can` and the server checks again.
  *
- * First release:
+ * What each kind does:
  *   dev.ticket          → created (POST /api/tickets, TicketService)
  *   business.task       → created (POST /api/business/companies/:id/tasks)
- *   inventory.lookup    → preview only (inventory workspace not released)
- *   inventory.reserve   → preview only (inventory workspace not released)
+ *   inventory.lookup    → answered, records nothing (GET /api/inventory/lookup,
+ *                         InventoryService.lookupStock; account access only)
+ *   inventory.reserve   → created (POST /api/inventory/reservations,
+ *                         InventoryService.requestReservation; inventory.manage,
+ *                         idempotency key = request key) — only when project,
+ *                         item and quantity are each settled; never moves stock
  *   automation.schedule → preview only (a schedule needs a runtime target;
  *                         there is no disabled/draft schedule path to reuse)
  */
@@ -29,18 +33,20 @@ export const INTAKE_WORKSPACE: Record<IntakeKind, WorkspaceId> = {
   'automation.schedule': 'automation',
 };
 
-/** Kinds this release really creates. Everything else is a preview. */
+/** Kinds that really act (create, or answer from live data). Everything else is a preview. */
 export const INTAKE_CREATES: Record<IntakeKind, boolean> = {
   'dev.ticket': true,
   'business.task': true,
-  'inventory.lookup': false,
-  'inventory.reserve': false,
+  'inventory.lookup': true,
+  'inventory.reserve': true,
   'automation.schedule': false,
 };
 
+/** The owning screen's own permission — never a wider one. A stock check needs account access only. */
 export const INTAKE_PERMISSION: Partial<Record<IntakeKind, string>> = {
   'dev.ticket': 'tickets.create',
   'business.task': 'business.manage',
+  'inventory.reserve': 'inventory.manage',
 };
 
 const RULES: Array<{ kind: IntakeKind; words: RegExp }> = [
@@ -197,19 +203,81 @@ export function scheduleDraft(text: string): { name: string; cron: string; caden
   return { name, cron: '0 9 * * 1', cadence: 'weekly' };
 }
 
-/** Quantity and item named in a stock request ("모터 4개 예약", "reserve 4 motors"). */
-export function stockRequest(text: string): { item: string; quantity: number | null } {
-  const qty = text.match(/(\d+)\s*(개|ea|pcs|units?)?/i);
-  const item = text
-    .replace(/(\d+)\s*(개|ea|pcs|units?)?/gi, ' ')
-    .replace(/(reserve|set aside|hold|check|how many|in stock|stock|inventory|please|예약|잡아\s*(둬|놔|줘)?|확보해?|재고|확인|해\s*줘|해줘|좀|몇|수량|남았(어|나)?|있(어|나)\??)/gi, ' ')
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** A count on its own ("4", "4개", "4 pcs"); digits inside a name ("M3", "12V") are part of the item. */
+const QUANTITY = /(?<![\p{L}\p{N}._-])(\d+)(?:\s*(?:개|ea|pcs|units?)\b|\s*개|(?![\p{L}\p{N}]))/iu;
+
+/**
+ * Quantity and item named in a stock request ("모터 4개 예약", "reserve 4 motors"). `exclude` takes names
+ * that are not the item — the project a reservation is for — so "reserve 3 motors for Rover" asks for motors.
+ */
+export function stockRequest(text: string, exclude: string[] = []): { item: string; quantity: number | null } {
+  let rest = text;
+  for (const name of exclude) if (name.trim().length >= 2) rest = rest.replace(new RegExp(escapeRegExp(name.trim()), 'gi'), ' ');
+  const qty = QUANTITY.exec(rest);
+  const item = rest
+    .replace(new RegExp(QUANTITY.source, 'giu'), ' ')
+    .replace(/(reserve|set aside|hold|check|how many|in stock|stock|inventory|please|예약|잡아\s*(둬|놔|줘)?|확보해?|재고|확인|해\s*줘|해줘|좀|몇\s*개|몇|수량|남았(어|나)?|있(어|나)\??)/gi, ' ')
+    .replace(/\b(for|to|the|a|an|of|do|we|have|are|is|there|left|any)\b/gi, ' ')
+    .replace(/프로젝트(용으로|용|에서|에|로|으로)?/g, ' ')
     .replace(/[?.!,]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return { item, quantity: qty ? Number(qty[1]) : null };
 }
 
-export type IntakeStatus = 'created' | 'replayed' | 'preview' | 'choose' | 'denied' | 'failed';
+const PARTICLE = /(용으로|으로|에서|에게|용|을|를|은|는|이|가|도|에|로)$/;
+
+/**
+ * What to search for, most specific first: the whole phrase, then its words (longest first) without a Korean
+ * particle or an English plural "s". Inventory search matches a substring, so "motor" finds "Motor 12V".
+ */
+export function stockQueries(phrase: string, max = 4): string[] {
+  const whole = phrase.trim();
+  if (!whole) return [];
+  const out = [whole];
+  const add = (value: string) => { if (value.length >= 2 && !out.some((o) => o.toLowerCase() === value.toLowerCase())) out.push(value); };
+  const words = whole.split(/\s+/).map((w) => w.replace(PARTICLE, '')).sort((a, b) => b.length - a.length);
+  for (const word of words) {
+    add(word);
+    if (/[a-z]{3,}s$/i.test(word) && !/ss$/i.test(word)) add(word.slice(0, -1));
+  }
+  return out.slice(0, max);
+}
+
+export interface StockCandidate { item_id: string; name: string; sku: string; model: string }
+
+/**
+ * Which item a reservation is for. A chosen one → it. One match → it. Several → the one whose name, SKU or
+ * model is exactly the phrase, otherwise ask. Never picks among look-alikes.
+ */
+export function decideStockItem<T extends StockCandidate>(phrase: string, matches: T[], chosenId?: string | null): TargetDecision<T> {
+  if (chosenId) {
+    const chosen = matches.find((m) => m.item_id === chosenId);
+    return chosen ? { state: 'ready', target: chosen } : { state: 'choose', reason: 'target', options: matches };
+  }
+  if (matches.length === 1) return { state: 'ready', target: matches[0] };
+  const wanted = phrase.trim().toLowerCase();
+  const exact = matches.filter((m) => [m.name, m.sku, m.model].some((v) => !!v && v.trim().toLowerCase() === wanted));
+  if (exact.length === 1) return { state: 'ready', target: exact[0] };
+  return { state: 'choose', reason: 'target', options: matches };
+}
+
+/** Reservation create body. The request key is the idempotency key, so a retry returns the same reservation. */
+export function reservationInput(text: string, key: string, target: { projectId: string; itemId: string; quantity: number }) {
+  return {
+    project_id: target.projectId,
+    item_id: target.itemId,
+    quantity: target.quantity,
+    note: `${intakeTitle(text, 300)}\n— ${intakeMarker(key)} via Assistant`,
+  };
+}
+
+/** `answered`: a read-only request (stock check) was answered from live data; nothing was recorded. */
+export type IntakeStatus = 'created' | 'replayed' | 'answered' | 'preview' | 'choose' | 'denied' | 'failed';
 
 export interface IntakeResult {
   key: string;

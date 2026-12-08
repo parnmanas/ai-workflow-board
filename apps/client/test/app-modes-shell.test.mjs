@@ -84,6 +84,9 @@ function installServer(options) {
     companies: options.companies ?? [],
     ticketFailures: options.ticketFailures ?? 0,
     tickets: [],
+    stock: (options.stock ?? []).map((i) => ({ ...i })),
+    reservations: [],
+    reservationFailures: options.reservationFailures ?? 0,
     tasks: [],
     revision: 1,
     requests: [],
@@ -112,6 +115,31 @@ function installServer(options) {
       return json({ id: ticket.id, title: ticket.title, account_id: accountId }, 201);
     }
     if (path.startsWith('/tickets')) return json([]);
+    // Inventory: read-only lookup and the idempotent reservation service (same rules as the server).
+    if (path.startsWith('/inventory/lookup')) {
+      const needle = (new URLSearchParams(path.split('?')[1]).get('q') || '').toLowerCase();
+      const matches = state.stock.filter((i) => [i.name, i.sku].some((v) => v.toLowerCase().includes(needle))).map((i) => ({
+        item_id: i.id, sku: i.sku, name: i.name, model: '', kind: 'quantity', unit: 'pcs', available: i.on_hand - i.reserved, reserved: i.reserved,
+        on_hand: i.on_hand, lent: 0, low_stock: false, locations: [], link: `/inventory/items/${i.id}`,
+      }));
+      return json({ query: needle, matches, truncated: false });
+    }
+    if (method === 'POST' && path === '/inventory/reservations') {
+      if (!state.permissions.includes('inventory.manage')) return json({ statusCode: 403, message: 'Permission required: inventory.manage' }, 403);
+      const item = state.stock.find((i) => i.id === body.item_id);
+      const view = (r, replayed) => ({ replayed, link: `/inventory/reservations/${r.id}`, reservation: { id: r.id, quantity: r.quantity, project_id: r.project_id }, item: { name: item.name, unit: 'pcs', available: item.on_hand - item.reserved } });
+      const existing = state.reservations.find((r) => r.key === body.idempotency_key);
+      if (existing) {
+        if (existing.item_id !== body.item_id || existing.quantity !== body.quantity || existing.project_id !== body.project_id) return json({ statusCode: 409, message: '같은 idempotency_key 로 다른 요청을 보냈습니다.' }, 409);
+        return json(view(existing, true));
+      }
+      if (item.on_hand - item.reserved < body.quantity) return json({ statusCode: 409, message: '가용 수량이 부족합니다.' }, 409);
+      item.reserved += body.quantity;
+      const reservation = { id: `r${state.reservations.length + 1}`, key: body.idempotency_key, accountId: headers['X-Account-Id'], item_id: body.item_id, project_id: body.project_id, quantity: body.quantity };
+      state.reservations.push(reservation);
+      if (state.reservationFailures > 0) { state.reservationFailures -= 1; return json({ error: 'Bad gateway' }, 502); }
+      return json(view(reservation, false), 201);
+    }
     if (path === '/business/companies') return json(state.companies);
     const company = /^\/business\/companies\/([^/?]+)$/.exec(path);
     if (company) {
@@ -139,7 +167,7 @@ function installServer(options) {
   return { state, restore: () => { globalThis.fetch = previous; } };
 }
 
-async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, seed } = {}) {
+async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, seed } = {}) {
   const dom = setupDom({ width });
   const previousAudio = globalThis.Audio;
   globalThis.Audio = class { constructor() { this.volume = 0; this.currentTime = 0; } play() { return Promise.resolve(); } pause() {} };
@@ -149,7 +177,7 @@ async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [
   localStorage.setItem('auth_token', 'test-token');
   if (lastUser) sessionStorage.setItem('awb.ws.lastUser', lastUser);
   seed?.();
-  const server = installServer({ permissions, userId, projects, companies, ticketFailures });
+  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures });
   probe.pathname = null;
   probe.search = null;
 
@@ -421,14 +449,95 @@ test('Assistant: a vendor follow-up becomes a Business task in the chosen compan
   assert.match(done.querySelector('a').getAttribute('href'), /^\/business\/operations\?company=c2&stage=payments&task=bt1$/);
 });
 
-test('Assistant: stock, reservation and schedule requests are previews and send nothing', async (t) => {
-  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['tickets.create', 'business.manage'] });
+test('Assistant: a schedule request is a preview and sends nothing', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['tickets.create', 'business.manage', 'inventory.manage'] });
   const before = server.state.requests.filter((r) => r.method !== 'GET').length;
-  for (const text of ['Reserve 4 motors for the demo', 'How many motors are in stock?', 'Run the tests every Monday']) {
-    const card = await ask(view, text);
-    assert.equal(card.getAttribute('data-status'), 'preview', text);
-  }
+  const card = await ask(view, 'Run the tests every Monday');
+  assert.equal(card.getAttribute('data-status'), 'preview');
   assert.equal(server.state.requests.filter((r) => r.method !== 'GET').length, before, 'no write request of any kind');
+});
+
+const STOCK = [
+  { id: 'i-motor', sku: 'MOT-12', name: 'Motor', on_hand: 8, reserved: 2 },
+  { id: 'i-mount', sku: 'MOT-MNT', name: 'Motor mount', on_hand: 1, reserved: 0 },
+];
+const reservationPosts = (server) => server.state.requests.filter((r) => r.method === 'POST' && r.path === '/inventory/reservations');
+
+test('Assistant: a stock check answers from Inventory for the header account and records nothing', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: [], stock: STOCK });
+  const card = await ask(view, 'How many motor mounts are in stock?');
+  assert.equal(card.getAttribute('data-status'), 'answered');
+  assert.match(card.textContent, /Motor mount: 1 pcs available, 0 reserved, 1 on hand/);
+  assert.equal(card.querySelector('a').getAttribute('href'), '/inventory/items/i-mount');
+  const lookups = server.state.requests.filter((r) => r.path.startsWith('/inventory/lookup'));
+  assert.ok(lookups.length >= 1);
+  assert.equal(lookups.every((r) => r.headers['X-Account-Id'] === 'acc-1'), true, 'the account chosen in the header');
+  assert.equal(server.state.requests.some((r) => r.method !== 'GET' && r.path.startsWith('/inventory')), false, 'nothing is recorded');
+});
+
+test('Assistant: a reservation with a named project, item and quantity is made once through Inventory, even after a retry', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['inventory.manage'],
+    projects: [{ id: 'p-app', name: 'Mobile app', account_id: 'acc-1' }, { id: 'p-rover', name: 'Rover', account_id: 'acc-1' }],
+    stock: STOCK,
+    reservationFailures: 1,
+  });
+  const card = await ask(view, 'Reserve 4 motors for Rover');
+  assert.equal(card.getAttribute('data-status'), 'failed', 'the response was lost');
+  click([...card.querySelectorAll('button')].find((b) => b.textContent === ui('다시 시도')));
+  await flush(4);
+  const done = $(view, '[data-testid="assistant-result"]');
+  assert.equal(done.getAttribute('data-status'), 'replayed');
+  assert.equal(done.querySelector('a').getAttribute('href'), '/inventory/reservations/r1');
+  const posts = reservationPosts(server);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].body.idempotency_key, posts[1].body.idempotency_key, 'the retry sent the same key');
+  assert.match(posts[0].body.idempotency_key, /^intake:[A-Za-z0-9-]{8,80}$/);
+  assert.deepEqual([posts[0].headers['X-Account-Id'], posts[0].body.project_id, posts[0].body.item_id, posts[0].body.quantity], ['acc-1', 'p-rover', 'i-motor', 4]);
+  assert.equal(server.state.reservations.length, 1, 'exactly one reservation');
+  assert.equal(server.state.stock[0].reserved, 6);
+});
+
+test('Assistant: an unclear project or item is asked, one at a time, and the request keeps one key', async (t) => {
+  const { view, server } = await mountShell(t, {
+    entry: '/assistant',
+    permissions: ['inventory.manage'],
+    projects: [{ id: 'p-app', name: 'Mobile app', account_id: 'acc-1' }, { id: 'p-rover', name: 'Rover', account_id: 'acc-1' }, { id: 'p-other', name: 'Partner build', account_id: 'acc-2' }],
+    stock: STOCK,
+  });
+  const card = await ask(view, 'Reserve 1 mot');
+  assert.equal(card.getAttribute('data-status'), 'choose');
+  const projectOptions = [...card.querySelectorAll('[role="group"] button')];
+  assert.deepEqual(projectOptions.map((b) => b.textContent), ['Mobile app', 'Rover'], 'only projects of the header account');
+  click(projectOptions[1]);
+  await flush(4);
+  const second = $(view, '[data-testid="assistant-result"]');
+  assert.equal(second.getAttribute('data-status'), 'choose');
+  const itemOptions = [...second.querySelectorAll('[role="group"] button')];
+  assert.equal(itemOptions.length, 2, 'both look-alike items are offered');
+  assert.equal(reservationPosts(server).length, 0, 'nothing is reserved while asking');
+  click(itemOptions.find((b) => b.textContent.startsWith('Motor mount')));
+  await flush(4);
+  const done = $(view, '[data-testid="assistant-result"]');
+  assert.equal(done.getAttribute('data-status'), 'created');
+  const posts = reservationPosts(server);
+  assert.equal(posts.length, 1);
+  assert.deepEqual([posts[0].body.project_id, posts[0].body.item_id, posts[0].body.quantity], ['p-rover', 'i-mount', 1]);
+});
+
+test('Assistant: without inventory.manage, or without a quantity, a reservation sends nothing', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: [], projects: [{ id: 'p-rover', name: 'Rover', account_id: 'acc-1' }], stock: STOCK });
+  const denied = await ask(view, 'Reserve 4 motors for Rover');
+  assert.equal(denied.getAttribute('data-status'), 'denied');
+  assert.equal(denied.getAttribute('role'), 'alert');
+  assert.equal(reservationPosts(server).length, 0);
+
+  const allowed = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: [{ id: 'p-rover', name: 'Rover', account_id: 'acc-1' }], stock: STOCK });
+  const vague = await ask(allowed.view, 'Reserve motors for Rover');
+  assert.equal(vague.getAttribute('data-status'), 'choose');
+  assert.match(vague.textContent, new RegExp(ui('How many?').replace(/[?]/g, '\\?')));
+  assert.equal(reservationPosts(allowed.server).length, 0);
 });
 
 test('Assistant: an unclear request asks for a workspace instead of guessing', async (t) => {

@@ -156,9 +156,17 @@ Dev ↔ Inventory 링크는 양방향이다. 예약 · 원장 행의 프로젝�
 
 ## 비서(Assistant) 진입점
 
-비서(작업 공간 셸의 요청 입력)가 부를 서비스 메서드 두 개. 비서 화면 연결은 아직이다 — `assistant/intake.ts` 의 `inventory.lookup` · `inventory.reserve` 는 미리 보기로 남아 있고, 연결 절차는 [app-modes.md](app-modes.md) “물품 관리 연결” 8번이다. 권한을 넓히지 않으며(REST · MCP 와 같은 검사),
+비서(`/assistant` 의 요청 입력)가 부르는 서비스 메서드 두 개. 비서는 REST(`GET /api/inventory/lookup`,
+`POST /api/inventory/reservations`)로 부른다 — `assistant/run.ts` 의 `lookupInventory` · `reserveInventory`,
+판단은 `assistant/intake.ts`(규칙은 [app-modes.md](app-modes.md) “비서”). 권한을 넓히지 않으며(REST · MCP 와 같은 검사),
 모드 간 공용 색인은 만들지 않는다. 계정 접근 확인(호출자가 그 계정의 멤버인지)은 호출 계층이 하고 확인된
 `accountId` 를 넘긴다.
+
+- 조회: 헤더 계정으로 찾고 결과를 글(“Motor: 가용 6 pcs, 예약됨 2, 보유 8”, 재고 부족은 글자로)과 품목 링크로 답한다.
+  기록은 남지 않는다.
+- 예약: 수량 · 프로젝트(그 계정의 것) · 품목이 하나로 정해질 때만 만든다. 모자라면 묻고, 여럿이면 하나씩 고르게 한다.
+  비서 요청 키(`intake:<uuid>`)가 `idempotency_key` 이고 메모에 `[intake:<uuid>] via Assistant` 가 남는다. 결과 카드는
+  아래 `link`(`/inventory/reservations/<id>`)로 간다. 403 · 404 · 409(가용 부족 · 키 재사용)는 “예약하지 않음”으로 보인다.
 
 ### `InventoryService.lookupStock(accountId, { q, limit? })`
 
