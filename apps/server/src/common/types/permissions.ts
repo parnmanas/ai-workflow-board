@@ -40,6 +40,9 @@ export const PERMISSIONS = {
   // 마케팅 예산 편성 · 지출 승인 · 결제 기록 — 실제 돈이 움직인다. 기본은 admin 전용이고,
   // manage 와 따로 부여한다(캠페인을 운영하는 사람과 돈을 승인하는 사람을 나눌 수 있게).
   APPROVE_MARKETING_SPEND: 'marketing.approve_spend',
+  // Inventory(물품 관리, docs/inventory.md) — 품목·위치 등록, 입출고 · 이동 · 실사 · 대여/반납 · 프로젝트 예약,
+  // Google Sheets 내보내기. 조회와 XLSX 내보내기는 계정 접근만으로 된다. 기본은 admin 전용이고 필요한 사용자에게 부여한다.
+  MANAGE_INVENTORY: 'inventory.manage',
 } as const;
 
 export type Permission = typeof PERMISSIONS[keyof typeof PERMISSIONS];
@@ -94,6 +97,7 @@ export const PERMISSION_LABELS: Record<string, { label: string; description: str
   [PERMISSIONS.MANAGE_MARKETING]: { label: 'Manage Marketing', description: 'Run marketing campaigns: approve channels, posts and emails that go out under your name, and manage email contacts', group: 'Marketing' },
   [PERMISSIONS.MANAGE_BUSINESS]: { label: 'Manage Business', description: 'Manage company workflows and connectors, relay provider MCP tools for the company, and read business operations data', group: 'Business' },
   [PERMISSIONS.APPROVE_MARKETING_SPEND]: { label: 'Approve Marketing Spend', description: 'Approve budget allocations and payments requested by marketing agents, and record payment results — real money moves', group: 'Marketing' },
+  [PERMISSIONS.MANAGE_INVENTORY]: { label: 'Manage Inventory', description: 'Register items and locations, record stock in/out, moves, stocktakes, lending and project reservations, and export to Google Sheets. Viewing inventory needs only account access.', group: 'Inventory' },
   [PERMISSIONS.USE_VOICE]: { label: 'Use Voice', description: 'Speak prompts, hear replies, and start live conversations. Audio goes to the selected speech provider and usage fees may apply.', group: 'Sessions' },
   [PERMISSIONS.PLACE_VOICE_CALLS]: { label: 'Place phone calls', description: 'Let the voice assistant call external phone numbers on your behalf and manage the resulting calls. Provider and carrier charges apply.', group: 'Sessions' },
 };

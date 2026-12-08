@@ -7,6 +7,7 @@ import { Credential } from '../../entities/Credential';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { Ticket } from '../../entities/Ticket';
 import { OutreachChannel } from '../../entities/OutreachChannel';
+import { InventoryReservation } from '../../entities/InventoryReservation';
 import { parseClonePolicy, serializeClonePolicy, validateClonePolicyInput } from '../../common/clone-policy';
 import { normalizeRuntimeSpec, parseRuntimeSpec, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
@@ -218,6 +219,8 @@ export class ProjectsService {
       references += Number(row?.n ?? 0);
     }
     references += await this.dataSource.getRepository(OutreachChannel).count({ where: { target_project_id: id } });
+    // 진행 중인 물품 예약(docs/inventory.md) — 강제 삭제해도 예약은 남고 화면은 '삭제된 프로젝트'로 보인다.
+    references += await this.dataSource.getRepository(InventoryReservation).count({ where: { project_id: id, status: 'active' } });
     return { tickets, references };
   }
 
@@ -229,7 +232,7 @@ export class ProjectsService {
       if (usage.tickets + usage.references > 0) {
         throw Object.assign(
           new ProjectInputError(
-            `Project is still used by ${usage.tickets} ticket(s) and ${usage.references} QA/Security/Action/Mission/outreach setting(s)`,
+            `Project is still used by ${usage.tickets} ticket(s) and ${usage.references} QA/Security/Action/Mission/outreach setting(s) or active inventory reservation(s)`,
             409,
             'project_in_use',
           ),

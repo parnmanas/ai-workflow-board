@@ -122,6 +122,8 @@ test/host-session-check-configuration.test.mjs
 test/inflight-strand-output-liveness.test.mjs
 test/instance-registry-list-for-agent.test.mjs
 test/instant-data-source.test.mjs
+test/inventory-http.test.mjs
+test/inventory-ledger.test.mjs
 test/knowledge-scopes.test.mjs
 test/library.test.mjs
 test/lockfile-advisory-audit-guard.test.mjs

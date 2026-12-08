@@ -151,6 +151,11 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'BusinessTrademarkIntegration', 'BusinessTrademarkRecord', 'BusinessTrademarkAction',
   'VoicePhoneCall',
 
+  // Inventory(docs/inventory.md) — 전부 평문 varchar 참조뿐(실FK 없음). 품목·위치가 부모이고
+  // 잔량·개체·예약·요청·원장이 item_id 등으로 붙는다. 원장은 append-only 기록이라 이관 대상이다.
+  'InventoryItem', 'InventoryLocation', 'InventoryBalance', 'InventoryUnit',
+  'InventoryReservation', 'InventoryOperation', 'InventoryLedgerEntry',
+
   // 완전 다형적(polymorphic)/미강제 — 어디에 있어도 안전, 맨 뒤에 배치
   'ActivityLog',
 ];

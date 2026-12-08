@@ -58,7 +58,12 @@ export class AccountAccessService {
     const orchestration = path.match(/\/orchestration\/(missions|teams|steps|approvals)\/([^/]+)/);
     const marketing = path.match(/\/api\/marketing\/([a-z-]+)\/([^/]+)/);
     const business = path.match(/\/api\/business\/companies\/([^/]+)/);
-    if (business) {
+    // docs/inventory.md — 상세 · 쓰기 경로는 저장된 소유 계정으로 해석한다.
+    const inventory = path.match(/\/api\/inventory\/(items|locations|units|reservations)\/([^/]+)/);
+    if (inventory) {
+      entity = ({ items: 'InventoryItem', locations: 'InventoryLocation', units: 'InventoryUnit', reservations: 'InventoryReservation' } as Record<string, string>)[inventory[1]];
+      resourceId = inventory[2];
+    } else if (business) {
       entity = 'BusinessCompany';
       resourceId = business[1];
     } else if (marketing) {

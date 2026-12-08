@@ -48,6 +48,8 @@ function permissionFor(domain: string, name: string): Permission | null | undefi
   if (domain === 'project') return name === 'save_project' ? P.MANAGE_RESOURCES : null;
   if (domain === 'chat') return /^(get|list|search)_/.test(name) ? P.CHAT_VIEW : P.CHAT_SEND;
   if (domain === 'business' || domain.startsWith('business-')) return P.MANAGE_BUSINESS;
+  // docs/inventory.md — 조회는 계정 접근만, 쓰기는 inventory.manage.
+  if (domain === 'inventory') return /^(get|list|lookup)_/.test(name) ? null : P.MANAGE_INVENTORY;
   if (domain === 'comment' || domain === 'archive' || domain.startsWith('ticket-')) {
     if (/^(list|get)_/.test(name)) return null;
     if (name.startsWith('delete_')) return P.DELETE_TICKETS;
