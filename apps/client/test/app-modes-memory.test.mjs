@@ -78,10 +78,12 @@ test('last path is kept per workspace and only for a URL that workspace owns', (
   assert.equal(loadLastPath(alice, 'automation'), null);
 });
 
-test('inventory is not remembered while it is unreleased', () => {
+test('inventory remembers the last inventory page, and only an inventory page', () => {
   localStorage.clear();
-  saveLastPath(alice, 'inventory', '/inventory');
-  assert.equal(loadLastPath(alice, 'inventory'), null);
+  saveLastPath(alice, 'inventory', '/inventory/reservations?status=all');
+  assert.equal(loadLastPath(alice, 'inventory'), '/inventory/reservations?status=all');
+  saveLastPath(alice, 'inventory', '/tickets');
+  assert.equal(loadLastPath(alice, 'inventory'), '/inventory/reservations?status=all');
 });
 
 test('projects and sessions keep ids only, deduplicated, newest first', () => {

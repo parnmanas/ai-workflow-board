@@ -10,11 +10,15 @@ import type { BusinessStage, BusinessTaskStatus } from '../business.types';
  * existing API. It never stores work of its own and never widens a
  * permission — the caller passes `can` and the server checks again.
  *
- * First release:
+ * What each kind does:
  *   dev.ticket          → created (POST /api/tickets, TicketService)
  *   business.task       → created (POST /api/business/companies/:id/tasks)
- *   inventory.lookup    → preview only (inventory workspace not released)
- *   inventory.reserve   → preview only (inventory workspace not released)
+ *   inventory.lookup    → answered, records nothing (GET /api/inventory/lookup,
+ *                         InventoryService.lookupStock; account access only)
+ *   inventory.reserve   → created (POST /api/inventory/reservations,
+ *                         InventoryService.requestReservation; inventory.manage,
+ *                         idempotency key = request key) — only when project,
+ *                         item and quantity are each settled; never moves stock
  *   automation.schedule → preview only (a schedule needs a runtime target;
  *                         there is no disabled/draft schedule path to reuse)
  */
@@ -29,18 +33,20 @@ export const INTAKE_WORKSPACE: Record<IntakeKind, WorkspaceId> = {
   'automation.schedule': 'automation',
 };
 
-/** Kinds this release really creates. Everything else is a preview. */
+/** Kinds that really act (create, or answer from live data). Everything else is a preview. */
 export const INTAKE_CREATES: Record<IntakeKind, boolean> = {
   'dev.ticket': true,
   'business.task': true,
-  'inventory.lookup': false,
-  'inventory.reserve': false,
+  'inventory.lookup': true,
+  'inventory.reserve': true,
   'automation.schedule': false,
 };
 
+/** The owning screen's own permission — never a wider one. A stock check needs account access only. */
 export const INTAKE_PERMISSION: Partial<Record<IntakeKind, string>> = {
   'dev.ticket': 'tickets.create',
   'business.task': 'business.manage',
+  'inventory.reserve': 'inventory.manage',
 };
 
 const RULES: Array<{ kind: IntakeKind; words: RegExp }> = [
@@ -197,19 +203,178 @@ export function scheduleDraft(text: string): { name: string; cron: string; caden
   return { name, cron: '0 9 * * 1', cadence: 'weekly' };
 }
 
-/** Quantity and item named in a stock request ("모터 4개 예약", "reserve 4 motors"). */
-export function stockRequest(text: string): { item: string; quantity: number | null } {
-  const qty = text.match(/(\d+)\s*(개|ea|pcs|units?)?/i);
-  const item = text
-    .replace(/(\d+)\s*(개|ea|pcs|units?)?/gi, ' ')
-    .replace(/(reserve|set aside|hold|check|how many|in stock|stock|inventory|please|예약|잡아\s*(둬|놔|줘)?|확보해?|재고|확인|해\s*줘|해줘|좀|몇|수량|남았(어|나)?|있(어|나)\??)/gi, ' ')
-    .replace(/[?.!,]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { item, quantity: qty ? Number(qty[1]) : null };
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export type IntakeStatus = 'created' | 'replayed' | 'preview' | 'choose' | 'denied' | 'failed';
+/**
+ * Units that make a number a COUNT ("3개", "2 pcs", "4 sets"). Korean counters may be followed directly by a
+ * particle or verb ("4개예약", "3개만"); English ones need a word boundary.
+ */
+// "개월" is a duration; other counters must end the word or take a particle/verb ("3대를", "2장만", "3통 예약"),
+// so "3 장비" or "5 줄자" keep their number in the item.
+const COUNT_UNIT_KO = '(?:개(?!월)|(?:세트|셋트|묶음|박스|대|쌍|롤|장|줄|벌|통|팩|봉)(?=$|[^가-힣]|을|를|이|가|만|씩|은|는|도|짜리|정도|예약|잡아|확보|빼|좀))';
+const COUNT_UNIT_EN = '(?:pieces|piece|pcs|pc|ea|units|unit|sets|set|packs|pack|boxes|box)';
+/**
+ * Units that make a number part of the item's SPECIFICATION, never its count: size, voltage, current, power,
+ * frequency, weight… ("220 mm", "5 V", "12V", "2.5 A", "8 mm 파이"). "in"/"n" are left out on purpose — they
+ * read as words in English requests.
+ */
+const SPEC_UNIT = '(?:mm|cm|km|µm|um|nm|m|inches|inch|ft|vac|vdc|kv|mv|v|mah|ah|wh|ma|a|kw|mw|w|kω|ω|ohms|ohm|ghz|mhz|khz|hz|rpm|kgf|kg|mg|g|lbs|lb|oz|mp|bit|kb|mb|gb|tb|t|미리|밀리|센치|센티|미터|파이|볼트|와트|암페어|킬로|그램)';
+const KO_NUMERAL: Record<string, number> = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+const COUNT_AFTER = new RegExp(`^(\\s*)(${COUNT_UNIT_KO}|${COUNT_UNIT_EN}(?![\\p{L}\\p{N}]))`, 'iu');
+const SPEC_AFTER = new RegExp(`^\\s*(?:${SPEC_UNIT}(?![\\p{L}\\p{N}])|["%°])`, 'iu');
+/** English request verbs whose bare number is the count: "reserve 3 motors", "hold 2 12V fans". */
+const COUNT_VERB_BEFORE = /\b(?:reserve|hold|book|set\s+aside|put\s+aside|keep|grab|need)\s+$/i;
+
+type QuantityState = 'ok' | 'missing' | 'ambiguous';
+
+export interface StockRequest {
+  /** What to search for. Model numbers, sizes and voltages stay in it ("MGN9H 220 mm 레일"). */
+  item: string;
+  /** The count to reserve — only when exactly one count was stated. */
+  quantity: number | null;
+  /** `missing`: no count; `ambiguous`: several different counts, or a bare number that may or may not be one. */
+  quantityState: QuantityState;
+  /** Numbers that could be the count, for the confirmation question. Empty when settled or missing. */
+  candidates: number[];
+}
+
+interface CountSpan { value: number; start: number; end: number; strong: boolean }
+
+/**
+ * Finds the numbers that could be a count. A number glued to letters or a hyphen ("M3", "B87", "28BYJ-48",
+ * "12V"), or followed by a size/electrical unit ("220 mm", "5 V") belongs to the item. A number followed by a
+ * counter ("3개", "2 pcs") or right after an English request verb ("reserve 3 motors") is a strong count. Any
+ * other free-standing number is a weak candidate: never used without asking.
+ */
+function countSpans(text: string): CountSpan[] {
+  const spans: CountSpan[] = [];
+  const digits = /\d+(?:\.\d+)?/g;
+  for (let m = digits.exec(text); m; m = digits.exec(text)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const before = text.slice(0, start);
+    const after = text.slice(end);
+    if (/[\p{L}\p{N}._\-/#×x]$/u.test(before) && !/(?:^|\s)[×x]$/u.test(before)) continue; // inside a model or code
+    if (/^[.\-/]\d/.test(after)) continue;
+    const isInteger = !m[0].includes('.');
+    const count = COUNT_AFTER.exec(after);
+    if (count) {
+      if (isInteger) spans.push({ value: Number(m[0]), start, end: end + count[0].length, strong: true });
+      continue;
+    }
+    if (SPEC_AFTER.test(after)) continue; // 220 mm, 5 V, 12%
+    if (/^[\p{L}]/u.test(after)) continue; // glued to a word that is not a counter: part of a name
+    if (!isInteger) continue;
+    const verbAdjacent = COUNT_VERB_BEFORE.test(before) && /^\s+[\p{L}\p{N}]/u.test(after);
+    spans.push({ value: Number(m[0]), start, end, strong: verbAdjacent });
+  }
+  const numerals = new RegExp(`(?<![\\p{L}])(${Object.keys(KO_NUMERAL).sort((a, b) => b.length - a.length).join('|')})\\s*${COUNT_UNIT_KO}`, 'gu');
+  for (let m = numerals.exec(text); m; m = numerals.exec(text)) {
+    spans.push({ value: KO_NUMERAL[m[1]], start: m.index, end: m.index + m[0].length, strong: true });
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Quantity and item named in a stock request ("모터 4개 예약", "reserve 4 motors"). `exclude` takes names
+ * that are not the item — the project a reservation is for — so "reserve 3 motors for Rover" asks for motors.
+ *
+ * The count is taken only when it is unmistakable: exactly one stated count (repeats of the same number are
+ * one). A model number, size or voltage is never the count ("28BYJ-48 5 V B87 모터 3개" → 3,
+ * "MGN9H 220 mm 레일 잡아줘" → no count). Two different counts, or only a bare number, ask instead.
+ */
+export function stockRequest(text: string, exclude: string[] = []): StockRequest {
+  let rest = text;
+  for (const name of exclude) if (name.trim().length >= 2) rest = rest.replace(new RegExp(escapeRegExp(name.trim()), 'gi'), ' ');
+  const spans = countSpans(rest);
+  const strong = spans.filter((s) => s.strong);
+  const weak = spans.filter((s) => !s.strong);
+  const distinct = (list: CountSpan[]) => [...new Set(list.map((s) => s.value))];
+  let quantity: number | null = null;
+  let quantityState: QuantityState = 'missing';
+  let candidates: number[] = [];
+  let removed: CountSpan[] = [];
+  if (strong.length) {
+    const values = distinct(strong);
+    if (values.length === 1 && values[0] > 0) {
+      quantity = values[0];
+      quantityState = 'ok';
+      removed = strong;
+    } else if (values.length === 1) {
+      removed = strong; // "0개": not a count to reserve — ask how many
+    } else {
+      quantityState = 'ambiguous';
+      candidates = values;
+      removed = strong;
+    }
+  } else if (weak.length) {
+    // "모터 3 잡아줘", "MGN9H 220 레일 잡아줘": maybe a count, maybe a size. Ask; keep it in the item.
+    quantityState = 'ambiguous';
+    candidates = distinct(weak);
+  }
+  let itemText = rest;
+  for (const span of [...removed].sort((a, b) => b.start - a.start)) itemText = `${itemText.slice(0, span.start)} ${itemText.slice(span.end)}`;
+  const item = itemText
+    .replace(/(reserve|set aside|put aside|hold|book|check|how many|in stock|stock|inventory|please|예약|잡아\s*(둬|놔|줘)?|확보해?|재고|확인|해\s*줘|해줘|좀|몇\s*개|몇|수량|남았(어|나)?|있(어|나)\??)/gi, ' ')
+    .replace(/(?<!\d\s?)\b(for|to|the|a|an|of|do|we|have|are|is|there|left|any)\b/gi, ' ') // "2.5 A" keeps its unit
+    .replace(/프로젝트(용으로|용|에서|에|로|으로)?/g, ' ')
+    .replace(/[?!,]|(?<!\d)\.|\.(?!\d)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { item, quantity, quantityState, candidates };
+}
+
+const PARTICLE = /(용으로|으로|에서|에게|용|을|를|은|는|이|가|도|에|로)$/;
+
+/**
+ * What to search for, most specific first: the whole phrase, then its words (longest first) without a Korean
+ * particle or an English plural "s". Inventory search matches a substring, so "motor" finds "Motor 12V".
+ */
+export function stockQueries(phrase: string, max = 4): string[] {
+  const whole = phrase.trim();
+  if (!whole) return [];
+  const out = [whole];
+  const add = (value: string) => { if (value.length >= 2 && !out.some((o) => o.toLowerCase() === value.toLowerCase())) out.push(value); };
+  const words = whole.split(/\s+/).map((w) => w.replace(PARTICLE, '')).sort((a, b) => b.length - a.length);
+  for (const word of words) {
+    add(word);
+    if (/[a-z]{3,}s$/i.test(word) && !/ss$/i.test(word)) add(word.slice(0, -1));
+  }
+  return out.slice(0, max);
+}
+
+export interface StockCandidate { item_id: string; name: string; sku: string; model: string }
+
+/**
+ * Which item a reservation is for. A chosen one → it. One match → it. Several → the one whose name, SKU or
+ * model is exactly the phrase, otherwise ask. Never picks among look-alikes.
+ */
+export function decideStockItem<T extends StockCandidate>(phrase: string, matches: T[], chosenId?: string | null): TargetDecision<T> {
+  if (chosenId) {
+    const chosen = matches.find((m) => m.item_id === chosenId);
+    return chosen ? { state: 'ready', target: chosen } : { state: 'choose', reason: 'target', options: matches };
+  }
+  if (matches.length === 1) return { state: 'ready', target: matches[0] };
+  const wanted = phrase.trim().toLowerCase();
+  const exact = matches.filter((m) => [m.name, m.sku, m.model].some((v) => !!v && v.trim().toLowerCase() === wanted));
+  if (exact.length === 1) return { state: 'ready', target: exact[0] };
+  return { state: 'choose', reason: 'target', options: matches };
+}
+
+/** Reservation create body. The request key is the idempotency key, so a retry returns the same reservation. */
+export function reservationInput(text: string, key: string, target: { projectId: string; itemId: string; quantity: number }) {
+  return {
+    project_id: target.projectId,
+    item_id: target.itemId,
+    quantity: target.quantity,
+    note: `${intakeTitle(text, 300)}\n— ${intakeMarker(key)} via Assistant`,
+  };
+}
+
+/** `answered`: a read-only request (stock check) was answered from live data; nothing was recorded. */
+export type IntakeStatus = 'created' | 'replayed' | 'answered' | 'preview' | 'choose' | 'denied' | 'failed';
 
 export interface IntakeResult {
   key: string;

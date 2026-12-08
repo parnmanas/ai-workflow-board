@@ -331,6 +331,19 @@ export function chunkTicketRefs(refs: TicketRef[], size: number): TicketRef[][] 
  *                 이관 — EXCLUDE 아님.)
  */
 export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
+  // Inventory (docs/inventory.md) — stock, reservations and ledger rows; never a Ticket.
+  lookup_inventory_stock: 'read',
+  list_inventory: 'read',
+  get_inventory_item: 'read',
+  list_inventory_reservations: 'read',
+  list_inventory_history: 'read',
+  save_inventory_item: 'non-ticket',
+  save_inventory_location: 'non-ticket',
+  record_inventory_movement: 'non-ticket',
+  lend_inventory_unit: 'non-ticket',
+  return_inventory_unit: 'non-ticket',
+  reserve_inventory: 'non-ticket',
+  update_inventory_reservation: 'non-ticket',
   // Business records/actions never mutate a Ticket; explicit ticket creation is classified above.
   list_business_mail_connections: 'read',
   configure_business_mail_connection: 'non-ticket',

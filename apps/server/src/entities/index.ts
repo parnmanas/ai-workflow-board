@@ -192,3 +192,13 @@ export { BusinessMailTask } from './BusinessMailTask';
 export { WorkflowEvent } from './WorkflowEvent';
 export { EventSubscription } from './EventSubscription';
 export { EventDelivery } from './EventDelivery';
+
+// Inventory(물품 관리, docs/inventory.md) — Account 소유 품목·위치·개체·프로젝트 예약과 재고 원장.
+// Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
+export { InventoryItem } from './InventoryItem';
+export { InventoryLocation } from './InventoryLocation';
+export { InventoryBalance } from './InventoryBalance';
+export { InventoryUnit } from './InventoryUnit';
+export { InventoryReservation } from './InventoryReservation';
+export { InventoryOperation } from './InventoryOperation';
+export { InventoryLedgerEntry } from './InventoryLedgerEntry';

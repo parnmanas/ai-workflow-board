@@ -37,6 +37,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Orchestration](orchestration.md) | Team slots, missions, step plans, graph execution, confirmations, leases, and evidence. |
 | [Business](business.md) | Company workflows, connectors, and the responsive header shared with marketing. |
 | [Marketing](marketing.md) | Campaigns, consent, approvals for external sends, and spending limits. |
+| [Inventory](inventory.md) | Account-owned parts and equipment: stock ledger, project reservations and loans, permissions, REST/MCP, and Sheets/XLSX export. |
 | [Catalog scopes](catalog-scopes.md) | Global/Account definitions, shadowing, scope changes, and credential visibility. |
 | [Entity references](entity-references.md) | Canonical `#[type:id|name]` references in comments/chat and MCP results. |
 

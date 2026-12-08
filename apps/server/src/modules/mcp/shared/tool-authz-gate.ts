@@ -355,6 +355,22 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   propose_marketing_budget_allocation: 'caller',
   request_marketing_spend: 'caller',
   get_marketing_spend_request: 'caller',
+
+  // Inventory(docs/inventory.md) — 핸들러(shared/inventory-access.ts)가 DB-backed 키 · 키의 계정 · 활성 계정
+  // 소유자를 직접 확인한다(런북 (d)). 읽기는 'caller': 어떤 스코프의 키든 자기 계정만 본다. 쓰기는 'full':
+  // inventoryAccess(write) 가 full 스코프와 소유자의 inventory.manage 를 무조건 요구하므로 그 하한과 같다.
+  lookup_inventory_stock: 'caller',
+  list_inventory: 'caller',
+  get_inventory_item: 'caller',
+  list_inventory_reservations: 'caller',
+  list_inventory_history: 'caller',
+  save_inventory_item: 'full',
+  save_inventory_location: 'full',
+  record_inventory_movement: 'full',
+  lend_inventory_unit: 'full',
+  return_inventory_unit: 'full',
+  reserve_inventory: 'full',
+  update_inventory_reservation: 'full',
 };
 
 /**
@@ -555,7 +571,7 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
       }
       // Session and business handlers also authenticate delegated owners. Other
       // full-tier handlers retain their native Host identity requirements.
-      const accountHandler = domain === 'session-message' || domain === 'voice-phone' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment';
+      const accountHandler = domain === 'session-message' || domain === 'voice-phone' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment' || domain === 'inventory';
       const gateError = tier && !(tier === 'full' && accountApp && accountHandler) ? await checkAuthzTier(tier, dataSource, caller) : null;
       if (gateError) return err(gateError);
       const ownershipError = await checkToolOwnership(dataSource, caller, name, input || {});

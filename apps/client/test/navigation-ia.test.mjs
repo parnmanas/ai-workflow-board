@@ -165,3 +165,21 @@ test('Business groups company workflows and Marketing while preserving permissio
   assert.match(appSource, /path="marketing\/:campaignId" element=\{<MarketingCampaignPage \/>\}/);
   assert.match(appSource, /lazy\(\(\) => import\('\.\/components\/marketing\/MarketingPage'\)\)/, '라우트 단위로 지연 로드한다');
 });
+
+test('Inventory is a released workspace between Business and Automation; its menu rows are the /inventory pages', () => {
+  // docs/inventory.md "화면 연결", docs/app-modes.md "물품 관리 연결" — 메뉴 행은 레지스트리의 inventory nav 에 있다.
+  const business = registrySource.indexOf("id: 'business',");
+  const inventory = registrySource.indexOf("id: 'inventory',");
+  const automation = registrySource.indexOf("id: 'automation',");
+  assert.ok(business < inventory && inventory < automation, 'Inventory follows Business and precedes Automation');
+  const section = registrySource.slice(inventory, automation);
+  assert.match(section, /released: true/);
+  for (const path of ['/inventory', '/inventory/locations', '/inventory/reservations', '/inventory/history', '/inventory/export']) {
+    assert.match(section, new RegExp(`path: '${path}', label: \\(\\) => t\\(`), `${path} is a menu row with a translated label`);
+  }
+  assert.doesNotMatch(section, /anyPermission/, 'reading needs only account access');
+  assert.match(registrySource, /\{ path: 'inventory\/\*', cls: ws\('inventory'\) \}/);
+  assert.doesNotMatch(sidebarSource, /inventoryNav|title: 'Inventory'/, 'the sidebar draws the registry menu, not its own section');
+  assert.match(appSource, /path="inventory\/\*" element=\{<InventoryApp \/>\}/);
+  assert.match(appSource, /lazy\(\(\) => import\('\.\/inventory\/InventoryApp'\)\)/, '라우트 단위로 지연 로드한다');
+});
