@@ -10,7 +10,8 @@ export type McpOAuthRequestedScope = 'omitted' | 'with_offline_access' | 'withou
 @Index(['grant_id', 'observed_access_version'], { unique: true })
 export class McpOAuthActivity {
   @PrimaryGeneratedColumn('uuid') id: string;
-  @Column('uuid') grant_id: string;
+  // varchar like every non-PK id: pre-sync casts non-PK uuid columns to varchar on each Postgres boot.
+  @Column('varchar') grant_id: string;
   @Column('varchar') user_id: string;
   @Column('varchar') account_id: string;
   @Column('varchar') client_name: string;
