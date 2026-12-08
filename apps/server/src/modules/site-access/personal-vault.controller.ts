@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { CurrentUser, type CurrentUserData } from '../../common/decorators/current-user.decorator';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -21,6 +21,12 @@ export class PersonalVaultController {
   @Get()
   list(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
     return this.vault.list(owner(user, id));
+  }
+
+  // Agent requests, refusals and the owner's own changes, newest first.
+  @Get('logs')
+  logs(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Query('login') login?: string) {
+    return this.vault.logs(owner(user, id), login === undefined ? undefined : checked(uuid, login));
   }
 
   @Post('logins')

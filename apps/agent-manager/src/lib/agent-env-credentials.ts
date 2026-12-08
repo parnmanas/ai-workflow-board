@@ -8,9 +8,8 @@
  * The values never ride an SSE payload and are never written to disk here.
  * A process keeps the env it was started with, so an edited credential
  * reaches persistent sessions on their next spawn. Password-manager logins
- * are the exception an agent can refresh mid-session: `awb-agent-manager
- * with-logins -- <command>` (with-logins.ts) asks this route again and runs
- * the login program with the current grants.
+ * are not part of this response: a login program requests them per use with
+ * `awb-agent-manager with-logins` (with-logins.ts), so the server logs each use.
  *
  * Every spawn site (one-shot subagent, persistent ticket/chat session, Agent
  * Session) merges the result right after the base env, below AWB_API_KEY /
@@ -113,14 +112,12 @@ async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Pr
 
 const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD)$/i;
 
-// These names belong exclusively to the server grant for this launch. Discard stale
-// inherited values and board/CLI overrides, including Windows case variants.
-export function applyPersonalLoginEnv(env: NodeJS.ProcessEnv, granted: Record<string, string>): void {
+// Personal vault logins reach a process only through a logged with-logins
+// request. Spawns strip them — stale inherited values, board/CLI overrides,
+// an older server still sending them — including Windows case variants.
+export function stripPersonalLoginEnv(env: NodeJS.ProcessEnv): void {
   for (const key of Object.keys(env)) {
-    if (PERSONAL_LOGIN_ENV.test(key)) delete env[key];
-  }
-  for (const [key, value] of Object.entries(granted)) {
-    if (PERSONAL_LOGIN_ENV.test(key)) env[key] = value;
+    if (PERSONAL_LOGIN_ENV.test(key) || key.toUpperCase() === 'AWB_VAULT_GRANT') delete env[key];
   }
 }
 

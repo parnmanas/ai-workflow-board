@@ -52,7 +52,7 @@ import {
   type AwbConfig,
 } from './rest.js';
 import { createRuntimeCliAdapter } from './runtime/runtime-registry.js';
-import { agentCredentialEnvFor, applyPersonalLoginEnv } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   runtimeCredentialEnv,
   startRuntimeProfile,
@@ -1054,7 +1054,7 @@ export class AgentSessionRunner {
     for (const [key, value] of Object.entries(commandEnv ?? {})) {
       if (env[key] === undefined) env[key] = value;
     }
-    applyPersonalLoginEnv(env, agentEnv);
+    stripPersonalLoginEnv(env);
     const client = await AcpClient.spawn({
       command,
       args,

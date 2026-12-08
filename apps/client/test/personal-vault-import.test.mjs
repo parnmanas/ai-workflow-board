@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID, webcrypto } from 'node:crypto';
 import { hasLegacyVault, legacyVaultBackup, readLegacyLogins } from '../src/components/legacyVaultImport.ts';
-import { generateVaultPassword, normalizeVaultOrigin } from '../src/components/personalVaultLogin.ts';
+import { generateVaultPassword, normalizeVaultOrigin, parseVaultTotp, vaultTotpCode } from '../src/components/personalVaultLogin.ts';
 import { makeLegacyVault } from './helpers/legacy-vault.mjs';
 
 function browser(t) {
@@ -54,4 +54,20 @@ test('central login form normalizes HTTPS targets and generates a random passwor
     assert.throws(() => normalizeVaultOrigin(value));
   }
   assert.ok(/^[A-Za-z0-9_-]{24}$/.test(generateVaultPassword()));
+});
+
+test('one-time code setup accepts printed keys and otpauth links, and the preview matches RFC 6238', async () => {
+  assert.deepEqual(parseVaultTotp(' gezd gnbv-gy3t qojq '), { secret: 'GEZDGNBVGY3TQOJQ', digits: 6, period: 30, algorithm: 'SHA1' });
+  assert.deepEqual(parseVaultTotp('otpauth://totp/Example:alice%40example.test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=sha256&digits=8&period=60'),
+    { secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', digits: 8, period: 60, algorithm: 'SHA256' });
+  for (const bad of ['', '123456', 'GEZDGNBV', 'otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQ', 'otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ&digits=9',
+    'otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ&algorithm=MD5', 'otpauth-migration://offline?data=abc']) {
+    assert.throws(() => parseVaultTotp(bad), /Invalid TOTP/, bad);
+  }
+  // RFC 6238 Appendix B, SHA-1 secret "12345678901234567890".
+  const config = { secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', digits: 8, period: 30, algorithm: 'SHA1' };
+  for (const [time, code] of [[59, '94287082'], [1111111109, '07081804'], [20000000000, '65353130']]) {
+    assert.deepEqual(await vaultTotpCode(config, time * 1000), { code, expiresAt: (Math.floor(time / 30) + 1) * 30_000 });
+  }
+  assert.equal((await vaultTotpCode({ ...config, secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA', algorithm: 'SHA256' }, 59_000)).code, '46119246');
 });

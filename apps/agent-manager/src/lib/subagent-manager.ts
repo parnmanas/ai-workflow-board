@@ -43,7 +43,7 @@ import {
   resolveModelChain,
 } from './cli-adapters/base.js';
 import { recordActualLaunch } from './launch-spec-recorder.js';
-import { agentCredentialEnvFor, applyPersonalLoginEnv } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   decideApproveDispatch,
   describePermissionPolicy,
@@ -1039,7 +1039,7 @@ export class SubagentManager implements SubagentManagerContract {
         ...(runtimeLease?.claudeEnv() ?? {}),
         ...(maxOutputResolution?.env ?? {}),
       };
-      applyPersonalLoginEnv(launchEnv, agentCredentialEnv);
+      stripPersonalLoginEnv(launchEnv);
       const spawnEnv = resolveClaudeExecutionEffort(slice, claudeRuntimeProfile, launchEnv).env;
       const child = this.#adapterResolver.spawnProcess(resolvedBin, descriptor.args, {
         stdio: descriptor.stdio || ['ignore', 'pipe', 'pipe'],

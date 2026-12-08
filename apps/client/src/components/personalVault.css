@@ -51,3 +51,10 @@
 
 .personal-vault-import { margin-top: 1.25rem; }
 .personal-vault-import summary { cursor: pointer; }
+
+.personal-vault-form .personal-vault-otp { gap: 8px; }
+.personal-vault-activity { margin-top: 12px; padding: 12px; border: 1px solid #334155; border-radius: 8px; }
+.personal-vault-activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.personal-vault-activity-list li { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #1e293b; overflow-wrap: anywhere; }
+.personal-vault-activity-list li[data-action="denied"] > span:first-of-type { color: #fca5a5; }
+.personal-vault-activity-list time, .personal-vault-activity-who { color: #94a3b8; font-size: 12px; }

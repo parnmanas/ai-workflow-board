@@ -8,7 +8,6 @@ import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
 import { decryptStrict } from '../../services/encryption.service';
 import { normalizeCredentialFields } from '../../common/credential-fields';
 import { resolveAgentEnv, type AgentEnvSource } from '../../common/credential-agent-env';
-import { PersonalVaultService } from '../site-access/personal-vault.service';
 import { LogService } from '../../services/log.service';
 
 /**
@@ -57,7 +56,6 @@ export class CredentialsAgentEnvController {
   constructor(
     @InjectRepository(Credential) private readonly credRepo: Repository<Credential>,
     private readonly logService: LogService,
-    private readonly vault: PersonalVaultService,
   ) {}
 
   @ApiSecurity('agent-api-key')
@@ -78,11 +76,9 @@ export class CredentialsAgentEnvController {
     }
     const accountId = keyAccountId;
 
+    // Personal vault logins are not part of this env: a login program requests
+    // them when it runs (POST api/agent-manager/vault/logins), so each use is logged.
     const result = await loadAgentEnvForAccount(this.credRepo, accountId);
-    const key = (req as any).apiKey;
-    if (key?.id && ['write', 'full'].includes(key.scope)) {
-      await this.vault.addAgentEnv(accountId, callerHostId, key.id, result);
-    }
     if (result.skipped.length) {
       this.logService.warn('Credentials', `Agent env for account ${accountId.slice(0, 8)} skipped ${result.skipped.length} entr(ies)`, {
         host_id: callerHostId,

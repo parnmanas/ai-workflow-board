@@ -1,0 +1,84 @@
+import React, { useEffect, useState } from 'react';
+import { t } from '../i18n/core';
+import { Button } from './common/Button';
+
+export interface VaultActivityEntry {
+  id: string; at: string; actor: 'agent' | 'owner' | string; action: string; fields: string[];
+  login_id: string | null; request_id: string | null;
+  host: { id: string; name: string | null } | null; agent: string | null;
+  session_id: string | null; cli: string | null; command: string | null; detail: string | null;
+  hosts?: (string | null)[];
+}
+
+const FIELD_LABELS: Record<string, () => string> = {
+  username: () => t('username'), password: () => t('password'), otp: () => t('one-time code'),
+  origin: () => t('website'), name: () => t('name'), address: () => t('address'), kind: () => t('type'),
+};
+const REFUSALS: Record<string, () => string> = {
+  not_granted: () => t('this host is not allowed'),
+  not_usable_in_env: () => t('the login cannot be passed to a process'),
+  grant_invalid: () => t('not issued to this login program'),
+  grant_expired: () => t('the login program’s permission expired'),
+  no_otp: () => t('no one-time codes are set'),
+};
+
+function fieldList(fields: string[]) {
+  return fields.map(field => FIELD_LABELS[field]?.() ?? field).join(', ');
+}
+
+export function describeVaultActivity(entry: VaultActivityEntry): string {
+  switch (entry.action) {
+    case 'issue': return t('Issued {fields} to an agent', { fields: fieldList(entry.fields) });
+    case 'otp': return t('Issued a one-time code to an agent');
+    case 'denied': return t('Refused an agent request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+    case 'reveal': return t('You opened this login');
+    case 'create': return t('You saved this login');
+    case 'edit': return entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');
+    case 'access': {
+      const hosts = (entry.hosts ?? []).map(name => name ?? t('Unavailable host'));
+      return hosts.length ? t('You allowed agents on {hosts}', { hosts: hosts.join(', ') }) : t('You set this login to owner only');
+    }
+    case 'remove': return t('You removed this login');
+    default: return entry.action;
+  }
+}
+
+function who(entry: VaultActivityEntry): string {
+  if (entry.actor !== 'agent') return '';
+  const parts = [entry.agent, entry.host?.name ?? (entry.host ? t('Unavailable host') : null), entry.cli,
+    entry.session_id ? t('session {id}', { id: entry.session_id.slice(0, 8) }) : null, entry.command].filter(Boolean);
+  return parts.join(' · ');
+}
+
+/** Newest first. `labels` names the logins still saved; others show as removed. */
+export function VaultActivity({ load, loginId, labels, onClose }: {
+  load: (loginId?: string) => Promise<{ entries: VaultActivityEntry[] }>;
+  loginId?: string;
+  labels: Map<string, string>;
+  onClose: () => void;
+}) {
+  const [entries, setEntries] = useState<VaultActivityEntry[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setEntries(null); setFailed(false);
+    load(loginId).then(result => { if (live) setEntries(result.entries); }).catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [load, loginId]);
+  return <section className="personal-vault-activity" aria-label={t('Login activity')}>
+    <div className="personal-vault-bar">
+      <h3>{loginId ? t('Activity for this login') : t('Login activity')}</h3>
+      <Button type="button" variant="secondary" onClick={onClose}>{t('Close')}</Button>
+    </div>
+    <p>{t('Every login and one-time code an agent receives, every refused request and your own changes are recorded here. Values are never recorded.')}</p>
+    {failed && <p role="alert">{t('Could not load the activity.')}</p>}
+    {entries && !entries.length && <p>{t('No activity yet.')}</p>}
+    {entries && entries.length > 0 && <ol className="personal-vault-activity-list">{entries.map(entry => <li key={entry.id} data-action={entry.action}>
+      <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
+      {!loginId && <strong>{entry.login_id ? labels.get(entry.login_id) ?? t('Removed login') : t('Unknown login')}</strong>}
+      <span>{describeVaultActivity(entry)}</span>
+      {who(entry) && <span className="personal-vault-activity-who">{who(entry)}</span>}
+      {entry.action === 'issue' && entry.detail && <span className="personal-vault-activity-who">{t('Reason: {reason}', { reason: entry.detail })}</span>}
+    </li>)}</ol>}
+  </section>;
+}

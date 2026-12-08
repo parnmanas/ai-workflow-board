@@ -5,11 +5,12 @@ import { t } from '../i18n/core';
 import { getApiBase, SERVER_URL_CHANGED_EVENT, SERVER_URL_KEY } from '../serverConfig';
 import { Button } from './common/Button';
 import { kindLabel, LoginForm } from './VaultLoginForm';
-import type { VaultAccountEntry, VaultEntry, VaultScope, VaultWebsiteEntry } from './personalVaultLogin';
+import { VaultActivity, type VaultActivityEntry } from './VaultActivity';
+import type { VaultAccountEntry, VaultEntry, VaultScope, VaultTotp, VaultWebsiteEntry } from './personalVaultLogin';
 import { hasLegacyVault, legacyVaultBackup, readLegacyLogins } from './legacyVaultImport';
 import { triggerBlobDownload } from './chat/utils/attachments';
 
-type SavedLogin = (Omit<VaultWebsiteEntry, 'password'> | Omit<VaultAccountEntry, 'password'>) & { revision: string; hostIds: string[] };
+type SavedLogin = (Omit<VaultWebsiteEntry, 'password' | 'totp'> | Omit<VaultAccountEntry, 'password' | 'totp'>) & { revision: string; hostIds: string[]; otp?: boolean };
 interface VaultView { logins: SavedLogin[]; hosts: { id: string; name: string }[] }
 type Editor = { mode: 'new'; id: string } | { mode: 'edit'; entry: VaultEntry; revision: string };
 class VaultResponseError extends Error {
@@ -31,6 +32,8 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [remove, setRemove] = useState<string | null>(null);
   const [access, setAccess] = useState<SavedLogin | null>(null);
+  // undefined: closed; '': every login; an ID: that login.
+  const [activity, setActivity] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
@@ -67,7 +70,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     const controller = new AbortController();
     lifetime.current = controller;
     running.current = false;
-    setChanged(false); setBusy(false); setView(null); setEditor(null); setAccess(null); setRemove(null);
+    setChanged(false); setBusy(false); setView(null); setEditor(null); setAccess(null); setRemove(null); setActivity(undefined);
     setProblem(''); setNotice('');
     const clearSecret = () => { setEditor(null); if (phrase.current) phrase.current.value = ''; };
     const invalidate = () => { controller.abort(); clearSecret(); setChanged(true); setView(null); };
@@ -106,9 +109,13 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     } finally { if (!signal.aborted) { running.current = false; setBusy(false); } }
   }
   async function edit(row: SavedLogin) {
-    const { password } = await request<{ password: string }>('/logins/' + row.id + '/reveal', { revision: row.revision });
-    if (!document.hidden) setEditor({ mode: 'edit', entry: { ...row, password }, revision: row.revision });
+    const { password, totp } = await request<{ password: string; totp?: VaultTotp }>('/logins/' + row.id + '/reveal', { revision: row.revision });
+    const { hostIds, revision, otp, ...fields } = row;
+    if (!document.hidden) setEditor({ mode: 'edit', entry: { ...fields, password, ...(totp ? { totp } : {}) } as VaultEntry, revision });
   }
+  const loadActivity = useCallback((loginId?: string) =>
+    request<{ entries: VaultActivityEntry[] }>('/logs' + (loginId ? '?login=' + encodeURIComponent(loginId) : '')), [request]);
+  const labels = new Map((view?.logins ?? []).map(row => [row.id, row.kind === 'website' ? row.origin : row.name] as [string, string]));
   async function save(entry: VaultEntry) {
     if (editor?.mode === 'edit') await request('/logins/' + editor.entry.id + '/edit', { entry, revision: editor.revision });
     else if (editor?.mode === 'new') await request('/logins', { entries: [{ ...entry, id: editor.id }] });
@@ -143,26 +150,31 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
       <h2 id="account-vault-heading">{t('AWB account vault')}</h2>
       {view && !editor && <div className="personal-vault-actions">
         <Button type="button" variant="secondary" disabled={active} onClick={() => void act(refresh)}>{t('Refresh')}</Button>
+        <Button type="button" variant="secondary" aria-pressed={activity === ''} onClick={() => setActivity(activity === '' ? undefined : '')}>{t('Login activity')}</Button>
         <Button type="button" disabled={active} onClick={() => { setEditor({ mode: 'new', id: crypto.randomUUID() }); setNotice(''); }}>{t('Add login')}</Button>
       </div>}
     </div>
     {changed ? <p role="alert">{t('Your AWB account or server changed. Reload this page to open its vault.')}</p> : <>
       <p>{t('AWB encrypts your saved logins on the server. You can open them from any device signed in to this personal account.')}</p>
       {view && <>
+        {activity === '' && <VaultActivity load={loadActivity} labels={labels} onClose={() => setActivity(undefined)} />}
         {!view.logins.length && !editor && <p>{t('Choose Add login to save a website, VPN, application or company directory account and its password.')}</p>}
         {view.logins.length > 0 && <ul className="personal-vault-list">{view.logins.map(row => <li key={row.id}>
           <div className="personal-vault-bar">
             <div><strong>{row.kind === 'website' ? row.origin : row.name}</strong>
               {row.kind !== 'website' && <div>{kindLabel(row.kind)}{row.address && ' · ' + row.address}</div>}
               {row.username && <div>{row.username}</div>}
+              {row.otp && <div>{t('One-time codes set')}</div>}
               <div>{row.hostIds.length ? t('Agent access on {hosts}', { hosts: grantedHostNames(row, view.hosts) }) : t('Owner only')}</div>
             </div>
             <div className="personal-vault-actions">
               <Button type="button" variant="secondary" disabled={active} onClick={() => void act(() => edit(row))}>{t('Edit')}</Button>
               <Button type="button" variant="secondary" disabled={active} onClick={() => setAccess(row)}>{t('Agent access')}</Button>
+              <Button type="button" variant="secondary" aria-pressed={activity === row.id} onClick={() => setActivity(activity === row.id ? undefined : row.id)}>{t('Login activity')}</Button>
               <Button type="button" variant="secondary" disabled={active} onClick={() => setRemove(row.id)}>{t('Remove')}</Button>
             </div>
           </div>
+          {activity === row.id && <VaultActivity load={loadActivity} loginId={row.id} labels={labels} onClose={() => setActivity(undefined)} />}
           {remove === row.id && <div className="personal-vault-actions">
             <span>{t('Remove this saved login?')}</span>
             <Button type="button" variant="danger" disabled={busy} onClick={() => void act(async () => {
@@ -187,7 +199,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
                 {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
               </fieldset>
               <p>{t('With no host selected, only the owner can use this login.')}</p>
-              <p>{t('New agent processes on the selected hosts receive this login as environment variables. Running processes keep the values they already received.')}</p>
+              <p>{t('Agents on the selected hosts request this login each time a login program needs it, including running sessions. Each login, one-time code and refused request is recorded in Login activity.')}</p>
               <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
                 <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
             </fieldset>
@@ -195,7 +207,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
         </li>)}</ul>}
         {editor && <>
           {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Editing this login resets its agent access.')}</p>}
-          <LoginForm entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy} onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
+          <LoginForm key={editor.mode === 'edit' ? editor.entry.id : editor.id} entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy} onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
         </>}
       </>}
       {(view || hasLocal) && <details className="personal-vault-import">

@@ -1,9 +1,9 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core';
 import { Button } from './common/Button';
 import {
-  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, VAULT_ACCOUNT_KINDS,
-  type VaultEntry,
+  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, parseVaultTotp, VAULT_ACCOUNT_KINDS, vaultTotpCode,
+  type VaultEntry, type VaultTotp,
 } from './personalVaultLogin';
 
 type Kind = VaultEntry['kind'];
@@ -32,6 +32,31 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
   const [revealed, setRevealed] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  // One-time codes: the saved key (until removed) or a newly entered one.
+  const totpField = useRef<HTMLInputElement>(null);
+  const [kept, setKept] = useState<VaultTotp | null>(entry?.totp ?? null);
+  const [typed, setTyped] = useState<VaultTotp | null>(null);
+  const [typedInvalid, setTypedInvalid] = useState(false);
+  const [preview, setPreview] = useState<{ code: string; expiresAt: number } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const totp = typed ?? kept;
+  useEffect(() => {
+    setPreview(null);
+    if (!totp) return;
+    let live = true;
+    const tick = () => {
+      setNow(Date.now());
+      void vaultTotpCode(totp).then(next => { if (live) setPreview(next); }).catch(() => { if (live) setPreview(null); });
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [totp]);
+  function readTotp(text: string) {
+    if (!text.trim()) { setTyped(null); setTypedInvalid(false); return; }
+    try { setTyped(parseVaultTotp(text)); setTypedInvalid(false); }
+    catch { setTyped(null); setTypedInvalid(true); }
+  }
   useLayoutEffect(() => {
     const field = password.current;
     if (!field) return;
@@ -51,12 +76,14 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
     if (!username.current || !password.current) return;
     const user = username.current.value;
     const secret = password.current.value;
+    if (typedInvalid) { setError(t('Enter a setup key of at least 16 letters A–Z and digits 2–7, or an otpauth://totp/ link.')); return; }
+    const otp = totp ? { totp } : {};
     if (kind === 'website') {
       let site: string;
       try { site = normalizeVaultOrigin(origin.current?.value ?? ''); }
       catch { setError(t('Enter a domain or HTTPS origin without a path, query or fragment.')); return; }
       setError('');
-      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, username: user, password: secret });
+      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, username: user, password: secret, ...otp });
       return;
     }
     let label: string;
@@ -66,7 +93,7 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
       where = normalizeVaultAccountText(address.current?.value ?? '', 2048, false);
     } catch { setError(t('Enter a name of up to 200 characters and an address of up to 2,048 characters.')); return; }
     setError('');
-    onSave({ id: entry?.id ?? crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret });
+    onSave({ id: entry?.id ?? crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret, ...otp });
   }
   return (
     <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={submit}>
@@ -89,6 +116,24 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
           <Button type="button" variant="secondary" onClick={() => void copyPassword()}>{t('Copy password to clipboard')}</Button>
         </div>
         {copied && <span role="status">{t('Password copied to the system clipboard.')}</span>}
+        <fieldset className="personal-vault-otp">
+          <legend>{t('One-time codes (TOTP)')}</legend>
+          {kept && !typed && <p>{t('One-time codes are set for this login.')}</p>}
+          <label>{kept ? t('Replace setup key (optional)') : t('Setup key or otpauth:// link (optional)')}
+            <input ref={totpField} type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" maxLength={2048}
+              onInput={event => readTotp(event.currentTarget.value)} /></label>
+          <p>{t('Use the setup key a site shows when you turn on an authenticator app, often under “Can’t scan the QR code?”. Agents receive only the current code, and every code is recorded in Login activity.')}</p>
+          {typedInvalid && <p role="alert">{t('Enter a setup key of at least 16 letters A–Z and digits 2–7, or an otpauth://totp/ link.')}</p>}
+          {totp && preview && <p>{t('Current code {code}, {seconds}s left. Check that it matches your authenticator app or the site before saving.', {
+            code: preview.code.replace(/^(\d{3,4})(\d{3,4})$/, '$1 $2'), seconds: Math.max(0, Math.ceil((preview.expiresAt - now) / 1000)),
+          })}</p>}
+          {kept && <div className="personal-vault-actions">
+            <Button type="button" variant="secondary" onClick={() => {
+              setKept(null); setTyped(null); setTypedInvalid(false);
+              if (totpField.current) totpField.current.value = '';
+            }}>{t('Remove one-time codes')}</Button>
+          </div>}
+        </fieldset>
         {error && <p role="alert">{error}</p>}
         <div className="personal-vault-actions">
           <Button type="submit">{t('Save')}</Button>

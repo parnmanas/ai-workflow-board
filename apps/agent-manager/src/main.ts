@@ -189,8 +189,11 @@ function printHelp(): void {
 Usage:
   awb-agent-manager                       start the manager (uses saved config)
   awb-agent-manager setup [opts]          first-run pairing wizard
-  awb-agent-manager with-logins -- CMD    run CMD with the password-manager logins
-                                          granted to this host now (not at session start)
+  awb-agent-manager with-logins --login ID [--login ID] [--reason TEXT] -- CMD
+                                          request these password-manager logins (logged)
+                                          and run CMD with them in its environment
+  awb-agent-manager vault-otp --login ID  print the login's current one-time code
+                                          (run by CMD inside with-logins; logged)
   awb-agent-manager service install [..]  register as a background service (auto-detects host)
   awb-agent-manager service uninstall     remove the registered service
   awb-agent-manager mcp-host              run the host-tools MCP server over stdio
@@ -288,11 +291,11 @@ function parseSetupArgs(argv: string[]): SetupOptions {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  // An agent runs its login program through this so logins added, edited or
-  // revoked after the session started apply without restarting the session.
-  if (argv[0] === 'with-logins') {
-    const { runWithLogins } = await import('./lib/with-logins.js');
-    process.exitCode = await runWithLogins(argv.slice(1));
+  // Personal vault logins are requested per use (and logged by the server);
+  // agent processes do not receive them at spawn.
+  if (argv[0] === 'with-logins' || argv[0] === 'vault-otp') {
+    const { runVaultOtp, runWithLogins } = await import('./lib/with-logins.js');
+    process.exitCode = await (argv[0] === 'with-logins' ? runWithLogins : runVaultOtp)(argv.slice(1));
     return;
   }
 

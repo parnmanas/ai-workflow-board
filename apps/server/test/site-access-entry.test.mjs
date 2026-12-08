@@ -75,9 +75,22 @@ test('central logins follow the owner across sessions and reach only the granted
     assert.match(res.headers.get('cache-control'), /no-store/);
     return { status: res.status, body: await res.json() };
   };
+  // The spawn env never carries personal logins; a login program requests them.
   const env = async key => {
     const res = await fetch(base + '/api/agent-manager/agent-env', { headers: { 'X-Agent-Key': key } });
     assert.equal(res.status, 200);
+    const vars = (await res.json()).env;
+    assert.ok(!Object.keys(vars).some(name => name.startsWith('PERSONAL_VAULT_')));
+    return vars;
+  };
+  // What a login program gets when it asks for one login: its env, or nothing when refused.
+  const issued = async (key, id) => {
+    await env(key);
+    const res = await fetch(base + '/api/agent-manager/vault/logins', { method: 'POST',
+      headers: { 'X-Agent-Key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ logins: [id] }) });
+    if (res.status === 403 || res.status === 401) return {};
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control'), /no-store/);
     return (await res.json()).env;
   };
   for (const path of ['', '/activate', '/grants', '/host/typing', '/host/typing/' + randomUUID() + '/collect']) {
@@ -105,7 +118,7 @@ test('central logins follow the owner across sessions and reach only the granted
   await ds.synchronize();
   const existingEnv = 'PERSONAL_VAULT_' + existing.id.replaceAll('-', '').toUpperCase() + '_PASSWORD';
   // The runtime reads only the per-host table, never the legacy column.
-  assert.equal((await env(granted.key))[existingEnv], undefined);
+  assert.equal((await issued(granted.key, existing.id))[existingEnv], undefined);
   const runner = ds.createQueryRunner();
   try {
     const migration = new PersonalVaultLoginHosts1760000000096();
@@ -125,8 +138,8 @@ test('central logins follow the owner across sessions and reach only the granted
   assert.deepEqual((await call()).body.logins.map(row => [row.id, row.hostIds]).sort(),
     [[existing.id, [granted.host.id]], [ownerOnlyRow.id, []]].sort());
   await call('/logins/' + ownerOnlyRow.id + '/remove', { revision: ownerOnlyRow.revision });
-  assert.ok((await env(granted.key))[existingEnv] === original.password);
-  assert.ok(!(existingEnv in await env(sibling.key)));
+  assert.ok((await issued(granted.key, existing.id))[existingEnv] === original.password);
+  assert.ok(!(existingEnv in await issued(sibling.key, existing.id)));
   const allowedList = await connectHost(base, granted.key), siblingList = await connectHost(base, sibling.key);
   const items = await allowedList();
   assert.deepEqual(items.map(row => row.id), [existing.id]);
@@ -150,7 +163,8 @@ test('central logins follow the owner across sessions and reach only the granted
   assert.ok(dbRow.encrypted_data.startsWith('enc:'));
   for (const v of [login.name, login.address, login.username, login.password]) assert.ok(!JSON.stringify(dbRow).includes(v));
   const item = view.logins.find(r => r.id === dbRow.id);
-  assert.deepEqual(Object.keys(item).sort(), ['id','kind','name','address','username','hostIds','revision'].sort());
+  assert.deepEqual(Object.keys(item).sort(), ['id','kind','name','address','username','hostIds','revision','otp'].sort());
+  assert.equal(item.otp, false);
   assert.deepEqual(item.hostIds, []);
   assert.ok(!view.hosts.some(h => h.id === foreign.host.id));
   const binary = { ...login, id: randomUUID(), password: 'fixture' + String.fromCharCode(0) + 'secret' };
@@ -172,7 +186,7 @@ test('central logins follow the owner across sessions and reach only the granted
   assert.equal((await call(path + '/host', { ...rev, hostIds: [granted.host.id], hostId: granted.host.id })).status, 400);
   assert.equal((await call(path + '/host', { ...rev, hostIds: Array.from({ length: 51 }, () => randomUUID()) })).status, 400);
   assert.equal(await grants.countBy({ login_id: item.id }), 0);
-  const vars = await env(granted.key);
+  const vars = await issued(granted.key, item.id);
   const pwName = 'PERSONAL_VAULT_' + item.id.replaceAll('-', '').toUpperCase() + '_PASSWORD';
   assert.ok(!(pwName in vars));
   // Several hosts in the same account receive the login; duplicates collapse.
@@ -180,8 +194,8 @@ test('central logins follow the owner across sessions and reach only the granted
   let current = (await call()).body.logins.find(r => r.id === item.id);
   assert.deepEqual([...current.hostIds].sort(), [granted.host.id, sibling.host.id].sort());
   assert.notEqual(current.revision, item.revision);
-  for (const key of [granted.key, sibling.key]) assert.ok((await env(key))[pwName] === login.password);
-  for (const key of [granted.reader, sibling.reader, outsider.key, foreign.key]) assert.equal((await env(key))[pwName], undefined);
+  for (const key of [granted.key, sibling.key]) assert.ok((await issued(key, item.id))[pwName] === login.password);
+  for (const key of [granted.reader, sibling.reader, outsider.key, foreign.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
   assert.ok((await siblingList()).some(row => row.id === item.id));
   assert.deepEqual(await (await connectHost(base, outsider.key))(), []);
   // The key must belong to the authenticated host, even when both hosts are granted.
@@ -191,16 +205,16 @@ test('central logins follow the owner across sessions and reach only the granted
   // An inactive host loses access without affecting the other granted host.
   await ds.getRepository('RuntimeHost').update(sibling.host.id, { is_active: 0 });
   assert.deepEqual(await vault.agentMetadata(alice.account.id, sibling.host.id, sibling.keyId), []);
-  assert.ok((await env(granted.key))[pwName] === login.password);
+  assert.ok((await issued(granted.key, item.id))[pwName] === login.password);
   await ds.getRepository('RuntimeHost').update(sibling.host.id, { is_active: 1 });
   assert.equal((await call(path + '/remove', rev)).status, 409);
   // Replacing the set revokes hosts that are no longer selected.
   assert.equal((await call(path + '/host', { revision: current.revision, hostIds: [sibling.host.id] })).status, 201);
-  assert.equal((await env(granted.key))[pwName], undefined);
-  assert.ok((await env(sibling.key))[pwName] === login.password);
+  assert.equal((await issued(granted.key, item.id))[pwName], undefined);
+  assert.ok((await issued(sibling.key, item.id))[pwName] === login.password);
   current = (await call()).body.logins.find(r => r.id === item.id);
   assert.equal((await call(path + '/host', { revision: current.revision, hostIds: [] })).status, 201);
-  for (const key of [granted.key, sibling.key]) assert.equal((await env(key))[pwName], undefined);
+  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
   assert.equal(await grants.countBy({ login_id: item.id }), 0);
   // The single-host body from earlier clients still works.
   current = (await call()).body.logins.find(r => r.id === item.id);
@@ -215,7 +229,7 @@ test('central logins follow the owner across sessions and reach only the granted
   current = (await call()).body.logins.find(r => r.id === item.id);
   assert.equal(current.hostIds.length, 2);
   assert.equal((await call(path + '/edit', { revision: current.revision, entry: { ...login, password: 'rotated fixture' } })).status, 201);
-  for (const key of [granted.key, sibling.key]) assert.equal((await env(key))[pwName], undefined);
+  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
   assert.equal(await grants.countBy({ login_id: item.id }), 0);
   assert.deepEqual((await call('/logins', { entries: [login] })).body, { added: 0, skipped: 1 });
   current = (await call()).body.logins.find(r => r.id === item.id);
@@ -227,7 +241,7 @@ test('central logins follow the owner across sessions and reach only the granted
   await call(path + '/remove', { revision: current.revision });
   assert.equal((await call(path + '/reveal', { revision: current.revision })).status, 404);
   assert.equal(await grants.countBy({ login_id: item.id }), 0);
-  for (const key of [granted.key, sibling.key]) assert.equal((await env(key))[pwName], undefined);
+  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
   // A previously opened MCP session cannot keep metadata after the grant's
   // owner, host or key stops authorizing it.
   async function nothingGranted() {
@@ -245,4 +259,183 @@ test('central logins follow the owner across sessions and reach only the granted
   const expired = await fetch(base + '/api/agent-manager/agent-env', { headers: { 'X-Agent-Key': granted.key } });
   assert.equal(expired.status, 401);
 
+});
+
+function base32(text) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '', out = '';
+  for (const byte of Buffer.from(text)) bits += byte.toString(2).padStart(8, '0');
+  for (let i = 0; i < bits.length; i += 5) out += alphabet[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
+  return out;
+}
+
+test('TOTP codes match the RFC 6238 reference values and accept printed setup keys', async () => {
+  const { totpCode, normalizeTotpSecret, totpInput } = await import('../dist/modules/site-access/totp.js');
+  const secrets = {
+    SHA1: base32('12345678901234567890'),
+    SHA256: base32('12345678901234567890123456789012'),
+    SHA512: base32('1234567890123456789012345678901234567890123456789012345678901234'),
+  };
+  const vectors = [
+    [59, '94287082', '46119246', '90693936'],
+    [1111111109, '07081804', '68084774', '25091201'],
+    [1234567890, '89005924', '91819424', '93441116'],
+    [20000000000, '65353130', '77737706', '47863826'],
+  ];
+  for (const [time, sha1, sha256, sha512] of vectors) {
+    for (const [algorithm, expected] of [['SHA1', sha1], ['SHA256', sha256], ['SHA512', sha512]]) {
+      const { code, expiresAt } = totpCode({ secret: secrets[algorithm], digits: 8, period: 30, algorithm }, time * 1000);
+      assert.equal(code, expected, `${algorithm} at ${time}`);
+      assert.equal(expiresAt.getTime(), (Math.floor(time / 30) + 1) * 30_000);
+    }
+  }
+  assert.equal(normalizeTotpSecret('gezd gnbv-gy3t qojq=='), 'GEZDGNBVGY3TQOJQ');
+  assert.deepEqual(totpInput.parse({ secret: 'gezd gnbv gy3t qojq' }), { secret: 'GEZDGNBVGY3TQOJQ', digits: 6, period: 30, algorithm: 'SHA1' });
+  for (const secret of ['GEZDGNBV', 'GEZDGNBVGY3TQOJ1', '']) assert.equal(totpInput.safeParse({ secret }).success, false, secret);
+});
+
+test('agents get logins and one-time codes only on request, and the owner sees every use', async (t) => {
+  const { totpCode } = await import('../dist/modules/site-access/totp.js');
+  const { app, port, modules } = await bootApp({ port: 0 });
+  t.after(() => closeTestApp(app));
+  const ds = app.get(modules.getDataSourceToken()), auth = app.get(modules.AuthService), keys = app.get(ApiKeyService);
+  const previous = process.env.AGENT_DEV_MODE;
+  process.env.AGENT_DEV_MODE = 'false';
+  t.after(() => { process.env.AGENT_DEV_MODE = previous; });
+  const save = (entity, values) => ds.getRepository(entity).save(ds.getRepository(entity).create(values));
+  const personal = async name => {
+    const user = await save('User', { name, email: name + '@example.test', status: 'active', role: 'user' });
+    const account = await save('Account', { name, kind: 'personal', owner_user_id: user.id });
+    return { user, account, token: auth.createSession(user.id) };
+  };
+  const alice = await personal('otp-owner'), bob = await personal('otp-other');
+  const host = async (account, name) => {
+    const row = await save('RuntimeHost', { name, account_id: account.id, is_active: 1 });
+    return { host: row, key: (await keys.createApiKey({ name: 'runtime:Payment bot:rt-0123456789abcdef', host_id: row.id, account_id: account.id, scope: 'full' })).raw_key };
+  };
+  const granted = await host(alice.account, 'otp-granted'), other = await host(alice.account, 'otp-other-host');
+  const base = 'http://127.0.0.1:' + port;
+  const call = async (path = '', data, token = alice.token, account = alice.account.id) => {
+    const res = await fetch(base + '/api/site-access/vault' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'X-Account-Id': account, 'Content-Type': 'application/json' },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const agent = async (path, key, data) => {
+    const res = await fetch(base + '/api/agent-manager/vault/' + path, { method: 'POST',
+      headers: { 'X-Agent-Key': key, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    return { status: res.status, body: await res.json() };
+  };
+
+  const secret = base32('12345678901234567890');
+  const withOtp = { id: randomUUID(), kind: 'website', origin: 'https://pay.example.test', username: 'otp-user', password: 'otp-password',
+    totp: { secret: secret.toLowerCase().match(/.{1,4}/g).join(' ') } };
+  const plain = { id: randomUUID(), kind: 'vpn', name: 'Company VPN', address: 'vpn.example.test', username: 'vpn-user', password: 'vpn-password' };
+  assert.equal((await call('/logins', { entries: [{ ...withOtp, totp: { secret: 'not-base32!' } }] })).status, 400);
+  assert.equal((await call('/logins', { entries: [withOtp, plain] })).status, 201);
+  const listed = (await call()).body.logins;
+  const otpRow = listed.find(row => row.username === 'otp-user'), plainRow = listed.find(row => row.username === 'vpn-user');
+  assert.equal(otpRow.otp, true);
+  assert.equal(plainRow.otp, false);
+  assert.ok(!JSON.stringify(listed).includes(secret));
+  // The owner's edit form gets the normalized setup key back.
+  assert.deepEqual((await call('/logins/' + otpRow.id + '/reveal', { revision: otpRow.revision })).body,
+    { password: 'otp-password', totp: { secret, digits: 6, period: 30, algorithm: 'SHA1' } });
+  for (const row of [otpRow, plainRow]) {
+    assert.equal((await call('/logins/' + row.id + '/host', { revision: row.revision, hostIds: [granted.host.id] })).status, 201);
+  }
+
+  // Nothing at spawn.
+  const spawnEnv = await fetch(base + '/api/agent-manager/agent-env', { headers: { 'X-Agent-Key': granted.key } });
+  assert.ok(!Object.keys((await spawnEnv.json()).env).some(name => name.startsWith('PERSONAL_VAULT_')));
+
+  // One request for two granted logins.
+  const context = { session_id: 'session-fixture', cli: 'claude', command: 'node pay-login.mjs', reason: 'payment page sign-in' };
+  const issue = await agent('logins', granted.key, { logins: [otpRow.id, plainRow.id], ...context });
+  assert.equal(issue.status, 200);
+  const prefix = id => 'PERSONAL_VAULT_' + id.replaceAll('-', '').toUpperCase();
+  assert.equal(issue.body.env[prefix(otpRow.id) + '_PASSWORD'], 'otp-password');
+  assert.equal(issue.body.env[prefix(plainRow.id) + '_USERNAME'], 'vpn-user');
+  assert.deepEqual(issue.body.logins.map(row => [row.id, row.otp]).sort(), [[otpRow.id, true], [plainRow.id, false]].sort());
+  assert.ok(!JSON.stringify(issue.body).includes(secret));
+  const token = issue.body.token;
+
+  // A request that includes a login this host was not granted issues nothing.
+  const stranger = randomUUID();
+  const mixed = await agent('logins', granted.key, { logins: [plainRow.id, stranger] });
+  assert.equal(mixed.status, 403);
+  assert.deepEqual(mixed.body.denied, [stranger]);
+  assert.ok(!JSON.stringify(mixed.body).includes('vpn-password'));
+  assert.equal((await agent('logins', other.key, { logins: [otpRow.id] })).status, 403);
+  assert.equal((await agent('logins', granted.key, { logins: [] })).status, 400);
+
+  // The program that received the login asks for the code when the site does.
+  const before = totpCode({ secret, digits: 6, period: 30, algorithm: 'SHA1' }).code;
+  const otp = await agent('otp', granted.key, { token, login: otpRow.id });
+  const after = totpCode({ secret, digits: 6, period: 30, algorithm: 'SHA1' }).code;
+  assert.equal(otp.status, 200);
+  assert.ok([before, after].includes(otp.body.code));
+  assert.ok(Date.parse(otp.body.expires_at) > Date.now());
+  const refused = async (key, body, reason) => {
+    const res = await agent('otp', key, body);
+    assert.equal(res.status, 403, reason);
+    assert.equal(res.body.reason, reason);
+  };
+  await refused(granted.key, { token, login: plainRow.id }, 'no_otp');
+  await refused(granted.key, { token: 'x'.repeat(43), login: otpRow.id }, 'grant_invalid');
+  await refused(other.key, { token, login: otpRow.id }, 'grant_invalid');
+  // Revoking the host stops codes for a token issued before.
+  const regrant = (await call()).body.logins.find(row => row.id === otpRow.id);
+  await call('/logins/' + otpRow.id + '/host', { revision: regrant.revision, hostIds: [] });
+  await refused(granted.key, { token, login: otpRow.id }, 'not_granted');
+  const restored = (await call()).body.logins.find(row => row.id === otpRow.id);
+  await call('/logins/' + otpRow.id + '/host', { revision: restored.revision, hostIds: [granted.host.id] });
+  assert.equal((await agent('otp', granted.key, { token, login: otpRow.id })).status, 200);
+  await ds.getRepository('PersonalVaultAccessLog').update({ request_id: issue.body.request_id, action: 'issue' }, { token_expires_at: new Date(0) });
+  await refused(granted.key, { token, login: otpRow.id }, 'grant_expired');
+
+  // The owner's log: every agent use and refusal, plus the owner's own changes.
+  const logs = await call('/logs');
+  assert.equal(logs.status, 200);
+  const entries = logs.body.entries;
+  const text = JSON.stringify(entries);
+  for (const value of [secret, 'otp-password', 'vpn-password', 'otp-user', 'pay.example.test', token, otp.body.code]) {
+    assert.ok(!text.includes(value), 'log leaks ' + value);
+  }
+  assert.ok(!entries.some(entry => 'token_hash' in entry));
+  const issueEntry = entries.find(entry => entry.action === 'issue' && entry.login_id === otpRow.id);
+  assert.deepEqual(issueEntry.fields, ['username', 'password']);
+  assert.deepEqual(issueEntry.host, { id: granted.host.id, name: 'otp-granted' });
+  assert.equal(issueEntry.agent, 'Payment bot');
+  assert.equal(issueEntry.actor, 'agent');
+  assert.deepEqual([issueEntry.session_id, issueEntry.cli, issueEntry.command, issueEntry.detail],
+    ['session-fixture', 'claude', 'node pay-login.mjs', 'payment page sign-in']);
+  const otpEntries = entries.filter(entry => entry.action === 'otp');
+  assert.equal(otpEntries.length, 2);
+  assert.ok(otpEntries.every(entry => entry.request_id === issue.body.request_id && entry.session_id === 'session-fixture'));
+  const denied = entries.filter(entry => entry.action === 'denied');
+  assert.deepEqual(denied.map(entry => entry.detail).sort(),
+    ['grant_expired', 'grant_invalid', 'grant_invalid', 'no_otp', 'not_granted', 'not_granted', 'not_granted'].sort());
+  assert.ok(denied.some(entry => entry.login_id === stranger));
+  // The refused mixed request issued nothing, not even its granted login.
+  const mixedRequest = denied.find(entry => entry.login_id === stranger).request_id;
+  assert.ok(!entries.some(entry => entry.action === 'issue' && entry.request_id === mixedRequest));
+  const owner = entries.filter(entry => entry.actor === 'owner').map(entry => entry.action);
+  for (const action of ['create', 'reveal', 'access']) assert.ok(owner.includes(action), action);
+  const access = entries.find(entry => entry.action === 'access' && entry.login_id === plainRow.id);
+  assert.deepEqual(access.hosts, ['otp-granted']);
+  // Newest first, and one login's history on request.
+  assert.deepEqual(entries.map(entry => Date.parse(entry.at)), [...entries.map(entry => Date.parse(entry.at))].sort((a, b) => b - a));
+  const onlyPlain = (await call('/logs?login=' + plainRow.id)).body.entries;
+  assert.ok(onlyPlain.length > 0 && onlyPlain.every(entry => entry.login_id === plainRow.id));
+  assert.equal((await call('/logs?login=not-a-uuid')).status, 400);
+  assert.equal((await call('/logs', undefined, bob.token, bob.account.id)).body.entries.length, 0);
+  assert.equal((await call('/logs', undefined, bob.token, alice.account.id)).status, 403);
+
+  // Editing records what changed, never the values.
+  const current = (await call()).body.logins.find(row => row.id === plainRow.id);
+  await call('/logins/' + plainRow.id + '/edit', { revision: current.revision, entry: { ...plain, password: 'rotated-vpn' } });
+  const edit = (await call('/logs?login=' + plainRow.id)).body.entries.find(entry => entry.action === 'edit');
+  assert.deepEqual(edit.fields, ['password']);
+  assert.ok(!JSON.stringify(edit).includes('rotated-vpn'));
 });
