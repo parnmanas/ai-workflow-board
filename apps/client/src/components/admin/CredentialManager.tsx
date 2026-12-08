@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../api';
 import type { Credential } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Modal, Badge, ConfirmDialog } from '../common';
 import { relativeTime } from '../../utils/time';
 import { useAuth } from '../../contexts/AuthContext';
@@ -587,7 +587,7 @@ export default function CredentialManager({
                           width: 18,
                           height: 18,
                           borderRadius: tokens.radii.sm,
-                          background: `${providerColor(c.provider)}20`,
+                          background: `${alpha(providerColor(c.provider), 0x20)}`,
                           color: providerColor(c.provider),
                           textAlign: 'center',
                           lineHeight: '18px',

@@ -1,7 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useId, useMemo, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { addTags, removeTag, suggestTags } from '../../tickets/tagInput';
 
 interface TagInputProps {
@@ -71,7 +71,7 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 4,
               fontSize: 12, padding: '2px 4px 2px 8px', borderRadius: 10,
-              background: `${tokens.colors.accent}26`, color: tokens.colors.accentSubtle,
+              background: `${alpha(tokens.colors.accent, 0x26)}`, color: tokens.colors.accentSubtle,
             }}
           >
             #{tag}

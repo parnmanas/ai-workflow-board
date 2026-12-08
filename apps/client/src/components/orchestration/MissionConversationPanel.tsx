@@ -2,7 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatRoomMessageItem, OrchestrationMissionRoster, OrchestrationTimelineEvent, OrchestrationUserChatMode } from '../../types';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
@@ -647,7 +647,7 @@ export default function MissionConversationPanel({
                 gap: 10,
                 flexWrap: 'wrap',
                 borderBottom: `1px solid ${tokens.colors.border}`,
-                background: `${tokens.colors.border}30`,
+                background: `${alpha(tokens.colors.border, 0x30)}`,
               }}
             >
               <span style={{ fontSize: 11, color: tokens.colors.textMuted, lineHeight: 1.5, flex: 1, minWidth: 180 }}>

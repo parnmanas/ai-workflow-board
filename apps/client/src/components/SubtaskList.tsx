@@ -2,7 +2,7 @@ import { t as translate, getLocale } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import React, { useMemo, useState } from 'react';
 import { Ticket, TicketStatus } from '../types';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import {
   DEFAULT_TICKET_STATUS, DONE_STATUS, TICKET_STATUSES,
   ticketStatusColor, ticketStatusLabel,
@@ -147,7 +147,7 @@ export default function ChildTicketList({
     return (
       <span style={{
         fontSize: '10px', fontWeight: 700, padding: '1px 4px', borderRadius: tokens.radii.xs,
-        color: priorityColors[p], background: `${priorityColors[p]}15`,
+        color: priorityColors[p], background: `${alpha(priorityColors[p], 0x15)}`,
       }}>{p.slice(0, 3).toUpperCase()}</span>
     );
   };

@@ -4,7 +4,7 @@ import React from 'react';
 import { Draggable } from '@hello-pangea/dnd';
 import type { TicketCard as TicketCardRow } from '../types';
 import { TICKET_PRIORITY_LABELS, ticketStatusLabel, ticketStatusColor } from '../tickets/status';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import { Badge } from './common';
 import { NavBadge } from './common/NavBadge';
 import { ActivityDot } from './common/ActivityIndicator';
@@ -65,7 +65,7 @@ export function SubtaskBoardRows({ children, onChildClick }: {
             data-subtask-id={child.id}
             type="button"
             onClick={(event) => { event.stopPropagation(); onChildClick?.(child); }}
-            style={{ textAlign: 'left', padding: '7px 8px', borderRadius: tokens.radii.md, border: `1px solid ${tokens.colors.accent}55`, background: `${tokens.colors.accent}12`, color: tokens.colors.textStrong, cursor: 'pointer' }}
+            style={{ textAlign: 'left', padding: '7px 8px', borderRadius: tokens.radii.md, border: `1px solid ${alpha(tokens.colors.accent, 0x55)}`, background: `${alpha(tokens.colors.accent, 0x12)}`, color: tokens.colors.textStrong, cursor: 'pointer' }}
           >
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 10, color: tokens.colors.textMuted }}>
               <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: ticketStatusColor(child.status) }} />
@@ -261,7 +261,7 @@ export default function TicketCard({ ticket, index, onClick, onChildClick, assig
                   } : undefined}
                   style={{
                     fontSize: '10px', padding: '1px 6px', borderRadius: 10,
-                    background: `${tokens.colors.accent}1F`, color: tokens.colors.accentSubtle,
+                    background: `${alpha(tokens.colors.accent, 0x1f)}`, color: tokens.colors.accentSubtle,
                     cursor: onTagClick ? 'pointer' : 'default', maxWidth: 120,
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   }}

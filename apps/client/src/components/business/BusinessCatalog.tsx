@@ -6,6 +6,7 @@ import { Button, Modal } from '../common';
 import { BusinessIcon } from './BusinessIcon';
 import { CONNECTION_STATUS, dateTime, STAGES } from './business.logic';
 import { MCP_STATUS } from './BusinessMcpConnectForm';
+import { alpha } from '../../tokens';
 
 const API_LABEL = { get public() { return translate('공개 API'); }, get mcp() { return translate('공급자 MCP · 고객 계정 로그인'); }, get partner() { return translate('파트너 API · 승인 필요'); }, get unverified() { return translate('공개 API 미확인'); }, get not_applicable() { return translate('직접 처리 · 외부 키 불필요'); } };
 export const executionLabel = (c: BusinessConnector) => c.mode === 'manual' ? c.stage === 'accounting' ? translate('AWB에서 직접 기록 · 대사 · 마감') : translate('직접 접수 + AWB 절차 · 기록') : c.mode === 'mcp' ? translate('공급자 MCP로 에이전트가 진행') : c.mode === 'api' ? translate('외부 처리 + 내부 조회') : translate('외부 처리 + 업무 기록');
@@ -20,7 +21,7 @@ export function BusinessConnectorCard({ connector: c, company, connection, mcpCo
   const plan = c.offering?.pricing.plans.find(p => p.id === planId) || c.offering?.pricing.plans[0];
   const chosen = selected?.provider === c.id;
   return <article className={`business-connector-card ${chosen ? 'is-selected' : ''}`} aria-label={translate('{0} 서비스', { 0: c.name })}>
-    <div className="business-connector-top"><span className="business-provider-logo" style={{ color: c.color, background: `${c.color}12` }}>{c.monogram}</span>
+    <div className="business-connector-top"><span className="business-provider-logo" style={{ color: c.color, background: `${alpha(c.color, 0x12)}` }}>{c.monogram}</span>
       <span className={`business-pill ${chosen ? 'connected' : ''}`}>{chosen ? translate('우리 회사 선택') : STAGES.find(s => s.id === c.stage)?.label}</span>
       {onCompare && <label className="business-compare-check"><input type="checkbox" aria-label={translate('{0} 비교', { 0: c.name })} checked={!!comparing} onChange={onCompare} />{translate('비교')}</label>}
     </div>

@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../api';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Card } from '../common';
 
 interface SettingRow {
@@ -119,7 +119,7 @@ export default function SettingsManager() {
         marginTop: 16,
         padding: '10px 12px',
         borderRadius: tokens.radii.md,
-        background: enabled ? `${tokens.colors.accent}15` : `${tokens.colors.border}40`,
+        background: enabled ? `${alpha(tokens.colors.accent, 0x15)}` : `${alpha(tokens.colors.border, 0x40)}`,
         display: 'flex',
         alignItems: 'center',
         gap: 8,

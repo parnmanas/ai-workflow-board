@@ -13,7 +13,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
 import { useNotifications } from '../../contexts/NotificationContext';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatRoomListItem, ChatRoomDetail, ChatRoomMessageItem, DashboardAgent } from '../../types';
 import { useOpenTicketArtifact } from '../../contexts/ticketArtifactOpener';
 import { type MentionParticipant } from '../common/Markdown';
@@ -60,7 +60,7 @@ function ProtocolUpgradeBanner() {
         top: 0,
         zIndex: 100,
         height: 40,
-        background: `${tokens.colors.danger}1A`,
+        background: `${alpha(tokens.colors.danger, 0x1a)}`,
         borderBottom: `1px solid ${tokens.colors.danger}`,
         display: 'flex',
         alignItems: 'center',

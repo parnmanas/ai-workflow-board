@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { Action, RuntimeParticipant } from '../../types';
 import { formatAgentDisplayName } from '../../utils/agentName';
 import { moveItem } from './ticketDraft';
@@ -64,7 +64,7 @@ export default function OnDoneActionsField({ value, onChange, actions, agents = 
               return (
                 <div key={id} style={{
                   display: 'flex', alignItems: 'center', gap: 6,
-                  padding: '3px 5px', borderRadius: 4, background: `${tokens.colors.accent}15`,
+                  padding: '3px 5px', borderRadius: 4, background: `${alpha(tokens.colors.accent, 0x15)}`,
                 }}>
                   <span style={{ flexShrink: 0, fontSize: '10px', fontWeight: 700, color: tokens.colors.textMuted, minWidth: 14, textAlign: 'right' }}>
                     {idx + 1}.

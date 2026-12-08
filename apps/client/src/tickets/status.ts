@@ -15,13 +15,17 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   get done() { return translate('Done'); },
 };
 
-/** Lane dot / pill colour per status (kanban lane header, list view, panel select). */
+/**
+ * Lane dot / pill colour per status (kanban lane header, list view, panel select).
+ * Theme variables (design/palette.ts) so the same status reads in light and dark;
+ * every use also shows the status label — colour is never the only cue.
+ */
 export const TICKET_STATUS_COLORS: Record<TicketStatus, string> = {
-  backlog: '#64748b',
-  todo: '#60a5fa',
-  in_progress: '#f59e0b',
-  review: '#a78bfa',
-  done: '#10b981',
+  backlog: 'var(--awb-text-muted)',
+  todo: 'var(--awb-info)',
+  in_progress: 'var(--awb-warning)',
+  review: 'var(--awb-cat-1)',
+  done: 'var(--awb-success)',
 };
 
 export const DEFAULT_TICKET_STATUS: TicketStatus = 'todo';
@@ -38,7 +42,7 @@ export function ticketStatusLabel(status: string | null | undefined): string {
 }
 
 export function ticketStatusColor(status: string | null | undefined): string {
-  return isTicketStatus(status) ? TICKET_STATUS_COLORS[status] : '#64748b';
+  return isTicketStatus(status) ? TICKET_STATUS_COLORS[status] : 'var(--awb-text-muted)';
 }
 
 export const TICKET_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;

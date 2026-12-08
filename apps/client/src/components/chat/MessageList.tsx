@@ -2,7 +2,7 @@ import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { ChatAttachment, ChatRoomMessageItem } from '../../types';
 import { formatClockTime, daySeparatorLabel, sameDay } from './utils/time';
 import { renderMarkdown, handleMentionAwareCopy, type MentionParticipant } from '../common/Markdown';
@@ -249,7 +249,7 @@ export default function MessageList({ messages: sourceMessages, participantCount
           <div
             style={{
               maxWidth: '75%',
-              background: `${tokens.colors.border}40`,
+              background: `${alpha(tokens.colors.border, 0x40)}`,
               border: `1px solid ${tokens.colors.border}`,
               borderRadius: tokens.radii.full,
               padding: '4px 12px',
@@ -365,7 +365,7 @@ export default function MessageList({ messages: sourceMessages, participantCount
               lineHeight: 1.5,
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
-              background: isMe ? `${tokens.colors.accent}18` : tokens.colors.surfaceCard,
+              background: isMe ? `${alpha(tokens.colors.accent, 0x18)}` : tokens.colors.surfaceCard,
               padding: '8px 12px',
               borderRadius: prevSameWindow
                 ? '12px'

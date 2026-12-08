@@ -7,7 +7,7 @@ import { api } from '../../api';
 import type { OntologyGraphProgressEvent, OntologyGraphSnapshotResponse, OntologyGraphStatusResponse } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import PageHeader from '../PageHeader';
 import { Button, EmptyState, Input, Select } from '../common';
 import { freshnessBadge, type FreshnessTone } from './freshness';
@@ -18,11 +18,11 @@ import { useProjects } from '../../projects/useProjects';
 // warning/info Light 변형 on surface)은 contrast.test.mjs가 이미
 // AA(4.5:1)를 고정 검증하는 조합이라 새 대비 검증이 필요 없다.
 const TONE_COLOR: Record<FreshnessTone, { fg: string; bg: string }> = {
-  building: { fg: tokens.colors.info, bg: `${tokens.colors.info}20` },
-  fresh: { fg: tokens.colors.successLight, bg: `${tokens.colors.successBg}40` },
-  stale: { fg: tokens.colors.warningLight, bg: `${tokens.colors.warningBg}40` },
-  error: { fg: tokens.colors.dangerMid, bg: `${tokens.colors.dangerBg}40` },
-  unknown: { fg: tokens.colors.textSecondary, bg: `${tokens.colors.border}40` },
+  building: { fg: tokens.colors.info, bg: `${alpha(tokens.colors.info, 0x20)}` },
+  fresh: { fg: tokens.colors.successLight, bg: `${alpha(tokens.colors.successBg, 0x40)}` },
+  stale: { fg: tokens.colors.warningLight, bg: `${alpha(tokens.colors.warningBg, 0x40)}` },
+  error: { fg: tokens.colors.dangerMid, bg: `${alpha(tokens.colors.dangerBg, 0x40)}` },
+  unknown: { fg: tokens.colors.textSecondary, bg: `${alpha(tokens.colors.border, 0x40)}` },
 };
 
 const POLL_MS = 3000;

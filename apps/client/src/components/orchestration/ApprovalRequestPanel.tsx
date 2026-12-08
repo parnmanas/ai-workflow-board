@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { api } from '../../api';
 import type { OrchestrationApproval, OrchestrationApprovalDecision } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button } from '../common';
 import { relativeTime } from '../../utils/time';
 import { pendingApprovals, routeReasonLabel } from './approvals.logic';
@@ -64,7 +64,7 @@ function ApprovalCard({
       data-route={approval.route}
       style={{
         border: `1px solid ${accent}${yours ? '66' : ''}`,
-        background: yours ? `${tokens.colors.warningBg}22` : tokens.colors.surface,
+        background: yours ? `${alpha(tokens.colors.warningBg, 0x22)}` : tokens.colors.surface,
         borderRadius: 8,
         padding: 14,
         display: 'flex',

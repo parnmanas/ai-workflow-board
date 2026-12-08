@@ -3,7 +3,7 @@ import { getLocaleTag } from '../../i18n/core';
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import CodeBlock from '../common/CodeBlock';
 import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
 import { formatReceivedAt, usageSummaryParts } from './sessionTranscript.logic';
@@ -440,7 +440,7 @@ function PermissionBlock({
       style={{
         ...cardStyle,
         borderColor: decided ? tokens.colors.border : tokens.colors.warning,
-        boxShadow: decided ? undefined : `0 0 0 1px ${tokens.colors.warning}33`,
+        boxShadow: decided ? undefined : `0 0 0 1px ${alpha(tokens.colors.warning, 0x33)}`,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: tokens.colors.textPrimary, fontWeight: 600 }}>
@@ -681,7 +681,7 @@ function ElicitationBlock({ block, tool, deciding, enabled, onAnswer }: {
       style={{
         ...cardStyle,
         borderColor: decided ? tokens.colors.border : tokens.colors.accent,
-        boxShadow: decided ? undefined : `0 0 0 1px ${tokens.colors.accent}33`,
+        boxShadow: decided ? undefined : `0 0 0 1px ${alpha(tokens.colors.accent, 0x33)}`,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: tokens.colors.textPrimary, fontWeight: 600 }}>

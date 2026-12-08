@@ -3,7 +3,7 @@ import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type {
   OrchestrationStep,
   OrchestrationStepAttachment,
@@ -319,8 +319,8 @@ export default function StepSessionPanel({
               marginTop: 8,
               padding: '8px 10px',
               borderRadius: 6,
-              border: `1px solid ${tokens.colors.dangerLight}55`,
-              background: `${tokens.colors.dangerBg}30`,
+              border: `1px solid ${alpha(tokens.colors.dangerLight, 0x55)}`,
+              background: `${alpha(tokens.colors.dangerBg, 0x30)}`,
               fontSize: 11.5,
               lineHeight: 1.6,
               color: tokens.colors.textSecondary,
@@ -531,7 +531,7 @@ function ItemRow({
         style={{
           border: `1px solid ${tokens.colors.border}`,
           borderRadius: 7,
-          background: `${tokens.colors.border}30`,
+          background: `${alpha(tokens.colors.border, 0x30)}`,
           padding: '7px 9px',
         }}
       >

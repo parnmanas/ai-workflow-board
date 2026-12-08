@@ -1,7 +1,7 @@
 import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import React, { useState } from 'react';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import {
   checkServerHealth,
   getServerBaseUrl,
@@ -112,7 +112,7 @@ function WebServerConfigField({ compact = false }: { compact?: boolean }) {
       {mixedRisk && (
         <div style={{
           fontSize: 11, color: tokens.colors.warningLight, lineHeight: 1.5,
-          background: `${tokens.colors.warning}15`, border: `1px solid ${tokens.colors.warning}40`,
+          background: `${alpha(tokens.colors.warning, 0x15)}`, border: `1px solid ${alpha(tokens.colors.warning, 0x40)}`,
           borderRadius: tokens.radii.sm, padding: '6px 8px',
         }}>
           {translate('https 페이지에서 http 서버는 브라우저가 차단합니다 — 서버도 https로 열어주세요.')}</div>

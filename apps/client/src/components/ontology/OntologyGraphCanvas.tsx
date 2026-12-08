@@ -5,14 +5,16 @@ import Graph from 'graphology';
 import Sigma from 'sigma';
 import { NodeCircleProgram } from 'sigma/rendering';
 import type { OntologyGraphSnapshotNode, OntologyGraphSnapshotResponse } from '../../types';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
+import { resolvedColor } from '../../design/palette';
 
-const NODE_COLORS: Record<string, string> = {
-  File: tokens.colors.info,
-  Callable: tokens.colors.success,
-  Type: tokens.colors.warning,
-  Field: tokens.colors.danger,
-};
+// WebGL cannot read CSS variables: resolve the palette for the current theme.
+const nodeColors = (): Record<string, string> => ({
+  File: resolvedColor('info'),
+  Callable: resolvedColor('success'),
+  Type: resolvedColor('warning'),
+  Field: resolvedColor('danger'),
+});
 
 function clusterOf(node: OntologyGraphSnapshotNode): string {
   const path = node.path.replace(/^\/+/, '');
@@ -45,7 +47,7 @@ function buildGraph(snapshot: OntologyGraphSnapshotResponse): Graph {
       x: Math.cos(clusterAngle) * centerRadius + Math.cos(angle) * ring,
       y: Math.sin(clusterAngle) * centerRadius + Math.sin(angle) * ring,
       size: Math.max(2, Math.min(12, 2 + Math.log2((node.degree || 0) + 1))),
-      color: NODE_COLORS[ontologyType] || tokens.colors.textSecondary,
+      color: nodeColors()[ontologyType] || resolvedColor('textSecondary'),
     });
   }
   for (const edge of snapshot.edges) {
@@ -56,7 +58,7 @@ function buildGraph(snapshot: OntologyGraphSnapshotResponse): Graph {
       ...edgeData,
       ontologyType,
       size: Math.max(0.3, Math.min(2, edge.confidence * 1.5)),
-      color: `${tokens.colors.textSecondary}55`,
+      color: `${alpha(resolvedColor('textSecondary'), 0x55)}`,
     });
   }
   return graph;

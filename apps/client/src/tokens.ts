@@ -1,56 +1,32 @@
+import { PALETTES, cssVarName, type BaseColors } from './design/palette';
+
+/**
+ * Design tokens. Colour tokens are CSS variable references generated from
+ * design/palette.ts, so every inline style follows the light/dark theme and
+ * the workspace accent without per-screen code (docs/app-modes.md).
+ *
+ * Do not append hex alpha to a token (`${tokens.colors.accent}26`); use
+ * `alpha(tokens.colors.accent, 0x26)`, which also works for CSS variables.
+ */
+const colorVars = Object.fromEntries(
+  Object.keys(PALETTES.dark).map((key) => [key, `var(${cssVarName(key)})`]),
+) as { readonly [K in keyof BaseColors]: string };
+
+/** Translucent version of a colour: hex keeps its `#rrggbbaa` form, anything else uses color-mix. */
+export function alpha(color: string, amount: number): string {
+  const byte = Math.max(0, Math.min(255, Math.round(amount)));
+  if (/^#[0-9a-fA-F]{6}$/.test(color)) return `${color}${byte.toString(16).padStart(2, '0')}`;
+  const percent = Math.round((byte / 255) * 1000) / 10;
+  return `color-mix(in srgb, ${color} ${percent}%, transparent)`;
+}
+
+const accentMix = (percent: number) => `color-mix(in srgb, var(--awb-accent) ${percent}%, transparent)`;
+
 export const tokens = {
-  colors: {
-    // Surface
-    surface: '#0f172a',
-    surfaceCard: '#1e293b',
-    surfaceHover: '#283548',
-    surfaceSubtle: '#1a2535',
-    // Border
-    border: '#334155',
-    borderStrong: '#475569',
-    // Text
-    textPrimary: '#f1f5f9',
-    textStrong: '#e2e8f0',
-    textSecondary: '#94a3b8',
-    textMuted: '#64748b',
-    textDisabled: '#cbd5e1',
-    // 어두운 스크림/오버레이 위 텍스트(항상 흰색) — rgba scrim 위 라벨용
-    textInverse: '#ffffff',
-    // 키보드 포커스 링(:focus-visible) 단일 원천 — 어두운 서피스 위 3:1↑ 대비(F2-5).
-    focusRing: '#818cf8',
-    // Accent
-    accent: '#6366f1',
-    accentViolet: '#8b5cf6',
-    accentLight: '#a78bfa',
-    accentSubtle: '#a5b4fc',
-    accentMid: '#818cf8',
-    accentPale: '#c7d2fe',
-    // Status
-    success: '#10b981',
-    successLight: '#34d399',
-    successPale: '#6ee7b7',
-    successBg: '#065f46',
-    successDark: '#059669',
-    danger: '#ef4444',
-    dangerMid: '#f87171',
-    dangerLight: '#fca5a5',
-    dangerBg: '#7f1d1d',
-    warning: '#f59e0b',
-    warningLight: '#fbbf24',
-    warningBg: '#78350f',
-    info: '#60a5fa',
-    infoLight: '#38bdf8',
-    // Badge surfaces (system/agent/user comment badges)
-    badgeSystemBg: '#1c1917',
-    badgeSystemBorder: '#292524',
-    badgeSystemSurface: '#0c0a09',
-    badgeSystemText: '#a8a29e',
-    badgeAgentBg: '#1e1b4b',
-    badgeUserBg: '#0c4a6e',
-  },
+  colors: colorVars,
   // 반투명 오버레이/스크림/틴트 계층 — 여기저기 흩어져 있던 raw rgba() 를
-  // 단일 원천으로 수렴한다(F2-2). accent 틴트는 accent(#6366f1 = rgb(99,102,241))의
-  // 알파 변주다.
+  // 단일 원천으로 수렴한다(F2-2). accent 틴트는 현재 작업 공간 accent 변수의
+  // 알파 변주다(color-mix).
   overlays: {
     backdrop: 'rgba(0,0,0,0.6)',        // 모달/피커 배경 딤
     backdropSoft: 'rgba(0,0,0,0.4)',    // 드로어 사이드바 배경 딤
@@ -58,19 +34,20 @@ export const tokens = {
     imageBarSubtle: 'rgba(0,0,0,0.35)', // 이미지 위 액션/캡션 바(약)
     imageBar: 'rgba(0,0,0,0.45)',       // 이미지 위 액션/캡션 바
     imageBarStrong: 'rgba(0,0,0,0.7)',  // 이미지 위 액션/캡션 바(강)
-    accentFaint: 'rgba(99,102,241,0.08)',   // 선택/호버 accent 틴트(약)
-    accentSoft: 'rgba(99,102,241,0.12)',    // 티켓 카드 기본 배경
-    accentTint: 'rgba(99,102,241,0.15)',    // agent 멘션 배경
-    accentStrong: 'rgba(99,102,241,0.20)',  // 티켓 카드 호버 / 하이라이트 플래시
-    accentStronger: 'rgba(99,102,241,0.22)',// 티켓 카드 이미지 배지
-    rowHover: 'rgba(255,255,255,0.04)',     // 리스트 행 호버
+    accentFaint: accentMix(8),   // 선택/호버 accent 틴트(약)
+    accentSoft: accentMix(12),    // 티켓 카드 기본 배경
+    accentTint: accentMix(15),    // agent 멘션 배경
+    accentStrong: accentMix(20),  // 티켓 카드 호버 / 하이라이트 플래시
+    accentStronger: accentMix(22),// 티켓 카드 이미지 배지
+    rowHover: 'color-mix(in srgb, var(--awb-text-primary) 5%, transparent)',     // 리스트 행 호버
   },
+  // No decorative gradients: the old gradient keys resolve to flat theme colours.
   gradients: {
-    surfacePage: 'linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #0f172a 100%)',
-    surfaceCard: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
-    accent: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-    warning: 'linear-gradient(135deg, #f59e0b, #d97706)',
-    accentShimmer: 'linear-gradient(90deg, #6366f1, #8b5cf6, #6366f1)',
+    surfacePage: 'var(--awb-surface)',
+    surfaceCard: 'var(--awb-surface-card)',
+    accent: 'var(--awb-accent)',
+    warning: 'var(--awb-warning-bg)',
+    accentShimmer: 'linear-gradient(90deg, var(--awb-accent), var(--awb-accent-text), var(--awb-accent))',
   },
   spacing: {
     xs: 4,
@@ -95,17 +72,17 @@ export const tokens = {
   radii: {
     xs: 2,
     sm: 4,
-    md: 6,
-    lg: 8,
+    md: 8,
+    lg: 10,
     xl: 12,
     full: '50%',
   },
   shadows: {
-    card: '0 8px 32px rgba(0,0,0,0.4)',
-    dropdown: '0 4px 20px rgba(0,0,0,0.4)',
-    panel: '-8px 0 30px rgba(0,0,0,0.4)',
-    modal: '0 16px 48px rgba(0,0,0,0.5)',
-    overlay: '0 20px 60px rgba(0,0,0,0.5)',
-    overlayDark: '0 20px 60px rgba(0,0,0,0.6)',
+    card: 'var(--awb-shadow-card)',
+    dropdown: 'var(--awb-shadow-dropdown)',
+    panel: 'var(--awb-shadow-panel)',
+    modal: 'var(--awb-shadow-modal)',
+    overlay: 'var(--awb-shadow-overlay)',
+    overlayDark: 'var(--awb-shadow-overlay-dark)',
   },
 } as const;

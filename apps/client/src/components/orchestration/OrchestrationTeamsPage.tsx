@@ -13,7 +13,7 @@ import type {
   OrchestrationTeamMember,
 } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import PageHeader from '../PageHeader';
 import { Button, ConfirmDialog, EmptyState, Input, Modal } from '../common';
 import { LabeledTextarea } from './OrchestrationPage';
@@ -246,8 +246,8 @@ export default function OrchestrationTeamsPage() {
                     marginTop: 12,
                     padding: '10px 12px',
                     borderRadius: 8,
-                    background: `${tokens.colors.accent}14`,
-                    border: `1px solid ${tokens.colors.accent}33`,
+                    background: `${alpha(tokens.colors.accent, 0x14)}`,
+                    border: `1px solid ${alpha(tokens.colors.accent, 0x33)}`,
                   }}
                 >
                   <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.06em', color: tokens.colors.accentLight, textTransform: 'uppercase' }}>

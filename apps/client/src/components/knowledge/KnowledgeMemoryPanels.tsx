@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { MemoryBatchResultItem, MemoryHostInfo, MemoryHostSnapshot, Project, SkillAssignment } from '../../types';
 import { Button, Card } from '../common';
 import MemoryDiffView from '../memory/MemoryDiffView';
@@ -40,7 +40,7 @@ function SkillChips({ items, empty, onManage }: { items: SkillAssignment[]; empt
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       {items.length === 0 && <span style={{ fontSize: 12, color: tokens.colors.textMuted }}>{empty}</span>}
       {items.map((a) => (
-        <span key={a.id} title={a.skill_name} style={{ border: `1px solid ${tokens.colors.accent}55`, color: tokens.colors.accentSubtle, borderRadius: 999, padding: '2px 9px', fontSize: 11.5, fontWeight: 600 }}>
+        <span key={a.id} title={a.skill_name} style={{ border: `1px solid ${alpha(tokens.colors.accent, 0x55)}`, color: tokens.colors.accentSubtle, borderRadius: 999, padding: '2px 9px', fontSize: 11.5, fontWeight: 600 }}>
           {a.skill_slug} {translate('v')}{a.version ?? '?'}
         </span>
       ))}

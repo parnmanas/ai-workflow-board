@@ -1,7 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useMemo, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { diffStats, lineDiff, type DiffLine } from './memoryFormat.logic';
 
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -80,7 +80,7 @@ export default function MemoryDiffView({ before, after, maxHeight = 420, emptyLa
               </button>
             );
           }
-          const bg = row.line.type === 'add' ? `${tokens.colors.success}1f` : row.line.type === 'del' ? `${tokens.colors.danger}1f` : 'transparent';
+          const bg = row.line.type === 'add' ? `${alpha(tokens.colors.success, 0x1f)}` : row.line.type === 'del' ? `${alpha(tokens.colors.danger, 0x1f)}` : 'transparent';
           const sign = row.line.type === 'add' ? '+' : row.line.type === 'del' ? '−' : ' ';
           return (
             <div key={i} style={{ display: 'flex', background: bg, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>

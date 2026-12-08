@@ -3,7 +3,7 @@ import { useLocale } from '../i18n/react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
-import { tokens } from '../tokens';
+import { tokens, alpha } from '../tokens';
 import { renderMarkdown } from './common/Markdown';
 import { ErrorState } from './common';
 import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamContext';
@@ -44,8 +44,8 @@ function Chip({ children, tone = 'default' }: { children: React.ReactNode; tone?
   const palette: Record<string, { bg: string; fg: string }> = {
     default: { bg: tokens.colors.surfaceCard, fg: tokens.colors.textSecondary },
     accent: { bg: tokens.overlays.accentSoft, fg: tokens.colors.accentSubtle },
-    danger: { bg: `${tokens.colors.danger}1A`, fg: tokens.colors.danger },
-    muted: { bg: `${tokens.colors.border}60`, fg: tokens.colors.textMuted },
+    danger: { bg: `${alpha(tokens.colors.danger, 0x1a)}`, fg: tokens.colors.danger },
+    muted: { bg: `${alpha(tokens.colors.border, 0x60)}`, fg: tokens.colors.textMuted },
   };
   const c = palette[tone] || palette.default;
   return (
@@ -156,8 +156,8 @@ export function TicketArtifactView({
             padding: '6px 10px',
             fontSize: tokens.typography.fontSizeXs,
             color: tokens.colors.warningLight,
-            background: `${tokens.colors.warning}1A`,
-            border: `1px solid ${tokens.colors.warning}40`,
+            background: `${alpha(tokens.colors.warning, 0x1a)}`,
+            border: `1px solid ${alpha(tokens.colors.warning, 0x40)}`,
             borderRadius: tokens.radii.sm,
           }}
         >

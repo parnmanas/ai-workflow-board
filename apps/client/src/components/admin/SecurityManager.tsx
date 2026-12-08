@@ -9,7 +9,7 @@ import type {
   SecuritySchedule, SecurityScheduleScope, SecurityScheduleKind, SecuritySeverity, SecurityScopeMode,
 } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Select, Modal, Card, ConfirmDialog } from '../common';
 import { relativeTime } from '../../utils/time';
 import { formatAgentDisplayName } from '../../utils/agentName';
@@ -74,11 +74,11 @@ function highestSeverity(findings: SecurityFinding[] | null | undefined): Securi
 // (driver/target/result 등 라벨이 사라짐) 텍스트가 보여야 하는 자리에는 이 Pill 을
 // 쓴다. 대문자 강제 없이 컴팩트하게 — 표/상세의 라벨 컬럼이 한눈에 읽히도록.
 const PILL_COLORS: Record<'success' | 'danger' | 'warning' | 'info' | 'neutral', { bg: string; fg: string }> = {
-  success: { bg: `${tokens.colors.successBg}30`, fg: tokens.colors.successLight },
-  danger: { bg: `${tokens.colors.dangerBg}30`, fg: tokens.colors.dangerLight },
-  warning: { bg: `${tokens.colors.warningBg}30`, fg: tokens.colors.warningLight },
-  info: { bg: `${tokens.colors.accent}20`, fg: tokens.colors.accentLight },
-  neutral: { bg: `${tokens.colors.border}40`, fg: tokens.colors.textSecondary },
+  success: { bg: `${alpha(tokens.colors.successBg, 0x30)}`, fg: tokens.colors.successLight },
+  danger: { bg: `${alpha(tokens.colors.dangerBg, 0x30)}`, fg: tokens.colors.dangerLight },
+  warning: { bg: `${alpha(tokens.colors.warningBg, 0x30)}`, fg: tokens.colors.warningLight },
+  info: { bg: `${alpha(tokens.colors.accent, 0x20)}`, fg: tokens.colors.accentLight },
+  neutral: { bg: `${alpha(tokens.colors.border, 0x40)}`, fg: tokens.colors.textSecondary },
 };
 
 function Pill({ variant = 'neutral', children }: { variant?: keyof typeof PILL_COLORS; children: React.ReactNode }) {

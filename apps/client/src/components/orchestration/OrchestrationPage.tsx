@@ -22,7 +22,7 @@ import type {
 } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import PageHeader from '../PageHeader';
 import { Button, EmptyState, Input, Modal, Select } from '../common';
 import { relativeTime, shortDuration } from '../../utils/time';
@@ -287,7 +287,7 @@ export function MissionRow({
           marginTop: 8,
           height: 4,
           borderRadius: 999,
-          background: `${tokens.colors.border}80`,
+          background: `${alpha(tokens.colors.border, 0x80)}`,
           overflow: 'hidden',
           display: 'flex',
         }}

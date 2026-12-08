@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { useBoardStream, useBoardStreamEvent } from '../../contexts/BoardStreamContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { TerminalOutputEvent, TerminalSummary, TerminalUpdateEvent } from '../../types';
 import { decodeBase64, describeTerminalStatus, isLiveTerminal } from './terminalList.logic';
 
@@ -216,7 +216,7 @@ export default function TerminalView({ managerId, terminalId, onTerminalChange }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {error && (
-        <div style={{ padding: '6px 12px', fontSize: 12, color: tokens.colors.dangerLight, background: `${tokens.colors.dangerLight}12`, borderBottom: `1px solid ${tokens.colors.border}` }}>
+        <div style={{ padding: '6px 12px', fontSize: 12, color: tokens.colors.dangerLight, background: `${alpha(tokens.colors.dangerLight, 0x12)}`, borderBottom: `1px solid ${tokens.colors.border}` }}>
           {error}
         </div>
       )}

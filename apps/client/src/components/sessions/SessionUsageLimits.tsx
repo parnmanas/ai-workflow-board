@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getLocale, t } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import type { AgentSessionEventRecord } from '../../types';
 import { sessionLimitWindows, type SessionLimitWindow } from './sessionUsageLimits.logic';
 
@@ -45,7 +45,7 @@ export default function SessionUsageLimits({ events, variant = 'boundary' }: {
             aria-valuemax={expired ? undefined : 100} aria-valuenow={expired ? undefined : w.usedPercent}
             aria-valuetext={expired ? undefined : usage} title={`${label} · ${usage}`}
             style={{ display: 'block', height: boundary ? (visible.length === 1 ? 3 : 2) : 4, borderRadius: boundary ? 0 : 4, background: tokens.colors.border, overflow: 'hidden' }}>
-            <span style={{ display: 'block', height: '100%', width: expired ? '0%' : `${w.usedPercent}%`, background: boundary ? `linear-gradient(90deg, ${color}99, ${color})` : color, borderRadius: boundary ? 0 : 4 }} />
+            <span style={{ display: 'block', height: '100%', width: expired ? '0%' : `${w.usedPercent}%`, background: boundary ? `linear-gradient(90deg, ${alpha(color, 0x99)}, ${color})` : color, borderRadius: boundary ? 0 : 4 }} />
           </span>
         );
         if (boundary) return <span key={w.key}>{meter}</span>;

@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { useNotifications } from '../../contexts/NotificationContext';
 import { UserChannelsModal } from './UserChannelsModal';
 import { useVoiceConfig } from '../../voice/useVoice';
@@ -91,7 +91,7 @@ export function NotificationSettingsPanel() {
           height: 28,
           borderRadius: tokens.radii.md,
           background: buttonHasAttention
-            ? `${tokens.colors.accent}20`
+            ? `${alpha(tokens.colors.accent, 0x20)}`
             : 'transparent',
           border: `1px solid ${buttonHasAttention ? tokens.colors.accent : tokens.colors.border}`,
           color: buttonHasAttention
@@ -158,7 +158,7 @@ export function NotificationSettingsPanel() {
               style={{
                 fontSize: 11,
                 color: tokens.colors.dangerLight,
-                background: `${tokens.colors.dangerBg}30`,
+                background: `${alpha(tokens.colors.dangerBg, 0x30)}`,
                 border: `1px solid ${tokens.colors.dangerBg}`,
                 borderRadius: tokens.radii.sm,
                 padding: '6px 8px',

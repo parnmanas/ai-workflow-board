@@ -1,5 +1,5 @@
 import React from 'react';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 
 interface BadgeProps {
   variant?: 'success' | 'danger' | 'warning' | 'info' | 'neutral';
@@ -10,23 +10,23 @@ interface BadgeProps {
 
 const variantPillStyles: Record<string, React.CSSProperties> = {
   success: {
-    background: `${tokens.colors.successBg}30`,
+    background: `${alpha(tokens.colors.successBg, 0x30)}`,
     color: tokens.colors.successLight,
   },
   danger: {
-    background: `${tokens.colors.dangerBg}30`,
+    background: `${alpha(tokens.colors.dangerBg, 0x30)}`,
     color: tokens.colors.dangerLight,
   },
   warning: {
-    background: `${tokens.colors.warningBg}30`,
+    background: `${alpha(tokens.colors.warningBg, 0x30)}`,
     color: tokens.colors.warningLight,
   },
   info: {
-    background: `${tokens.colors.accent}20`,
+    background: `${alpha(tokens.colors.accent, 0x20)}`,
     color: tokens.colors.accentLight,
   },
   neutral: {
-    background: `${tokens.colors.border}40`,
+    background: `${alpha(tokens.colors.border, 0x40)}`,
     color: tokens.colors.textSecondary,
   },
 };

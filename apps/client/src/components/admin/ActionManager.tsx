@@ -5,7 +5,7 @@ import { api, getActiveAccountId } from '../../api';
 import type { Action, ActionRun, ChatRoomMessageItem } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
 import { useAuth } from '../../contexts/AuthContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Modal, Card, Badge, ConfirmDialog } from '../common';
 import { relativeTime } from '../../utils/time';
 import MessageList from '../chat/MessageList';
@@ -350,7 +350,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
                   width: 32,
                   height: 32,
                   borderRadius: tokens.radii.md,
-                  background: `${tokens.colors.accent}20`,
+                  background: `${alpha(tokens.colors.accent, 0x20)}`,
                   color: tokens.colors.accent,
                   display: 'flex',
                   alignItems: 'center',

@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import type { Resource, Credential } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
-import { tokens } from '../../tokens';
+import { tokens, alpha } from '../../tokens';
 import { Button, Input, Modal, ConfirmDialog } from '../common';
 import MediaLightbox from '../common/MediaLightbox';
 import { relativeTime } from '../../utils/time';
@@ -325,15 +325,15 @@ export default function ResourceManager({
 
   const iconBadgeStyle = (type: string): React.CSSProperties => {
     const colorMap: Record<string, string> = {
-      document: tokens.colors.warning || '#e6a817',
-      image: '#8b5cf6',
+      document: tokens.colors.warning,
+      image: tokens.colors.accentLight,
       link: tokens.colors.textSecondary,
     };
     return {
       width: 28,
       height: 28,
       borderRadius: tokens.radii.md,
-      background: `${colorMap[type] || tokens.colors.border}20`,
+      background: alpha(colorMap[type] || tokens.colors.border, 0x20),
       color: colorMap[type] || tokens.colors.textSecondary,
       display: 'flex',
       alignItems: 'center',
@@ -376,7 +376,7 @@ export default function ResourceManager({
           outline: 'none',
         }}
         onMouseEnter={(e) => {
-          if (!selected) (e.currentTarget as HTMLDivElement).style.background = `${tokens.colors.surfaceCard}80`;
+          if (!selected) (e.currentTarget as HTMLDivElement).style.background = `${alpha(tokens.colors.surfaceCard, 0x80)}`;
         }}
         onMouseLeave={(e) => {
           if (!selected) (e.currentTarget as HTMLDivElement).style.background = 'transparent';

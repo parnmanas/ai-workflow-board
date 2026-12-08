@@ -1033,7 +1033,7 @@ export function SpendCard({ spend }: { spend: MarketingSpendRequest }) {
             style={{
               border: `1px solid ${tokens.colors.danger}`,
               background: tokens.colors.dangerBg,
-              color: tokens.colors.textInverse,
+              color: tokens.colors.dangerLight,
               borderRadius: tokens.radii.sm,
               padding: '10px 12px',
               fontSize: 13,
