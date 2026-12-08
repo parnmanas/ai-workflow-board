@@ -6,8 +6,12 @@ contracts from dated implementation plans and research.
 
 ## Current model
 
-- Work opens at `/sessions`, `/tickets`, `/projects`, `/teams`, `/missions`, and
-  `/chat`. Accessible accounts are combined; there is no account selector.
+- Screens are grouped into workspaces — Assistant, Dev, Business, Inventory
+  (hidden until released) and Automation & AI — plus common chat/voice and
+  settings, on one login and domain. `/` opens the remembered workspace's home
+  (the Assistant on a first visit); `/sessions`, `/tickets`, `/projects`,
+  `/teams`, `/missions` and `/chat` keep their addresses. Accessible accounts
+  are combined; there is no account selector. See [Workspaces](app-modes.md).
 - Accounts own work and govern membership, credentials, execution policy, and
   budgets. New API integrations use `account_id` and `X-Account-Id`.
 - Tickets use fixed statuses, tags, an optional Project, and one RuntimeSpec
@@ -25,6 +29,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | Guide | Use it for |
 | --- | --- |
 | [Ownership](ownership.md) | Accessible-account lists, actual-owner authorization, creation defaults, session bindings, and compatibility. |
+| [Workspaces](app-modes.md) | Every screen, menu, alias and deep link mapped to Assistant/Dev/Business/Inventory/Automation, common or settings; recent-workspace memory, Settings → Security, the assistant intake and design tokens. |
 | [Tickets & Projects](tickets.md) | Fixed statuses, queue/dispatch, prerequisites, repository worktrees, REST/MCP, and server/manager events. |
 | [Connect ChatGPT and Claude](mcp-connections.md) | Connect MCP apps with Google login, choose an AWB account, and manage read access. |
 | [Agent Sessions](agent-sessions.md) | Native history, live turns, credentials/config, interaction, images, restart, and session recovery. |
