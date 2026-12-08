@@ -28,7 +28,8 @@ export async function startSiteRuntime(directory) {
   await writeFile(config, JSON.stringify({
     extends: join(server, 'tsconfig.json'), include: [],
     compilerOptions: { outDir: output, declaration: false, sourceMap: false },
-    files: ['modules/site-access/personal-vault.controller.ts', 'modules/credentials/credentials-agent-env.controller.ts', 'modules/mcp/tools/site-access-tools.ts',
+    files: ['modules/site-access/personal-vault.controller.ts', 'modules/site-access/personal-vault-agent.controller.ts',
+      'modules/credentials/credentials-agent-env.controller.ts', 'modules/mcp/tools/site-access-tools.ts',
       'modules/mcp/shared/tool-authz-gate.ts']
       .map(path => join(server, 'src', path)),
   }));
@@ -41,12 +42,13 @@ export async function startSiteRuntime(directory) {
   const original = Object.fromEntries(Object.keys(dbEnvironment).map(key => [key, process.env[key]]));
   Object.assign(process.env, dbEnvironment);
   const load = name => require(join(output, name));
-  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost } = load('entities/index.js');
+  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff } = load('entities/index.js');
   const { CredentialsAgentEnvController } = load('modules/credentials/credentials-agent-env.controller.js');
   const { AgentAuthGuard } = load('common/guards/agent-auth.guard.js');
   const { ApiKeyService } = load('services/api-key.service.js');
   const { LogService } = load('services/log.service.js');
   const { PersonalVaultController } = load('modules/site-access/personal-vault.controller.js');
+  const { PersonalVaultAgentController } = load('modules/site-access/personal-vault-agent.controller.js');
   const { PersonalVaultService } = load('modules/site-access/personal-vault.service.js');
   const { AccountAccessService } = load('services/account-access.service.js');
   const { AuthService } = load('services/auth.service.js');
@@ -57,7 +59,8 @@ export async function startSiteRuntime(directory) {
   const { serializeSqljsTransactions } = load('db.js');
   const db = await new DataSource({
     type: 'sqljs', synchronize: true, location: join(directory, 'owner.db'),
-    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost],
+    // The vault writes a use log with every change, and keeps sign-in help requests.
+    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff],
   }).initialize();
   serializeSqljsTransactions(db);
   const userId = randomUUID(), accountId = randomUUID(), token = randomUUID();
@@ -74,7 +77,8 @@ export async function startSiteRuntime(directory) {
   }
   const allowed = await host('Synthetic runtime'), denied = await host('Sibling runtime');
   class FixtureModule {}
-  Module({ controllers: [PersonalVaultController, CredentialsAgentEnvController], providers: [
+  // Agents request logins when their login program runs (with-logins → /api/agent-manager/vault).
+  Module({ controllers: [PersonalVaultController, PersonalVaultAgentController, CredentialsAgentEnvController], providers: [
     AgentAuthGuard, { provide: getRepositoryToken(Credential), useValue: db.getRepository(Credential) },
     { provide: LogService, useValue: { warn() {} } }, { provide: ApiKeyService, useValue: keys },
     AuthGuard, AccountAccessService, PersonalVaultService, { provide: DataSource, useValue: db },

@@ -1,9 +1,31 @@
-// Test ACP agent started by the production Runtime Host session runner. The runner
-// supplies the login environment. The only result written to disk is a status.
+// Test ACP agent started by the production Runtime Host session runner. Its login
+// program asks for the login through the manager's `with-logins` (the session env
+// carries no login), as an agent does. The only result written to disk is a status.
 import { chromium } from '@playwright/test';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const self = fileURLToPath(import.meta.url);
+const withLogins = fileURLToPath(new URL('./with-logins-cli.mjs', import.meta.url));
+
+// `with-logins --login <id> -- node login-agent.mjs --sign-in`; a refusal runs nothing.
+function signInWithLogins() {
+  return new Promise(resolve => {
+    execFile(process.execPath, ['--import', import.meta.resolve('tsx'), withLogins, '--login', process.env.FIXTURE_LOGIN_ID,
+      '--reason', 'browser fixture sign-in', '--', process.execPath, self, '--sign-in'], { env: process.env, timeout: 60_000 },
+    (error, stdout) => resolve(error ? (error.code === 1 && !stdout ? 'no-credentials' : 'agent-login-failed') : stdout.trim()));
+  });
+}
+
+if (process.argv.includes('--sign-in')) {
+  let status;
+  try { status = await signIn(); } catch { status = 'agent-login-failed'; }
+  process.stdout.write(status);
+  process.exit(0);
+}
 
 async function signIn() {
   const origin = new URL(process.env.FIXTURE_SITE);
@@ -39,7 +61,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {}, authMethods: [] };
   if (method === 'session/new') {
     let status;
-    try { status = await signIn(); } catch { status = 'agent-login-failed'; }
+    try { status = await signInWithLogins(); } catch { status = 'agent-login-failed'; }
     await writeFile(process.env.FIXTURE_RESULT, status);
     result = { sessionId: randomUUID() };
   }

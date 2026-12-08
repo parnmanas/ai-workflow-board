@@ -21,6 +21,7 @@ async function fixture(page, signedIn = false, profile = defaultOwner) {
     else if (path === '/auth/oauth/providers') body = { google: false };
     else if (path === '/auth/me') body = profile;
     else if (path === '/site-access/vault') body = { logins: [], hosts: [] };
+    else if (path === '/site-access/vault/handoffs') body = { handoffs: [] };
     else if (path === '/site-access') body = {
       userId: profile.id, accountId: route.request().headers()['x-account-id'],
       enabled: false, publicKey: null, generation: null, grants: [], pending: [], runtimeKeys: [],
@@ -146,7 +147,9 @@ test.describe('Password manager', () => {
       page.on('request', request => {
         const url = new URL(request.url());
         const isApi = url.pathname.startsWith('/api/');
-        const privateApi = isApi && !(request.method() === 'GET' && url.pathname === '/api/site-access/vault') && /(?:credential|password|vault|reference|\/(?:items?|refs?)(?:\/|$))/i.test(url.pathname);
+        // The page reads the login list and the pending sign-in help requests; nothing else.
+        const listing = request.method() === 'GET' && ['/api/site-access/vault', '/api/site-access/vault/handoffs'].includes(url.pathname);
+        const privateApi = isApi && !listing && /(?:credential|password|vault|reference|\/(?:items?|refs?)(?:\/|$))/i.test(url.pathname);
         const sendsReference = ['fetch', 'xhr', 'ping'].includes(request.resourceType())
           && /bitwarden\.(?:com|eu)|other\.invalid|malformed/i.test(request.url() + (request.postData() || ''));
         if (privateApi || sendsReference || /(^|\.)bitwarden\.(com|eu)$/.test(url.hostname) || url.hostname === 'other.invalid') {

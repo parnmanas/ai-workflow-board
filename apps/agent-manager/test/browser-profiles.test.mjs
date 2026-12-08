@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { hostname, tmpdir } from 'node:os';
@@ -182,6 +182,9 @@ process.stdout.write(JSON.stringify({ dir, account: process.env[${JSON.stringify
   } finally {
     holder.kill();
     await exited(holder);
+    // Windows hands a freed pid to the next process quickly (often our own next
+    // spawn), so a lock naming a killed process is not left for later tests.
+    rmSync(join(root, 'google-jane.lock'), { force: true });
   }
 });
 

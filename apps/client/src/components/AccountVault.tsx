@@ -83,7 +83,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
       if (error instanceof VaultResponseError && error.status === 404) return { handoffs: [] };
       throw error;
     });
-    setHandoffs(next.handoffs);
+    setHandoffs(Array.isArray(next?.handoffs) ? next.handoffs : []);
   }, [request]);
   useBoardStreamEvent('vault_handoff', () => { void loadHandoffs().catch(() => undefined); });
   useLayoutEffect(() => {

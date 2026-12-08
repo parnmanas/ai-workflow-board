@@ -37,7 +37,7 @@ test.afterAll(async () => {
   try { await runtime?.close(); } finally { if (directory) await rm(directory, { recursive: true, force: true }); }
 });
 
-async function runAgent(identity, origin, names) {
+async function runAgent(identity, origin, names, loginId) {
   const cwd = join(directory, identity.id);
   await mkdir(cwd, { recursive: true });
   const outcome = join(cwd, 'outcome');
@@ -53,6 +53,7 @@ async function runAgent(identity, origin, names) {
       CHROME_PATH: process.env.CHROME_PATH || chromium.executablePath(),
       PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
       FIXTURE_SITE: origin, FIXTURE_RESULT: outcome, FIXTURE_USERNAME_NAME: names.username, FIXTURE_PASSWORD_NAME: names.password,
+      FIXTURE_LOGIN_ID: loginId,
       // Even a parent carrying old values must not give them to an ungranted Host.
       [names.username]: 'stale', [names.password]: 'stale',
     },
@@ -176,8 +177,8 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
     expect(JSON.stringify(granted).includes(secret)).toBe(false);
     expect(await runtime.deniedLogins()).toEqual([]);
     for (const oldMode of ['list', 'request', 'poll']) expect(await runtime.allowedLogins(oldMode)).toBeNull();
-    expect(await runAgent(runtime.allowed, site.origin, granted[0].env)).toBe('authenticated');
-    expect(await runAgent(runtime.denied, site.origin, granted[0].env)).toBe('no-credentials');
+    expect(await runAgent(runtime.allowed, site.origin, granted[0].env, granted[0].id)).toBe('authenticated');
+    expect(await runAgent(runtime.denied, site.origin, granted[0].env, granted[0].id)).toBe('no-credentials');
     expect(site.submissions()).toBe(1);
     expect(leaked).toBe(false);
   } finally {

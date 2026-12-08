@@ -38,13 +38,16 @@ export function profileDir(name: string, env: NodeJS.ProcessEnv = process.env): 
 
 const lockPath = (name: string, env: NodeJS.ProcessEnv) => join(profilesRoot(env), checkedName(name) + '.lock');
 
+// Lock holders are this user's own processes (with-logins, the manager, the
+// browser it opened). A pid this user may not signal (EPERM) is someone else's
+// process that reused the number, so the lock it names is stale.
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch (error: any) {
-    return error?.code === 'EPERM';
+  } catch {
+    return false;
   }
 }
 
