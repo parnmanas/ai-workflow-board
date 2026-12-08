@@ -277,18 +277,53 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 
 ## 물품 관리 연결 (`feat/inventory-mvp`)
 
-물품 관리 브랜치(`/mnt/data/awb-worktrees/inventory`, 커밋 `436b1ca8` 기준)는 이 브랜치가 들어간 뒤 rebase하고 다음만 바꾼다.
+물품 관리 브랜치(`feat/inventory-mvp`, PR #41, 커밋 `181e4035` 기준 — `1ddbbdfd` 위)는 이 브랜치가 main 에 들어간 뒤 main 으로 rebase 하고 다음만 바꾼다. 물품 화면(`apps/client/src/inventory/*`)과 서버는 그대로 둔다.
 
-1. **작업 공간 등록** — `apps/client/src/modes/registry.ts`
-   - `WORKSPACES` 의 `inventory` 항목: `released: true`, `nav` 를 `inventory/navigation.ts` 의 행으로 채운다(라벨은 함수로: `label: () => t('Items & equipment')`, 경로는 `inventoryPaths`). 권한이 필요하면 `anyPermission`.
-   - `ROUTES`: App.tsx 에 `inventory/*` 하나만 두면 `{ path: 'inventory', … }` 행을 지운다(`inventory/*` 가 `/inventory` 도 덮는다). 라우트 분류 테스트가 “출시된 작업 공간의 행은 App.tsx 에 라우트가 있어야 한다”를 검사한다.
-2. **라우트** — `apps/client/src/App.tsx` 의 `{/* Inventory workspace routes — added by feat/inventory-mvp … */}` 자리에 `<Route path="inventory/*" element={<InventoryApp />} />` 를 둔다.
-3. **메뉴** — 그 브랜치의 `Sidebar.tsx` 변경(“Inventory” 섹션)은 버린다. 사이드바는 레지스트리의 `nav` 를 그리므로 `inventoryNavItems` 는 레지스트리로 옮기고 지워도 된다. 화면 안의 `.inv-nav` 링크 줄은 사이드바와 겹치므로 빼거나(권장) 모바일 하위 탭으로만 둔다. 화면 안의 계정 선택(`.inv-account`)은 헤더 계정 메뉴와 겹치므로 두지 않는다 — 새 기록은 헤더 계정 메뉴가 말하는 계정에 만든다.
-4. **토큰** — `inventory/theme.ts` 의 `INVENTORY_TOKENS` 대신 `--inv-*` 를 공통 변수에 연결한다(`<html data-workspace="inventory">` 이면 공통 변수가 이미 물품 관리 값이다):
-   `bg → --awb-surface`, `surface → --awb-surface-card`, `surfaceSunken → --awb-surface-subtle`, `border → --awb-border`, `borderStrong → --awb-border-strong`, `text → --awb-text-primary`, `textSecondary → --awb-text-secondary`, `textMuted → --awb-text-muted`, `accent → --awb-accent`(라이트 `#9A5400`), `accentText → #fff`, `accentSoft → color-mix(in srgb, var(--awb-accent) 14%, transparent)`, `accentOnSoft → --awb-accent-text`, `focus → --awb-focus-ring`, `danger → --awb-danger`, `success → --awb-success`, `info → --awb-info`, `*Soft → color-mix(in srgb, var(--awb-<색>) 14%, transparent)`, `shadow → --awb-shadow-dropdown`. 대비는 `test/contrast.test.mjs` 가 두 테마에서 검사한다. 재고 부족·경고는 amber 가 아니라 `danger` + 글자·아이콘이다.
-5. **템플릿** — 홈과 목록은 `components/workspace/WorkspacePage.tsx`(`WorkspacePage workspace="inventory"`, `Section`, `StatusBadge`, `LoadableList`, 로딩·빈·오류·권한 없음 상태)와 `components/workspace/InventoryHomeTemplate.tsx`(`InventoryItemRow`: 사진 `ui-thumb` · 위치 · 큰 수량 `ui-qty` · 예약 수 · 재고 부족 배지)를 쓴다. 템플릿 클래스는 `ui.css` 의 `.ws-inventory`. i18n 키(‘Inventory’, ‘Inventory home’, ‘Items’, ‘Low stock’, ‘Quantity {0}’, ‘Reserved {0}’, ‘ea’)는 네 언어에 이미 있다.
-6. **비서** — 재고 조회·멱등 예약 서비스를 비서에 연결할 때 `assistant/intake.ts` 의 `INTAKE_CREATES['inventory.lookup'|'inventory.reserve']` 를 `true` 로, `INTAKE_PERMISSION` 에 권한을 넣고 `assistant/run.ts` 에 `createDevTicket` 과 같은 모양(키 재사용·403·409 처리)의 함수를 더한다. 예약은 프로젝트·수량이 정해질 때만 만들고 모호하면 묻는다. 재고 변경 권한을 넓히지 않는다.
-7. **테스트 갱신** — `test/app-modes-shell.test.mjs`·`test/app-modes.e2e.mjs` 의 전환기 목록 기대값에 `inventory` 를 넣는다(현재 “출시 전에는 숨김”을 고정하고 있다). `test/app-modes-routes.test.mjs` 는 그대로 통과해야 한다.
+1. **작업 공간 등록** — `apps/client/src/modes/registry.ts` 의 `WORKSPACES` `inventory` 항목
+   - `released: true`.
+   - `nav` 를 `inventory/navigation.ts` 의 행으로 바꾼다. 레지스트리의 라벨은 함수다:
+     `nav: inventoryNavItems().map(...)` 처럼 호출 시점에 만들지 말고(로캘이 바뀌어도 그대로 남는다), 행을 직접 적는다 —
+     `{ key: 'inventory', path: inventoryPaths.home, label: () => t('Items & equipment'), icon: '▦', exact: true }`, `inventory-locations`(`/inventory/locations`, ‘Storage locations’), `inventory-reservations`(‘Reservations & loans’), `inventory-history`(‘Stock history’), `inventory-export`(‘Export’). 그런 뒤 `navigation.ts` 는 지우거나 이 배열을 내보내는 곳으로 바꾼다.
+   - 읽기는 계정 접근만 필요하므로 `anyPermission` 을 두지 않는다(쓰기 `inventory.manage` 는 화면·서버가 이미 검사한다).
+   - `description` 은 그대로 두거나 그 브랜치의 문구로 바꾼다.
+2. **라우트 분류** — 같은 파일의 `ROUTES` 에서 `{ path: 'inventory', … }` 행을 지우고 `{ path: 'inventory/*', … }` 만 남긴다(App.tsx 에는 `inventory/*` 하나만 있다). 라우트 분류 테스트는 “출시된 작업 공간의 행은 App.tsx 에 라우트가 있어야 한다”를 검사한다.
+3. **App.tsx** — 그 브랜치의 변경 두 줄을 이 브랜치의 App.tsx 에 옮긴다: 지연 로드 `const InventoryApp = lazy(() => import('./inventory/InventoryApp'));` 와,
+   `{/* Inventory workspace routes — added by feat/inventory-mvp … */}` 주석 자리의 `<Route path="inventory/*" element={<InventoryApp />} />`. 다른 자리(예전 `orchestration/*` 앞)에 넣지 않는다 — 주석 자리가 작업 공간 순서다.
+4. **Sidebar.tsx** — 그 브랜치의 변경(`import { inventoryNavItems }` 와 `title: 'Inventory'` 섹션)은 **버린다**. 이 브랜치의 사이드바는 현재 작업 공간의 `nav` 를 그린다. 충돌이 나면 이 브랜치 쪽을 그대로 쓴다.
+5. **InventoryApp.tsx 의 화면 안 메뉴·계정 선택**
+   - `.inv-nav` 의 링크 줄(`inventoryNavItems()`)은 사이드바와 같은 목록이므로 뺀다(권장). 모바일에서 하위 탭이 필요하면 회사 운영처럼 `max-width: 767px` 에서만 보이게 한다.
+   - `.inv-account` 계정 선택과 `awb.inventory.accountId` 는 **빼기를 권장**한다. 머리줄 계정 메뉴가 “새 작업이 만들어지는 곳: <계정>”을 보이므로, 물품 화면만 다른 계정에 기록하면 사용자가 보는 계정과 실제 기록 계정이 달라진다. `useAuth().currentAccountId` 하나만 쓴다. (사람이 결정할 일 — 아래 “사람이 정할 것”)
+6. **토큰** — `inventory/theme.ts` 의 `INVENTORY_TOKENS`/`inventoryCssVariables` 대신 `--inv-*` 를 공통 변수에 연결한다. `<html data-workspace="inventory">` 이면 공통 변수가 이미 물품 관리 값(라이트·다크)이다. `inventory.css` 맨 위에 한 번 적으면 된다:
+   ```css
+   .inv-root {
+     --inv-bg: var(--awb-surface); --inv-surface: var(--awb-surface-card); --inv-surface-sunken: var(--awb-surface-subtle);
+     --inv-border: var(--awb-border); --inv-border-strong: var(--awb-border-strong);
+     --inv-text: var(--awb-text-primary); --inv-text-secondary: var(--awb-text-secondary); --inv-text-muted: var(--awb-text-muted);
+     --inv-accent: var(--awb-accent); --inv-accent-text: #fff; --inv-accent-on-soft: var(--awb-accent-text);
+     --inv-accent-soft: color-mix(in srgb, var(--awb-accent) 14%, var(--awb-surface-card));
+     --inv-focus: var(--awb-focus-ring);
+     --inv-danger: var(--awb-danger-light); --inv-danger-soft: var(--awb-danger-bg);
+     --inv-success: var(--awb-success-light); --inv-success-soft: var(--awb-success-bg);
+     --inv-info: var(--awb-info); --inv-info-soft: color-mix(in srgb, var(--awb-info) 12%, var(--awb-surface-card));
+     --inv-neutral-soft: var(--awb-surface-hover); --inv-scrim: rgba(15, 23, 35, 0.5); --inv-shadow: var(--awb-shadow-dropdown);
+   }
+   ```
+   그리고 `InventoryApp` 의 `style={inventoryCssVariables(theme)}`·`useExplicitTheme`·`resolveInventoryTheme`·`data-inv-theme` 을 지운다(테마는 공통 `design/theme.ts` 가 `<html data-theme>` 로 정한다). 강조 amber 는 공통 값 그대로(라이트·다크 모두 `#9A5400` 채움 + 흰 글자, 다크 글자색 `#f2b86a`)이고, 재고 부족·경고는 amber 가 아니라 `danger` + 글자·아이콘이다. 대비는 `test/contrast.test.mjs` 가 두 테마에서 검사한다(`*Bg` 위 `*Light` 글자 포함). 그 브랜치의 `TEXT_PAIRS` 대비 테스트는 이 매핑으로 바꾸거나 지운다.
+7. **템플릿(선택)** — 새 화면을 만들 때는 `components/workspace/WorkspacePage.tsx`(`WorkspacePage workspace="inventory"`, `Section`, `StatusBadge`(재고 부족은 `tone="alert"` = `!` + 글자), `LoadableList`, 로딩·빈·오류·권한 없음)와 `components/workspace/InventoryHomeTemplate.tsx`(`InventoryItemRow`: 사진 `ui-thumb`(없으면 상자 아이콘) · 위치 · 큰 수량 `ui-qty` · 예약 수 · 재고 부족 배지)를 쓸 수 있다. 템플릿 클래스는 `ui.css` 의 `.ws-inventory`. 이미 만든 `inventory/*` 화면을 다시 쓸 필요는 없다. 미리 보기: 개발 서버의 `/test/harness/inventory-template.html`(`?theme=dark`).
+8. **비서** — 재고 조회·예약 서비스를 비서에 연결할 때 `assistant/intake.ts` 의 `INTAKE_CREATES['inventory.lookup'|'inventory.reserve']` 를 `true` 로, `INTAKE_PERMISSION` 에 예약 권한(`inventory.manage`)을 넣고 `assistant/run.ts` 에 `createDevTicket` 과 같은 모양(재시도 키 재사용·403·409 처리)의 함수를 더한다. 예약은 프로젝트·품목·수량이 하나로 정해질 때만 만들고 모호하면 묻는다. 재고 변경 권한을 넓히지 않는다. 그 전까지는 지금처럼 미리 보기다.
+9. **충돌이 나는 파일**(둘 다 바꿨다)
+   - `apps/client/package.json` `test` 목록: 두 쪽 파일을 모두 남긴다(이 브랜치의 앞 4개 + 그 브랜치의 `test/inventory-ui.test.mjs`).
+   - `apps/client/test/playwright.config.mjs` 기본 목록: `'app-modes.e2e.mjs'` 와 `'inventory.e2e.mjs'` 를 모두 둔다.
+   - `i18n/locales/*.json`: 키 합집합. 네 언어 키 집합이 같아야 한다(`test/i18n.test.mjs`).
+   - `apps/client/test/navigation-ia.test.mjs`: 그 브랜치가 더한 “Inventory sits between Business and Automation …” 테스트는 Sidebar 를 읽으므로 레지스트리 기준으로 바꾼다 — `registrySource` 에서 `id: 'business'` < `id: 'inventory'` < `id: 'automation'` 순서, `released: true`, App.tsx 의 `path="inventory/*" element={<InventoryApp />}` 와 지연 로드.
+   - `main.tsx`: `import './inventory/inventory.css';` 한 줄은 그대로 더한다.
+   - `ProjectDetailPanel.tsx` 의 Inventory 탭은 이 브랜치가 건드리지 않았으므로 충돌하지 않는다(개발 작업 공간 안의 프로젝트 탭으로 남는다).
+10. **이 브랜치 테스트의 기대값 갱신**
+    - `test/app-modes-routes.test.mjs`: `workspaceForPath('/inventory')`·`('/inventory/items')` 를 `null` 목록에서 빼고 `'inventory'` 기대값으로 옮긴다. `resolveWorkspace` 의 “hidden workspace is never restored”(`remembered: 'inventory'` → 이제 `'inventory'`)와 “hidden workspace URL keeps the frame”(`/inventory` → 이제 `'inventory'`)을 바꾼다. “inventory stays hidden” 단언은 `released === true` 로 바꾼다.
+    - `test/app-modes-shell.test.mjs` “Inventory stays hidden until it is released”: 전환기 목록 기대값을 `['assistant', 'dev', 'business', 'inventory', 'automation']` 로, 마지막 단언은 지운다.
+    - `test/app-modes-shell.test.mjs` “Alt+digit switches workspace”: Alt+숫자는 *이 사용자에게 보이는* 작업 공간의 순번이다. 그 테스트 사용자(회사 운영 권한 없음)에게 물품 관리가 세 번째가 되므로 `Digit3` → `/inventory`, 자동화는 `Digit4` 로 바꾼다.
+    - `test/app-modes.e2e.mjs` 모바일 전환기 테스트의 `toHaveCount(4)` 와 반복 횟수(그 사용자에게 보이는 작업 공간 수).
+    - `docs/app-modes.md` 첫 표의 “출시 전까지 숨김”과 이 절을 그 브랜치의 결과로 고친다.
 
 ## 디자인 시스템
 
@@ -310,8 +345,52 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 물품 관리 | 밝은 중립 | amber `#9A5400` | 사진·위치·큰 수량, 모바일 엄지 조작 |
 | 자동화·AI | 중립 | indigo `#5A46BE` | 실행 목록 기본, 계획·실행·대기·실패·완료를 색+글자/아이콘으로 |
 
+## 사람이 정할 것
+
+- **계정 전환**: AWB에는 소유 계정 선택기가 없다([소유권](ownership.md)). 머리줄의 “계정 전환”은 계정 메뉴(새 작업이 만들어지는 계정 표시 + 다른 사용자로 로그인)로 두었다. 한 사용자가 여러 계정을 오가는 선택기가 필요하면 인증·소유권 쪽의 별도 작업이다.
+- **최근 작업 공간 기억 위치**: 브라우저(localStorage)에 두었다. 기기 간 동기화가 필요하면 계정 기본값(서버)으로 옮긴다.
+- **물품 관리 화면 안의 계정 선택**(`.inv-account`): 빼기를 권장했다(위 5번). 남기면 머리줄 계정 메뉴와 실제 기록 계정이 달라질 수 있다.
+- **비서의 미리 보기 범위**: 물품 조회·예약과 자동화 일정 초안은 미리 보기다. 일정 초안을 실제로 저장하려면 실행 대상(RuntimeSpec) 없는 초안 저장 경로가 서버에 있어야 한다.
+- **비밀번호 관리자 브라우저 테스트**: `test/i18n.e2e.mjs` 의 비밀번호 관리자 테스트 두 개가 예전 사이드바 순서(“인증 정보” 다음 “비밀번호 관리자”)와 설정 개요의 “계정” 묶음을 따라가고 있었다. 이 브랜치에서 **탐색 줄만** 설정 › 보안 경로로 바꿨다(보관함 화면·요청·계정 검사는 그대로). 비밀번호 관리자 작업과 합칠 때 이 부분만 확인하면 된다.
+- **기본 테마**: 시스템 설정을 따른다(라이트·다크). 라이트를 기본으로 고정하려면 `design/theme.ts` 의 기본값만 바꾼다.
+
+## 스크린샷
+
+같은 가짜 데이터로 main(전)과 이 브랜치(후)를 찍었다(`apps/client/test/app-modes-capture.e2e.mjs`, 데스크톱 1440×900 · 모바일 390×844, 라이트 테마). “후”의 개발 홈·회사 운영 홈·물품 관리 템플릿·전환기는 새 화면이라 “전”이 없다.
+
+| 화면 | 전 | 후 |
+| --- | --- | --- |
+| 세션 | [데스크톱](assets/app-modes/before-sessions-desktop.png) · [모바일](assets/app-modes/before-sessions-mobile.png) | [데스크톱](assets/app-modes/after-sessions-desktop.png) · [모바일](assets/app-modes/after-sessions-mobile.png) · [다크](assets/app-modes/after-sessions-desktop-dark.png) |
+| 회사 운영 메일·승인 | [데스크톱](assets/app-modes/before-business-mail-desktop.png) · [모바일](assets/app-modes/before-business-mail-mobile.png) | [메일 데스크톱](assets/app-modes/after-business-mail-desktop.png) · [메일 모바일](assets/app-modes/after-business-mail-mobile.png) · [홈(승인 대기) 데스크톱](assets/app-modes/after-business-home-desktop.png) · [홈 모바일](assets/app-modes/after-business-home-mobile.png) |
+| 자동화 실행 | [`/missions` 데스크톱](assets/app-modes/before-automation-runs-desktop.png) · [모바일](assets/app-modes/before-automation-runs-mobile.png) | [`/automation` 데스크톱](assets/app-modes/after-automation-runs-desktop.png) · [모바일](assets/app-modes/after-automation-runs-mobile.png) |
+| 비서 | [`/assistant`(예전 첫 화면) 데스크톱](assets/app-modes/before-assistant-desktop.png) · [모바일](assets/app-modes/before-assistant-mobile.png) | [데스크톱](assets/app-modes/after-assistant-desktop.png) · [모바일](assets/app-modes/after-assistant-mobile.png) |
+| 개발 홈 | — | [데스크톱](assets/app-modes/after-dev-home-desktop.png) · [모바일](assets/app-modes/after-dev-home-mobile.png) |
+| 물품 관리 템플릿(미출시, 미리 보기) | — | [데스크톱](assets/app-modes/after-inventory-template-desktop.png) · [모바일](assets/app-modes/after-inventory-template-mobile.png) |
+| 모바일 작업 공간 전환기 | — | [모바일](assets/app-modes/after-switcher-mobile.png) |
+
+다시 찍기: `CAPTURE_OUT=docs/assets/app-modes CAPTURE_PREFIX=after PLAYWRIGHT_TEST_MATCH=app-modes-capture.e2e.mjs npx playwright test --config test/playwright.config.mjs`(`apps/client` 에서, 경로는 절대 경로로). “전”은 main 체크아웃에 이 파일을 복사해 `CAPTURE_PREFIX=before` 로 찍는다.
+
 ## 검증
 
-- 라우트 분류: `node --import tsx --test test/app-modes-routes.test.mjs` (분류되지 않은 라우트, 별칭 대상, URL 추론)
-- 클라이언트: `npm test -w client`, 브라우저: `npm run test:e2e:responsive -w client`(작업 공간 전환·예전 URL·모바일·계정 전환 격리·비밀 미표시·초안 보존 포함)
-- 서버(비서 티켓 재시도): `test/ticket-intake-idempotency.test.mjs` 를 SQLite와 임시 PostgreSQL 클러스터에서 실행
+기준: main `0cc6cfaf`(작업 시작점)과 그 뒤 main `1ddbbdfd`(비밀번호 관리자 브라우저 테스트·Windows 프로필 잠금 수정). 이 브랜치는 `1ddbbdfd` 위에 있다.
+
+| 항목 | 명령 (`apps/client` 또는 `apps/server` 에서) | 이 브랜치 | 기준 |
+| --- | --- | --- | --- |
+| 라우트 분류·별칭·URL 추론 | `node --import tsx --test test/app-modes-routes.test.mjs` | 통과 (`npm test -w client` 에 포함) | 새 테스트 |
+| 클라이언트 단위·상호작용 | `npm test -w client` | pretest 72/72, test 1362/1362 | `0cc6cfaf`: 72/72, 1311/1311 |
+| 대비(WCAG AA) | `node --import tsx --test test/contrast.test.mjs` | 11/11 | — |
+| 브라우저 전체(데스크톱·모바일) | `npx playwright test --config test/playwright.config.mjs` (기본 목록 + `app-modes.e2e.mjs`) | 165개 중 162 통과 → 실패 3개(i18n: 사이드바에서 사용자 이름·비밀번호 관리자 위치)를 탐색 줄만 고친 뒤 `i18n.e2e.mjs` 9/9 | `0cc6cfaf`: 154개 중 150 통과·4 실패(비밀번호 관리자 3, site-access 1). `1ddbbdfd`: `i18n.e2e.mjs` 9/9 |
+| 작업 공간 브라우저 | `PLAYWRIGHT_TEST_MATCH=app-modes.e2e.mjs npx playwright test …` | 11/11 (별칭, 1280·390 직접 진입, 화면 없음, 세션 초안·뒤로 가기, 모바일 머리줄 44px·넘침 없음, 다른 사용자, 보안 허브 비밀 없음, 비서 계정 선택·오류·재시도·권한 없음) | 새 테스트 |
+| 빌드 | `npm run build`(저장소 루트) | 성공 | 성공 |
+| 서버 전체(SQLite) | `npm test -w server` | 단계 18/18 · 329/329(그 안의 qa 68/68) · 16/16, 테스트 3221개 중 3214 통과 · 0 실패 · 7 건너뜀(PostgreSQL 전용) | CI `0cc6cfaf`·`1ddbbdfd` 서버 전체 성공 |
+| 서버 비서 재시도(PostgreSQL) | `DB_TYPE=postgres DB_HOST=127.0.0.1 DB_PORT=<임시 클러스터> node --test test/ticket-intake-idempotency.test.mjs` | 2/2 (임시 클러스터·임시 스키마, 동시 재시도의 유일 제약 경로 포함). 운영 DB 사용 안 함 | 새 테스트 |
+| CI (PR #42) | GitHub Actions `CI` | 모든 작업 성공(클라이언트, 브라우저, 서버 SQLite, PostgreSQL qa-flows, agent-manager Ubuntu·Windows) | `0cc6cfaf`: 브라우저·agent-manager Windows 실패. `1ddbbdfd`: 모두 성공 |
+
+| 요구 | 확인한 곳 |
+| --- | --- |
+| 전환해도 세션·초안 유지, 뒤로 가기 | `app-modes-shell.test.mjs`(전환 후 마지막 경로, 공통·설정 화면은 틀 유지, Back, 비서 초안), `app-modes.e2e.mjs`(세션 입력 초안 + Back) |
+| 예전 URL | `app-modes-routes.test.mjs`(별칭 대상), `app-modes.e2e.mjs`(별칭 리다이렉트), `sessions-navigation`·`work-navigation` 등 기존 테스트 |
+| 모바일 | `app-modes.e2e.mjs`(390px 직접 진입, 머리줄 44px·넘침 없음, 전환기), `business-header.e2e.mjs`·`responsive-layout.e2e.mjs`(320–1440px, 667×375 가로) |
+| 접근·비밀 격리 | 각 홈이 비밀 API 를 부르지 않고 응답에 끼운 비밀 필드를 그리지 않음, 보안 허브 요청 없음, 관리 허브 권한 안내, 다른 사용자 로그인 시 이전 사용자의 URL·결과·초안이 보이지 않음 (shell·e2e) |
+| 작업 공간별 업무 만들기 | `assistant-intake.test.mjs`·`app-modes-shell.test.mjs`(개발 티켓, 회사 업무, 미리 보기, 재시도 시 같은 기록, revision 409 다시 읽기) |
+| 계정 모호성·권한 없음·오류 | 같은 두 파일 + `app-modes.e2e.mjs`(계정 선택지, 403 권한 없음, 500 오류 후 다시 시도) |
