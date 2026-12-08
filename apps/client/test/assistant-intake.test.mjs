@@ -82,8 +82,8 @@ test('Dev, Business and Inventory act through their own services; schedules stay
   // Previews describe, they do not act.
   assert.deepEqual(scheduleDraft('Run the tests every Monday'), { name: 'Run the tests every Monday', cron: '0 9 * * 1', cadence: 'weekly' });
   assert.equal(scheduleDraft('매일 백업').cadence, 'daily');
-  assert.deepEqual(stockRequest('모터 4개 예약해 줘'), { item: '모터', quantity: 4 });
-  assert.deepEqual(stockRequest('Reserve 4 motors'), { item: 'motors', quantity: 4 });
+  assert.deepEqual(stockRequest('모터 4개 예약해 줘'), { item: '모터', quantity: 4, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('Reserve 4 motors'), { item: 'motors', quantity: 4, quantityState: 'ok', candidates: [] });
 });
 
 const projects = [
@@ -286,13 +286,13 @@ test('Business: permission denied and unknown company create nothing', async () 
 // ─── Inventory ───────────────────────────────────────────────────────────────
 
 test('stock requests: quantity, item and project are told apart; digits in a name stay in the name', () => {
-  assert.deepEqual(stockRequest('Reserve 4 motors for Rover', ['Rover']), { item: 'motors', quantity: 4 });
-  assert.deepEqual(stockRequest('로버 프로젝트에 모터 3개 잡아줘', ['로버']), { item: '모터', quantity: 3 });
-  assert.deepEqual(stockRequest('모터 4개예약'), { item: '모터', quantity: 4 });
-  assert.deepEqual(stockRequest('Is there any M3 hex bolt left?'), { item: 'M3 hex bolt', quantity: null });
-  assert.deepEqual(stockRequest('reserve 2 12V motors'), { item: '12V motors', quantity: 2 });
-  assert.deepEqual(stockRequest('How many motors are in stock?'), { item: 'motors', quantity: null });
-  assert.deepEqual(stockRequest('모터 재고 몇 개 남았어?'), { item: '모터', quantity: null });
+  assert.deepEqual(stockRequest('Reserve 4 motors for Rover', ['Rover']), { item: 'motors', quantity: 4, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('로버 프로젝트에 모터 3개 잡아줘', ['로버']), { item: '모터', quantity: 3, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('모터 4개예약'), { item: '모터', quantity: 4, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('Is there any M3 hex bolt left?'), { item: 'M3 hex bolt', quantity: null, quantityState: 'missing', candidates: [] });
+  assert.deepEqual(stockRequest('reserve 2 12V motors'), { item: '12V motors', quantity: 2, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('How many motors are in stock?'), { item: 'motors', quantity: null, quantityState: 'missing', candidates: [] });
+  assert.deepEqual(stockRequest('모터 재고 몇 개 남았어?'), { item: '모터', quantity: null, quantityState: 'missing', candidates: [] });
   assert.deepEqual(stockQueries('motors demo'), ['motors demo', 'motors', 'motor', 'demo']);
   assert.deepEqual(stockQueries('모터를'), ['모터를', '모터']);
   assert.deepEqual(stockQueries(''), []);
@@ -300,6 +300,31 @@ test('stock requests: quantity, item and project are told apart; digits in a nam
 
 const motor = { item_id: 'i-motor', sku: 'MOT-12', name: 'Motor', model: '12V', kind: 'quantity', unit: 'pcs', available: 6, reserved: 2, on_hand: 8, lent: 0, low_stock: false, locations: [], link: '/inventory/items/i-motor' };
 const motorMount = { ...motor, item_id: 'i-mount', sku: 'MOT-MNT', name: 'Motor mount', model: '', available: 1, reserved: 0, on_hand: 1, low_stock: true, link: '/inventory/items/i-mount' };
+
+test('stock requests: a model number, size or voltage is never the count; unclear counts are asked', () => {
+  // Review regressions: the old pattern read the first free-standing number ("5" of "5 V", "220" of "220 mm").
+  assert.deepEqual(stockRequest('28BYJ-48 5 V B87 모터 3개 잡아줘'), { item: '28BYJ-48 5 V B87 모터', quantity: 3, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('MGN9H 220 mm 레일 2개 잡아줘'), { item: 'MGN9H 220 mm 레일', quantity: 2, quantityState: 'ok', candidates: [] });
+  assert.deepEqual(stockRequest('MGN9H 220 mm 레일 잡아줘'), { item: 'MGN9H 220 mm 레일', quantity: null, quantityState: 'missing', candidates: [] });
+  // Specs glued or spaced, decimals, and counters other than 개.
+  assert.equal(stockRequest('12V 모터 2개 예약').quantity, 2);
+  assert.deepEqual(stockRequest('2.5 A 퓨즈 3개 잡아줘'), { item: '2.5 A 퓨즈', quantity: 3, quantityState: 'ok', candidates: [] });
+  assert.equal(stockRequest('NEMA17 42 mm 스테퍼 2대 잡아줘').quantity, 2);
+  assert.equal(stockRequest('모터 세 개 잡아줘').quantity, 3);
+  assert.equal(stockRequest('reserve 3 pcs of 608ZZ bearings').quantity, 3);
+  // A bare number without a counter may be a size: asked, kept in the item, never used.
+  assert.deepEqual(stockRequest('MGN9H 220 레일 잡아줘'), { item: 'MGN9H 220 레일', quantity: null, quantityState: 'ambiguous', candidates: [220] });
+  assert.deepEqual(stockRequest('모터 3 잡아줘'), { item: '모터 3', quantity: null, quantityState: 'ambiguous', candidates: [3] });
+  // A counted number beats a bare one; several different counts are asked.
+  assert.equal(stockRequest('MGN9H 220 레일 2개 잡아줘').quantity, 2);
+  assert.deepEqual(stockRequest('모터 3개랑 레일 2개 잡아줘').candidates, [3, 2]);
+  assert.equal(stockRequest('모터 3개랑 레일 2개 잡아줘').quantityState, 'ambiguous');
+  assert.equal(stockRequest('모터 3개 아니 4개 잡아줘').quantityState, 'ambiguous');
+  assert.equal(stockRequest('모터 3개, 3개 잡아줘').quantity, 3, 'the same count twice is one count');
+  // Durations and zero are not counts to reserve.
+  assert.equal(stockRequest('3개월 동안 모터 2개 예약').quantity, 2);
+  assert.deepEqual(stockRequest('모터 0개 잡아줘'), { item: '모터', quantity: null, quantityState: 'missing', candidates: [] });
+});
 
 test('reservation item: one match, an exact name, or ask — look-alikes are never picked', () => {
   assert.deepEqual(decideStockItem('motor', [motor]), { state: 'ready', target: motor });

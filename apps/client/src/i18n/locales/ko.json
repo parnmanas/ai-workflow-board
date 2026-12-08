@@ -7983,6 +7983,7 @@
   "The reservation was not made: {0}. Retrying is safe — it will not reserve twice.": "예약하지 못했습니다: {0}. 다시 시도해도 두 번 예약되지 않습니다.",
   "Checked": "확인함",
   "How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.": "몇 개인가요? 요청에 수량을 넣어 주세요 — 예: “로버 프로젝트에 모터 3개 예약해 줘”. 아무것도 예약하지 않았습니다.",
+  "Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.": "수량이 몇 개인가요? {0}(으)로 읽혔어요. 모델 번호·치수·전압은 수량이 아니에요 — “3개”나 “3 pcs”처럼 단위를 붙여 적어 주세요. 아무것도 예약하지 않았어요.",
   "Which item? Add its name, model or SKU. Nothing was reserved.": "어떤 물품인가요? 이름, 모델 또는 SKU 를 넣어 주세요. 아무것도 예약하지 않았습니다.",
   "There is no project in this account. A reservation is always for a project. Nothing was reserved.": "이 계정에 프로젝트가 없습니다. 예약은 항상 프로젝트에 대해 합니다. 아무것도 예약하지 않았습니다.",
   "Which project is this reservation for?": "어느 프로젝트를 위한 예약인가요?",

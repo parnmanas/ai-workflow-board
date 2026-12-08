@@ -7983,6 +7983,7 @@
   "The reservation was not made: {0}. Retrying is safe — it will not reserve twice.": "予約できませんでした: {0}。再試行しても二重には予約されません。",
   "Checked": "確認済み",
   "How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.": "いくつですか? リクエストに数量を入れてください — 例: 「Rover 用にモーターを 3 個予約」。何も予約していません。",
+  "Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.": "数量はいくつですか? {0} と読み取りました。型番・寸法・電圧は数量ではありません — 「3個」や「3 pcs」のように単位を付けて書いてください。何も予約していません。",
   "Which item? Add its name, model or SKU. Nothing was reserved.": "どの物品ですか? 名前、モデル、SKU を入れてください。何も予約していません。",
   "There is no project in this account. A reservation is always for a project. Nothing was reserved.": "このアカウントにはプロジェクトがありません。予約は必ずプロジェクトに対して行います。何も予約していません。",
   "Which project is this reservation for?": "どのプロジェクトの予約ですか?",

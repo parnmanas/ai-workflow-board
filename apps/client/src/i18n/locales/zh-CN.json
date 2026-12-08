@@ -7983,6 +7983,7 @@
   "The reservation was not made: {0}. Retrying is safe — it will not reserve twice.": "未能预留：{0}。重试是安全的，不会重复预留。",
   "Checked": "已查询",
   "How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.": "需要多少？请在请求中写明数量——例如“为 Rover 预留 3 个电机”。未预留任何内容。",
+  "Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.": "数量是多少？我读到的是 {0}。型号、尺寸或电压不是数量——请带单位写明数量，例如“3个”或“3 pcs”。未预留任何物品。",
   "Which item? Add its name, model or SKU. Nothing was reserved.": "哪个物品？请加上名称、型号或 SKU。未预留任何内容。",
   "There is no project in this account. A reservation is always for a project. Nothing was reserved.": "此账户中没有项目。预留总是针对某个项目。未预留任何内容。",
   "Which project is this reservation for?": "此预留用于哪个项目？",

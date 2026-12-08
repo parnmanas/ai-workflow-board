@@ -540,6 +540,57 @@ test('Assistant: without inventory.manage, or without a quantity, a reservation 
   assert.equal(reservationPosts(allowed.server).length, 0);
 });
 
+const KO_STOCK = [
+  { id: 'i-stepper', sku: 'MOT-28BYJ', name: '28BYJ-48 5 V B87 모터', on_hand: 10, reserved: 0 },
+  { id: 'i-rail', sku: 'RAIL-MGN9H-220', name: 'MGN9H 220 mm 레일', on_hand: 6, reserved: 0 },
+];
+const KO_PROJECTS = [{ id: 'p-rover', name: '로버', account_id: 'acc-1' }];
+
+test('Assistant: “28BYJ-48 5 V B87 모터 3개” reserves 3, not 5 — once, even when the request is sent again', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: KO_STOCK, reservationFailures: 1 });
+  const first = await ask(view, '28BYJ-48 5 V B87 모터 3개 잡아줘');
+  assert.equal(first.getAttribute('data-status'), 'failed', 'the response was lost');
+  // The user presses Reserve again with the same text: same request key, so still one reservation.
+  await act(async () => { $(view, '[data-testid="assistant-intake"]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await flush(4);
+  const done = $(view, '[data-testid="assistant-result"]');
+  assert.equal(done.getAttribute('data-status'), 'replayed');
+  const posts = reservationPosts(server);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].body.idempotency_key, posts[1].body.idempotency_key);
+  assert.deepEqual(posts.map((p) => [p.body.item_id, p.body.quantity, p.body.project_id]), [['i-stepper', 3, 'p-rover'], ['i-stepper', 3, 'p-rover']]);
+  assert.equal(server.state.reservations.length, 1, 'exactly one reservation');
+  assert.equal(server.state.stock[0].reserved, 3);
+});
+
+test('Assistant: “MGN9H 220 mm 레일 2개” reserves 2, not 220', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: KO_STOCK });
+  const card = await ask(view, 'MGN9H 220 mm 레일 2개 잡아줘');
+  assert.equal(card.getAttribute('data-status'), 'created');
+  const posts = reservationPosts(server);
+  assert.equal(posts.length, 1);
+  assert.deepEqual([posts[0].body.item_id, posts[0].body.quantity], ['i-rail', 2]);
+  assert.equal(server.state.stock[1].reserved, 2);
+});
+
+test('Assistant: no count, a bare number or two different counts only ask — nothing is sent to Inventory', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: KO_STOCK });
+  const missing = await ask(view, 'MGN9H 220 mm 레일 잡아줘');
+  assert.equal(missing.getAttribute('data-status'), 'choose');
+  assert.match(missing.textContent, new RegExp(ui('How many?').replace(/[?]/g, '\\?')));
+  for (const [text, read] of [['MGN9H 220 레일 잡아줘', '220'], ['모터 3개랑 레일 2개 잡아줘', '3, 2'], ['모터 3개 아니 4개 잡아줘', '3, 4']]) {
+    const card = await ask(view, text);
+    assert.equal(card.getAttribute('data-status'), 'choose', text);
+    assert.ok(card.textContent.includes(read), `${text}: names the numbers it read`);
+  }
+  // Sending the same unclear request again still only asks.
+  const again = await ask(view, 'MGN9H 220 mm 레일 잡아줘');
+  assert.equal(again.getAttribute('data-status'), 'choose');
+  assert.equal(reservationPosts(server).length, 0, 'no reservation write of any kind');
+  assert.equal(server.state.reservations.length, 0);
+  assert.equal(server.state.stock.every((i) => i.reserved === 0), true);
+});
+
 test('Assistant: an unclear request asks for a workspace instead of guessing', async (t) => {
   const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['tickets.create', 'business.manage'] });
   const card = await ask(view, 'The vendor invoice export has a bug');

@@ -7983,6 +7983,7 @@
   "The reservation was not made: {0}. Retrying is safe — it will not reserve twice.": "The reservation was not made: {0}. Retrying is safe — it will not reserve twice.",
   "Checked": "Checked",
   "How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.": "How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.",
+  "Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.": "Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.",
   "Which item? Add its name, model or SKU. Nothing was reserved.": "Which item? Add its name, model or SKU. Nothing was reserved.",
   "There is no project in this account. A reservation is always for a project. Nothing was reserved.": "There is no project in this account. A reservation is always for a project. Nothing was reserved.",
   "Which project is this reservation for?": "Which project is this reservation for?",

@@ -213,7 +213,13 @@ export default function AssistantHome() {
       const ask = (message: string) => setResult({ ...base, status: 'choose', path: null, message });
       const projects = (await api.listProjects(accountId)).filter((p) => !p.account_id || p.account_id === accountId);
       const stock = stockRequest(request.text, mentioned(request.text, projects).map((p) => p.name));
-      if (!stock.quantity) { ask(translate('How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.')); return; }
+      // A model number, size or voltage is never the count ("28BYJ-48 5 V", "220 mm"). Two different counts, or
+      // only a bare number, are asked back — nothing is sent to Inventory until the count is unmistakable.
+      if (stock.quantityState === 'ambiguous') {
+        ask(translate('Which quantity? I read {0}. A model number, size or voltage is not a count — write the count with a unit, for example “3개” or “3 pcs”. Nothing was reserved.', { 0: stock.candidates.join(', ') }));
+        return;
+      }
+      if (stock.quantityState !== 'ok' || !stock.quantity) { ask(translate('How many? Add the quantity to the request — for example “Reserve 3 motors for Rover”. Nothing was reserved.')); return; }
       if (!stock.item) { ask(translate('Which item? Add its name, model or SKU. Nothing was reserved.')); return; }
       if (projects.length === 0) {
         finish({ ...base, status: 'failed', path: '/projects', message: translate('There is no project in this account. A reservation is always for a project. Nothing was reserved.') });
