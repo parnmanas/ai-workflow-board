@@ -2,28 +2,51 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core';
 import { Button } from './common/Button';
 import {
-  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, parseVaultTotp, VAULT_ACCOUNT_KINDS, vaultTotpCode,
-  type VaultEntry, type VaultTotp,
+  generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, parseVaultTotp, suggestVaultProfile, VAULT_ACCOUNT_KINDS,
+  VAULT_PROFILE_NAME, VAULT_PROVIDERS, vaultTotpCode, type VaultEntry, type VaultProvider, type VaultTotp,
 } from './personalVaultLogin';
 
 type Kind = VaultEntry['kind'];
-const KINDS: readonly Kind[] = ['website', ...VAULT_ACCOUNT_KINDS];
+const KINDS: readonly Kind[] = ['website', 'federated', ...VAULT_ACCOUNT_KINDS];
 export function kindLabel(kind: Kind): string {
   switch (kind) {
     case 'vpn': return t('VPN');
     case 'app': return t('Application');
     case 'directory': return t('Company directory (LDAP)');
+    case 'federated': return t('Linked sign-in (Google and others)');
     default: return t('Website');
   }
 }
+export function providerLabel(provider: VaultProvider): string {
+  switch (provider) {
+    case 'google': return 'Google';
+    case 'apple': return 'Apple';
+    case 'microsoft': return 'Microsoft';
+    case 'kakao': return t('Kakao');
+    case 'naver': return t('Naver');
+    case 'github': return 'GitHub';
+    default: return t('Other');
+  }
+}
+const PROFILE_HINT = () => t('Use up to 63 lowercase letters, digits and hyphens for the browser profile, starting with a letter or digit.');
 
-export function LoginForm({ entry, busy, onSave, onCancel }: {
+export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }: {
   entry?: VaultEntry;
   busy: boolean;
   onSave: (entry: VaultEntry) => void;
   onCancel: () => void;
+  /** Saved password logins the owner can name as a linked sign-in's provider account. */
+  providerLogins?: { id: string; label: string }[];
 }) {
   const [kind, setKind] = useState<Kind>(entry?.kind ?? 'website');
+  const federated = entry?.kind === 'federated' ? entry : null;
+  const passwordEntry = entry && entry.kind !== 'federated' ? entry : null;
+  const [provider, setProvider] = useState<VaultProvider>(federated?.provider ?? 'google');
+  const [account, setAccount] = useState(federated?.account ?? '');
+  // Follows the provider and account until the owner types a name of their own.
+  const [profileName, setProfileName] = useState<string | null>(federated?.profile ?? null);
+  const providerLogin = useRef<HTMLSelectElement>(null);
+  const profileField = useRef<HTMLInputElement>(null);
   const origin = useRef<HTMLInputElement>(null);
   const name = useRef<HTMLInputElement>(null);
   const address = useRef<HTMLInputElement>(null);
@@ -34,7 +57,7 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
   const [copied, setCopied] = useState(false);
   // One-time codes: the saved key (until removed) or a newly entered one.
   const totpField = useRef<HTMLInputElement>(null);
-  const [kept, setKept] = useState<VaultTotp | null>(entry?.totp ?? null);
+  const [kept, setKept] = useState<VaultTotp | null>(passwordEntry?.totp ?? null);
   const [typed, setTyped] = useState<VaultTotp | null>(null);
   const [typedInvalid, setTypedInvalid] = useState(false);
   const [preview, setPreview] = useState<{ code: string; expiresAt: number } | null>(null);
@@ -60,9 +83,10 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
   useLayoutEffect(() => {
     const field = password.current;
     if (!field) return;
-    field.value = entry?.password ?? '';
+    field.value = passwordEntry?.password ?? '';
     return () => { field.value = ''; };
-  }, [entry]);
+    // The field remounts when the kind leaves and returns from a linked sign-in.
+  }, [entry, kind === 'federated']);
   async function copyPassword() {
     try {
       if (!password.current?.value) return;
@@ -73,17 +97,33 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
   }
   function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (kind === 'federated') {
+      let site: string;
+      try { site = normalizeVaultOrigin(origin.current?.value ?? ''); }
+      catch { setError(t('Enter a domain or HTTPS origin without a path, query or fragment.')); return; }
+      let who: string;
+      try { who = normalizeVaultAccountText(account, 320, true); }
+      catch { setError(t('Enter the account you sign in with, up to 320 characters.')); return; }
+      const profile = (profileName ?? suggestVaultProfile(provider, who)).trim();
+      if (!VAULT_PROFILE_NAME.test(profile)) { setError(PROFILE_HINT()); return; }
+      const linked = providerLogin.current?.value || '';
+      setError('');
+      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, provider, account: who, profile, ...(linked ? { providerLogin: linked } : {}) });
+      return;
+    }
     if (!username.current || !password.current) return;
     const user = username.current.value;
     const secret = password.current.value;
     if (typedInvalid) { setError(t('Enter a setup key of at least 16 letters A–Z and digits 2–7, or an otpauth://totp/ link.')); return; }
-    const otp = totp ? { totp } : {};
+    const profileText = (profileField.current?.value ?? '').trim();
+    if (profileText && !VAULT_PROFILE_NAME.test(profileText)) { setError(PROFILE_HINT()); return; }
+    const extra = { ...(totp ? { totp } : {}), ...(profileText ? { profile: profileText } : {}) };
     if (kind === 'website') {
       let site: string;
       try { site = normalizeVaultOrigin(origin.current?.value ?? ''); }
       catch { setError(t('Enter a domain or HTTPS origin without a path, query or fragment.')); return; }
       setError('');
-      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, username: user, password: secret, ...otp });
+      onSave({ id: entry?.id ?? crypto.randomUUID(), kind, origin: site, username: user, password: secret, ...extra });
       return;
     }
     let label: string;
@@ -93,8 +133,9 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
       where = normalizeVaultAccountText(address.current?.value ?? '', 2048, false);
     } catch { setError(t('Enter a name of up to 200 characters and an address of up to 2,048 characters.')); return; }
     setError('');
-    onSave({ id: entry?.id ?? crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret, ...otp });
+    onSave({ id: entry?.id ?? crypto.randomUUID(), kind, name: label, address: where, username: user, password: secret, ...extra });
   }
+  const suggested = suggestVaultProfile(provider, account.trim());
   return (
     <form method="dialog" autoComplete="off" className="personal-vault-form" onSubmit={submit}>
       <fieldset disabled={busy}>
@@ -102,13 +143,26 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
         <label>{t('Type')}<select value={kind} onChange={event => { setKind(event.target.value as Kind); setError(''); }}>
           {KINDS.map(value => <option key={value} value={value}>{kindLabel(value)}</option>)}
         </select></label>
-        {kind === 'website'
-          ? <label>{t('Website domain')}<input key="origin" ref={origin} defaultValue={entry?.kind === 'website' ? entry.origin : ''} placeholder="example.com" autoCapitalize="none" spellCheck={false} required maxLength={2048} /></label>
+        {kind === 'website' || kind === 'federated'
+          ? <label>{t('Website domain')}<input key="origin" ref={origin} defaultValue={entry?.kind === 'website' || entry?.kind === 'federated' ? entry.origin : ''} placeholder="example.com" autoCapitalize="none" spellCheck={false} required maxLength={2048} /></label>
           : <>
-            <label>{t('Name')}<input key="name" ref={name} defaultValue={entry && entry.kind !== 'website' ? entry.name : ''} spellCheck={false} required maxLength={200} /></label>
-            <label>{t('Server or address (optional)')}<input key="address" ref={address} defaultValue={entry && entry.kind !== 'website' ? entry.address : ''} autoCapitalize="none" spellCheck={false} maxLength={2048} /></label>
+            <label>{t('Name')}<input key="name" ref={name} defaultValue={entry && entry.kind !== 'website' && entry.kind !== 'federated' ? entry.name : ''} spellCheck={false} required maxLength={200} /></label>
+            <label>{t('Server or address (optional)')}<input key="address" ref={address} defaultValue={entry && entry.kind !== 'website' && entry.kind !== 'federated' ? entry.address : ''} autoCapitalize="none" spellCheck={false} maxLength={2048} /></label>
           </>}
-        <label>{t('Username')}<input ref={username} defaultValue={entry?.username} autoCapitalize="none" spellCheck={false} maxLength={1024} /></label>
+        {kind === 'federated' ? <>
+          <label>{t('Sign in with')}<select value={provider} onChange={event => setProvider(event.target.value as VaultProvider)}>
+            {VAULT_PROVIDERS.map(value => <option key={value} value={value}>{providerLabel(value)}</option>)}
+          </select></label>
+          <label>{t('Account')}<input value={account} onChange={event => setAccount(event.target.value)} placeholder="name@gmail.com" autoCapitalize="none" spellCheck={false} required maxLength={320} /></label>
+          <label>{t('Browser profile')}<input value={profileName ?? suggested} onChange={event => setProfileName(event.target.value)} autoCapitalize="none" spellCheck={false} required maxLength={63} /></label>
+          <p>{t('Each Runtime Host keeps this profile’s signed-in session. Sites that use the same account can share one profile, so you sign in to the provider once per host. Open the sign-in window after saving.')}</p>
+          <label>{t('Provider account login (optional)')}<select ref={providerLogin} defaultValue={federated?.providerLogin ?? ''}>
+            <option value="">{t('None — only you sign in again')}</option>
+            {providerLogins.map(login => <option key={login.id} value={login.id}>{login.label}</option>)}
+          </select></label>
+          <p>{t('When the provider asks again, an agent with this login too can sign in with its password and one-time codes; otherwise it asks you.')}</p>
+        </> : <>
+        <label>{t('Username')}<input ref={username} defaultValue={passwordEntry?.username} autoCapitalize="none" spellCheck={false} maxLength={1024} /></label>
         <label>{t('Password')}<input ref={password} type={revealed ? 'text' : 'password'} onInput={() => setCopied(false)} spellCheck={false} autoCapitalize="none" required maxLength={4096} /></label>
         <div className="personal-vault-actions">
           <Button type="button" variant="secondary" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? t('Hide password') : t('Show password')}</Button>
@@ -116,6 +170,8 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
           <Button type="button" variant="secondary" onClick={() => void copyPassword()}>{t('Copy password to clipboard')}</Button>
         </div>
         {copied && <span role="status">{t('Password copied to the system clipboard.')}</span>}
+        <label>{t('Browser profile (optional)')}<input key={'profile-' + kind} ref={profileField} defaultValue={passwordEntry?.profile ?? ''} autoCapitalize="none" spellCheck={false} maxLength={63} /></label>
+        <p>{t('Keeps this site’s signed-in session on each Runtime Host between runs. Logins with the same profile share it.')}</p>
         <fieldset className="personal-vault-otp">
           <legend>{t('One-time codes (TOTP)')}</legend>
           {kept && !typed && <p>{t('One-time codes are set for this login.')}</p>}
@@ -134,6 +190,7 @@ export function LoginForm({ entry, busy, onSave, onCancel }: {
             }}>{t('Remove one-time codes')}</Button>
           </div>}
         </fieldset>
+        </>}
         {error && <p role="alert">{error}</p>}
         <div className="personal-vault-actions">
           <Button type="submit">{t('Save')}</Button>

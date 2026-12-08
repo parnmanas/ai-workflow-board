@@ -189,11 +189,16 @@ function printHelp(): void {
 Usage:
   awb-agent-manager                       start the manager (uses saved config)
   awb-agent-manager setup [opts]          first-run pairing wizard
-  awb-agent-manager with-logins --login ID [--login ID] [--reason TEXT] -- CMD
+  awb-agent-manager with-logins --login ID [--login ID] [--reason TEXT] [--profile-wait SEC] -- CMD
                                           request these password-manager logins (logged)
                                           and run CMD with them in its environment
   awb-agent-manager vault-otp --login ID  print the login's current one-time code
                                           (run by CMD inside with-logins; logged)
+  awb-agent-manager vault-handoff --login ID [--message TEXT] [--url URL] [--timeout MIN]
+                                          ask the owner to finish a sign-in in the login's
+                                          browser profile here; waits (run by CMD; logged)
+  awb-agent-manager browser-profile list | path NAME | open NAME [--url URL]
+                                          sign in to a login's browser profile by hand
   awb-agent-manager service install [..]  register as a background service (auto-detects host)
   awb-agent-manager service uninstall     remove the registered service
   awb-agent-manager mcp-host              run the host-tools MCP server over stdio
@@ -293,9 +298,12 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   // Personal vault logins are requested per use (and logged by the server);
   // agent processes do not receive them at spawn.
-  if (argv[0] === 'with-logins' || argv[0] === 'vault-otp') {
-    const { runVaultOtp, runWithLogins } = await import('./lib/with-logins.js');
-    process.exitCode = await (argv[0] === 'with-logins' ? runWithLogins : runVaultOtp)(argv.slice(1));
+  const vaultCommands = ['with-logins', 'vault-otp', 'vault-handoff', 'browser-profile'];
+  if (vaultCommands.includes(argv[0])) {
+    const vault = await import('./lib/with-logins.js');
+    const run = { 'with-logins': vault.runWithLogins, 'vault-otp': vault.runVaultOtp,
+      'vault-handoff': vault.runVaultHandoff, 'browser-profile': vault.runBrowserProfile }[argv[0] as 'with-logins'];
+    process.exitCode = await run(argv.slice(1));
     return;
   }
 

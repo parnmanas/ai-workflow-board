@@ -73,6 +73,7 @@ import { createRuntimeCliAdapter } from './runtime/runtime-registry.js';
 import type { AgentRuntimeConfig } from './runtime/runtime-types.js';
 import { cliDispatch, credentialProviderKind, findCliModule } from './clis/index.js';
 import { runSelfUpdate, restartManager } from './self-update.js';
+import { openProfileWindow } from './browser-profiles.js';
 import type { CliLoginManager } from './cli-login.js';
 import type { AcpAdapterUpdateResult } from './clis/acp-adapter-update.js';
 
@@ -120,7 +121,10 @@ type CommandKind =
   // **실행할 명령은 args 에 없다** — 매니저가 승인된 정본을 서버에서 다시 받아
   // 간다(claimPrivilegedCommand). 운영자가 읽고 승인한 것과 도는 것이 갈라지면
   // 승인이라는 개념 자체가 무너지기 때문이다.
-  | 'run_privileged_command';
+  | 'run_privileged_command'
+  // 개인 금고 로그인의 브라우저 프로필을 이 호스트 화면에 연다(소유자가 직접 로그인).
+  // args: { profile, url }. 창이 뜨면 바로 ack 하고, 창이 닫힐 때까지 프로필을 잠근다.
+  | 'open_browser_profile';
 
 const KNOWN_COMMANDS: ReadonlySet<CommandKind> = new Set<CommandKind>([
   'spawn_agent',
@@ -142,6 +146,7 @@ const KNOWN_COMMANDS: ReadonlySet<CommandKind> = new Set<CommandKind>([
   'update_all_clis',
   'update_acp_adapter',
   'run_privileged_command',
+  'open_browser_profile',
 ]);
 
 export interface AgentManagerCommandPayload {
@@ -416,6 +421,8 @@ export class AgentManagerCommandHandler {
         return this.#updateAcpAdapter(payload);
       case 'run_privileged_command':
         return this.#runPrivilegedCommand(payload);
+      case 'open_browser_profile':
+        return openProfileWindow(payload.args || {});
     }
   }
 

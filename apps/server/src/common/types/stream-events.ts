@@ -57,6 +57,7 @@ export type StreamEventType =
   | 'voice_announcement'     // Voice: 일이 끝났다는 음성 알림 한 줄 — UI 전용, 받는 사용자만
   | 'agent_session_proposal' // Voice: operator 의 작업 제안이 생기거나 바뀌었다 — UI 전용, 승인할 사용자만
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
+  | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed — owner only.
   | 'marketing_update';      // Marketing: 캠페인이나 그 하위 객체(채널·게시물·지출 …)가 바뀌었다 — UI 전용, 계정 스코프
 
 export interface StreamEventScope {
@@ -842,7 +843,11 @@ export type AgentManagerCommand =
   // `GET /api/agent/privileged-command/:id` 로 다시 받아 가서 실행한다 — 운영자가
   // 화면에서 읽고 승인한 것과 실제로 도는 것이 갈라지면 승인이라는 개념 자체가
   // 무너지기 때문이다. sudo_ticket 도 비밀번호가 아니라 1회용 티켓 id 다.
-  | 'run_privileged_command';
+  | 'run_privileged_command'
+  // 개인 금고 로그인의 브라우저 프로필을 그 호스트 화면에 연다(소유자가 직접 로그인).
+  // args: { account_id, login_id, profile, url }. 매니저는 창을 띄운 뒤 바로 ack 하고,
+  // 창이 닫힐 때까지 그 프로필을 잠가 둔다. 비밀번호·코드는 싣지 않는다.
+  | 'open_browser_profile';
 
 export interface AgentManagerCommandPayload {
   // The dispatch correlation id — manager echoes it on /command/ack so the
@@ -1236,6 +1241,18 @@ export interface MarketingUpdatePayload {
   kind: string;
   entity_id: string;
   action: string;
+}
+
+/** A sign-in help request opened or closed. Only the login owner's user SSE connection receives it. */
+export interface VaultHandoffPayload {
+  account_id: string;
+  handoff_id: string;
+  login_id: string;
+  /** pending | done | cancelled | expired */
+  status: string;
+  /** Set when a request opens: host and login label, and the program's message. */
+  title?: string;
+  body?: string;
 }
 
 /** Private mail metadata; only the current account owner's user SSE connection may receive this. */

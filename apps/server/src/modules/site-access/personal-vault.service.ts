@@ -1,11 +1,13 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { z } from 'zod';
 import { flushSqljs } from '../../db';
-import { Account, ApiKey, PersonalVaultAccessLog, PersonalVaultLogin, PersonalVaultLoginHost, RuntimeHost, User } from '../../entities';
+import { Account, ApiKey, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultLogin, PersonalVaultLoginHost, RuntimeHost, User } from '../../entities';
+import { activityEvents } from '../../services/activity.service';
 import { decryptStrict, encrypt, isEncrypted } from '../../services/encryption.service';
+import { AgentManagerCommandService } from '../agent-manager/agent-manager-command.service';
 import { withPersonalAccount, type VaultOwner } from './personal-account-transaction';
 import { totpCode, totpInput } from './totp';
 
@@ -16,16 +18,32 @@ const httpsOrigin = z.string().max(2048).refine(value => {
     return url.protocol === 'https:' && url.origin === value;
   } catch { return false; }
 });
+// A browser profile on each Runtime Host (`awb-agent-manager` keeps it under its
+// own home) that holds a site's signed-in session between runs. Logins that
+// share a name share the profile, so one Google session serves every site that
+// signs in with that Google account.
+export const vaultProfileName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export const VAULT_PROVIDERS = ['google', 'apple', 'microsoft', 'kakao', 'naver', 'github', 'other'] as const;
 const loginFields = {
   id: z.string().uuid(), username: z.string().max(1024), password: z.string().min(1).max(4096),
   // RFC 6238 setup key for the account's second factor. Agents receive codes, never this.
   totp: totpInput.optional(),
+  profile: vaultProfileName.optional(),
 };
 export const vaultLoginInput = z.discriminatedUnion('kind', [
   z.object({ ...loginFields, kind: z.literal('website'), origin: httpsOrigin }).strict(),
   z.object({ ...loginFields, kind: z.literal('vpn'), name: cleanText(200).min(1), address: cleanText(2048) }).strict(),
   z.object({ ...loginFields, kind: z.literal('app'), name: cleanText(200).min(1), address: cleanText(2048) }).strict(),
   z.object({ ...loginFields, kind: z.literal('directory'), name: cleanText(200).min(1), address: cleanText(2048) }).strict(),
+  // A site the owner signs in to with another account ("Sign in with Google").
+  // There is no password: the browser profile keeps the provider's and the
+  // site's sessions. `providerLogin` names the saved login of the provider
+  // account (with its one-time codes), for programs that sign in again
+  // themselves when the provider asks.
+  z.object({
+    id: z.string().uuid(), kind: z.literal('federated'), origin: httpsOrigin, provider: z.enum(VAULT_PROVIDERS),
+    account: cleanText(320), profile: vaultProfileName, providerLogin: z.string().uuid().optional(),
+  }).strict(),
 ]);
 type Login = z.infer<typeof vaultLoginInput>;
 
@@ -35,9 +53,13 @@ function readLogin(row: PersonalVaultLogin): Login {
 }
 
 function metadata(row: PersonalVaultLogin, login: Login, hostIds: string[]) {
+  if (login.kind === 'federated') return { ...login, id: row.id, revision: row.revision, hostIds, otp: false };
   const { password, totp, ...fields } = login;
   return { ...fields, id: row.id, revision: row.revision, hostIds, otp: !!totp };
 }
+
+const label = (login: Login) => login.kind === 'website' || login.kind === 'federated' ? login.origin : login.name;
+const target = (login: Login) => login.kind === 'website' || login.kind === 'federated' ? login.origin : login.address;
 
 // The number of Runtime Hosts one login can be granted to.
 export const VAULT_LOGIN_HOST_LIMIT = 50;
@@ -45,14 +67,40 @@ export const VAULT_LOGIN_HOST_LIMIT = 50;
 export const VAULT_GRANT_TTL_MS = 15 * 60_000;
 export const VAULT_REQUEST_LOGIN_LIMIT = 20;
 const LOG_PAGE_LIMIT = 200;
+// How long a login program may wait for its owner to finish a sign-in.
+export const VAULT_HANDOFF_DEFAULT_SECONDS = 600;
+export const VAULT_HANDOFF_MAX_SECONDS = 1800;
+const VAULT_HANDOFF_PENDING_LIMIT = 20;
+const OPEN_BROWSER_ACK_MS = 10_000;
 
-function envNames(id: string) {
+// PROFILE_DIR is filled in by the manager on the host; the server never knows the path.
+function envNames(id: string, login: Login): Record<string, string> {
   const prefix = 'PERSONAL_VAULT_' + id.replace(/-/g, '').toUpperCase();
-  return { username: prefix + '_USERNAME', password: prefix + '_PASSWORD' };
+  const names: Record<string, string> = login.kind === 'federated'
+    ? { account: prefix + '_ACCOUNT' }
+    : { username: prefix + '_USERNAME', password: prefix + '_PASSWORD' };
+  if (login.profile) names.profile_dir = prefix + '_PROFILE_DIR';
+  return names;
+}
+
+function issuedFields(login: Login) {
+  return [...(login.kind === 'federated' ? ['account'] : ['username', 'password']), ...(login.profile ? ['profile'] : [])].join(',');
 }
 
 function usableInEnvironment(login: Login) {
+  if (login.kind === 'federated') return !login.account.includes('\0');
   return !login.username.includes('\0') && !login.password.includes('\0');
+}
+
+const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) || null;
+
+/** An https URL without credentials, for the owner's browser window. */
+export function vaultBrowserUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -80,9 +128,19 @@ function runtimeLabel(name: string | null | undefined): string | null {
   return /^runtime:(.*):rt-[0-9a-f]{16}$/.exec(name || '')?.[1] || null;
 }
 
+type HandoffStatus = 'pending' | 'done' | 'cancelled' | 'expired';
+interface HandoffEvent { user_id: string; account_id: string; handoff_id: string; login_id: string; status: HandoffStatus; title?: string; body?: string }
+
+/** A grant check that failed, by reason; or the issue it found. */
+type GrantCheck = { denied: string; issued: PersonalVaultAccessLog | null } | { issued: PersonalVaultAccessLog; row: PersonalVaultLogin; login: Login };
+
 @Injectable()
 export class PersonalVaultService {
-  constructor(@InjectDataSource() private readonly ds: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    // Only the owner's "open sign-in window" needs it; the MCP tool lists logins without it.
+    @Optional() private readonly commands?: AgentManagerCommandService,
+  ) {}
 
   list(owner: VaultOwner) {
     return withPersonalAccount(this.ds, owner, async em => {
@@ -106,7 +164,10 @@ export class PersonalVaultService {
   reveal(owner: VaultOwner, id: string, revision: string) {
     return withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
-      const { password, totp } = readLogin(row);
+      const login = readLogin(row);
+      // A linked sign-in keeps nothing secret here; its fields are in the list.
+      if (login.kind === 'federated') return {};
+      const { password, totp } = login;
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'reveal', { fields: totp ? 'password,otp' : 'password' }));
       return { password, ...(totp ? { totp } : {}) };
     });
@@ -236,12 +297,18 @@ export class PersonalVaultService {
   async agentMetadata(accountId: string, hostId: string, keyId: string) {
     // A serialized sql.js transaction also keeps a Host from seeing an in-flight grant.
     const rows = await this.ds.transaction(em => this.grantedQuery(em, { accountId, hostId, keyId }));
+    const granted = new Set(rows.map(row => row.id));
     return rows.map(row => {
       const login = readLogin(row);
-      return { id: row.id, kind: login.kind, name: login.kind === 'website' ? login.origin : login.name,
-        target: login.kind === 'website' ? login.origin : login.address, env: envNames(row.id), otp: !!login.totp,
-        run: `awb-agent-manager with-logins --login ${row.id} -- <command>`,
-        ...(login.totp ? { otp_command: `awb-agent-manager vault-otp --login ${row.id}` } : {}) };
+      const totp = login.kind !== 'federated' && !!login.totp;
+      // A linked sign-in's provider login rides along when this host may use it too,
+      // so a program can sign in to the provider again by itself.
+      const provider = login.kind === 'federated' && login.providerLogin && granted.has(login.providerLogin) ? login.providerLogin : null;
+      return { id: row.id, kind: login.kind, name: label(login), target: target(login), env: envNames(row.id, login), otp: totp,
+        ...(login.kind === 'federated' ? { provider: login.provider, provider_login: provider } : {}),
+        ...(login.profile ? { profile: login.profile, handoff_command: `awb-agent-manager vault-handoff --login ${row.id} --message <what the owner should do>` } : {}),
+        run: `awb-agent-manager with-logins --login ${row.id}${provider ? ` --login ${provider}` : ''} -- <command>`,
+        ...(totp ? { otp_command: `awb-agent-manager vault-otp --login ${row.id}` } : {}) };
     });
   }
 
@@ -252,13 +319,9 @@ export class PersonalVaultService {
   }
 
   private agentLog(caller: VaultCaller, context: VaultRequestContext, login_id: string, action: string, extra: Partial<LogRow> = {}): LogRow {
-    const text = (value: unknown, max: number) => {
-      const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
-      return clean || null;
-    };
     return {
       account_id: caller.accountId, login_id, actor: 'agent', action, host_id: caller.hostId, key_id: caller.keyId,
-      session_id: text(context.sessionId, 200), cli: text(context.cli, 64), command: text(context.command, 300), ...extra,
+      session_id: oneLine(context.sessionId, 200), cli: oneLine(context.cli, 64), command: oneLine(context.command, 300), ...extra,
     };
   }
 
@@ -266,12 +329,12 @@ export class PersonalVaultService {
    * One login program asks for the logins it needs. Each granted login is
    * recorded before any value leaves; if one is not granted, nothing is issued
    * and the refusal is recorded. The returned token lets that same program ask
-   * for one-time codes of these logins until it expires.
+   * for one-time codes, and for its owner's help, until it expires.
    */
   async issue(caller: VaultCaller, loginIds: readonly string[], context: VaultRequestContext) {
     const ids = [...new Set(loginIds)];
     const requestId = randomUUID();
-    const reason = String(context.reason ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) || null;
+    const reason = oneLine(context.reason, 300);
     const result = await this.ds.transaction(async em => {
       const rows = await this.grantedQuery(em, caller, ids);
       const byId = new Map(rows.map(row => [row.id, row]));
@@ -290,47 +353,252 @@ export class PersonalVaultService {
       const expiresAt = new Date(Date.now() + VAULT_GRANT_TTL_MS);
       const env: Record<string, string> = {};
       for (const { id, login } of logins) {
-        const names = envNames(id);
-        env[names.username] = login.username;
-        env[names.password] = login.password;
+        const names = envNames(id, login);
+        if (login.kind === 'federated') env[names.account] = login.account;
+        else {
+          env[names.username] = login.username;
+          env[names.password] = login.password;
+        }
       }
-      await em.insert(PersonalVaultAccessLog, logins.map(({ id }) => this.agentLog(caller, context, id, 'issue', {
-        fields: 'username,password', detail: reason, request_id: requestId, token_hash: sha256(token), token_expires_at: expiresAt,
+      await em.insert(PersonalVaultAccessLog, logins.map(({ id, login }) => this.agentLog(caller, context, id, 'issue', {
+        fields: issuedFields(login), detail: reason, request_id: requestId, token_hash: sha256(token), token_expires_at: expiresAt,
       })));
       return {
         env, token, expires_at: expiresAt.toISOString(), request_id: requestId,
-        logins: logins.map(({ id, login }) => ({ id, env: envNames(id), otp: !!login.totp })),
+        logins: logins.map(({ id, login }) => ({
+          id, kind: login.kind, env: envNames(id, login), otp: login.kind !== 'federated' && !!login.totp,
+          ...(login.profile ? { profile: login.profile } : {}),
+          ...(login.kind === 'website' || login.kind === 'federated' ? { origin: login.origin } : {}),
+        })),
       };
     });
     await this.persist();
     return result;
   }
 
+  /**
+   * The program holding `token` was issued `loginId` on this host with this key,
+   * the token has not expired, and the login is still granted. Each failure is
+   * named so the caller records it.
+   */
+  private async checkGrant(em: EntityManager, caller: VaultCaller, token: string, loginId: string): Promise<GrantCheck> {
+    const issued = await em.findOne(PersonalVaultAccessLog, { where: {
+      token_hash: sha256(token), login_id: loginId, action: 'issue',
+      account_id: caller.accountId, host_id: caller.hostId, key_id: caller.keyId,
+    } });
+    if (!issued) return { denied: 'grant_invalid', issued: null };
+    if (!issued.token_expires_at || issued.token_expires_at.getTime() <= Date.now()) return { denied: 'grant_expired', issued };
+    const [row] = await this.grantedQuery(em, caller, [loginId]);
+    if (!row) return { denied: 'not_granted', issued };
+    return { issued, row, login: readLogin(row) };
+  }
+
+  private issuedContext(issued: PersonalVaultAccessLog | null): VaultRequestContext {
+    return { sessionId: issued?.session_id, cli: issued?.cli, command: issued?.command };
+  }
+
   /** A one-time code for a login issued to the program holding `token`. */
   async otp(caller: VaultCaller, token: string, loginId: string) {
     const result = await this.ds.transaction(async em => {
-      const issued = await em.findOne(PersonalVaultAccessLog, { where: {
-        token_hash: sha256(token), login_id: loginId, action: 'issue',
-        account_id: caller.accountId, host_id: caller.hostId, key_id: caller.keyId,
-      } });
-      const context: VaultRequestContext = { sessionId: issued?.session_id, cli: issued?.cli, command: issued?.command };
+      const check = await this.checkGrant(em, caller, token, loginId);
+      const context = this.issuedContext(check.issued);
       const refuse = async (detail: string) => {
         await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, loginId, 'denied',
-          { fields: 'otp', detail, request_id: issued?.request_id ?? null }));
+          { fields: 'otp', detail, request_id: check.issued?.request_id ?? null }));
         return { denied: detail };
       };
-      if (!issued) return refuse('grant_invalid');
-      if (!issued.token_expires_at || issued.token_expires_at.getTime() <= Date.now()) return refuse('grant_expired');
-      const [row] = await this.grantedQuery(em, caller, [loginId]);
-      if (!row) return refuse('not_granted');
-      const login = readLogin(row);
-      if (!login.totp) return refuse('no_otp');
-      const { code, expiresAt } = totpCode(login.totp);
+      if ('denied' in check) return refuse(check.denied);
+      if (check.login.kind === 'federated' || !check.login.totp) return refuse('no_otp');
+      const { code, expiresAt } = totpCode(check.login.totp);
       await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, loginId, 'otp',
-        { fields: 'otp', request_id: issued.request_id }));
+        { fields: 'otp', request_id: check.issued.request_id }));
       return { code, expires_at: expiresAt.toISOString() };
     });
     await this.persist();
     return result;
+  }
+
+  // ───────── Sign-in help (handoff) ─────────
+
+  private emitHandoffs(events: HandoffEvent[]) {
+    const timestamp = new Date().toISOString();
+    for (const event of events) activityEvents.emit('vault_handoff', { ...event, timestamp });
+  }
+
+  private handoffEvent(row: PersonalVaultHandoff, status: HandoffStatus): HandoffEvent {
+    return { user_id: row.user_id, account_id: row.account_id, handoff_id: row.id, login_id: row.login_id, status };
+  }
+
+  /** Closes pending requests whose time ran out; returns their events. */
+  private async expireHandoffs(em: EntityManager, where: Partial<Pick<PersonalVaultHandoff, 'id' | 'account_id' | 'user_id'>>) {
+    const now = new Date();
+    const stale = (await em.find(PersonalVaultHandoff, { where: { ...where, status: 'pending' } }))
+      .filter(row => row.expires_at.getTime() <= now.getTime());
+    if (!stale.length) return [];
+    await em.update(PersonalVaultHandoff, { id: In(stale.map(row => row.id)), status: 'pending' }, { status: 'expired', resolved_at: now });
+    await em.insert(PersonalVaultAccessLog, stale.map(row => ({
+      account_id: row.account_id, user_id: row.user_id, login_id: row.login_id, actor: 'system', action: 'handoff_expired',
+      host_id: row.host_id, key_id: row.key_id, session_id: row.session_id, cli: row.cli, command: row.command, request_id: row.request_id,
+    })));
+    return stale.map(row => this.handoffEvent({ ...row, status: 'expired' }, 'expired'));
+  }
+
+  /**
+   * The program holding `token` asks its owner to finish a sign-in by hand. The
+   * owner is notified; the program polls `handoffStatus` until the owner marks
+   * it done or cancels, or it expires. A newer request for the same login from
+   * the same program replaces an older pending one.
+   */
+  async requestHandoff(caller: VaultCaller, input: { token: string; loginId: string; url?: string | null; message?: string | null; timeoutSeconds?: number }) {
+    const seconds = Math.min(VAULT_HANDOFF_MAX_SECONDS, Math.max(60, Math.floor(input.timeoutSeconds ?? VAULT_HANDOFF_DEFAULT_SECONDS)));
+    const message = oneLine(input.message, 300);
+    const events: HandoffEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      const check = await this.checkGrant(em, caller, input.token, input.loginId);
+      const context = this.issuedContext(check.issued);
+      const refuse = async (detail: string) => {
+        await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, input.loginId, 'denied',
+          { fields: 'handoff', detail, request_id: check.issued?.request_id ?? null }));
+        return { denied: detail };
+      };
+      if ('denied' in check) return refuse(check.denied);
+      events.push(...await this.expireHandoffs(em, { account_id: caller.accountId }));
+      const replaced = await em.find(PersonalVaultHandoff, { where: {
+        account_id: caller.accountId, login_id: input.loginId, host_id: caller.hostId, key_id: caller.keyId, status: 'pending',
+      } });
+      if (replaced.length) {
+        await em.update(PersonalVaultHandoff, { id: In(replaced.map(row => row.id)) }, { status: 'cancelled', resolved_at: new Date() });
+        await em.insert(PersonalVaultAccessLog, replaced.map(row => this.agentLog(caller, context, row.login_id, 'handoff_cancelled',
+          { request_id: row.request_id, detail: 'replaced' })));
+        events.push(...replaced.map(row => this.handoffEvent(row, 'cancelled')));
+      }
+      if (await em.countBy(PersonalVaultHandoff, { account_id: caller.accountId, status: 'pending' }) >= VAULT_HANDOFF_PENDING_LIMIT) {
+        return refuse('too_many_pending');
+      }
+      const url = input.url ? vaultBrowserUrl(input.url) : (check.login.kind === 'website' || check.login.kind === 'federated' ? check.login.origin : null);
+      const row = await em.save(PersonalVaultHandoff, em.create(PersonalVaultHandoff, {
+        account_id: caller.accountId, user_id: check.row.user_id, login_id: input.loginId, host_id: caller.hostId, key_id: caller.keyId,
+        request_id: check.issued.request_id, session_id: check.issued.session_id, cli: check.issued.cli, command: check.issued.command,
+        url, message, status: 'pending', expires_at: new Date(Date.now() + seconds * 1000), resolved_at: null,
+      }));
+      await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, input.loginId, 'handoff',
+        { request_id: check.issued.request_id, detail: message }));
+      const host = await em.findOne(RuntimeHost, { where: { id: caller.hostId }, select: ['id', 'name'] });
+      events.push({ ...this.handoffEvent(row, 'pending'),
+        title: `${host?.name ?? 'Runtime Host'}: ${label(check.login)}`, body: message ?? '' });
+      return { id: row.id, status: row.status, url: row.url, expires_at: row.expires_at.toISOString() };
+    });
+    await this.persist();
+    this.emitHandoffs(events);
+    return result;
+  }
+
+  private async callerHandoff(em: EntityManager, caller: VaultCaller, id: string) {
+    const row = await em.findOne(PersonalVaultHandoff, { where: { id, account_id: caller.accountId, host_id: caller.hostId, key_id: caller.keyId } });
+    if (!row) throw new NotFoundException('vault_handoff_missing');
+    return row;
+  }
+
+  async handoffStatus(caller: VaultCaller, id: string) {
+    const events: HandoffEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      await this.callerHandoff(em, caller, id);
+      events.push(...await this.expireHandoffs(em, { id }));
+      const row = await this.callerHandoff(em, caller, id);
+      return { id: row.id, status: row.status, expires_at: row.expires_at.toISOString(), resolved_at: row.resolved_at?.toISOString() ?? null };
+    });
+    if (events.length) { await this.persist(); this.emitHandoffs(events); }
+    return result;
+  }
+
+  /** The program stopped waiting (it gave up or was interrupted). */
+  async abandonHandoff(caller: VaultCaller, id: string) {
+    const events: HandoffEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      const row = await this.callerHandoff(em, caller, id);
+      if (row.status === 'pending') {
+        await em.update(PersonalVaultHandoff, { id: row.id, status: 'pending' }, { status: 'cancelled', resolved_at: new Date() });
+        await em.insert(PersonalVaultAccessLog, this.agentLog(caller, { sessionId: row.session_id, cli: row.cli, command: row.command }, row.login_id, 'handoff_cancelled',
+          { request_id: row.request_id, detail: 'agent' }));
+        events.push(this.handoffEvent(row, 'cancelled'));
+        return { id: row.id, status: 'cancelled' };
+      }
+      return { id: row.id, status: row.status };
+    });
+    await this.persist();
+    this.emitHandoffs(events);
+    return result;
+  }
+
+  /** The owner's open requests, oldest first. */
+  async pendingHandoffs(owner: VaultOwner) {
+    const events: HandoffEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
+      events.push(...await this.expireHandoffs(em, ownerWhere(owner)));
+      const rows = await em.find(PersonalVaultHandoff, { where: { ...ownerWhere(owner), status: 'pending' }, order: { created_at: 'ASC' } });
+      const hostIds = [...new Set(rows.map(row => row.host_id))];
+      const hosts = hostIds.length ? await em.find(RuntimeHost, { where: { id: In(hostIds), account_id: owner.accountId }, select: ['id', 'name'] }) : [];
+      const keyIds = [...new Set(rows.map(row => row.key_id))];
+      const keys = keyIds.length ? await em.find(ApiKey, { where: { id: In(keyIds), account_id: owner.accountId }, select: ['id', 'name'] }) : [];
+      const hostName = new Map(hosts.map(host => [host.id, host.name]));
+      const keyLabel = new Map(keys.map(key => [key.id, runtimeLabel(key.name)]));
+      return { handoffs: rows.map(row => ({
+        id: row.id, login_id: row.login_id, host: { id: row.host_id, name: hostName.get(row.host_id) ?? null },
+        agent: keyLabel.get(row.key_id) ?? null, session_id: row.session_id, cli: row.cli, command: row.command,
+        url: row.url, message: row.message, created_at: row.created_at, expires_at: row.expires_at,
+      })) };
+    }, false);
+    // The list is a read; an expiry it found is still written and announced.
+    if (events.length) { await this.persist(); this.emitHandoffs(events); }
+    return result;
+  }
+
+  /** The owner finished the sign-in, or declined. */
+  async resolveHandoff(owner: VaultOwner, id: string, outcome: 'done' | 'cancelled') {
+    const events: HandoffEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
+      events.push(...await this.expireHandoffs(em, { ...ownerWhere(owner), id }));
+      const row = await em.findOne(PersonalVaultHandoff, { where: { ...ownerWhere(owner), id } });
+      if (!row) throw new NotFoundException('vault_handoff_missing');
+      // Already over (the program stopped, it expired, another tab answered): report it.
+      // Site-access errors reach the browser without detail, so this is not one.
+      if (row.status !== 'pending') return { id: row.id, status: row.status, changed: false };
+      await em.update(PersonalVaultHandoff, { id: row.id, status: 'pending' }, { status: outcome, resolved_at: new Date() });
+      await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.login_id, outcome === 'done' ? 'handoff_done' : 'handoff_cancelled',
+        { host_id: row.host_id, request_id: row.request_id }));
+      events.push(this.handoffEvent(row, outcome));
+      return { id: row.id, status: outcome, changed: true };
+    });
+    this.emitHandoffs(events);
+    return result;
+  }
+
+  /**
+   * The owner opens the login's browser profile on one of their Runtime Hosts to
+   * sign in by hand (the first time, or after the provider signed it out). The
+   * manager there shows the window; nothing is typed for the owner.
+   */
+  async openBrowser(owner: VaultOwner, id: string, revision: string, hostId: string) {
+    const commands = this.commands;
+    if (!commands) throw new ServiceUnavailableException('vault_host_commands_unavailable');
+    const prepared = await withPersonalAccount(this.ds, owner, async em => {
+      const row = await this.current(em, owner, id, revision);
+      const login = readLogin(row);
+      if (!login.profile) throw new BadRequestException('vault_login_has_no_profile');
+      const host = await em.findOne(RuntimeHost, { where: { id: hostId, account_id: owner.accountId, is_active: 1 }, select: ['id', 'name'] });
+      if (!host) throw new NotFoundException('vault_host_missing');
+      const instance = commands.resolveLiveManagerInstance(host.id);
+      if (!instance || instance.account_id !== owner.accountId) return null;
+      await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'open_browser', { host_id: host.id, detail: login.profile }));
+      const url = login.kind === 'website' || login.kind === 'federated' ? login.origin : vaultBrowserUrl(login.address);
+      return { instance, profile: login.profile, url };
+    });
+    // No manager is connected for that host; nothing was sent or recorded.
+    if (!prepared) return { status: 'offline' };
+    const { command_id } = await commands.issue(prepared.instance, 'open_browser_profile',
+      { account_id: owner.accountId, login_id: id, profile: prepared.profile, url: prepared.url }, owner.userId);
+    const outcome = await commands.waitForOutcome(command_id, OPEN_BROWSER_ACK_MS);
+    if (!outcome) return { status: 'sent', command_id };
+    return { status: outcome.status === 'ok' ? 'opened' : 'failed', detail: outcome.detail, command_id };
   }
 }

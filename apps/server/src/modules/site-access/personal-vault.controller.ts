@@ -57,6 +57,27 @@ export class PersonalVaultController {
     return this.vault.setHosts(owner(user, id), checked(uuid, login), data.revision, data.hostIds);
   }
 
+  // Opens the login's browser profile on one of the owner's Runtime Hosts so the
+  // owner signs in there by hand. Waits briefly for the manager's answer.
+  @Post('logins/:login/open-browser')
+  openBrowser(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
+    const data = checked(revision.extend({ hostId: uuid }), input);
+    return this.vault.openBrowser(owner(user, id), checked(uuid, login), data.revision, data.hostId);
+  }
+
+  // Sign-in help that login programs are waiting for.
+  @Get('handoffs')
+  handoffs(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
+    return this.vault.pendingHandoffs(owner(user, id));
+  }
+
+  @Post('handoffs/:handoff/:outcome')
+  resolveHandoff(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string,
+    @Param('handoff') handoff: string, @Param('outcome') outcome: string) {
+    const result = checked(z.enum(['done', 'cancel']), outcome);
+    return this.vault.resolveHandoff(owner(user, id), checked(uuid, handoff), result === 'done' ? 'done' : 'cancelled');
+  }
+
   @Post('logins/:login/remove')
   remove(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
     return this.vault.remove(owner(user, id), checked(uuid, login), checked(revision, input).revision);

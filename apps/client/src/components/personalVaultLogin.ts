@@ -7,9 +7,28 @@ export type VaultAccountKind = typeof VAULT_ACCOUNT_KINDS[number];
 export const VAULT_TOTP_ALGORITHMS = ['SHA1', 'SHA256', 'SHA512'] as const;
 // RFC 6238 setup key for the login's second factor. The server keeps it and hands agents codes.
 export interface VaultTotp { secret: string; digits: 6 | 7 | 8; period: number; algorithm: typeof VAULT_TOTP_ALGORITHMS[number] }
-export interface VaultWebsiteEntry { id: string; kind: 'website'; origin: string; username: string; password: string; totp?: VaultTotp }
-export interface VaultAccountEntry { id: string; kind: VaultAccountKind; name: string; address: string; username: string; password: string; totp?: VaultTotp }
-export type VaultEntry = VaultWebsiteEntry | VaultAccountEntry;
+// `profile` names a browser profile on each Runtime Host that keeps the signed-in session.
+export interface VaultWebsiteEntry { id: string; kind: 'website'; origin: string; username: string; password: string; totp?: VaultTotp; profile?: string }
+export interface VaultAccountEntry { id: string; kind: VaultAccountKind; name: string; address: string; username: string; password: string; totp?: VaultTotp; profile?: string }
+// A site signed in to with another account ("Sign in with Google"). No password: the browser
+// profile keeps the session, and `providerLogin` points at the saved provider account's login.
+export const VAULT_PROVIDERS = ['google', 'apple', 'microsoft', 'kakao', 'naver', 'github', 'other'] as const;
+export type VaultProvider = typeof VAULT_PROVIDERS[number];
+export interface VaultFederatedEntry { id: string; kind: 'federated'; origin: string; provider: VaultProvider; account: string; profile: string; providerLogin?: string }
+export type VaultEntry = VaultWebsiteEntry | VaultAccountEntry | VaultFederatedEntry;
+export type VaultPasswordEntry = VaultWebsiteEntry | VaultAccountEntry;
+
+export const VAULT_PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** A profile name from the provider and account, e.g. google-jane-doe. One Google account, one profile. */
+export function suggestVaultProfile(provider: string, account: string): string {
+  const local = account.split('@')[0].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return [provider, local].filter(Boolean).join('-').slice(0, 63).replace(/-+$/, '');
+}
+
+export function vaultLoginLabel(entry: { kind: VaultEntry['kind']; origin?: string; name?: string }): string {
+  return (entry.kind === 'website' || entry.kind === 'federated' ? entry.origin : entry.name) ?? '';
+}
 
 export function normalizeVaultOrigin(input: string): string {
   if (typeof input !== 'string' || input.length > 2048) throw new Error('Invalid login');

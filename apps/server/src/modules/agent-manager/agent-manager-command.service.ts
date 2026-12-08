@@ -117,6 +117,19 @@ export class AgentManagerCommandService {
   }
 
   /**
+   * The manager's ack for `command_id`, waiting up to `ms`; null when none
+   * arrived in time (the command may still run).
+   */
+  async waitForOutcome(command_id: string, ms: number) {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const outcome = this.commandLedger.getOutcome(command_id);
+      if (outcome || Date.now() >= deadline) return outcome;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /**
    * Auto-start (ticket bfdd80b7). Resolve the target agent's owning manager and,
    * if a live manager instance exists and the agent has a working_dir, issue
    * spawn_agent. Every failure is CLASSIFIED (never thrown) so the caller can

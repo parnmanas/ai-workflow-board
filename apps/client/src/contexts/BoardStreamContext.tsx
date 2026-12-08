@@ -57,6 +57,7 @@ type StreamNamedEventType =
   | 'voice_announcement'     // Voice — 일이 끝났다는 음성 알림 한 줄(받는 사용자만)
   | 'agent_session_proposal' // Voice — operator 의 작업 제안이 생기거나 정해졌다(승인할 사용자만)
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
+  | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed (owner only).
   | 'marketing_update';      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
 
 interface BoardStreamContextValue {
@@ -288,6 +289,10 @@ export function BoardStreamProvider({ children }: ProviderProps) {
       // 열린 캠페인 화면이 campaign_id 로 거르고 REST 로 다시 읽는다.
       eventSource.addEventListener('business_mail_update', (event: MessageEvent) => {
         dispatch('business_mail_update', event.data);
+      });
+      // Password manager: an agent waits for its owner to finish a sign-in (docs/site-access-security.md).
+      eventSource.addEventListener('vault_handoff', (event: MessageEvent) => {
+        dispatch('vault_handoff', event.data);
       });
       eventSource.addEventListener('marketing_update', (event: MessageEvent) => {
         dispatch('marketing_update', event.data);

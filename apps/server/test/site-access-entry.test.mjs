@@ -439,3 +439,199 @@ test('agents get logins and one-time codes only on request, and the owner sees e
   assert.deepEqual(edit.fields, ['password']);
   assert.ok(!JSON.stringify(edit).includes('rotated-vpn'));
 });
+
+test('linked sign-ins keep a browser profile, and an agent can ask its owner to finish a sign-in', async (t) => {
+  const { activityEvents } = await import('../dist/services/activity.service.js');
+  const { AgentManagerCommandService } = await import('../dist/modules/agent-manager/agent-manager-command.service.js');
+  const { CommandLedgerService } = await import('../dist/modules/agent-manager/command-ledger.service.js');
+  const { EVENT_TYPES } = await import('../dist/modules/events/event-registry.js');
+  const { app, port, modules } = await bootApp({ port: 0 });
+  t.after(() => closeTestApp(app));
+  const ds = app.get(modules.getDataSourceToken()), auth = app.get(modules.AuthService), keys = app.get(ApiKeyService);
+  const previous = process.env.AGENT_DEV_MODE;
+  process.env.AGENT_DEV_MODE = 'false';
+  t.after(() => { process.env.AGENT_DEV_MODE = previous; });
+  const save = (entity, values) => ds.getRepository(entity).save(ds.getRepository(entity).create(values));
+  const personal = async name => {
+    const user = await save('User', { name, email: name + '@example.test', status: 'active', role: 'user' });
+    const account = await save('Account', { name, kind: 'personal', owner_user_id: user.id });
+    return { user, account, token: auth.createSession(user.id) };
+  };
+  const alice = await personal('linked-owner'), bob = await personal('linked-other');
+  const host = async (account, name) => {
+    const row = await save('RuntimeHost', { name, account_id: account.id, is_active: 1 });
+    return { host: row, key: (await keys.createApiKey({ name: 'runtime:Shop bot:rt-0123456789abcdef', host_id: row.id, account_id: account.id, scope: 'full' })).raw_key };
+  };
+  const desk = await host(alice.account, 'linked-desk'), other = await host(alice.account, 'linked-other-host');
+  const base = 'http://127.0.0.1:' + port;
+  const call = async (path = '', data, token = alice.token, account = alice.account.id) => {
+    const res = await fetch(base + '/api/site-access/vault' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'X-Account-Id': account, 'Content-Type': 'application/json' },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const agent = async (path, key, data) => {
+    const res = await fetch(base + '/api/agent-manager/vault/' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { 'X-Agent-Key': key, 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const events = [];
+  const onHandoff = event => events.push(event);
+  activityEvents.on('vault_handoff', onHandoff);
+  t.after(() => activityEvents.off('vault_handoff', onHandoff));
+
+  const google = { id: randomUUID(), kind: 'website', origin: 'https://accounts.google.com', username: 'jane@gmail.example', password: 'google-password', profile: 'google-jane' };
+  const shop = { id: randomUUID(), kind: 'federated', origin: 'https://shop.example.test', provider: 'google', account: 'jane@gmail.example', profile: 'google-jane' };
+  assert.equal((await call('/logins', { entries: [{ ...shop, password: 'nope' }] })).status, 400);
+  assert.equal((await call('/logins', { entries: [{ ...shop, profile: 'Bad Name' }] })).status, 400);
+  assert.equal((await call('/logins', { entries: [{ ...shop, profile: undefined }] })).status, 400);
+  assert.equal((await call('/logins', { entries: [google, shop] })).status, 201);
+  let listed = (await call()).body.logins;
+  const googleRow = listed.find(row => row.kind === 'website'), shopRow = listed.find(row => row.kind === 'federated');
+  assert.equal(googleRow.profile, 'google-jane');
+  assert.ok(!('password' in googleRow));
+  // Name the provider account's login on the linked sign-in.
+  assert.equal((await call('/logins/' + shopRow.id + '/edit', { revision: shopRow.revision, entry: { ...shop, providerLogin: googleRow.id } })).status, 201);
+  listed = (await call()).body.logins;
+  const linked = listed.find(row => row.id === shopRow.id);
+  assert.deepEqual({ kind: linked.kind, provider: linked.provider, account: linked.account, profile: linked.profile, providerLogin: linked.providerLogin, otp: linked.otp },
+    { kind: 'federated', provider: 'google', account: 'jane@gmail.example', profile: 'google-jane', providerLogin: googleRow.id, otp: false });
+  // Nothing secret to reveal, so nothing is recorded as revealed.
+  assert.deepEqual((await call('/logins/' + shopRow.id + '/reveal', { revision: linked.revision })).body, {});
+  assert.equal((await call('/logins/' + shopRow.id + '/host', { revision: linked.revision, hostIds: [desk.host.id] })).status, 201);
+
+  // The agent sees the profile, and the provider login only once this host may use it too.
+  let metadata = await connectHost(base, desk.key);
+  let shopMeta = (await metadata()).find(row => row.id === shopRow.id);
+  assert.equal(shopMeta.profile, 'google-jane');
+  assert.equal(shopMeta.provider, 'google');
+  assert.equal(shopMeta.provider_login, null);
+  assert.equal(shopMeta.run, `awb-agent-manager with-logins --login ${shopRow.id} -- <command>`);
+  assert.match(shopMeta.handoff_command, /^awb-agent-manager vault-handoff --login /);
+  assert.ok(!('otp_command' in shopMeta));
+  const prefix = id => 'PERSONAL_VAULT_' + id.replaceAll('-', '').toUpperCase();
+  assert.deepEqual(shopMeta.env, { account: prefix(shopRow.id) + '_ACCOUNT', profile_dir: prefix(shopRow.id) + '_PROFILE_DIR' });
+  const googleNow = (await call()).body.logins.find(row => row.id === googleRow.id);
+  await call('/logins/' + googleRow.id + '/host', { revision: googleNow.revision, hostIds: [desk.host.id] });
+  shopMeta = (await (await connectHost(base, desk.key))()).find(row => row.id === shopRow.id);
+  assert.equal(shopMeta.provider_login, googleRow.id);
+  assert.equal(shopMeta.run, `awb-agent-manager with-logins --login ${shopRow.id} --login ${googleRow.id} -- <command>`);
+
+  // Issue: the account and the profile name; the manager fills in the directory.
+  const context = { session_id: 'session-linked', cli: 'codex', command: 'node shop.mjs', reason: 'order history' };
+  const issue = await agent('logins', desk.key, { logins: [shopRow.id, googleRow.id], ...context });
+  assert.equal(issue.status, 200);
+  assert.equal(issue.body.env[prefix(shopRow.id) + '_ACCOUNT'], 'jane@gmail.example');
+  assert.ok(!Object.keys(issue.body.env).some(name => name.endsWith('_PROFILE_DIR')));
+  assert.deepEqual(issue.body.logins.find(row => row.id === shopRow.id),
+    { id: shopRow.id, kind: 'federated', env: shopMeta.env, otp: false, profile: 'google-jane', origin: 'https://shop.example.test' });
+  assert.equal(issue.body.logins.find(row => row.id === googleRow.id).profile, 'google-jane');
+  const token = issue.body.token;
+
+  // Sign-in help: refused without this program's grant, or from another host's key.
+  const refusedHandoff = async (key, body, reason) => {
+    const res = await agent('handoffs', key, body);
+    assert.equal(res.status, 403, reason);
+    assert.deepEqual(res.body, { error: 'vault_handoff_refused', reason });
+  };
+  await refusedHandoff(desk.key, { token: 'x'.repeat(43), login: shopRow.id }, 'grant_invalid');
+  await refusedHandoff(other.key, { token, login: shopRow.id }, 'grant_invalid');
+  assert.equal((await agent('handoffs', desk.key, { token, login: shopRow.id, url: 'http://shop.example.test/login' })).status, 400);
+  assert.equal(events.length, 0);
+
+  const first = await agent('handoffs', desk.key, { token, login: shopRow.id, message: 'Google wants the password again' });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.status, 'pending');
+  assert.equal(first.body.url, 'https://shop.example.test');
+  assert.ok(Date.parse(first.body.expires_at) - Date.now() > 9 * 60_000);
+  assert.deepEqual(events.at(-1), { user_id: alice.user.id, account_id: alice.account.id, handoff_id: first.body.id, login_id: shopRow.id,
+    status: 'pending', title: 'linked-desk: https://shop.example.test', body: 'Google wants the password again', timestamp: events.at(-1).timestamp });
+  // Only the owner's own stream carries it.
+  const definition = EVENT_TYPES.find(entry => entry.eventType === 'vault_handoff');
+  const envelope = definition.map(events.at(-1));
+  assert.equal(definition.filter(envelope, { type: 'user', userId: alice.user.id }), true);
+  assert.equal(definition.filter(envelope, { type: 'user', userId: bob.user.id }), false);
+  assert.equal(definition.filter(envelope, { type: 'agent', agentId: desk.host.id }), false);
+
+  // A second request from the same program replaces the first.
+  const second = await agent('handoffs', desk.key, { token, login: shopRow.id, url: 'https://accounts.google.com/signin', message: 'Approve the phone prompt', timeout_seconds: 120 });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.url, 'https://accounts.google.com/signin');
+  assert.equal((await agent('handoffs/' + first.body.id, desk.key)).body.status, 'cancelled');
+  assert.equal((await agent('handoffs/' + second.body.id, other.key)).status, 404);
+  const pending = (await call('/handoffs')).body.handoffs;
+  assert.equal(pending.length, 1);
+  assert.deepEqual({ id: pending[0].id, login: pending[0].login_id, host: pending[0].host, agent: pending[0].agent, session: pending[0].session_id, message: pending[0].message },
+    { id: second.body.id, login: shopRow.id, host: { id: desk.host.id, name: 'linked-desk' }, agent: 'Shop bot', session: 'session-linked', message: 'Approve the phone prompt' });
+  assert.equal((await call('/handoffs', undefined, bob.token, bob.account.id)).body.handoffs.length, 0);
+  assert.equal((await call('/handoffs/' + second.body.id + '/done', {}, bob.token, bob.account.id)).status, 404);
+
+  // The owner finishes; the waiting program sees it.
+  assert.equal((await call('/handoffs/' + second.body.id + '/done', {})).status, 201);
+  assert.equal((await agent('handoffs/' + second.body.id, desk.key)).body.status, 'done');
+  assert.deepEqual((await call('/handoffs/' + second.body.id + '/cancel', {})).body, { id: second.body.id, status: 'done', changed: false });
+  assert.equal(events.at(-1).status, 'done');
+
+  // Unanswered requests expire, and a program can stop waiting.
+  const third = await agent('handoffs', desk.key, { token, login: googleRow.id });
+  assert.equal(third.body.url, 'https://accounts.google.com');
+  await ds.getRepository('PersonalVaultHandoff').update({ id: third.body.id }, { expires_at: new Date(Date.now() - 1000) });
+  assert.equal((await call('/handoffs')).body.handoffs.length, 0);
+  assert.equal((await agent('handoffs/' + third.body.id, desk.key)).body.status, 'expired');
+  const fourth = await agent('handoffs', desk.key, { token, login: googleRow.id });
+  assert.equal((await agent('handoffs/' + fourth.body.id + '/cancel', desk.key, {})).body.status, 'cancelled');
+  await ds.getRepository('PersonalVaultAccessLog').update({ request_id: issue.body.request_id, action: 'issue' }, { token_expires_at: new Date(0) });
+  await refusedHandoff(desk.key, { token, login: shopRow.id }, 'grant_expired');
+
+  // Opening the sign-in window goes to that host's manager and waits for its answer.
+  const commands = app.get(AgentManagerCommandService), ledger = app.get(CommandLedgerService);
+  const instance = { instance_id: 'linked-instance', agent_id: desk.host.id, host_id: desk.host.id, account_id: alice.account.id, mode: 'manager' };
+  let online = false;
+  t.mock.method(commands, 'resolveLiveManagerInstance', id => online && id === desk.host.id ? instance : null);
+  const sent = [];
+  let answer = { status: 'ok', detail: 'opened browser profile google-jane (pid 4242)' };
+  const onCommand = payload => {
+    if (payload.command !== 'open_browser_profile') return;
+    sent.push(payload);
+    if (answer) ledger.recordOutcome(ledger.consume(payload.command_id), answer.status, answer.detail);
+  };
+  activityEvents.on('agent_manager_command', onCommand);
+  t.after(() => activityEvents.off('agent_manager_command', onCommand));
+  const shopNow = (await call()).body.logins.find(row => row.id === shopRow.id);
+  const open = body => call('/logins/' + shopRow.id + '/open-browser', { revision: shopNow.revision, hostId: desk.host.id, ...body });
+  assert.deepEqual((await open()).body, { status: 'offline' });
+  assert.equal(sent.length, 0);
+  online = true;
+  const opened = await open();
+  assert.equal(opened.status, 201);
+  assert.deepEqual({ status: opened.body.status, detail: opened.body.detail }, { status: 'opened', detail: answer.detail });
+  assert.deepEqual(sent.at(-1).args, { account_id: alice.account.id, login_id: shopRow.id, profile: 'google-jane', url: 'https://shop.example.test' });
+  answer = { status: 'error', detail: 'no Chrome, Chromium or Edge found on this host; install one or set AWB_BROWSER' };
+  assert.deepEqual((await open()).body.status, 'failed');
+  assert.equal((await open({ hostId: randomUUID() })).status, 404);
+  assert.equal((await call('/logins/' + shopRow.id + '/open-browser', { revision: shopNow.revision, hostId: desk.host.id }, bob.token, bob.account.id)).status, 404);
+  // A login without a profile has no window to open.
+  const plain = { id: randomUUID(), kind: 'vpn', name: 'VPN', address: '', username: 'u', password: 'p' };
+  await call('/logins', { entries: [plain] });
+  const plainRow = (await call()).body.logins.find(row => row.kind === 'vpn');
+  assert.equal((await call('/logins/' + plainRow.id + '/open-browser', { revision: plainRow.revision, hostId: desk.host.id })).status, 400);
+
+  // Every step is in the owner's log, without values or messages leaking anything secret.
+  const entries = (await call('/logs')).body.entries;
+  const text = JSON.stringify(entries);
+  for (const value of ['google-password', token]) assert.ok(!text.includes(value), 'log leaks ' + value);
+  const actions = entries.map(entry => `${entry.actor}:${entry.action}${entry.detail && entry.action.startsWith('handoff_') ? ':' + entry.detail : ''}`);
+  for (const action of ['agent:handoff', 'agent:handoff_cancelled:replaced', 'owner:handoff_done', 'system:handoff_expired', 'agent:handoff_cancelled:agent', 'owner:open_browser']) {
+    assert.ok(actions.includes(action), action);
+  }
+  const issued = entries.find(entry => entry.action === 'issue' && entry.login_id === shopRow.id);
+  assert.deepEqual(issued.fields, ['account', 'profile']);
+  assert.deepEqual(entries.find(entry => entry.action === 'issue' && entry.login_id === googleRow.id).fields, ['username', 'password', 'profile']);
+  const asked = entries.find(entry => entry.action === 'handoff' && entry.detail === 'Approve the phone prompt');
+  assert.deepEqual([asked.session_id, asked.request_id, asked.host.name], ['session-linked', issue.body.request_id, 'linked-desk']);
+  const window = entries.find(entry => entry.action === 'open_browser');
+  assert.deepEqual([window.host.name, window.detail], ['linked-desk', 'google-jane']);
+  assert.ok(entries.some(entry => entry.action === 'denied' && entry.fields.includes('handoff') && entry.detail === 'grant_expired'));
+  assert.ok(!entries.some(entry => entry.action === 'reveal' && entry.login_id === shopRow.id));
+  assert.equal(entries.filter(entry => entry.action === 'open_browser').length, 2);
+});

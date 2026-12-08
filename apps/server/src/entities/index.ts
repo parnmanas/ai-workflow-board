@@ -28,6 +28,7 @@ export { McpOAuthActivity } from './McpOAuthActivity';
 export { PersonalVaultLogin } from './PersonalVaultLogin';
 export { PersonalVaultLoginHost } from './PersonalVaultLoginHost';
 export { PersonalVaultAccessLog } from './PersonalVaultAccessLog';
+export { PersonalVaultHandoff } from './PersonalVaultHandoff';
 export { UserDevice } from './UserDevice';
 export { TicketReadState } from './TicketReadState';
 export { TicketAttachment } from './TicketAttachment';

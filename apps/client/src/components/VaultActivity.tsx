@@ -13,6 +13,7 @@ export interface VaultActivityEntry {
 const FIELD_LABELS: Record<string, () => string> = {
   username: () => t('username'), password: () => t('password'), otp: () => t('one-time code'),
   origin: () => t('website'), name: () => t('name'), address: () => t('address'), kind: () => t('type'),
+  account: () => t('account'), profile: () => t('browser profile'), provider: () => t('provider'), providerLogin: () => t('provider account login'),
 };
 const REFUSALS: Record<string, () => string> = {
   not_granted: () => t('this host is not allowed'),
@@ -20,6 +21,7 @@ const REFUSALS: Record<string, () => string> = {
   grant_invalid: () => t('not issued to this login program'),
   grant_expired: () => t('the login program’s permission expired'),
   no_otp: () => t('no one-time codes are set'),
+  too_many_pending: () => t('too many sign-in requests are waiting'),
 };
 
 function fieldList(fields: string[]) {
@@ -30,7 +32,16 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
   switch (entry.action) {
     case 'issue': return t('Issued {fields} to an agent', { fields: fieldList(entry.fields) });
     case 'otp': return t('Issued a one-time code to an agent');
-    case 'denied': return t('Refused an agent request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+    case 'denied': return entry.fields.includes('handoff')
+      ? t('Refused an agent’s sign-in help request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) })
+      : t('Refused an agent request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+    case 'handoff': return entry.detail ? t('An agent asked you to finish the sign-in: {message}', { message: entry.detail }) : t('An agent asked you to finish the sign-in');
+    case 'handoff_done': return t('You finished the sign-in an agent asked for');
+    case 'handoff_cancelled':
+      if (entry.actor === 'owner') return t('You declined an agent’s sign-in request');
+      return entry.detail === 'replaced' ? t('A newer sign-in request replaced this one') : t('The agent stopped waiting for the sign-in');
+    case 'handoff_expired': return t('Nobody answered the sign-in request in time');
+    case 'open_browser': return t('You opened the sign-in window on {host}', { host: entry.host?.name ?? t('Unavailable host') });
     case 'reveal': return t('You opened this login');
     case 'create': return t('You saved this login');
     case 'edit': return entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');

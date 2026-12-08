@@ -110,7 +110,7 @@ async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Pr
   finally { if (inFlight.get(key) === pending) inFlight.delete(key); }
 }
 
-const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD)$/i;
+const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD|ACCOUNT|PROFILE_DIR)$/i;
 
 // Personal vault logins reach a process only through a logged with-logins
 // request. Spawns strip them — stale inherited values, board/CLI overrides,

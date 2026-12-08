@@ -71,3 +71,30 @@ test('one-time code setup accepts printed keys and otpauth links, and the previe
   }
   assert.equal((await vaultTotpCode({ ...config, secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA', algorithm: 'SHA256' }, 59_000)).code, '46119246');
 });
+
+test('linked sign-ins get a shareable profile name and read like the other logins', async () => {
+  const { suggestVaultProfile, vaultLoginLabel, VAULT_PROFILE_NAME } = await import('../src/components/personalVaultLogin.ts');
+  assert.equal(suggestVaultProfile('google', 'Jane.Doe+shop@gmail.com'), 'google-jane-doe-shop');
+  assert.equal(suggestVaultProfile('kakao', ''), 'kakao');
+  const long = suggestVaultProfile('microsoft', 'x'.repeat(80) + '@example.com');
+  assert.ok(long.length <= 63 && VAULT_PROFILE_NAME.test(long));
+  for (const name of ['google-jane', 'a', '0-x']) assert.ok(VAULT_PROFILE_NAME.test(name), name);
+  for (const name of ['', '-x', 'Google', 'a b', 'a/b', 'x'.repeat(64)]) assert.ok(!VAULT_PROFILE_NAME.test(name), name);
+  assert.equal(vaultLoginLabel({ kind: 'federated', origin: 'https://shop.example' }), 'https://shop.example');
+  assert.equal(vaultLoginLabel({ kind: 'vpn', name: 'Office VPN' }), 'Office VPN');
+});
+
+test('login activity names each step of a sign-in an agent asked the owner for', async () => {
+  const { describeVaultActivity } = await import('../src/components/VaultActivity.tsx');
+  const entry = (action, extra = {}) => describeVaultActivity({ id: '1', at: '', actor: 'agent', action, fields: [], login_id: null, request_id: null,
+    host: null, agent: null, session_id: null, cli: null, command: null, detail: null, ...extra });
+  assert.equal(entry('issue', { fields: ['account', 'profile'] }), 'Issued account, browser profile to an agent');
+  assert.equal(entry('handoff', { detail: 'Approve the phone prompt' }), 'An agent asked you to finish the sign-in: Approve the phone prompt');
+  assert.equal(entry('handoff_done', { actor: 'owner' }), 'You finished the sign-in an agent asked for');
+  assert.equal(entry('handoff_cancelled', { actor: 'owner' }), 'You declined an agent’s sign-in request');
+  assert.equal(entry('handoff_cancelled', { detail: 'replaced' }), 'A newer sign-in request replaced this one');
+  assert.equal(entry('handoff_cancelled', { detail: 'agent' }), 'The agent stopped waiting for the sign-in');
+  assert.equal(entry('handoff_expired', { actor: 'system' }), 'Nobody answered the sign-in request in time');
+  assert.equal(entry('open_browser', { actor: 'owner', host: { id: 'h', name: 'ralf' } }), 'You opened the sign-in window on ralf');
+  assert.equal(entry('denied', { fields: ['handoff'], detail: 'grant_expired' }), 'Refused an agent’s sign-in help request: the login program’s permission expired');
+});

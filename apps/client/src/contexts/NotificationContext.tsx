@@ -504,6 +504,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     announce({ source: 'mail', title: event.title || translate('메일 알림'), body: event.body || '', tag: `mail:${event.notification_id}`,
       navigateTo: `/business/mail?message=${encodeURIComponent(event.message_id)}` });
   });
+  // An agent is waiting for its owner to finish a sign-in (password manager).
+  useBoardStreamEvent('vault_handoff', (frame: any) => {
+    const event = unwrapStreamEvent(frame);
+    if (!user || event?.status !== 'pending' || !event.handoff_id) return;
+    announce({ source: 'admin', title: translate('Sign-in help requested') + (event.title ? ` — ${event.title}` : ''), body: event.body || '',
+      tag: `vault-handoff:${event.handoff_id}`, navigateTo: '/settings/password-manager' });
+  });
   useBoardStreamEvent('user_mention', (rawFrame: any) => {
     if (!user) return;
     const raw = unwrapStreamEvent(rawFrame);

@@ -37,6 +37,7 @@ import {
   OrchestrationUpdatePayload,
   MarketingUpdatePayload,
   BusinessMailUpdatePayload,
+  VaultHandoffPayload,
   TicketReadsClearedPayload,
   CliLoginProgressPayload,
   OntologyGraphProgressPayload,
@@ -1644,6 +1645,18 @@ export const EVENT_TYPES: EventDefinition[] = [
     },
     filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
     flatten: (env) => ({ event_type: 'business_mail_update', ...(env.payload as object), timestamp: env.timestamp }),
+  },
+
+  // Sign-in help requests name the owner's login and host: only that owner, never a Runtime Host.
+  {
+    eventType: 'vault_handoff', emitterEvent: 'vault_handoff',
+    map(event: any) {
+      const payload: VaultHandoffPayload = { account_id: event.account_id, handoff_id: event.handoff_id, login_id: event.login_id,
+        status: event.status, title: event.title, body: event.body };
+      return { payload, scope: { user_id: event.user_id, account_id: event.account_id }, timestamp: event.timestamp };
+    },
+    filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
+    flatten: (env) => ({ event_type: 'vault_handoff', ...(env.payload as object), timestamp: env.timestamp }),
   },
 
   // ───────── marketing_update ─────────
