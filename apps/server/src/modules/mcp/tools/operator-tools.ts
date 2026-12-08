@@ -170,7 +170,7 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
 
   server.tool(
     'continue_unfinished_session',
-    'During a scheduled host check, continue an idle non-operator AWB session on your own Host after reading its recent messages. '
+    'During a scheduled session check, the account\'s session-check operator continues an idle non-operator AWB session on any of the account\'s Hosts after reading its recent messages. '
       + 'Pass the latest message id from get_session_messages. Sends a fixed prompt once per existing user request.',
     {
       manager_id: z.string().min(1), cli: z.string().min(1), session_id: z.string().min(1),

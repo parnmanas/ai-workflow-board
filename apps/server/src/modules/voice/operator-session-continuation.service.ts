@@ -5,11 +5,12 @@ import { DataSource } from 'typeorm';
 import { agentSessionAcceptsPrompt, type AgentSessionEventRecord } from '../../common/types/agent-sessions';
 import { flushSqljs } from '../../db';
 import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
+import { RuntimeHost } from '../../entities/RuntimeHost';
 import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
 import { AgentSessionError, AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { resolveSessionCaller } from '../agent-sessions/session-caller';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
-import { readOperators } from './operator-config';
+import { readOperators, sessionCheckerOf } from './operator-config';
 import { OperatorDecisionService } from './operator-decision.service';
 import { sessionCheckSkillAssigned } from './operator-host-check.service';
 import { OperatorReportService } from './operator-report.service';
@@ -36,17 +37,22 @@ export class OperatorSessionContinuationService {
 
   async resume(caller: McpAgentContext | undefined, input: ReviewTarget) {
     const op = await this.decisions.operatorFor(caller);
-    const { owner, accountId, hostId } = await resolveSessionCaller(this.dataSource, caller);
+    const { owner, accountId } = await resolveSessionCaller(this.dataSource, caller);
     const { manager_id, cli, session_id } = input;
-    if (op.account_id !== accountId || hostId !== manager_id || op.manager_id !== manager_id || this.decisions.userOf(op) !== owner.id) {
+    // Only the account's dedicated session-check operator continues sessions, on any active Host of that account.
+    if (!op.session_checker || op.account_id !== accountId || this.decisions.userOf(op) !== owner.id) {
       throw new AgentSessionError(403, 'host_check_scope');
     }
     const reviewTurn = this.reports.hostCheckTurnInProgress(op.id);
     if (!reviewTurn) throw new AgentSessionError(403, 'host_check_turn_required');
     const checkAssignment = async () => {
       const operators = await readOperators(this.dataSource);
-      if (!operators.some(o => o.id === op.id && o.manager_id === manager_id && o.account_id === accountId
-        && o.session_id === op.session_id && o.cli === op.cli && o.created_by === owner.id)) throw new AgentSessionError(403, 'host_check_scope');
+      const checker = sessionCheckerOf(operators, accountId);
+      if (!checker || checker.id !== op.id || checker.manager_id !== op.manager_id || checker.session_id !== op.session_id
+        || checker.cli !== op.cli || checker.created_by !== owner.id) throw new AgentSessionError(403, 'host_check_scope');
+      if (!await this.dataSource.getRepository(RuntimeHost).existsBy({ id: manager_id, account_id: accountId, is_active: 1 })) {
+        throw new AgentSessionError(403, 'host_check_scope');
+      }
       if (operators.some(o => o.manager_id === manager_id && o.cli === cli && o.session_id === session_id)) {
         throw new AgentSessionError(409, 'operator_target');
       }

@@ -469,7 +469,13 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
           {operators.map((op) => (
             <div key={op.id} data-operator-id={op.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md }}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: tokens.colors.textPrimary }}>🎙 {op.name}</div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: tokens.colors.textPrimary }}>
+                  🎙 {op.name}
+                  {op.session_checker && (
+                    <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: tokens.colors.textSecondary, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.sm, padding: '1px 6px' }}>
+                      {translate('세션 점검 전담')}</span>
+                  )}
+                </div>
                 <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {op.aliases.length ? translate('also: {0} · ', { 0: op.aliases.join(', ') }) : ''}{hostName(op.manager_id)} · {runtimeLabel(op.cli)}{op.title ? ` · ${op.title}` : ''}
                 </div>

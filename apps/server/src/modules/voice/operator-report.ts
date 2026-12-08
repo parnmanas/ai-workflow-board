@@ -104,6 +104,15 @@ export function routeOperators(operators: readonly OperatorEntry[], managerId: s
 }
 
 /**
+ * 작업 보고를 받을 operator. 세션 점검 전담은 빼서 그 세션이 점검 기록으로만 남게 한다 — 다만 점검 전담밖에
+ * 없으면 보고가 사라지지 않도록 그 operator 가 받는다.
+ */
+export function reportRecipients(operators: readonly OperatorEntry[]): OperatorEntry[] {
+  const regular = operators.filter((op) => !op.session_checker);
+  return regular.length ? regular : [...operators];
+}
+
+/**
  * 같은 세션의 보고가 쌓이면 새것이 옛것을 대신한다(끝난 뒤의 "대기" 보고는 의미가 없다). operator 가 시킨 작업의
  * 결과만은 대신하지 않는다 — 그 뒤에 사용자가 같은 세션에 다른 일을 시켜도 operator 는 자기가 시킨 일의 결과를 받아야 한다.
  */

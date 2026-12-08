@@ -19,7 +19,9 @@ import {
   createOperatorEntry,
   operatorNameKey,
   patchOperatorEntry,
+  putOperatorEntry,
   readOperators,
+  sessionCheckerOf,
   updateOperators,
 } from '../dist/modules/voice/operator-config.js';
 
@@ -83,6 +85,25 @@ test('names and aliases call exactly one operator; aliases are tidied', () => {
   const renamed = patchOperatorEntry(jarvis, { name: 'Jarvis', aliases: '자비스' }, [jarvis, friday]);
   assert.deepEqual(renamed.aliases, ['자비스'], 'an operator may keep its own names');
   assert.equal(renamed.session_id, 's1', 'renaming never moves the operator to another session');
+});
+
+test('each account has at most one session-check operator; choosing another hands the role over', () => {
+  const jarvis = createOperatorEntry({ name: 'Jarvis', account_id: 'acct-1', session_checker: true, ...session(1) }, 'u1', []);
+  const friday = createOperatorEntry({ name: 'Friday', account_id: 'acct-1', ...session(2) }, 'u1', [jarvis]);
+  const elsewhere = createOperatorEntry({ name: 'Karen', account_id: 'acct-2', session_checker: true, ...session(3) }, 'u2', []);
+  assert.equal(friday.session_checker, false, 'a new operator is not the checker unless asked');
+  let list = [jarvis, elsewhere];
+  list = putOperatorEntry(list, friday);
+  assert.deepEqual(list.map((op) => op.id), [jarvis.id, elsewhere.id, friday.id]);
+  assert.equal(sessionCheckerOf(list, 'acct-1').id, jarvis.id);
+  const renamed = patchOperatorEntry(jarvis, { name: 'Jarvis 2' }, list);
+  assert.equal(renamed.session_checker, true, 'editing the name keeps the role');
+  list = putOperatorEntry(list, patchOperatorEntry(friday, { session_checker: true }, list));
+  assert.equal(sessionCheckerOf(list, 'acct-1').id, friday.id);
+  assert.equal(list.find((op) => op.id === jarvis.id).session_checker, false, 'the previous checker steps down');
+  assert.equal(sessionCheckerOf(list, 'acct-2').id, elsewhere.id, 'another account keeps its own checker');
+  list = putOperatorEntry(list, patchOperatorEntry(list.find((op) => op.id === friday.id), { session_checker: false }, list));
+  assert.equal(sessionCheckerOf(list, 'acct-1'), undefined);
 });
 
 test('overlapping registrations do not overwrite each other', async () => {

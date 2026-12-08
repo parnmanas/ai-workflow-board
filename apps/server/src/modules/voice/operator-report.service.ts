@@ -11,6 +11,7 @@ import {
   composeReportPrompt,
   isUrgentReport,
   mergeReport,
+  reportRecipients,
   routeOperators,
   type SessionReport,
 } from './operator-report';
@@ -192,11 +193,11 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     if (!host?.is_active || !host.account_id) return false;
     const owner = await this.dataSource.getRepository('Account').findOneBy({ id: host.account_id });
     if (!owner?.owner_user_id || (report.user_id && report.user_id !== owner.owner_user_id)) return false;
-    const operators = (await cachedOperators(this.dataSource)).filter(op => op.account_id === host.account_id);
-    const candidates = routeOperators(operators, report.session.manager_id, this.#lastConversation)
+    const operators = (await cachedOperators(this.dataSource)).filter(op => op.account_id === host.account_id)
       .filter((op) => !report.tried.includes(op.id));
-    // operator 가 시킨 작업의 결과는 시킨 operator 에게 먼저 — 닿지 못하면 평소 순서의 다음 후보로.
-    const operator = (report.delegated && candidates.find((op) => op.id === report.delegated!.operator_id)) || candidates[0];
+    const candidates = routeOperators(reportRecipients(operators), report.session.manager_id, this.#lastConversation);
+    // operator 가 시킨 작업의 결과는 시킨 operator 에게 먼저(점검 전담이라도) — 닿지 못하면 평소 순서의 다음 후보로.
+    const operator = (report.delegated && operators.find((op) => op.id === report.delegated!.operator_id)) || candidates[0];
     if (!operator) return false;
     // 그 세션의 driver 를 모르면(서버 재시작 뒤 아무도 다시 열지 않았다) operator 를 등록한 사용자에게 간다.
     const queued: QueuedReport = report.user_id ? report : { ...report, user_id: owner.owner_user_id };

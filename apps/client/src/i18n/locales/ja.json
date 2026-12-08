@@ -7412,5 +7412,8 @@
   "Runtime Host is offline": "Runtime Host はオフラインです",
   "Update Agent Manager to change chat agent settings": "チャットエージェントの設定を変更するには Agent Manager を更新してください",
   "Settings applied and this chat session reopened.": "設定を適用し、このチャットセッションを開き直しました。",
-  "Hermes profiles are shared across rooms and cannot be changed here.": "Hermes プロファイルは複数のルームで共有されるため、ここでは変更できません。"
+  "Hermes profiles are shared across rooms and cannot be changed here.": "Hermes プロファイルは複数のルームで共有されるため、ここでは変更できません。",
+  "세션 점검 전담": "セッション点検担当",
+  "Session check operator": "セッション点検担当オペレーター",
+  "매 정시와 Agent Manager가 다시 시작할 때 이 operator가 계정의 모든 호스트 세션을 점검하고 멈춘 작업을 이어서 진행시킵니다. 계정마다 한 명이며, 다른 operator에게는 점검 메시지가 가지 않습니다. 작업 보고는 다른 operator가 받습니다.": "毎正時と Agent Manager の再起動時に、このオペレーターがアカウントの全ホストのセッションを点検し、途中で止まった作業を再開させます。アカウントごとに1人で、他のオペレーターには点検メッセージが届きません。作業報告は他のオペレーターが受け取ります。"
 }

@@ -943,7 +943,7 @@ export default function Sidebar({
                       path: sessionPath(``, op.manager_id, op.cli, op.session_id),
                       label: op.name,
                       icon: (op.name.trim()[0] || 'O').toUpperCase(),
-                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${awake ? translate(' (깨어 있음)') : ''}`,
+                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
                       activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
                     }, true);
                   })}

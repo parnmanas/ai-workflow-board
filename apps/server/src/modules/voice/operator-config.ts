@@ -41,6 +41,11 @@ export interface OperatorEntry {
   account_id: string;
   /** 사용자가 이 operator 와 마지막으로 대화한 시각 — 보고를 받을 operator 를 고르는 데 쓴다(같은 호스트가 없을 때). */
   last_conversation_at: string;
+  /**
+   * 이 계정의 세션 점검 전담 — 정시·매니저 시작 점검을 이 operator 하나가 계정의 모든 호스트에 대해 한다
+   * (docs/voice-operator.md "호스트 세션 정기 점검"). 계정마다 하나. 작업 보고는 다른 operator 가 받는다.
+   */
+  session_checker: boolean;
   created_at: string;
   created_by: string;
   updated_at: string;
@@ -91,6 +96,7 @@ function sanitizeEntry(raw: any): OperatorEntry | null {
     title: str(raw?.title, 256),
     account_id: str(raw?.account_id, 128),
     last_conversation_at: str(raw?.last_conversation_at, 64),
+    session_checker: raw?.session_checker === true,
     created_at: str(raw?.created_at, 64),
     created_by: str(raw?.created_by, 128),
     updated_at: str(raw?.updated_at, 64) || str(raw?.created_at, 64),
@@ -145,6 +151,7 @@ export function createOperatorEntry(body: any, createdBy: string, list: Operator
     title: str(body?.title, 256),
     account_id: str(body?.account_id, 128),
     last_conversation_at: '',
+    session_checker: body?.session_checker === true,
     created_at: at,
     created_by: createdBy,
     updated_at: at,
@@ -153,7 +160,7 @@ export function createOperatorEntry(body: any, createdBy: string, list: Operator
   return entry;
 }
 
-/** 이름·별칭·제목만 바꾼다. 세션 주소는 바꾸지 않는다 — 다른 세션이면 새로 등록한다. */
+/** 이름·별칭·제목·점검 전담만 바꾼다. 세션 주소는 바꾸지 않는다 — 다른 세션이면 새로 등록한다. */
 export function patchOperatorEntry(current: OperatorEntry, body: any, list: OperatorEntry[], now: Date = new Date()): OperatorEntry {
   const name = body?.name !== undefined ? parseName(body.name) : current.name;
   if (!operatorNameKey(name)) throw new OperatorInputError(400, 'operator_name_required', 'Give the operator a name — it is what you call to wake it.');
@@ -162,10 +169,27 @@ export function patchOperatorEntry(current: OperatorEntry, body: any, list: Oper
     name,
     aliases: parseAliases(body?.aliases !== undefined ? body.aliases : current.aliases, name),
     title: body?.title !== undefined ? str(body.title, 256) : current.title,
+    session_checker: typeof body?.session_checker === 'boolean' ? body.session_checker : current.session_checker,
     updated_at: now.toISOString(),
   };
   assertNamesFree(next, list);
   return next;
+}
+
+/**
+ * `saved` 를 목록에 넣는다(같은 id 는 바꾸고, 없으면 덧붙인다). 세션 점검 전담은 계정마다 하나라 `saved` 가 맡으면
+ * 같은 계정의 다른 operator 는 내려놓는다.
+ */
+export function putOperatorEntry(list: OperatorEntry[], saved: OperatorEntry): OperatorEntry[] {
+  const next = list.some(op => op.id === saved.id) ? list.map(op => (op.id === saved.id ? saved : op)) : [...list, saved];
+  if (!saved.session_checker) return next;
+  return next.map(op => (op.id !== saved.id && op.session_checker && op.account_id === saved.account_id
+    ? { ...op, session_checker: false, updated_at: saved.updated_at } : op));
+}
+
+/** 이 계정의 세션 점검 전담 operator. */
+export function sessionCheckerOf(list: readonly OperatorEntry[], accountId: string): OperatorEntry | undefined {
+  return list.find(op => op.session_checker && op.account_id === accountId);
 }
 
 // ─── 저장 ─────────────────────────────────────────────────────────────────

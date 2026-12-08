@@ -17,6 +17,7 @@ import {
   OperatorInputError,
   createOperatorEntry,
   patchOperatorEntry,
+  putOperatorEntry,
   readOperators,
   updateOperators,
 } from './operator-config';
@@ -305,18 +306,18 @@ export class VoiceOperatorsController {
     if (execution && execution.account_id !== accountId) return res.status(403).json({ error: 'account_access_denied' });
     return this.write(res, () => updateOperators(this.dataSource, (list) => {
       const operator = createOperatorEntry({ ...body, account_id: accountId }, (req as any).currentUser.id, list.filter(op => op.account_id === accountId));
-      return { next: [...list, operator], result: { operator } };
+      return { next: putOperatorEntry(list, operator), result: { operator } };
     }));
   }
 
-  /** `{ name?, aliases?, title? }` */
+  /** `{ name?, aliases?, title?, session_checker? }` — 점검 전담을 맡기면 같은 계정의 다른 operator 는 내려놓는다. */
   @Patch(':id')
   async update(@Param('id') id: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
     return this.write(res, () => updateOperators(this.dataSource, (list) => {
       const current = this.visible(req, list).find((op) => op.id === id);
       if (!current) throw new OperatorInputError(404, 'operator_not_found', 'No such operator.');
       const operator = patchOperatorEntry(current, body, list.filter(op => op.account_id === current.account_id));
-      return { next: list.map((op) => (op.id === id ? operator : op)), result: { operator } };
+      return { next: putOperatorEntry(list, operator), result: { operator } };
     }));
   }
 

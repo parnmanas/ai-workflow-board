@@ -10,7 +10,7 @@ import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAccount, createAgent, createUser, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
 import { McpClient } from './helpers/mcp-client.mjs';
 
-test('an authorized host check can continue an existing human request once', async (t) => {
+test('the session-check operator can continue an existing human request once on any of its account Hosts', async (t) => {
   const { app, port, modules: { getDataSourceToken } } = await bootApp({ port: 0 });
   t.after(() => closeTestApp(app));
   const db = app.get(getDataSourceToken());
@@ -20,9 +20,14 @@ test('an authorized host check can continue an existing human request once', asy
   const foreign = await createAccount(app, getDataSourceToken, 'foreign', { ownerUserId: other.id });
   const host = await createAgent(app, getDataSourceToken, account.id, { name: 'review-host', type: 'manager' });
   const anotherHost = await createAgent(app, getDataSourceToken, account.id, { name: 'another-host', type: 'manager' });
-  const op = createOperatorEntry({ name: 'reviewer', manager_id: host.id, cli: 'claude', session_id: 'reviewer', account_id: account.id }, owner.id, []);
-  await writeOperators(db, [op]);
-  const target = { manager_id: host.id, cli: 'codex', session_id: 'target' };
+  const foreignHost = await createAgent(app, getDataSourceToken, foreign.id, { name: 'foreign-host', type: 'manager' });
+  const op = createOperatorEntry({
+    name: 'reviewer', manager_id: host.id, cli: 'claude', session_id: 'reviewer', account_id: account.id, session_checker: true,
+  }, owner.id, []);
+  const regular = createOperatorEntry({ name: 'regular', manager_id: anotherHost.id, cli: 'claude', session_id: 'regular', account_id: account.id }, owner.id, [op]);
+  await writeOperators(db, [op, regular]);
+  // The dedicated checker runs on one Host and continues sessions on the account's other Hosts.
+  const target = { manager_id: anotherHost.id, cli: 'codex', session_id: 'target' };
   const executions = db.getRepository('AgentSessionExecution');
   await executions.save({ ...target, account_id: account.id });
   await executions.save({ ...target, session_id: 'foreign-account', account_id: foreign.id });
@@ -35,7 +40,7 @@ test('an authorized host check can continue an existing human request once', asy
   let pending = [];
   t.mock.method(sessions, 'liveSnapshot', (_host, _cli, id) => id === op.session_id ? operatorState : targetState);
   t.mock.method(sessions, 'pendingInteractions', () => pending);
-  t.mock.method(app.get(AgentConnectivityRegistry), 'isReachable', id => id === host.id);
+  t.mock.method(app.get(AgentConnectivityRegistry), 'isReachable', id => id === host.id || id === anotherHost.id);
 
   const textEvent = (id, type, text) => ({ id, type, created_at: '2026-12-07T00:00:00.000Z', payload: { text } });
   const user = textEvent('user-1', 'user_prompt', 'Implement the change and run the tests.');
@@ -96,8 +101,11 @@ test('an authorized host check can continue an existing human request once', asy
   });
 
   await t.test('checks the operator, owner, Host, AWB execution and recipient state', async () => {
-    await deny('host_check_scope', { manager_id: anotherHost.id });
-    await deny('operator_target', { cli: op.cli, session_id: op.session_id });
+    await deny('host_check_scope', { manager_id: foreignHost.id });
+    await deny('operator_target', { manager_id: regular.manager_id, cli: regular.cli, session_id: regular.session_id });
+    await writeOperators(db, [{ ...op, session_checker: false }, { ...regular, session_checker: true }]);
+    await deny('host_check_scope');
+    await writeOperators(db, [op, regular]);
     await deny('session_not_found', { session_id: 'terminal-only' });
     await deny('session_not_found', { session_id: 'foreign-account' });
     operatorState.driver_user_id = other.id;
@@ -133,7 +141,7 @@ test('an authorized host check can continue an existing human request once', asy
     assert.equal(results.find(result => result.isError)?.error.code, 'already_continued');
     assert.equal(deliveries.length, 1);
     const { accountId, userId, managerId, cli, sessionId, text } = deliveries[0];
-    assert.deepEqual([accountId, userId, managerId, cli, sessionId], [account.id, owner.id, host.id, target.cli, target.session_id]);
+    assert.deepEqual([accountId, userId, managerId, cli, sessionId], [account.id, owner.id, anotherHost.id, target.cli, target.session_id]);
     assert.match(text, /^\[AWB 세션 점검 재개\]/);
     assert.ok(!text.includes(user.payload.text) && !text.includes(assistant.payload.text));
     await deny('already_continued');

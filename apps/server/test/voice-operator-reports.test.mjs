@@ -28,7 +28,7 @@ import { OperatorReportService, URGENT_REPORT_WAIT_MS } from '../dist/modules/vo
 import { VoicePresenceService } from '../dist/modules/voice/voice-presence.service.js';
 import { VoiceSupportService, operatorReportsEnabled } from '../dist/modules/voice/voice-support.service.js';
 import { OPERATORS_SETTING_KEY, invalidateOperatorCache } from '../dist/modules/voice/operator-config.js';
-import { OPERATOR_REPORT_PREFIX, composeReportPrompt, mergeReport, routeOperators } from '../dist/modules/voice/operator-report.js';
+import { OPERATOR_REPORT_PREFIX, composeReportPrompt, mergeReport, reportRecipients, routeOperators } from '../dist/modules/voice/operator-report.js';
 
 process.env.ENCRYPTION_KEY ??= 'voice-operator-reports-test-key';
 
@@ -137,6 +137,19 @@ test('routing: same host first, else the operator talked to most recently, else 
   assert.equal(ids(routeOperators([a, b, c, d], 'host-mac')), 'c,b,d,a', 'no operator on that host — most recent conversation');
   assert.equal(ids(routeOperators([a, operator('e', 'host-x')], 'host-mac')), 'a,e', 'no history — registration order');
   assert.equal(ids(routeOperators([b, c], 'host-mac', new Map([['b', Date.parse('2026-10-04T12:00:00.000Z')]]))), 'b,c', 'a conversation this process saw beats the stored time');
+});
+
+test('work reports skip the session-check operator unless it is the only one', async (t) => {
+  const checker = operator('checker', 'host-rolf', { session_checker: true, last_conversation_at: new Date().toISOString() });
+  const jarvis = operator('jarvis', 'host-ragnar');
+  assert.deepEqual(reportRecipients([checker, jarvis]).map((op) => op.id), ['jarvis']);
+  assert.deepEqual(reportRecipients([checker]).map((op) => op.id), ['checker'], 'with no other operator the news is not lost');
+  const { prompts, teardown } = setup([checker, jarvis]);
+  t.after(teardown);
+  finishTurn(session('host-rolf', 'checked-host-session'), 't1', '끝났어요.');
+  await flush();
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].sessionId, 'op-jarvis', 'the checker on the same host does not take the report');
 });
 
 test('a finished turn is reported to the same-host operator; its summary reaches the driver', async (t) => {

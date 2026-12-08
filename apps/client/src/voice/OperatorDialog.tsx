@@ -51,6 +51,7 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
   const [name, setName] = useState('');
   const [aliases, setAliases] = useState('');
   const [sendBrief, setSendBrief] = useState(true);
+  const [sessionChecker, setSessionChecker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +65,7 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
     setName(operator?.name ?? '');
     setAliases((operator?.aliases ?? []).join(', '));
     setSendBrief(true);
+    setSessionChecker(!!operator?.session_checker);
     setConfirmRemove(false);
     setError(null);
     setTest({ phase: 'idle' });
@@ -127,9 +129,9 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
     setError(null);
     try {
       const saved = operator
-        ? (await api.updateVoiceOperator(operator.id, { name: draft.name, aliases: draft.aliases })).operator
+        ? (await api.updateVoiceOperator(operator.id, { name: draft.name, aliases: draft.aliases, session_checker: sessionChecker })).operator
         : session
-          ? (await api.createVoiceOperator({ ...session, name: draft.name, aliases: draft.aliases })).operator
+          ? (await api.createVoiceOperator({ ...session, name: draft.name, aliases: draft.aliases, session_checker: sessionChecker })).operator
           : null;
       if (!saved) return;
       announceOperatorsChanged();
@@ -220,6 +222,11 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
             {test.phase === 'error' && <div role="status" style={{ fontSize: 12, color: tokens.colors.warningLight }}>{test.message}</div>}
           </div>
         )}
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+          <input type="checkbox" aria-label={translate('Session check operator')} checked={sessionChecker} onChange={(e) => setSessionChecker(e.target.checked)} style={{ marginTop: 3 }} />
+          <span>
+            <b>{translate('세션 점검 전담')}</b>{' — '}{translate('매 정시와 Agent Manager가 다시 시작할 때 이 operator가 계정의 모든 호스트 세션을 점검하고 멈춘 작업을 이어서 진행시킵니다. 계정마다 한 명이며, 다른 operator에게는 점검 메시지가 가지 않습니다. 작업 보고는 다른 operator가 받습니다.')}</span>
+        </label>
         {!operator && (
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
             <input type="checkbox" checked={sendBrief} onChange={(e) => setSendBrief(e.target.checked)} style={{ marginTop: 3 }} />
