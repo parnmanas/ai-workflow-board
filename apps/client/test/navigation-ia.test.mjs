@@ -18,7 +18,7 @@ test('sidebar shows the current workspace menu first, then the common part (oper
     '<section aria-labelledby="sidebar-workspace"',
     '<section aria-labelledby="sidebar-sessions-heading"',
     'id="sidebar-common"',
-    'aria-controls="sidebar-operators-list"',
+    "controls: 'sidebar-operators-list'",
     "key: 'voice-assistant'",
     '<section aria-labelledby="sidebar-chat-heading"',
     '<section aria-labelledby="sidebar-docs"',
@@ -41,7 +41,7 @@ test('sidebar shows the current workspace menu first, then the common part (oper
 test('OPERATORS is a common menu row with the registered operators nested under it', () => {
   // 섹션 머리(SESSIONS · CHAT 과 같은 모양)로 두면 그 아래 오는 줄까지 operator 묶음처럼 보였다.
   assert.ok(!sidebarSource.includes('sidebar-operators-heading'), 'OPERATORS is not a section header');
-  const operatorsRow = sidebarSource.indexOf('aria-controls="sidebar-operators-list"');
+  const operatorsRow = sidebarSource.indexOf("controls: 'sidebar-operators-list'");
   const operatorsList = sidebarSource.indexOf('id="sidebar-operators-list"');
   const voiceRow = sidebarSource.indexOf("key: 'voice-assistant'");
   assert.ok(operatorsRow > 0 && operatorsRow < operatorsList && operatorsList < voiceRow, 'OPERATORS row, its list, then Voice assistant');
@@ -53,13 +53,13 @@ test('OPERATORS is a common menu row with the registered operators nested under 
 
 test('the sidebar looks alike everywhere: Operators and Chat are the same kind of row, folds sit at the right end, nested rows show initials', () => {
   // Chat used to be a section header (▼ CHAT +) under COMMON while Operators was a row — two looks for two lists.
-  assert.match(sidebarSource, /<span id="sidebar-chat-heading" style=\{\{ flex: 1/, 'Chat is a group row like Operators');
-  assert.ok(!sidebarSource.includes("key: 'all-chats'"), 'the Chat row itself opens all chats');
+  assert.match(sidebarSource, /labelId: 'sidebar-chat-heading'/, 'Chat is a group row like Operators');
   assert.ok(!sidebarSource.includes("translate('OPERATORS')"), 'row labels are in sentence case');
   // One fold toggle for headers, group rows and host rows — no tiny chevron in front of a header label
   // (the session tree's folder rows keep their tree chevron).
   assert.doesNotMatch(sidebarSource, /style=\{sectionFoldButtonStyle\}\s*>\s*<span aria-hidden/);
-  assert.ok((sidebarSource.match(/renderFoldButton\(/g) || []).length >= 6, 'every fold uses renderFoldButton');
+  assert.ok((sidebarSource.match(/renderGroupRow\(\{/g) || []).length >= 5, 'Teams/Missions, hosts, Operators, Chat and Settings groups are one kind of row');
+  assert.match(sidebarSource.slice(sidebarSource.indexOf('const renderGroupRow')), /^[\s\S]*?\{renderFoldButton\(row\.expanded, row\.onToggle\)\}/, 'group rows end with the shared fold');
   // Header labels start at the same place: no icon in front of the workspace name.
   assert.match(sidebarSource, /<span id="sidebar-workspace">\{workspace\.title\(\)\}<\/span>/);
   // Operators, chat rooms, teams and missions all show the item's own initials in the same tile.
@@ -202,4 +202,23 @@ test('Inventory is a released workspace between Business and Automation; its men
   assert.doesNotMatch(sidebarSource, /inventoryNav|title: 'Inventory'/, 'the sidebar draws the registry menu, not its own section');
   assert.match(appSource, /path="inventory\/\*" element=\{<InventoryApp \/>\}/);
   assert.match(appSource, /lazy\(\(\) => import\('\.\/inventory\/InventoryApp'\)\)/, '라우트 단위로 지연 로드한다');
+});
+
+test('every foldable row does one thing when clicked: fold and unfold (screens open from the rows under it)', () => {
+  // Some rows used to fold, some opened a list screen (Teams, Missions, Chat, hosts) and the Settings groups
+  // opened a hub that only said "pick a menu below". docs/app-modes.md "사이드바".
+  const helper = sidebarSource.slice(sidebarSource.indexOf('const renderGroupRow'), sidebarSource.indexOf('// WORK — 맨 위 Tickets'));
+  assert.match(helper, /onClick=\{row\.onToggle\}\s+aria-expanded=\{row\.expanded\}/, 'the whole row is the accessible fold toggle');
+  assert.doesNotMatch(helper, /handleNavClick/, 'a group row never navigates');
+  assert.doesNotMatch(sidebarSource, /handleNavClick\(group\.path\)/, 'Settings and work group rows do not open hubs or lists');
+  // The fold arrow mirrors the row for the pointer; it is not a second tab stop.
+  const fold = sidebarSource.slice(sidebarSource.indexOf('const renderFoldButton'), sidebarSource.indexOf('/** "+" next to a header'));
+  assert.match(fold, /tabIndex=\{-1\}\s+aria-hidden="true"/);
+  // The list screens a row used to open are its first row.
+  assert.match(sidebarSource, /label: group\.key === 'teams' \? translate\('All teams'\) : translate\('All missions'\)/);
+  assert.match(sidebarSource, /key: 'chat-all',[\s\S]{0,120}label: translate\('All chats'\)/);
+  assert.match(sidebarSource, /\{translate\('All sessions'\)\}/);
+  // Section headers fold from their label too.
+  assert.match(sidebarSource, /onClick=\{\(\) => setSessionsCollapsed\(\(v\) => !v\)\}\s+style=\{sectionFoldButtonStyle\}/);
+  assert.match(sidebarSource, /onClick=\{\(\) => toggleSection\('settings'\)\}\s+style=\{sectionFoldButtonStyle\}/);
 });

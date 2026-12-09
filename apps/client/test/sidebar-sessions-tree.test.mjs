@@ -392,15 +392,23 @@ test('③ 호스트를 접으면 cwd·세션이, cwd 를 접으면 세션만 사
   click(rowByTitle(tree(), AWB_CWD));
   assert.ok(rowByTitle(tree(), 'awb 리뷰'), '다시 펴면 세션이 돌아온다');
 
-  const collapseHost = tree().querySelector(`button[aria-label="Collapse ${HOST.name}"]`);
-  assert.ok(collapseHost, '호스트 접기 버튼이 없다');
-  click(collapseHost);
+  // 호스트 줄은 누르면 접고 편다(다른 묶음 줄과 같다) — 호스트 화면은 그 아래 "모든 세션" 줄이다.
+  const hostRow = () => rowByTitle(tree(), HOST_ROW_TITLE);
+  assert.equal(hostRow().getAttribute('aria-expanded'), 'true');
+  const start = probe.pathname;
+  click(hostRow());
+  assert.equal(probe.pathname, start, '호스트 줄은 이동하지 않는다');
+  assert.equal(hostRow().getAttribute('aria-expanded'), 'false');
   assert.ok(rowByTitle(tree(), HOST_ROW_TITLE), '호스트를 접어도 호스트 행은 남는다');
   assert.equal(hasRow(tree(), AWB_CWD), false, '호스트를 접으면 cwd 행이 사라진다');
   assert.equal(hasRow(tree(), 'awb 리뷰'), false, '호스트를 접으면 세션 행도 사라진다');
 
-  click(tree().querySelector(`button[aria-label="Expand ${HOST.name}"]`));
+  click(hostRow());
   assert.ok(rowByTitle(tree(), AWB_CWD) && rowByTitle(tree(), 'awb 리뷰'), '호스트를 다시 펴면 트리가 돌아온다');
+  const all = [...tree().querySelectorAll('button')].find((b) => b.textContent.trim().endsWith(ui('All sessions')));
+  assert.ok(all, '호스트 아래 첫 줄이 모든 세션이다');
+  click(all);
+  assert.equal(probe.pathname, `${BASE}/sessions/${MANAGER_ID}`);
 });
 
 test('④ 세션 행을 누르면 CLI 를 담은 세션 경로로 이동한다', async (t) => {

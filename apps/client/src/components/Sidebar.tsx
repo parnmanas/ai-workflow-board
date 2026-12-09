@@ -132,10 +132,12 @@ export default function Sidebar({
   // WORK 최상위 메뉴별 접기/펼치기. 기본은 모두 펼침 — 어느 메뉴 하나만 다르게
   // 동작하지 않도록 세 그룹이 같은 state 모양을 쓴다.
   // OPERATORS 목록도 같은 모양으로 접는다(키 'operators').
-  const [collapsedGroups, setCollapsedGroups] = React.useState<Partial<Record<WorkNavGroupKey | 'operators', boolean>>>(
+  // Settings groups use the same map (`settings:<area>`); unlike the others they start folded unless the
+  // current screen is inside them.
+  const [collapsedGroups, setCollapsedGroups] = React.useState<Partial<Record<string, boolean>>>(
     // 저장본에서 복원한다. `foldInit` 는 아래에서 선언되므로 여기서 직접 읽는다 —
     // useState 초기화 함수는 최초 렌더에 한 번만 돈다.
-    () => loadSidebarFold().groups as Partial<Record<WorkNavGroupKey | 'operators', boolean>>,
+    () => loadSidebarFold().groups as Partial<Record<string, boolean>>,
   );
   const [visibleGroupCounts, setVisibleGroupCounts] = React.useState<Partial<Record<WorkNavGroupKey, number>>>({});
   const [visibleRoomCount, setVisibleRoomCount] = React.useState(SIDEBAR_ROOMS_BASE_COUNT);
@@ -459,17 +461,16 @@ export default function Sidebar({
   });
 
   /**
-   * The fold toggle every list uses — headers (SESSIONS, SETTINGS), group rows (Operators, Chat, Teams,
-   * Missions) and host rows: the same ▼/▶ at the right end, so labels line up and folds look alike.
-   * In a header the label button is the accessible toggle; this one only mirrors it for the pointer.
+   * The ▼/▶ every foldable row shows at its right end — headers (SESSIONS, SETTINGS) and group rows
+   * (Operators, Chat, Teams, Missions, hosts, Settings groups) — so labels line up and folds look alike.
+   * The row itself is the accessible toggle (aria-expanded); this only mirrors it for the pointer.
    */
-  const renderFoldButton = (expanded: boolean, onClick: () => void, options: { label?: string; controls?: string; header?: boolean } = {}) => (
+  const renderFoldButton = (expanded: boolean, onClick: () => void, options: { header?: boolean } = {}) => (
     <button
       type="button"
       onClick={onClick}
-      {...(options.header
-        ? { tabIndex: -1, 'aria-hidden': true }
-        : { 'aria-label': options.label, 'aria-expanded': expanded, 'aria-controls': options.controls })}
+      tabIndex={-1}
+      aria-hidden="true"
       style={{
         width: 24, height: 24, marginRight: options.header ? -4 : 8, padding: 0, border: 'none', borderRadius: 6,
         background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 10, lineHeight: 1, flexShrink: 0,
@@ -531,6 +532,55 @@ export default function Sidebar({
     );
   };
 
+  /**
+   * A row with rows under it. **Clicking anywhere on it only folds and unfolds** — the same for Operators,
+   * Chat, Teams, Missions, hosts and Settings groups; screens open only from the rows under it (a list screen
+   * the row used to open is its first row, e.g. "All chats"). Folded with the current screen inside, its
+   * tile is highlighted so the place is still visible.
+   */
+  const renderGroupRow = (row: {
+    icon: string;
+    label: string;
+    expanded: boolean;
+    onToggle: () => void;
+    controls: string;
+    title?: string;
+    labelId?: string;
+    containsActive?: boolean;
+    nested?: boolean;
+    badge?: number;
+    badgeLabel?: string;
+    /** Shown while folded (e.g. an operator's activity dot). */
+    foldedHint?: React.ReactNode;
+    /** Buttons between the label and ▼/▶ ("+", wake toggle). */
+    actions?: React.ReactNode;
+  }) => {
+    const hinted = !!row.containsActive && !row.expanded;
+    return (
+      <div style={{ display: 'flex', alignItems: 'center' }}>
+        <button
+          type="button"
+          onClick={row.onToggle}
+          aria-expanded={row.expanded}
+          aria-controls={row.controls}
+          title={row.title ?? row.label}
+          style={{ ...navRowStyle(false, row.nested), width: 'auto', flex: 1, minWidth: 0, ...(row.nested ? { paddingRight: 4 } : {}) }}
+          onMouseEnter={(event) => { event.currentTarget.style.background = tokens.colors.surfaceHover; }}
+          onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
+        >
+          <span style={iconStyle(hinted)} aria-hidden="true"><TileGlyph icon={row.icon} /></span>
+          <span id={row.labelId} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {row.label}
+          </span>
+          {!row.expanded && row.foldedHint}
+          {!!row.badge && row.badge > 0 && <NavBadge count={row.badge} label={row.badgeLabel} />}
+        </button>
+        {row.actions}
+        {renderFoldButton(row.expanded, row.onToggle)}
+      </div>
+    );
+  };
+
   // WORK — 맨 위 Tickets 한 줄(계정 전체 미읽음 배지), 그다음 Teams /
   // Orchestrations 를 그 순서대로 각자의 목록을 서브메뉴로 펴서 보여준다(티켓 03ca8b5b).
   const ticketsNav = buildTicketsNavItem({
@@ -570,6 +620,14 @@ export default function Sidebar({
     setCollapsedGroups((prev) => (prev[activeGroupKey] ? { ...prev, [activeGroupKey]: false } : prev));
   }, [activeGroupKey, location.pathname]);
 
+  // Same for Settings groups: moving into a group's screen unfolds it (a reload keeps the saved fold).
+  const activeSettingsArea = activeSettingsGroup?.area ?? null;
+  React.useEffect(() => {
+    if (!activeSettingsArea || location.pathname === mountedPathRef.current) return;
+    const key = `settings:${activeSettingsArea}`;
+    setCollapsedGroups((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+  }, [activeSettingsArea, location.pathname]);
+
   const subListTextStyle: React.CSSProperties = {
     padding: '6px 14px 8px 46px',
     fontSize: 11,
@@ -583,34 +641,32 @@ export default function Sidebar({
     const { visibleItems, hiddenItems } = paginateSidebarItems(group.children, visibleCount, activeChildId);
     const showPager = group.children.length > SIDEBAR_ROOMS_BASE_COUNT;
 
+    const controls = `sidebar-group-${group.key}`;
+    // The list screen the row used to open is the first row under it.
+    const listPath = group.path;
+    const listActive = location.pathname === listPath && !activeChildId;
     return (
       <React.Fragment key={group.key}>
-        <div style={{ display: 'flex', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={() => handleNavClick(group.path)}
-            aria-current={group.active ? 'page' : undefined}
-            title={group.label}
-            style={{ ...navRowStyle(group.active), width: 'auto', flex: 1, minWidth: 0 }}
-            onMouseEnter={(event) => {
-              if (!group.active) event.currentTarget.style.background = tokens.colors.surfaceHover;
-            }}
-            onMouseLeave={(event) => {
-              if (!group.active) event.currentTarget.style.background = 'transparent';
-            }}
-          >
-            <span style={iconStyle(group.active)} aria-hidden="true"><TileGlyph icon={group.icon} /></span>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {group.label}
-            </span>
-            {!!group.badge && group.badge > 0 && <NavBadge count={group.badge} label={group.badgeLabel} />}
-          </button>
-          {renderFoldButton(expanded, () => setCollapsedGroups((prev) => ({ ...prev, [group.key]: expanded })), {
-            label: expanded ? translate('Collapse {0} list', { 0: group.label }) : translate('Expand {0} list', { 0: group.label }),
-          })}
-        </div>
+        {renderGroupRow({
+          icon: group.icon,
+          label: group.label,
+          expanded,
+          onToggle: () => setCollapsedGroups((prev) => ({ ...prev, [group.key]: expanded })),
+          controls,
+          containsActive: group.active,
+          badge: group.badge,
+          badgeLabel: group.badgeLabel,
+        })}
 
         {expanded && (
+          <div id={controls}>
+          {renderNavItem({
+            key: `${group.key}-all`,
+            path: listPath,
+            icon: '\u2261',
+            label: group.key === 'teams' ? translate('All teams') : translate('All missions'),
+            active: listActive,
+          }, true)}
           <div aria-label={translate('{0} list', { 0: group.label })}>
             {group.loading && group.children.length === 0 ? (
               <div style={subListTextStyle}>{translate('Loading {0}...', { 0: group.label.toLowerCase() })}</div>
@@ -664,6 +720,7 @@ export default function Sidebar({
                 </span>
               </button>
             )}
+          </div>
           </div>
         )}
       </React.Fragment>
@@ -826,32 +883,44 @@ export default function Sidebar({
                     const hostActive = isPathActive(hostBasePath);
                     return (
                       <React.Fragment key={host.manager_id}>
-                        {/* 호스트 행 */}
-                        <div style={{ display: 'flex', alignItems: 'center' }}>
-                          <button
-                            type="button"
-                            onClick={() => handleNavClick(hostBasePath)}
-                            aria-current={hostActive ? 'page' : undefined}
-                            title={host.hostname && host.hostname !== host.name ? `${host.name} (${host.hostname})` : host.name}
-                            style={{ ...navRowStyle(hostActive, true), flex: 1, paddingRight: 4 }}
-                            onMouseEnter={(e) => { if (!hostActive) e.currentTarget.style.background = tokens.colors.surfaceHover; }}
-                            onMouseLeave={(e) => { if (!hostActive) e.currentTarget.style.background = 'transparent'; }}
-                          >
-                            <span style={iconStyle(hostActive)} aria-hidden="true">
-                              {(host.name[0] || translate('H')).toUpperCase()}
-                            </span>
-                            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {host.name}
-                            </span>
-                          </button>
-                          {renderFoldButton(hostExpanded, () => toggleHostSessions(host), {
-                            label: hostExpanded ? translate('Collapse {0}', { 0: host.name }) : translate('Expand {0}', { 0: host.name }),
-                          })}
-                        </div>
+                        {/* 호스트 행 — 누르면 접고 편다. 호스트 화면(작업 폴더별 세션)은 그 아래 첫 줄이다. */}
+                        {renderGroupRow({
+                          icon: nameInitials(host.name),
+                          label: host.name,
+                          title: host.hostname && host.hostname !== host.name ? `${host.name} (${host.hostname})` : host.name,
+                          expanded: hostExpanded,
+                          onToggle: () => toggleHostSessions(host),
+                          controls: `sidebar-host-${host.manager_id}`,
+                          containsActive: hostActive,
+                          nested: true,
+                        })}
 
                         {/* 세션 트리 */}
                         {hostExpanded && (
-                          <div>
+                          <div id={`sidebar-host-${host.manager_id}`}>
+                            {(() => {
+                              // Same tree row shape as the working folders under it.
+                              const allActive = location.pathname === hostBasePath;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleNavClick(hostBasePath)}
+                                  aria-current={allActive ? 'page' : undefined}
+                                  title={translate('{0} — sessions grouped by working directory', { 0: host.hostname || host.name })}
+                                  style={{
+                                    width: '100%', textAlign: 'left', border: 'none', background: allActive ? tokens.colors.surfaceHover : 'transparent',
+                                    display: 'flex', alignItems: 'center', gap: 5, padding: '3px 12px 3px 38px',
+                                    color: allActive ? tokens.colors.accent : tokens.colors.textMuted, fontWeight: allActive ? 600 : 500,
+                                    cursor: 'pointer', fontSize: 11, fontFamily: 'inherit', minHeight: 24,
+                                  }}
+                                  onMouseEnter={(e) => { if (!allActive) e.currentTarget.style.background = tokens.colors.surfaceHover; }}
+                                  onMouseLeave={(e) => { if (!allActive) e.currentTarget.style.background = 'transparent'; }}
+                                >
+                                  <span aria-hidden="true" style={{ fontSize: 9, width: 7, textAlign: 'center', flexShrink: 0 }}>{'\u2261'}</span>
+                                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{translate('All sessions')}</span>
+                                </button>
+                              );
+                            })()}
                             {hostData?.loading && !hostData.loaded ? (
                               <div style={{ padding: '3px 12px 3px 52px', fontSize: 11, color: tokens.colors.textMuted }}>{translate('Loading…')}</div>
                             ) : !hostData?.groups.length ? (
@@ -1019,27 +1088,17 @@ export default function Sidebar({
           const toggle = () => setCollapsedGroups((prev) => ({ ...prev, operators: expanded }));
           return (
             <>
-              <div style={{ display: 'flex', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  onClick={toggle}
-                  aria-expanded={expanded}
-                  aria-controls="sidebar-operators-list"
-                  title={awakeOperator ? translate('Operators — {0} 깨어 있음', { 0: awakeOperator.name }) : translate('Operators — 이름을 불러 깨우는 세션들')}
-                  style={{ ...navRowStyle(false), width: 'auto', flex: 1, minWidth: 0 }}
-                  onMouseEnter={(event) => { event.currentTarget.style.background = tokens.colors.surfaceHover; }}
-                  onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
-                >
-                  <span style={iconStyle(false)} aria-hidden="true"><TileGlyph icon="🎙" /></span>
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {translate('Operators')}</span>
-                  {!expanded && foldedActivity && <ActivityDot view={foldedActivity} size={6} />}
-                </button>
-                <WakeToggle operators={operators} />
-                {renderFoldButton(expanded, toggle, {
-                  label: expanded ? translate('Collapse Operators list') : translate('Expand Operators list'),
-                })}
-              </div>
+              {renderGroupRow({
+                icon: '🎙',
+                label: translate('Operators'),
+                title: awakeOperator ? translate('Operators — {0} 깨어 있음', { 0: awakeOperator.name }) : translate('Operators — 이름을 불러 깨우는 세션들'),
+                expanded,
+                onToggle: toggle,
+                controls: 'sidebar-operators-list',
+                containsActive: rows.some(({ op }) => location.pathname === sessionPath(``, op.manager_id, op.cli, op.session_id)),
+                foldedHint: foldedActivity ? <ActivityDot view={foldedActivity} size={6} /> : null,
+                actions: <WakeToggle operators={operators} />,
+              })}
               {expanded && (
                 <div id="sidebar-operators-list" aria-label={translate('Operators list')}>
                   {rows.map(({ op, activity }) => {
@@ -1064,47 +1123,41 @@ export default function Sidebar({
           key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
         })}
 
-        {/* Chat — a group row like Operators above it (and Teams/Missions): the row opens all chats, "+" starts one,
-            ▼ folds the rooms. */}
+        {/* Chat — a group row like Operators above it (and Teams/Missions): the row folds the rooms, "+" starts
+            a chat, and "All chats" is the first row under it. */}
         <section aria-labelledby="sidebar-chat-heading">
-          {(() => {
-            const chatPath = `${basePath}/chat`;
-            const chatActive = location.pathname === chatPath;
-            return (
-              <div style={{ display: 'flex', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  onClick={() => handleNavClick(chatPath)}
-                  aria-current={chatActive ? 'page' : undefined}
-                  title={translate('All chats')}
-                  style={{ ...navRowStyle(chatActive), width: 'auto', flex: 1, minWidth: 0 }}
-                  onMouseEnter={(event) => { if (!chatActive) event.currentTarget.style.background = tokens.colors.surfaceHover; }}
-                  onMouseLeave={(event) => { if (!chatActive) event.currentTarget.style.background = 'transparent'; }}
-                >
-                  <span style={iconStyle(chatActive)} aria-hidden="true"><TileGlyph icon="💬" /></span>
-                  <span id="sidebar-chat-heading" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {translate('Chat')}</span>
-                  {counts.chat.total > 0 && (
-                    <NavBadge count={counts.chat.total} label={translate('읽지 않은 채팅 메시지 {0}건', { 0: counts.chat.total })} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  aria-label={translate('New chat')}
-                  title={translate('New chat')}
-                  onClick={() => handleNavClick(`${basePath}/chat?new=1`)}
-                  style={addButtonStyle}
-                >
-                  +
-                </button>
-                {renderFoldButton(!chatsCollapsed, () => setChatsCollapsed((v) => !v), {
-                  label: chatsCollapsed ? translate('Expand {0} list', { 0: translate('Chat') }) : translate('Collapse {0} list', { 0: translate('Chat') }),
-                })}
-              </div>
-            );
-          })()}
+          {renderGroupRow({
+            icon: '💬',
+            label: translate('Chat'),
+            labelId: 'sidebar-chat-heading',
+            expanded: !chatsCollapsed,
+            onToggle: () => setChatsCollapsed((v) => !v),
+            controls: 'sidebar-chat-list',
+            containsActive: location.pathname === `${basePath}/chat` || location.pathname.startsWith(`${basePath}/chat/`),
+            badge: counts.chat.total,
+            badgeLabel: translate('읽지 않은 채팅 메시지 {0}건', { 0: counts.chat.total }),
+            actions: (
+              <button
+                type="button"
+                aria-label={translate('New chat')}
+                title={translate('New chat')}
+                onClick={() => handleNavClick(`${basePath}/chat?new=1`)}
+                style={addButtonStyle}
+              >
+                +
+              </button>
+            ),
+          })}
 
+          {!chatsCollapsed && renderNavItem({
+            key: 'chat-all',
+            path: `${basePath}/chat`,
+            icon: '\u2261',
+            label: translate('All chats'),
+            exact: true,
+          }, true)}
           {!chatsCollapsed && <div
+            id="sidebar-chat-list"
             aria-label={translate('Chat rooms')}
             style={{
               minHeight: roomsLoading ? 40 : undefined,
@@ -1218,26 +1271,33 @@ export default function Sidebar({
             <>
               {renderNavItem({ key: 'settings-overview', path: `${basePath}/settings`, label: translate('Settings Overview'), icon: '⚙', exact: true })}
               {settingsGroups.map((group) => {
-                const open = activeSettingsGroup?.area === group.area;
+                // Folded unless the current screen is inside it, until the user folds or unfolds it.
+                const foldKey = `settings:${group.area}`;
+                const inside = activeSettingsGroup?.area === group.area;
+                const open = collapsedGroups[foldKey] === undefined ? inside : !collapsedGroups[foldKey];
                 const groupBadge = group.items.reduce((sum, item) => sum + (settingsBadge(item.badge).badge ?? 0), 0);
                 return (
                   <React.Fragment key={group.area}>
-                    {renderNavItem({
-                      key: `settings-${group.area}`,
-                      path: group.path,
-                      label: group.title(),
+                    {renderGroupRow({
                       icon: group.icon,
-                      exact: true,
-                      active: location.pathname === group.path,
+                      label: group.title(),
+                      expanded: open,
+                      onToggle: () => setCollapsedGroups((prev) => ({ ...prev, [foldKey]: open })),
+                      controls: `sidebar-settings-${group.area}`,
+                      containsActive: inside,
                       ...(groupBadge > 0 && !open ? { badge: groupBadge, badgeLabel: translate('{0}: {1} to check', { 0: group.title(), 1: groupBadge }) } : {}),
                     })}
-                    {open && group.items.filter((item) => item.path !== group.path).map((item) => renderNavItem({
-                      key: item.key,
-                      path: item.path,
-                      label: item.title(),
-                      icon: item.icon,
-                      ...settingsBadge(item.badge),
-                    }, true))}
+                    {open && (
+                      <div id={`sidebar-settings-${group.area}`}>
+                        {group.items.map((item) => renderNavItem({
+                          key: item.key,
+                          path: item.path,
+                          label: item.title(),
+                          icon: item.icon,
+                          ...settingsBadge(item.badge),
+                        }, true))}
+                      </div>
+                    )}
                   </React.Fragment>
                 );
               })}

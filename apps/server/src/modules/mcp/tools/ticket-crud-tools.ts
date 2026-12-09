@@ -76,7 +76,7 @@ export function registerTicketCrudTools(server: McpServer, ctx: ToolContext): vo
       account_id: z.string().optional().describe('Account (defaults to the caller\'s account)'),
       status: z.array(z.string()).optional().describe(`Statuses to include (${TICKET_STATUSES.join(', ')}); omit for all`),
       tags: z.array(z.string()).optional().describe('Every listed tag must be present (case-insensitive)'),
-      project_id: z.string().optional(),
+      project_id: z.string().optional().describe("Project id, or 'none' for tickets without a project"),
       assignee_key: z.string().optional().describe('Runtime identity key of the assignee (rt-…)'),
       query: z.string().optional().describe('Case-insensitive substring of title or description'),
       include_archived: z.boolean().optional().default(false),

@@ -316,6 +316,7 @@ test/test-registration-merge.test.mjs
 test/ticket-create-assignee-inheritance.test.mjs
 test/ticket-dispatch.test.mjs
 test/ticket-intake-idempotency.test.mjs
+test/ticket-list-project-scope.test.mjs
 test/ticket-status-work-order.test.mjs
 test/ticket-unread-badge.test.mjs
 test/user-channel-dispatcher.test.mjs

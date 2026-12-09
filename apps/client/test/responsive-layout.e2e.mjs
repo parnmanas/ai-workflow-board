@@ -658,7 +658,11 @@ for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { 
     const toolbar = page.getByTestId('ticket-filter-bar');
     await expect(toolbar).toBeVisible();
     expect((await toolbar.boundingBox()).height).toBeLessThanOrEqual(120);
-    await expect(page.getByRole('combobox', { name: ui('프로젝트 필터') })).toBeHidden();
+    // The project is the screen's scope: a picker in the toolbar, not one of the filters in the dialog.
+    const projectPicker = toolbar.getByRole('combobox', { name: ui('프로젝트'), exact: true });
+    await expect(projectPicker).toBeVisible();
+    await projectPicker.selectOption(project.id);
+    await expect(page).toHaveURL(/project=responsive-project/);
     const search = page.getByRole('searchbox', { name: ui('티켓 검색') });
     await search.fill('mobile');
     await expect(page).toHaveURL(/q=mobile/);
@@ -671,7 +675,6 @@ for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { 
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
     await dialog.getByRole('button', { name: 'To Do', exact: true }).click();
-    await dialog.getByRole('combobox', { name: ui('프로젝트 필터') }).selectOption(project.id);
     await dialog.getByRole('button', { name: 'List', exact: true }).click();
     await dialog.getByRole('button', { name: uiPattern('+{0}개 더') }).click();
     await dialog.getByRole('button', { name: /#mobile-layout-29/ }).click();
@@ -691,7 +694,7 @@ for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { 
     await dialog.getByRole('button', { name: ui('필터 지우기') }).click();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
-    await expect(page).toHaveURL(/\/tickets$/);
+    await expect(page).toHaveURL(/\/tickets\?project=responsive-project$/, { message: 'clearing filters keeps the project' });
     await expect(search).toHaveValue('');
 
     await page.goto('/tickets?ticket=responsive-ticket');

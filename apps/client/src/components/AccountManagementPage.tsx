@@ -13,6 +13,18 @@ import AutomationSchedulesEditor from './AutomationSchedulesEditor';
 import ClaudeBackendProfilesManager from './admin/ClaudeBackendProfilesManager';
 import { PermissionNotice } from './common';
 import { defaultCreateOwner } from './admin/catalogOwner.logic';
+import { useProjectScope } from '../projects/useProjectScope';
+
+/** QA and security checks show the Dev workspace's current project (docs/app-modes.md "프로젝트별 보기"). */
+function ScopedQa({ accountId }: { accountId: string }) {
+  const { scope, setScope } = useProjectScope();
+  return <QaManager accountId={accountId} projectScope={scope} onProjectScopeChange={setScope} />;
+}
+
+function ScopedSecurity({ accountId }: { accountId: string }) {
+  const { scope, setScope } = useProjectScope();
+  return <SecurityManager accountId={accountId} projectScope={scope} onProjectScopeChange={setScope} />;
+}
 
 export type AccountManagementKind =
   | 'functions'
@@ -69,9 +81,9 @@ export default function AccountManagementPage({ kind }: { kind: AccountManagemen
       case 'actions':
         return <ActionManager accountId={accountId} />;
       case 'qa':
-        return <QaManager accountId={accountId} />;
+        return <ScopedQa accountId={accountId} />;
       case 'security':
-        return <SecurityManager accountId={accountId} />;
+        return <ScopedSecurity accountId={accountId} />;
       case 'schedules':
         return <AutomationSchedulesEditor accountId={accountId} />;
       case 'claude-backend-profiles':

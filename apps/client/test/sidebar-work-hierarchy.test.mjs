@@ -30,7 +30,7 @@ import assert from 'node:assert/strict';
 
 import { setupDom, mount, click, React, act } from './helpers/jsdom.mjs';
 import { installFakeEventSource } from './helpers/boardStream.mjs';
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from '../src/contexts/AuthContext.tsx';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
 import { BoardStreamProvider } from '../src/contexts/BoardStreamContext.tsx';
@@ -126,10 +126,11 @@ function installFetchStub(state) {
   };
 }
 
-const probe = { pathname: null, search: null };
+const probe = { pathname: null, search: null, navigate: null };
 
 function LocationProbe() {
   const location = useLocation();
+  probe.navigate = useNavigate();
   probe.pathname = location.pathname;
   probe.search = location.search;
   return null;
@@ -344,13 +345,20 @@ test('③ 서브 항목을 누르면 기존 상세 화면 경로로 이동한다
   assert.equal(probe.search, '?team=t2');
 });
 
-test('④ 최상위 메뉴를 누르면 각자의 목록 화면으로 이동한다', async (t) => {
+test('④ 묶음 줄은 누르면 접고 펴기만 하고, 목록 화면은 그 아래 첫 줄(모든 팀·모든 미션)이 연다', async (t) => {
   const { view } = await mountSidebar(t);
+  const start = probe.pathname;
 
   click(groupRow(view, 'Teams'));
+  assert.equal(probe.pathname, start, '묶음 줄은 이동하지 않는다');
+  assert.equal(groupRow(view, 'Teams').getAttribute('aria-expanded'), 'false');
+  click(groupRow(view, 'Teams'));
+  assert.equal(groupRow(view, 'Teams').getAttribute('aria-expanded'), 'true');
+
+  click(groupRow(view, 'All teams'));
   assert.equal(probe.pathname, `${BASE}/teams`);
 
-  click(groupRow(view, 'Missions'));
+  click(groupRow(view, 'All missions'));
   assert.equal(probe.pathname, `${BASE}/missions`);
 
   click(groupRow(view, 'Runs'));
@@ -360,8 +368,11 @@ test('④ 최상위 메뉴를 누르면 각자의 목록 화면으로 이동한�
 test('⑤ Teams 화면에서 Missions 가 같이 active 로 보이지 않는다', async (t) => {
   const { view } = await mountSidebar(t, { entry: `${BASE}/teams?team=t1` });
 
-  assert.equal(groupRow(view, 'Teams').getAttribute('aria-current'), 'page');
+  // 묶음 줄은 위치가 아니라 접기 토글이다 — 현재 위치는 그 아래 줄이 표시한다.
+  assert.equal(groupRow(view, 'Teams').getAttribute('aria-current'), null);
+  assert.equal(groupRow(view, 'All teams').getAttribute('aria-current'), null, '팀을 골랐으면 모든 팀 줄은 현재 위치가 아니다');
   assert.equal(groupRow(view, 'Missions').getAttribute('aria-current'), null);
+  assert.equal(groupRow(view, 'All missions').getAttribute('aria-current'), null);
   assert.equal(groupRow(view, 'Runs').getAttribute('aria-current'), null);
 
   // 선택된 팀 서브 항목만 active.
@@ -378,7 +389,7 @@ test('⑤ Teams 화면에서 Missions 가 같이 active 로 보이지 않는다'
 test('⑥ 미션 상세 딥링크에서 Missions 와 해당 미션만 active 다', async (t) => {
   const { view } = await mountSidebar(t, { entry: `${BASE}/missions/m2` });
 
-  assert.equal(groupRow(view, 'Missions').getAttribute('aria-current'), 'page');
+  assert.equal(groupRow(view, 'All missions').getAttribute('aria-current'), null);
   assert.equal(groupRow(view, 'Teams').getAttribute('aria-current'), null);
   assert.deepEqual(
     buttonsIn(subList(view, 'Missions')).map((b) => b.getAttribute('aria-current')),
@@ -390,19 +401,18 @@ test('⑦ 접기/펼치기가 두 계층 메뉴 모두에서 같게 동작한다
   const { view } = await mountSidebar(t);
 
   for (const label of ['Teams', 'Missions']) {
-    const toggle = workSection(view).querySelector(`button[aria-label="Collapse ${ui(label)} list"]`);
-    assert.ok(toggle, `${label} 에 접기 토글이 없다`);
+    const toggle = groupRow(view, label);
     assert.equal(toggle.getAttribute('aria-expanded'), 'true');
     assert.ok(subList(view, label), `${label} 서브메뉴가 처음부터 접혀 있다`);
 
     click(toggle);
     assert.equal(Boolean(subList(view, label)), false, `${label} 서브메뉴가 접히지 않았다`);
+    assert.equal(groupRow(view, label).getAttribute('aria-expanded'), 'false');
 
-    const expand = workSection(view).querySelector(`button[aria-label="Expand ${ui(label)} list"]`);
-    assert.ok(expand, `${label} 에 펼치기 토글이 없다`);
-    assert.equal(expand.getAttribute('aria-expanded'), 'false');
-
-    click(expand);
+    // 오른쪽 ▼/▶ 도 같은 토글이다(포인터용 거울 — 탭 순서에는 없다).
+    const arrow = groupRow(view, label).nextElementSibling;
+    assert.equal(arrow.getAttribute('aria-hidden'), 'true');
+    click(arrow);
     assert.ok(subList(view, label), `${label} 서브메뉴가 다시 펼쳐지지 않았다`);
   }
 });
@@ -451,6 +461,9 @@ test('⑪ 축소(드로어) 사이드바에서도 같은 탐색이 되고 이동
   assert.equal(closed.count, 1, '드로어에서 이동했는데 onClose 가 호출되지 않았다');
 
   click(groupRow(view, 'Missions'));
+  assert.equal(closed.count, 1, '접고 펴기는 드로어를 닫지 않는다');
+  click(groupRow(view, 'Missions'));
+  click(groupRow(view, 'All missions'));
   assert.equal(probe.pathname, `${BASE}/missions`);
   assert.equal(closed.count, 2);
 });
@@ -481,13 +494,14 @@ test('⑬ 접어둔 그룹이라도 그 영역으로 이동하면 다시 펴져 
   const { view } = await mountSidebar(t);
 
   // Missions 를 접어 둔다.
-  click(workSection(view).querySelector('button[aria-label="Collapse Missions list"]'));
+  click(groupRow(view, 'Missions'));
   assert.equal(Boolean(subList(view, 'Missions')), false, 'Missions 를 접었는데 서브메뉴가 남아 있다');
 
-  // 그 상태에서 미션 목록으로 이동하면 접힘이 풀려 활성 항목이 드러나야 한다.
+  // 그 상태에서 (다른 화면의 링크로) 미션 목록으로 이동하면 접힘이 풀려 활성 항목이 드러나야 한다.
   click(groupRow(view, 'Schedules'));
   assert.equal(probe.pathname, `${BASE}/schedules`);
-  click(groupRow(view, 'Missions'));
+  await act(async () => { probe.navigate(`${BASE}/missions`); });
+  await flush();
   assert.equal(probe.pathname, `${BASE}/missions`);
 
   const reopened = subList(view, 'Missions');
@@ -495,7 +509,7 @@ test('⑬ 접어둔 그룹이라도 그 영역으로 이동하면 다시 펴져 
   assert.deepEqual(subItemLabels(view, 'Missions'), ['Ship the nav', 'Backfill telemetry']);
 
   // 다른 그룹의 사용자 접힘은 그대로 유지된다.
-  click(workSection(view).querySelector('button[aria-label="Collapse Teams list"]'));
+  click(groupRow(view, 'Teams'));
   assert.equal(Boolean(subList(view, 'Teams')), false, 'Teams 를 접었는데 서브메뉴가 남아 있다');
   click(groupRow(view, 'Schedules'));
   assert.equal(Boolean(subList(view, 'Teams')), false, 'Teams 접힘이 임의로 풀렸다');

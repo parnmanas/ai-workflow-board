@@ -17,6 +17,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useNotifications } from '../../contexts/NotificationContext';
 import { useBoardStreamEvent } from '../../contexts/BoardStreamContext';
 import { useProjects } from '../../projects/useProjects';
+import { useProjectScope } from '../../projects/useProjectScope';
+import { isProjectId } from '../../projects/projectScope';
 import { useHostNames } from '../../runtime/useHostNames';
 import { TICKET_STATUSES, isTicketStatus, type TicketStatus } from '../../tickets/status';
 import { filtersFromSearch, filtersToSearch, tagFacet, toggleInList, type TicketFilters } from '../../tickets/ticketFilters';
@@ -60,7 +62,14 @@ export default function TicketsPage() {
   const { hasPermission } = useAuth();
   const { counts, markAllTicketsReadLocal } = useNotifications();
 
-  const filters = useMemo(() => filtersFromSearch(searchParams), [searchParams, getLocale()]);
+  // `?project=` is the Dev workspace's current project, shared with QA · security
+  // checks · code ontology; without it the remembered one applies from the first load.
+  const { scope: projectScope, remember: rememberProjectScope } = useProjectScope();
+  const urlFilters = useMemo(() => filtersFromSearch(searchParams), [searchParams, getLocale()]);
+  const filters = useMemo<TicketFilters>(
+    () => ({ ...urlFilters, projectId: projectScope === 'all' ? '' : projectScope }),
+    [urlFilters, projectScope],
+  );
   const openTicketId = searchParams.get('ticket');
   const scrollToCommentId = searchParams.get('comment');
   const [panelTab, setPanelTab] = usePageTab(['overview', 'conversation', 'activity'], 'overview', 'ticket_tab');
@@ -86,8 +95,10 @@ export default function TicketsPage() {
 
   // ── Filters ⇄ URL ──────────────────────────────────────────────────
   const setFilters = useCallback((next: TicketFilters) => {
+    // The project rides with the other filters (one URL write), and is remembered for QA · security · ontology.
+    if (next.projectId !== filters.projectId) rememberProjectScope(next.projectId || 'all');
     setSearchParams((prev) => filtersToSearch(next, prev), { replace: true });
-  }, [setSearchParams]);
+  }, [setSearchParams, filters.projectId, rememberProjectScope]);
   const addTagFilter = useCallback((tag: string) => {
     if (filters.tags.includes(tag)) return;
     setFilters({ ...filters, tags: toggleInList(filters.tags, tag) });
@@ -213,7 +224,7 @@ export default function TicketsPage() {
       await data.createTicket({
         title,
         status,
-        ...(filters.projectId ? { project_id: filters.projectId } : {}),
+        ...(isProjectId(filters.projectId) ? { project_id: filters.projectId } : {}),
         ...(filters.tags.length ? { tags: filters.tags } : {}),
       });
     } catch (err: any) {
@@ -444,7 +455,7 @@ export default function TicketsPage() {
         accountId={accountId}
         projects={projects}
         knownTags={data.tagCounts}
-        initialProjectId={filters.projectId || undefined}
+        initialProjectId={isProjectId(filters.projectId) ? filters.projectId : undefined}
         initialStatus={filters.statuses.length === 1 ? filters.statuses[0] : undefined}
         onSubmit={handleCreate}
         onCancel={() => setCreateOpen(false)}

@@ -53,7 +53,7 @@ test('filter edits compose while URL rendering is deferred, including local dial
     click(view.container.querySelector(`[aria-label="${ui("티켓 필터 및 보기")}"]`));
     const button = text => [...view.container.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === ui(text));
     click(button('To Do'));
-    const project = view.container.querySelector(`[aria-label="${ui("프로젝트 필터")}"]`);
+    const project = view.container.querySelector(`[aria-label="${ui("프로젝트")}"]`);
     act(() => {
       project.value = 'p1';
       project.dispatchEvent(new window.Event('change', { bubbles: true }));
@@ -67,6 +67,11 @@ test('filter edits compose while URL rendering is deferred, including local dial
     view.rerender(h(TicketFilterBar, { ...props, filters: { ...EMPTY_TICKET_FILTERS, statuses: ['done'] } }));
     click(button('To Do'));
     assert.deepEqual(changes.at(-1), { ...EMPTY_TICKET_FILTERS, statuses: ['done', 'todo'] });
+    // The project is the screen's scope, shown in the toolbar: clearing filters keeps it.
+    view.rerender(h(TicketFilterBar, { ...props, filters: { ...EMPTY_TICKET_FILTERS, statuses: ['done'], projectId: 'p1' } }));
+    assert.doesNotMatch(view.container.querySelector('.awb-tickets-filter-summary')?.textContent || '', /Project/);
+    click(button('필터 지우기'));
+    assert.deepEqual(changes.at(-1), { ...EMPTY_TICKET_FILTERS, projectId: 'p1' });
   } finally {
     view?.unmount();
     dom.cleanup();
@@ -247,7 +252,7 @@ test('rapid status and project changes preserve both URL filters before the next
   click(view.container.querySelector(`[aria-label="${ui("티켓 필터 및 보기")}"]`));
   await flush();
   const status = [...view.container.querySelectorAll(`[aria-label="${ui("상태 필터")}"] button`)].find(b => b.textContent.includes('To Do'));
-  const project = view.container.querySelector(`[aria-label="${ui("프로젝트 필터")}"]`);
+  const project = view.container.querySelector(`[aria-label="${ui("프로젝트")}"]`);
   act(() => {
     status.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     project.value = 'p1';

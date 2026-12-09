@@ -171,9 +171,12 @@ test.describe('Password manager', () => {
       await sidebar.getByTestId('language-select').selectOption('ko');
       const settings = sidebar.getByRole('region', { name: '설정', exact: true });
       const title = '비밀번호 관리자';
-      await settings.getByRole('button', { name: '보안', exact: true }).click();
-      await expect(page).toHaveURL(/\/settings\/security$/);
-      if (mobile) await page.getByRole('button', { name: '개방형 탐색' }).click();
+      // A Settings group row only folds and unfolds (docs/app-modes.md "사이드바"); its screens are the rows under it.
+      const group = settings.getByRole('button', { name: '보안', exact: true });
+      await expect(group).toHaveAttribute('aria-expanded', 'false');
+      await group.click();
+      await expect(group).toHaveAttribute('aria-expanded', 'true');
+      await expect(page).toHaveURL(/\/library$/);
       const menuItem = settings.getByRole('button', { name: title, exact: true });
       await expect(menuItem.locator('xpath=following-sibling::*[1]')).toHaveAccessibleName('인증 정보');
       await menuItem.click();

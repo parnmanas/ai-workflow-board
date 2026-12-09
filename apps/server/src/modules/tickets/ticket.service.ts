@@ -43,6 +43,7 @@ export const SYSTEM_ACTOR: TicketActor = { id: '', name: 'AWB', type: 'system' }
 export interface TicketListFilter {
   status?: TicketStatus[];
   tags?: string[];
+  /** Project id, or 'none' for tickets without a project. */
   project_id?: string;
   assignee_key?: string;
   q?: string;
@@ -504,7 +505,9 @@ export class TicketService {
     if (filter.archived_only) qb.andWhere('t.archived_at IS NOT NULL');
     else if (!filter.include_archived) qb.andWhere('t.archived_at IS NULL');
     if (filter.status?.length) qb.andWhere('t.status IN (:...statuses)', { statuses: filter.status });
-    if (filter.project_id) qb.andWhere('t.project_id = :pid', { pid: filter.project_id });
+    // 'none' = tickets about no project (the Dev workspace's "프로젝트 없음" scope).
+    if (filter.project_id === 'none') qb.andWhere('t.project_id IS NULL');
+    else if (filter.project_id) qb.andWhere('t.project_id = :pid', { pid: filter.project_id });
     if (filter.assignee_key) qb.andWhere('t.assignee_key = :ak', { ak: filter.assignee_key });
     if (filter.q && filter.q.trim()) {
       qb.andWhere('(LOWER(t.title) LIKE :q OR LOWER(t.description) LIKE :q)', { q: `%${filter.q.trim().toLowerCase()}%` });

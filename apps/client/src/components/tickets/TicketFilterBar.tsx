@@ -8,6 +8,7 @@ import { EMPTY_TICKET_FILTERS, hasActiveFilters, toggleInList, type TicketFilter
 import type { AssigneeOption } from '../../tickets/assignee';
 import type { TicketView } from '../../tickets/ticketList';
 import { Button, Modal } from '../common';
+import { projectScopeOptions } from '../../projects/projectScope';
 
 interface TicketFilterBarProps {
   filters: TicketFilters;
@@ -69,15 +70,15 @@ export default function TicketFilterBar({
     return () => clearTimeout(timer);
   }, [q, set]);
 
-  const clear = () => { setQ(''); set({ ...EMPTY_TICKET_FILTERS }); };
+  // The project is the screen's scope (toolbar picker), so clearing filters keeps it.
+  const clear = () => { setQ(''); set({ ...EMPTY_TICKET_FILTERS, projectId: filtersRef.current.projectId }); };
   const tags = showAllTags ? tagFacet : tagFacet.slice(0, Math.max(VISIBLE_TAGS, tagFacet.filter(t => t.selected).length));
   const hiddenTagCount = tagFacet.length - tags.length;
-  const projectKnown = !filters.projectId || projects.some(p => p.id === filters.projectId);
   const assigneeKnown = !filters.assigneeKey || assigneeOptions.some(a => a.key === filters.assigneeKey);
-  const filterCount = filters.statuses.length + filters.tags.length + Number(!!filters.projectId) + Number(!!filters.assigneeKey) + Number(filters.archived);
+  const filterCount = filters.statuses.length + filters.tags.length + Number(!!filters.assigneeKey) + Number(filters.archived);
+  const otherFiltersActive = hasActiveFilters({ ...filters, projectId: '' });
   const summary = [
     ...filters.statuses.map(s => TICKET_STATUS_LABELS[s]),
-    filters.projectId ? projects.find(p => p.id === filters.projectId)?.name || translate('선택된 프로젝트') : '',
     filters.assigneeKey ? assigneeOptions.find(a => a.key === filters.assigneeKey)?.label || translate('선택된 담당자') : '',
     ...filters.tags.map(tag => `#${tag}`),
     filters.archived ? translate('보관된 티켓') : '',
@@ -93,6 +94,14 @@ export default function TicketFilterBar({
         <div className="awb-tickets-toolbar-row">
           <div className="awb-tickets-heading">
             <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: tokens.colors.textPrimary }}>{translate('Tickets')}</h1>
+            {/* The Dev workspace's current project (projects/projectScope.ts): shown here, not counted as a filter. */}
+            <select
+              className="awb-tickets-project" aria-label={translate('프로젝트')} title={translate('프로젝트')}
+              value={filters.projectId || 'all'} onChange={e => set({ projectId: e.target.value === 'all' ? '' : e.target.value })}
+              style={{ ...selectStyle, width: 'auto', padding: '6px 8px' }}
+            >
+              {projectScopeOptions(projects, filters.projectId || 'all').map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
+            </select>
             <span style={{ color: tokens.colors.textMuted, fontSize: 12 }} aria-label={translate('티켓 {0}개', { 0: ticketCount })}>{ticketCount}</span>
             {unreadCount > 0 && (
               <button
@@ -132,7 +141,7 @@ export default function TicketFilterBar({
         isOpen={menuOpen} onClose={() => setMenuOpen(false)} title={translate('티켓 필터 및 보기')} maxWidth={520}
         footer={
           <div className="awb-ticket-filter-footer">
-            <Button variant="secondary" size="sm" onClick={clear} disabled={!hasActiveFilters(filters) && !q.trim()}>{translate('필터 지우기')}</Button>
+            <Button variant="secondary" size="sm" onClick={clear} disabled={!otherFiltersActive && !q.trim()}>{translate('필터 지우기')}</Button>
             <Button variant="primary" size="sm" onClick={() => setMenuOpen(false)}>{translate('결과 보기')}</Button>
           </div>
         }
@@ -153,12 +162,6 @@ export default function TicketFilterBar({
               ))}
             </div>
           </div>
-          <label style={fieldStyle}>{translate('프로젝트')}<select aria-label={translate('프로젝트 필터')} value={filters.projectId} onChange={e => set({ projectId: e.target.value })} style={selectStyle}>
-              <option value="">{translate('모든 프로젝트')}</option>
-              {!projectKnown && <option value={filters.projectId}>{translate('(알 수 없는 프로젝트)')}</option>}
-              {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
           <label style={fieldStyle}>{translate('담당자')}<select aria-label={translate('담당자 필터')} value={filters.assigneeKey} onChange={e => set({ assigneeKey: e.target.value })} style={selectStyle}>
               <option value="">{translate('모든 담당자')}</option>
               {!assigneeKnown && <option value={filters.assigneeKey}>{translate('(선택된 담당자)')}</option>}

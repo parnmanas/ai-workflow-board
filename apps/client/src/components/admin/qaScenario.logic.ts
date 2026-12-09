@@ -1,8 +1,15 @@
 import type { QaResultDelivery, QaScenarioListItem } from '../../types';
+import { inProjectScope, qaScenarioProjectIds } from '../../projects/projectScope';
 
-export function filterQaScenarios(rows: QaScenarioListItem[], projectId: string, query: string, enabled: string) {
+/**
+ * `projectScope`: '' / 'all' = every project, 'none' (or legacy 'unassigned') =
+ * scenarios that test no project, else a project id. A scenario belongs to its
+ * main project, its checkout repository's project and each role's project
+ * (projects/projectScope.ts `qaScenarioProjectIds`).
+ */
+export function filterQaScenarios(rows: QaScenarioListItem[], projectScope: string, query: string, enabled: string) {
   const text = query.trim().toLowerCase();
-  return rows.filter(s => (!projectId || (projectId === 'unassigned' ? !s.project_id : s.project_id === projectId))
+  return rows.filter(s => inProjectScope(projectScope, qaScenarioProjectIds(s))
     && (enabled === 'all' || s.enabled === (enabled === 'enabled'))
     && (!text || [s.name, s.description, ...(s.tags || [])].join(' ').toLowerCase().includes(text)));
 }

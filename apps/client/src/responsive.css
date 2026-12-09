@@ -162,6 +162,7 @@
 .awb-tickets-toolbar { container-type: inline-size; padding: 10px 16px; }
 .awb-tickets-toolbar-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 340px) auto; grid-template-areas: "heading search actions"; align-items: center; gap: 10px 14px; }
 .awb-tickets-heading { grid-area: heading; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.awb-tickets-project { flex: 0 1 auto; min-width: 0; max-width: 220px; min-height: 40px; text-overflow: ellipsis; }
 .awb-tickets-search { grid-area: search; }
 .awb-tickets-toolbar-actions { grid-area: actions; display: flex; align-items: center; gap: 8px; }
 .awb-tickets-toolbar-actions > button { min-height: 40px; white-space: nowrap; }

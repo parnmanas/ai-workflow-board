@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import InspectionToolbar from './InspectionToolbar';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, getActiveAccountId, rawResourceUrl } from '../../api';
 import type { QaScenario, QaScenarioListItem, QaRun, QaStepResult, QaOnFailureTicketConfig, QaRunBatch, QaSchedule, QaScheduleScope, QaPhase, QaPhasesConfig, Deployment } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
@@ -14,6 +14,7 @@ import DeclareRuntimeSection from '../runtime/DeclareRuntimeSection';
 import MediaLightbox from '../common/MediaLightbox';
 import { canOpenTicket, ticketPath } from '../../utils/ticketPath';
 import { useProjects } from '../../projects/useProjects';
+import { inProjectScope, isProjectId, projectScopeCounts, projectScopeOptions, qaScenarioMainProjectId, qaScenarioProjectIds, type ProjectScope } from '../../projects/projectScope';
 import QaResultDeliveryFields from './QaResultDeliveryFields';
 import { filterQaScenarios, qaBatchIds, qaDeliveryForm, qaDeliveryPayload } from './qaScenario.logic';
 import OnFailureTicketTargetFields from './OnFailureTicketTargetFields';
@@ -47,6 +48,9 @@ type QaAgent = { id: string; name: string; manager_name?: string };
 interface QaManagerProps {
   accountId?: string;
   allScopes?: boolean;
+  /** The Dev workspace's current project (projects/useProjectScope.ts); without it the list keeps its own. */
+  projectScope?: ProjectScope;
+  onProjectScopeChange?: (next: ProjectScope) => void;
 }
 
 const RUN_STATUS_VARIANT: Record<string, 'success' | 'danger' | 'warning' | 'info' | 'neutral'> = {
@@ -74,13 +78,18 @@ function statusVariant(s: string) {
  * scenarios, runs them, and visualizes each scenario as an ordered step flow
  * with per-step pass/fail badges + screenshot thumbnails, plus run history.
  */
-export default function QaManager({ accountId, allScopes = false }: QaManagerProps) {
+export default function QaManager({ accountId, allScopes = false, projectScope: sharedScope, onProjectScopeChange }: QaManagerProps) {
   useLocale();
   const { showToast } = useToast();
   const effectiveAccountId = accountId || (getActiveAccountId() || '');
 
+  // The Dev workspace's current project, shared with tickets · security checks · code ontology
+  // (docs/app-modes.md "프로젝트별 보기"); the page passes it in, a bare mount keeps its own.
   const { projects } = useProjects(effectiveAccountId);
-  const [projectFilter, setProjectFilter] = useState('');
+  const [localScope, setLocalScope] = useState<ProjectScope>('all');
+  const projectScope = sharedScope ?? localScope;
+  const setProjectScope = onProjectScopeChange ?? setLocalScope;
+  const scopeProjectId = isProjectId(projectScope) ? projectScope : '';
   const [query, setQuery] = useState('');
   const [enabledFilter, setEnabledFilter] = useState('all');
   const [scenarios, setScenarios] = useState<QaScenarioListItem[]>([]);
@@ -177,7 +186,9 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
 
   // Scenarios in display order whose id is checked — preserves the table order
   // so the sequential batch runs top-to-bottom.
-  const visibleScenarios = filterQaScenarios(scenarios, projectFilter, query, enabledFilter);
+  const visibleScenarios = filterQaScenarios(scenarios, projectScope, query, enabledFilter);
+  const scopeCounts = useMemo(() => projectScopeCounts(scenarios, qaScenarioProjectIds), [scenarios]);
+  const visibleSchedules = schedules.filter((s) => !s.project_id || inProjectScope(projectScope, [s.project_id]));
   const visibleRunIds = qaBatchIds(visibleScenarios);
   const orderedSelected = visibleScenarios.filter(s => s.enabled && selectedIds.has(s.id));
 
@@ -270,7 +281,7 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
           scenario={editing === 'new' ? null : editing}
           accountId={editing === 'new' ? effectiveAccountId : editing.account_id || effectiveAccountId}
           agents={agents}
-
+          defaultProjectId={editing === 'new' ? scopeProjectId : ''}
           onClose={() => setEditing(null)}
           onSaved={async (saved) => {
             setEditing(null);
@@ -360,9 +371,9 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
       </InspectionToolbar>
 
       <div className="awb-inspection-filters">
-        <Select aria-label={translate('프로젝트')} label={translate('프로젝트')} value={projectFilter}
-          options={[...projectSelectOptions(projects, projectFilter === 'unassigned' ? '' : projectFilter, translate('모든 프로젝트')), { value: 'unassigned', label: translate('프로젝트 미지정') }]}
-          onChange={e => { setProjectFilter(e.target.value); setSelectedIds(new Set()); }} />
+        <Select aria-label={translate('프로젝트')} label={translate('프로젝트')} value={projectScope}
+          options={projectScopeOptions(projects, projectScope, { counts: scopeCounts })}
+          onChange={e => { setProjectScope(e.target.value); setSelectedIds(new Set()); }} />
         <Input aria-label={translate('시나리오 검색')} label={translate('시나리오 검색')} value={query} placeholder={translate('이름·설명·태그')} onChange={e => setQuery(e.target.value)} />
         <Select aria-label={translate('활성 상태')} label={translate('활성 상태')} value={enabledFilter} options={[
           { value: 'all', label: translate('모두') }, { value: 'enabled', label: translate('활성') }, { value: 'disabled', label: translate('비활성') },
@@ -404,7 +415,7 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
 
       <SchedulesSection
         projectName={id => projects.find(p => p.id === id)?.name || (id ? id.slice(0, 8) : translate('모든 프로젝트'))}
-        schedules={schedules}
+        schedules={visibleSchedules}
         scenarios={scenarios}
         disabled={scenarios.length === 0}
         onNew={() => setEditingSchedule('new')}
@@ -682,7 +693,7 @@ function ScenarioTable({ projectName, scenarios, agentName, running, selectedIds
             <ScenarioRow
               key={s.id}
               s={s}
-              projectName={projectName(s.project_id)}
+              projectName={projectName(qaScenarioMainProjectId(s))}
               agentName={agentName}
               running={running === s.id}
               selected={selectedIds.has(s.id)}
@@ -1337,15 +1348,15 @@ interface ScenarioEditorProps {
   scenario: QaScenario | null;
   accountId: string;
   agents: QaAgent[];
-  /** P4b: runtime 선언 → 매칭용 full 행. */
-
+  /** A new scenario starts in the project the list is showing. */
+  defaultProjectId?: string;
   onClose: () => void;
   onSaved: (s: QaScenario) => void;
 }
 
-function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: ScenarioEditorProps) {
+function ScenarioEditor({ scenario, accountId, agents, defaultProjectId = '', onClose, onSaved }: ScenarioEditorProps) {
   const { projects, error: projectsError } = useProjects(accountId);
-  const [projectId, setProjectId] = useState(scenario?.project_id || '');
+  const [projectId, setProjectId] = useState(scenario ? scenario.project_id || '' : defaultProjectId);
   const [deliveryForm, setDeliveryForm] = useState(() => qaDeliveryForm(scenario?.result_delivery));
   useLocale();
   const { showToast } = useToast();

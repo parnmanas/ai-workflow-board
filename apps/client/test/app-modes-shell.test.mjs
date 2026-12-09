@@ -32,6 +32,7 @@ import DevHome from '../src/components/workspace/DevHome.tsx';
 import BusinessHome from '../src/components/workspace/BusinessHome.tsx';
 import AutomationHome from '../src/components/workspace/AutomationHome.tsx';
 import SettingsOverviewPage from '../src/components/SettingsOverviewPage.tsx';
+import AccountManagementPage from '../src/components/AccountManagementPage.tsx';
 
 const h = React.createElement;
 const SECRET = 'sk-SENTINEL-do-not-render';
@@ -86,6 +87,8 @@ function installServer(options) {
     tickets: [],
     stock: (options.stock ?? []).map((i) => ({ ...i })),
     operators: options.operators ?? [],
+    scenarios: options.scenarios ?? [],
+    securityProfiles: options.securityProfiles ?? [],
     reservations: [],
     reservationFailures: options.reservationFailures ?? 0,
     tasks: [],
@@ -160,7 +163,9 @@ function installServer(options) {
     }
     if (path.startsWith('/business/mail')) return json({ messages: [], total: 0 });
     if (path.startsWith('/marketing/inbox')) return json({ total: 0, campaigns: [] });
-    if (path.startsWith('/qa/scenarios')) return json([]);
+    if (path.startsWith('/qa/scenarios')) return json(state.scenarios);
+    if (path.startsWith('/qa/schedules') || path.startsWith('/deployments') || path.startsWith('/security/schedules')) return json([]);
+    if (path.startsWith('/security/profiles')) return json(state.securityProfiles);
     if (path.startsWith('/orchestration/missions') || path.startsWith('/teams')) return json([]);
     if (path.startsWith('/functions/runs') || path.startsWith('/automation/schedules') || path.startsWith('/schedules')) return json([]);
     if (path.startsWith('/tickets/unread-counts')) return json({ total: 0, perTicket: {} });
@@ -170,7 +175,7 @@ function installServer(options) {
   return { state, restore: () => { globalThis.fetch = previous; } };
 }
 
-async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, operators, seed } = {}) {
+async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles, seed } = {}) {
   const dom = setupDom({ width });
   const previousAudio = globalThis.Audio;
   globalThis.Audio = class { constructor() { this.volume = 0; this.currentTime = 0; } play() { return Promise.resolve(); } pause() {} };
@@ -180,7 +185,7 @@ async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [
   localStorage.setItem('auth_token', 'test-token');
   if (lastUser) sessionStorage.setItem('awb.ws.lastUser', lastUser);
   seed?.();
-  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures, operators });
+  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles });
   probe.pathname = null;
   probe.search = null;
 
@@ -203,6 +208,8 @@ async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [
                     h(Route, { path: '/automation', element: h(AutomationHome) }),
                     h(Route, { path: '/settings/admin', element: h(SettingsOverviewPage, { area: 'admin' }) }),
                     h(Route, { path: '/settings/security', element: h(SettingsOverviewPage, { area: 'security' }) }),
+                    h(Route, { path: '/qa', element: h(AccountManagementPage, { kind: 'qa' }) }),
+                    h(Route, { path: '/security', element: h(AccountManagementPage, { kind: 'security' }) }),
                     h(Route, { path: '*', element: h(Page) }),
                   ),
                 )))))))),
@@ -682,4 +689,61 @@ test('Assistant: the draft survives leaving the page and coming back in this tab
   await go('/assistant');
   assert.equal($(view, '#assistant-request').value, 'half-written request');
   assert.equal(localStorage.getItem('awb.assistant.draft:u1:acc-1'), null, 'the draft is not written to persistent storage');
+});
+
+test('tickets · QA · security checks share one current project, remembered across screens', async (t) => {
+  const scenario = (id, name, extra) => ({ id, name, description: '', tags: [], enabled: true, steps: [], project_id: null, repo_ref: null, roles: null,
+    target_agent_id: '', qa_driver: 'browser', qa_driver_config: null, on_failure_ticket: null, created_by: 'u1', max_runs: 20, workspace_folder: '',
+    checkout_mode: 'reuse', build_mode: 'cold_then_warm', last_built_commit: null, built_at: null, target_environment: '', account_id: 'acc-1',
+    last_run_at: null, last_run_status: null, run_count: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra });
+  const profile = (id, name, extra) => ({ id, name, description: '', checklist: [], target_agent_id: '', target_resource_id: null, scan_driver: 'code-review',
+    scan_driver_config: {}, category: 'internal', target_kind: 'code', scope_mode: 'full', enabled: true, tags: [], max_runs: 20, on_failure_ticket: null,
+    workspace_folder: '', repo_ref: null, account_id: 'acc-1', run_count: 0, last_run_status: null, last_run_at: null, ...extra });
+  const { view } = await mountShell(t, {
+    entry: '/qa',
+    projects: [{ id: 'p-awb', name: 'AWB', account_id: 'acc-1' }, { id: 'p-dive', name: 'Divekin', account_id: 'acc-1' }],
+    scenarios: [
+      scenario('s1', 'AWB login flow', { project_id: 'p-awb' }),
+      scenario('s2', 'Divekin booking flow', { repo_ref: { project_id: 'p-dive' } }),
+      scenario('s3', 'Stray smoke check'),
+    ],
+    securityProfiles: [
+      profile('sp1', 'AWB code review', { target_resource_id: 'p-awb' }),
+      profile('sp2', 'Divekin code review', { target_resource_id: 'p-dive' }),
+      profile('sp3', 'Host hardening', { target_kind: 'host' }),
+    ],
+  });
+  await flush(3);
+  const text = () => view.container.textContent;
+  const picker = () => $(view, `select[aria-label="${ui('프로젝트')}"]`);
+  assert.match(text(), /AWB login flow/);
+  assert.match(text(), /Divekin booking flow/, 'nothing chosen yet: every project');
+
+  await act(async () => {
+    picker().value = 'p-dive';
+    picker().dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  await flush(3);
+  assert.equal(new URLSearchParams(probe.search).get('project'), 'p-dive');
+  assert.match(text(), /Divekin booking flow/, 'a scenario that only names its checkout repository belongs to that project');
+  assert.doesNotMatch(text(), /AWB login flow|Stray smoke check/);
+
+  // A plain menu link to another screen opens the same project.
+  await go('/security');
+  assert.equal(new URLSearchParams(probe.search).get('project'), 'p-dive');
+  assert.equal(picker().value, 'p-dive');
+  assert.match(text(), /Divekin code review/);
+  assert.doesNotMatch(text(), /AWB code review|Host hardening/);
+
+  await act(async () => {
+    picker().value = 'none';
+    picker().dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  await flush(3);
+  assert.match(text(), /Host hardening/, 'host and external checks are under "no project"');
+  assert.doesNotMatch(text(), /code review/);
+  await go('/qa');
+  assert.equal(new URLSearchParams(probe.search).get('project'), 'none');
+  assert.match(text(), /Stray smoke check/);
+  assert.doesNotMatch(text(), /booking flow|login flow/);
 });

@@ -105,6 +105,20 @@ export function rememberProject(scope: MemoryScope, projectId: string): void {
   write(scope, 'projects', next);
 }
 
+/**
+ * The Dev workspace's current project for tickets · QA · security checks ·
+ * code ontology: 'all', 'none' or a project id (projects/projectScope.ts).
+ */
+export function loadProjectScope(scope: MemoryScope): string | null {
+  const value = read<unknown>(scope, 'project-scope', null);
+  return typeof value === 'string' && ID.test(value) && value !== '__new__' ? value : null;
+}
+
+export function saveProjectScope(scope: MemoryScope, value: string): void {
+  if (!ID.test(value) || value === '__new__' || loadProjectScope(scope) === value) return;
+  write(scope, 'project-scope', value);
+}
+
 export interface RecentSession {
   managerId: string;
   cli: string;

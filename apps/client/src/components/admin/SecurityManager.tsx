@@ -1,7 +1,7 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import InspectionToolbar from './InspectionToolbar';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, getActiveAccountId, rawResourceUrl } from '../../api';
 import type {
   SecurityProfile, SecurityProfileListItem, SecurityRun, SecurityFinding,
@@ -17,6 +17,7 @@ import DeclareRuntimeSection from '../runtime/DeclareRuntimeSection';
 import MediaLightbox from '../common/MediaLightbox';
 import { canOpenTicket, ticketPath } from '../../utils/ticketPath';
 import { useProjects } from '../../projects/useProjects';
+import { inProjectScope, isProjectId, projectScopeCounts, projectScopeOptions, securityProfileProjectIds, type ProjectScope } from '../../projects/projectScope';
 import OnFailureTicketTargetFields from './OnFailureTicketTargetFields';
 import { onFailureTicketFromForm, onFailureTicketToForm, projectSelectOptions, type OnFailureTicketForm } from './onFailureTicket.logic';
 import {
@@ -33,6 +34,9 @@ type SecAgent = { id: string; name: string; manager_name?: string };
 interface SecurityManagerProps {
   accountId?: string;
   allScopes?: boolean;
+  /** The Dev workspace's current project (projects/useProjectScope.ts); without it the list keeps its own. */
+  projectScope?: ProjectScope;
+  onProjectScopeChange?: (next: ProjectScope) => void;
 }
 
 const RUN_STATUS_VARIANT: Record<string, 'success' | 'danger' | 'warning' | 'info' | 'neutral'> = {
@@ -136,7 +140,7 @@ interface ProfileRow extends SecurityProfileListItem {
  * pass-rate), runs them (single or sequential batch), and visualizes each run's
  * findings grouped by severity with evidence galleries + auto-fix-ticket links.
  */
-export default function SecurityManager({ accountId, allScopes = false }: SecurityManagerProps) {
+export default function SecurityManager({ accountId, allScopes = false, projectScope: sharedScope, onProjectScopeChange }: SecurityManagerProps) {
   useLocale();
   const { showToast } = useToast();
   const effectiveAccountId = accountId || (getActiveAccountId() || '');
@@ -152,6 +156,13 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
   // Sequential-batch state.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [trackFilter, setTrackFilter] = useState<'all' | 'internal' | 'external'>('all');
+  // The Dev workspace's current project, shared with tickets · QA · code ontology
+  // (docs/app-modes.md "프로젝트별 보기"); the page passes it in, a bare mount keeps its own.
+  const { projects } = useProjects(effectiveAccountId);
+  const [localScope, setLocalScope] = useState<ProjectScope>('all');
+  const projectScope = sharedScope ?? localScope;
+  const setProjectScope = onProjectScopeChange ?? setLocalScope;
+  const scopeProjectId = isProjectId(projectScope) ? projectScope : '';
   const [activeBatch, setActiveBatch] = useState<SecurityRunBatch | null>(null);
   const [batchStarting, setBatchStarting] = useState(false);
   // Schedule (자동 트리거 레이어) state.
@@ -250,7 +261,14 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
 
   // Profiles in display order whose id is checked — preserves table top-to-bottom.
   // Track filter narrows the visible (and batchable) set.
-  const visibleProfiles = trackFilter === 'all' ? profiles : profiles.filter((p) => ((p as any).category ?? 'internal') === trackFilter);
+  const scopedProfiles = profiles.filter((p) => inProjectScope(projectScope, securityProfileProjectIds(p)));
+  const visibleProfiles = trackFilter === 'all' ? scopedProfiles : scopedProfiles.filter((p) => ((p as any).category ?? 'internal') === trackFilter);
+  const scopeCounts = useMemo(() => projectScopeCounts(profiles, securityProfileProjectIds), [profiles]);
+  const filtered = projectScope !== 'all' || trackFilter !== 'all';
+  const visibleRunIds = visibleProfiles.filter((p) => p.enabled).map((p) => p.id);
+  // A schedule shows with the project of any profile it runs; "all profiles" schedules show everywhere.
+  const scopedIds = new Set(scopedProfiles.map((p) => p.id));
+  const visibleSchedules = projectScope === 'all' ? schedules : schedules.filter((s) => s.scope === 'all' || s.profile_ids.some((id) => scopedIds.has(id)));
   const orderedSelected = visibleProfiles.filter((p) => selectedIds.has(p.id));
 
   const startBatch = useCallback(async (payload: { all?: boolean; profile_ids?: string[] }) => {
@@ -349,7 +367,7 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
           profile={editing === 'new' ? null : editing}
           accountId={editing === 'new' ? effectiveAccountId : editing.account_id || effectiveAccountId}
           agents={agents}
-
+          defaultResourceId={editing === 'new' ? scopeProjectId : ''}
           onClose={() => setEditing(null)}
           onSaved={async (saved) => {
             setEditing(null);
@@ -417,14 +435,25 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
       >
         {close => <>
           {/* 순차 batch 실행: 한 번에 하나씩, 끝나야 다음. */}
-          <Button
-            variant="secondary"
-            size="md"
-            disabled={profiles.length === 0 || batchStarting || batchRunning}
-            onClick={() => { close(); startBatch({ all: true }); }}
-            title={translate('현재 scope 의 enabled 프로파일을 순차 실행')}
-          >
-            {translate('▶ 전체 순차 실행')}</Button>
+          {filtered ? (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={visibleRunIds.length === 0 || batchStarting || batchRunning}
+              onClick={() => { close(); startBatch({ profile_ids: visibleRunIds }); }}
+              title={translate('현재 필터에 맞는 활성 프로파일만 순차 실행')}
+            >
+              {translate('▶ 필터 결과 프로파일 실행')} ({visibleRunIds.length})</Button>
+          ) : (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={profiles.length === 0 || batchStarting || batchRunning}
+              onClick={() => { close(); startBatch({ all: true }); }}
+              title={translate('현재 scope 의 enabled 프로파일을 순차 실행')}
+            >
+              {translate('▶ 전체 순차 실행')}</Button>
+          )}
           <Button
             variant="secondary"
             size="md"
@@ -438,7 +467,15 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
       </InspectionToolbar>
       <div className="awb-inspection-filters">
           <Select
+            aria-label={translate('프로젝트')}
+            label={translate('프로젝트')}
+            value={projectScope}
+            options={projectScopeOptions(projects, projectScope, { counts: scopeCounts })}
+            onChange={(e) => { setProjectScope((e.target as HTMLSelectElement).value); setSelectedIds(new Set()); }}
+          />
+          <Select
             aria-label={translate('트랙 (내부/외부)')}
+            label={translate('트랙 (내부/외부)')}
             value={trackFilter}
             options={[
               { value: 'all', label: translate('전체 트랙') },
@@ -457,11 +494,13 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
         />
       )}
 
-      {visibleProfiles.length === 0 ? (
+      {profiles.length === 0 ? (
         <Card padding="20px">
           <div style={{ color: tokens.colors.textSecondary }}>
             {translate('아직 보안 프로파일이 없습니다. "+ 새 프로파일" 로 체크리스트와 scan driver(code-review / dependency / secrets)를 가리키는 프로파일을 만드세요.')}</div>
         </Card>
+      ) : visibleProfiles.length === 0 ? (
+        <Card padding="20px">{translate('필터에 맞는 보안 프로파일이 없습니다.')}</Card>
       ) : (
         <ProfileTable
           profiles={visibleProfiles}
@@ -479,7 +518,7 @@ export default function SecurityManager({ accountId, allScopes = false }: Securi
       )}
 
       <SchedulesSection
-        schedules={schedules}
+        schedules={visibleSchedules}
         profiles={profiles}
         disabled={profiles.length === 0}
         onNew={() => setEditingSchedule('new')}
@@ -1234,13 +1273,13 @@ interface ProfileEditorProps {
   profile: SecurityProfile | null;
   accountId: string;
   agents: SecAgent[];
-  /** P4b: runtime 선언 → 매칭용 full 행. */
-
+  /** A new profile starts by inspecting the project the list is showing. */
+  defaultResourceId?: string;
   onClose: () => void;
   onSaved: (p: SecurityProfile) => void;
 }
 
-function ProfileEditor({ profile, accountId, agents, onClose, onSaved }: ProfileEditorProps) {
+function ProfileEditor({ profile, accountId, agents, defaultResourceId = '', onClose, onSaved }: ProfileEditorProps) {
   useLocale();
   const { showToast } = useToast();
   const [name, setName] = useState(profile?.name ?? '');
@@ -1249,7 +1288,7 @@ function ProfileEditor({ profile, accountId, agents, onClose, onSaved }: Profile
   const [pendingSpec, setPendingSpec] = useState<Record<string, any> | null>((profile as any)?.target_runtime ?? null);
   // Which repo to inspect: '' = AWB itself (self), else a Project id (projects
   // keep the ids of the old repository Resources, so the field name stays).
-  const [targetResourceId, setTargetResourceId] = useState(profile?.target_resource_id ?? '');
+  const [targetResourceId, setTargetResourceId] = useState(profile ? profile.target_resource_id ?? '' : defaultResourceId);
   const { projects, loading: projectsLoading } = useProjects(accountId);
   const [scanDriver, setScanDriver] = useState(profile?.scan_driver ?? 'code-review');
   const [category, setCategory] = useState<'internal' | 'external'>((profile as any)?.category ?? 'internal');

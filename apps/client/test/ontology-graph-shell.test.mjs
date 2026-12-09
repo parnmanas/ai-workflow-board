@@ -120,8 +120,9 @@ test('Refresh/Build 버튼은 building 중에는 비활성화된다(중복 클�
 });
 
 test('저장소 목록은 Project 다 — repository Resource 를 조회하지 않고, 그래프 키는 같은 id 를 resourceId 자리로 넘긴다(docs/tickets.md)', () => {
-  assert.match(pageSource, /import \{ useProjects \} from '\.\.\/\.\.\/projects\/useProjects'/);
-  assert.match(pageSource, /const \{ projects \} = useProjects\(accountId\)/);
+  // The project is the Dev workspace's shared scope (docs/app-modes.md "프로젝트별 보기").
+  assert.match(pageSource, /import \{ useProjectScope \} from '\.\.\/\.\.\/projects\/useProjectScope'/);
+  assert.match(pageSource, /const \{ scope, setScope, projects, projectId \} = useProjectScope\(\)/);
   assert.doesNotMatch(pageSource, /listResources\(/, 'repository Resource 목록을 읽으면 안 된다');
   assert.doesNotMatch(pageSource, /'repository'/);
   // 프로젝트는 옛 repository Resource 와 같은 id 로 이관됐고 그래프도 그 id 로 키잉돼 있다.

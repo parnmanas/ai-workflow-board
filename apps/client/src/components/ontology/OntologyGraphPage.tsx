@@ -12,7 +12,8 @@ import PageHeader from '../PageHeader';
 import { Button, EmptyState, Input, Select } from '../common';
 import { freshnessBadge, type FreshnessTone } from './freshness';
 import OntologyGraphCanvas from './OntologyGraphCanvas';
-import { useProjects } from '../../projects/useProjects';
+import { useProjectScope } from '../../projects/useProjectScope';
+import { projectScopeOptions } from '../../projects/projectScope';
 
 // tokens.colors 조합만 사용(hex 리터럴 금지) — 아래 4개 쌍(success/danger/
 // warning/info Light 변형 on surface)은 contrast.test.mjs가 이미
@@ -42,8 +43,9 @@ export default function OntologyGraphPage() {
   const accountId = currentAccountId || '';
   const { showToast } = useToast();
 
-  const { projects } = useProjects(accountId);
-  const [projectId, setProjectId] = useState('');
+  // One repository at a time — the project shared with tickets · QA · security
+  // checks (docs/app-modes.md "프로젝트별 보기"); "all" / "no project" ask to pick one.
+  const { scope, setScope, projects, projectId } = useProjectScope();
   const [folderPath, setFolderPath] = useState('');
   const [statusResp, setStatusResp] = useState<OntologyGraphStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -194,11 +196,11 @@ export default function OntologyGraphPage() {
           <Select
             label={translate('Project')}
             value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
-            options={[
-              { value: '', label: projects.length ? translate('Select a project…') : translate('No projects in this account yet'), disabled: true },
-              ...projects.map((p) => ({ value: p.id, label: p.name })),
-            ]}
+            onChange={(e) => setScope(e.target.value)}
+            options={projectScopeOptions(projects, scope, {
+              allowAll: false,
+              prompt: projects.length ? translate('Select a project…') : translate('No projects in this account yet'),
+            })}
           />
           <Input
             label={translate('Folder (optional)')}
