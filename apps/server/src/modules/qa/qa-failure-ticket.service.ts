@@ -11,6 +11,7 @@ import { ProjectsService } from '../projects/projects.service';
 import { TicketService, normalizeTags, parseTags, type TicketActor } from '../tickets/ticket.service';
 import { DONE_STATUS, isDoneStatus } from '../../common/ticket-status';
 import { parseRuntimeSpec } from '../../common/runtime-spec';
+import { firstFailingRole, hasQaRoles } from './qa-roles';
 
 // Internal traceability tag so per_open_ticket dedupe can find the scenario's
 // own open qa-failure ticket without a metadata column on Ticket.
@@ -200,7 +201,10 @@ export class QaFailureTicketService {
       .andWhere('t.status <> :done', { done: DONE_STATUS })
       .andWhere('t.tags LIKE :marker', { marker: `%${marker}%` })
       .orderBy('t.created_at', order);
-    const projectId = scenario.on_failure_ticket?.project_id || scenario.project_id;
+    // A coordinated scenario files each failure under the failing role's
+    // project, so its open fix ticket may live in any of them — the scenario
+    // marker alone scopes it (unless one fix-ticket project is configured).
+    const projectId = scenario.on_failure_ticket?.project_id || (hasQaRoles(scenario) ? null : scenario.project_id);
     if (projectId) query.andWhere('t.project_id = :projectId', { projectId });
     return query.getMany();
   }
@@ -267,18 +271,27 @@ export class QaFailureTicketService {
     cfg: QaOnFailureTicketConfig,
     accountId: string,
   ): Promise<string> {
+    // A coordinated run's failure belongs to the role that failed: its project
+    // receives the ticket (and supplies the default assignee) unless the policy
+    // names one fix-ticket project. The body lists every role so a cross-
+    // component cause (web failing on an API 500) is still visible.
+    const failingRoleKey = run.plan_snapshot ? firstFailingRole(run.step_results) : null;
+    const failingRole = failingRoleKey ? (scenario.roles ?? []).find((r) => r.key === failingRoleKey) ?? null : null;
+    const planRole = failingRoleKey ? run.plan_snapshot?.roles.find((r) => r.key === failingRoleKey) ?? null : null;
     // A project id that no longer resolves in this account must not swallow
     // the failure report — file it without a project and say so in the log.
-    let projectId: string | null = (cfg.project_id || scenario.project_id || '').trim() || null;
+    let projectId: string | null = (cfg.project_id || planRole?.project_id || scenario.project_id || '').trim() || null;
     if (projectId && !(await this.projects.getInAccount(projectId, accountId))) {
       this.logService.warn('QA', `on_failure_ticket: project ${projectId} not found in account ${accountId} (scenario ${scenario.id}) — filing without a project`);
       projectId = null;
     }
     // Explicit assignee → selected project default → QA runtime. Legacy scenarios
-    // without project_id retain their original QA-runtime fallback.
+    // without project_id retain their original QA-runtime fallback; a coordinated
+    // run falls back to the failing role's QA runtime.
     const project = projectId ? await this.projects.getInAccount(projectId, accountId) : null;
     const assignee = parseRuntimeSpec(cfg.assignee_runtime)
-      || (scenario.project_id ? parseRuntimeSpec(project?.default_assignee) : null)
+      || ((scenario.project_id || run.plan_snapshot) ? parseRuntimeSpec(project?.default_assignee) : null)
+      || parseRuntimeSpec(failingRole?.runtime)
       || parseRuntimeSpec(scenario.target_runtime);
 
     const { ticket } = await this.ticketService.create(accountId, {
@@ -357,7 +370,7 @@ export class QaFailureTicketService {
     // QaStepResult carries no `action`/`expect` text (those live on the
     // scenario step); the recorded `log` is the per-step evidence.
     return failed.map((s) => {
-      const parts = [`- **[#${s.idx}]** failed`];
+      const parts = [`- **[#${s.idx}]**${s.role ? ` \`${s.role}\`` : ''} failed${s.lane_ended ? ' (lane ended)' : ''}`];
       if (s.log) parts.push(`  - 로그: ${s.log}`);
       return parts.join('\n');
     });
@@ -374,10 +387,12 @@ export class QaFailureTicketService {
     const results = Array.isArray(run.step_results) ? run.step_results : [];
     const failed = results.filter((s) => s.status === 'failed');
 
+    const planStep = (idx: number) => run.plan_snapshot?.steps.find((s) => s.idx === idx);
     const stepBlock = failed.length
       ? failed.map((s) => {
-          const def = stepDef(s.idx);
-          const lines = [`- **[#${s.idx}] ${def?.action ?? '(스텝 정의 없음)'}**`];
+          const def = planStep(s.idx) ?? stepDef(s.idx);
+          const role = s.role ? ` \`${s.role}\`` : '';
+          const lines = [`- **[#${s.idx}]${role} ${def?.action ?? '(스텝 정의 없음)'}**${s.lane_ended ? ' _(역할 lane 이 이 step 을 기록하기 전에 끝남)_' : ''}`];
           if (def?.expect) lines.push(`  - 기대: ${def.expect}`);
           if (s.log) lines.push(`  - 로그: ${s.log}`);
           return lines.join('\n');
@@ -385,6 +400,7 @@ export class QaFailureTicketService {
       : '_failed 상태로 기록된 개별 스텝 없음 (run-level 실패/error). step_results 전체를 확인하세요._';
 
     const artifactBlock = await this._artifactLinks(run);
+    const rolesBlock = await this._rolesBlock(run);
 
     return [
       `> 🤖 이 티켓은 QA 실패로 자동 생성되었습니다.`,
@@ -393,9 +409,10 @@ export class QaFailureTicketService {
       ``,
       `- **시나리오:** ${scenario.name} (\`${scenario.id}\`)`,
       `- **Run:** \`${run.id}\` — status \`${run.status}\``,
-      `- **드라이버:** ${scenario.qa_driver || '(미지정)'}`,
+      rolesBlock ? `- **구성:** 연계 QA — 역할 ${run.plan_snapshot?.roles.length ?? 0}개 (아래 표)` : `- **드라이버:** ${scenario.qa_driver || '(미지정)'}`,
       `- **QA 상세:** ${qaDetailLink}`,
       ``,
+      ...(rolesBlock ? [rolesBlock, ``] : []),
       `### 실패한 스텝`,
       stepBlock,
       ``,
@@ -407,6 +424,33 @@ export class QaFailureTicketService {
       ``,
       `---`,
       `_재현: QA 시나리오 \`${scenario.id}\` 를 다시 실행하거나 위 상세 링크에서 run \`${run.id}\` 의 per-step 갤러리를 확인하세요._`,
+    ].join('\n');
+  }
+
+  /**
+   * Coordinated runs: one row per role (host · project · lane result) plus the
+   * steps a failure blocked, so whoever picks the ticket up sees which machine
+   * and repository each part ran on. '' for a single-agent run.
+   */
+  private async _rolesBlock(run: QaRun): Promise<string> {
+    const plan = run.plan_snapshot;
+    if (!plan) return '';
+    const lanes = await this.dataSource.getRepository(QaRun).find({ where: { parent_run_id: run.id } });
+    const laneOf = new Map(lanes.map((l) => [l.role_key, l]));
+    const results = Array.isArray(run.step_results) ? run.step_results : [];
+    const rows = plan.roles.map((r) => {
+      const lane = laneOf.get(r.key);
+      const failed = results.filter((x) => x.role === r.key && x.status === 'failed').map((x) => `#${x.idx}`);
+      const commit = lane?.built_commit || lane?.tested_commit || '';
+      return `| \`${r.key}\` ${r.label} | ${r.host_name || r.host_id.slice(0, 8)} | ${r.project_name || '—'} | ${r.qa_driver || '—'} | ${lane?.status ?? '—'}${commit ? ` @ \`${commit.slice(0, 8)}\`` : ''} | ${failed.join(', ') || '—'} |`;
+    });
+    const blocked = results.filter((x) => x.status === 'skipped' && x.blocked_by?.length);
+    return [
+      `### 역할 (연계 QA)`,
+      `| 역할 | 호스트 | 프로젝트 | 드라이버 | lane 결과 | 실패 step |`,
+      `| --- | --- | --- | --- | --- | --- |`,
+      ...rows,
+      ...(blocked.length ? [``, `실패로 실행되지 않은 step: ${blocked.map((x) => `#${x.idx} \`${x.role}\``).join(', ')}`] : []),
     ].join('\n');
   }
 

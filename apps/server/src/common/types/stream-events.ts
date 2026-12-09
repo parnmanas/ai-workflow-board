@@ -807,6 +807,11 @@ export type AgentManagerCommand =
   // applyKeepAlive (inherited from BaseSessionManager).
   | 'extend_chat_keepalive'  // defer idle/maxTurns reap for a live chat session, up to the hard ceiling
   | 'release_chat_keepalive' // clear an active grant early
+  // 미션 step 재실행(docs/orchestration.md "step 재실행") — 밀려난 attempt 의 방에서 그
+  // identity 가 돌리던 chat 세션 · one-shot · Hermes run 만 끝낸다. args:
+  // { agent_id, room_id, run_ids? }. 같은 identity 의 다른 일(오케스트레이터 · 다른 step ·
+  // 티켓)은 건드리지 않고, context · secret 도 지우지 않는다(stop_agent 와 다른 점).
+  | 'stop_chat_session'
   /** Room-scoped settings restart. args: room_id, agent_id, previous_agent_id, account_id, runtime, cli_runtime_profile, room_name. */
   | 'restart_chat_session'
   // ticket b2e79108 — Codex/Claude CLI device-auth 자동 로그인. args:

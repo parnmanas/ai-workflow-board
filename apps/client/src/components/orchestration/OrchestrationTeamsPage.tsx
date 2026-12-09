@@ -874,7 +874,7 @@ function MemberEditButton({
           ) : (
             <SlotSection
               title={translate('Runtime')}
-              subtitle={translate('Missions already running keep the runtime they started with; the next mission (or reopening one) uses this.')}
+              subtitle={translate('Missions already running keep the runtime they started with; a step that runs again, the next mission and a reopened mission use this.')}
               problem={problem}
             >
               <TeamSlotRuntimeFields

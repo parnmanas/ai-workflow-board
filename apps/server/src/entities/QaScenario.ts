@@ -160,6 +160,23 @@ export class QaScenario {
   @Column({ type: 'varchar', default: '' })
   target_environment: string;
 
+  // ── Coordinated multi-role QA (연계 QA — docs/qa-multi-role.md) ─────────────
+  // The parts of the system under test, each tested by its own agent on its own
+  // Runtime Host against its own project: `api`, `web`, `app`, `db`, `client`,
+  // `server` … null/[] = the single-agent scenario (target_runtime runs every
+  // step). When set, every step names its `role`, and a run dispatches one lane
+  // run per role (QaRunService.startQaRun → coordinated path); the scenario-level
+  // driver / runtime / working-folder fields do not apply to those lanes.
+  @Column({ type: 'simple-json', nullable: true, default: null })
+  roles: QaScenarioRole[] | null;
+
+  // Warm-build state per role (the multi-role twin of last_built_commit/built_at
+  // above, which belong to the single-agent scenario). Advanced when a lane
+  // passes with a reported built_commit; read back only while the role still
+  // tests the same project, so moving a role to another project starts cold.
+  @Column({ type: 'simple-json', nullable: true, default: null })
+  role_build_state: Record<string, QaRoleBuildState> | null;
+
   @CreateDateColumn()
   created_at: Date;
 
@@ -173,6 +190,57 @@ export interface QaScenarioStep {
   expect?: string;
   mcp_tool?: string;
   params?: Record<string, any>;
+  // ── Coordinated multi-role QA only (ignored-by-validation otherwise) ─────────
+  /** Role key that performs this step. Required when the scenario has roles. */
+  role?: string;
+  /**
+   * Steps (by idx) that must finish before this one may run. Omitted = the
+   * previous step in array order (sequential, like a single-agent scenario);
+   * `[]` = no dependency (starts as soon as the run does).
+   */
+  depends_on?: number[];
+  /** Run even when a dependency failed or was blocked — teardown / cleanup. */
+  always?: boolean;
+  /**
+   * Values this step must publish for later steps (other roles read them as
+   * `{{<role>.<key>}}`), e.g. `base_url`. A step recorded `passed` without its
+   * declared outputs is downgraded to `failed`.
+   */
+  outputs?: string[];
+}
+
+/**
+ * One part of a coordinated QA scenario — what is tested, where, and by whom.
+ * Normalized by qa-roles.ts (normalizeQaRoles).
+ */
+export interface QaScenarioRole {
+  /** Stable slug (`[a-z][a-z0-9_-]*`) — steps, outputs and placeholders use it. */
+  key: string;
+  label: string;
+  /** Project (repository) this role tests; also the default fix-ticket project for its failures. */
+  project_id: string | null;
+  /** RuntimeSpec of the QA agent for this role — its Runtime Host, CLI, model and base folder. */
+  runtime: Record<string, any>;
+  qa_driver: string;
+  qa_driver_config: Record<string, any> | null;
+  /** Deployment.environment this role exercises ('' = none) — stamps the lane's tested_commit and seeds `{{<role>.base_url}}`. */
+  environment: string;
+  /** Working folder under `.awb/qa/` on the role host ('' = `<scenario8>-<key>`). */
+  workspace_folder: string;
+  /** Repo override (branch / raw url); null = the role project. */
+  repo_ref: WorkspaceFolderRepoRef | null;
+  checkout_mode: CheckoutMode;
+  build_mode: BuildMode;
+  build_target: string;
+  /** Extra guidance for this role's agent (how to start/stop the service, test accounts …). */
+  instructions: string;
+}
+
+/** Last successful build of one role's checkout (see QaScenario.role_build_state). */
+export interface QaRoleBuildState {
+  last_built_commit: string;
+  built_at: string;
+  project_id: string | null;
 }
 
 /**

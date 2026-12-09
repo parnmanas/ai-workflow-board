@@ -415,6 +415,36 @@ export interface QaScenarioStep {
   expect?: string;
   mcp_tool?: string;
   params?: Record<string, any>;
+  // Coordinated multi-role QA (docs/qa-multi-role.md) — scenarios with roles only.
+  /** Role key that performs this step. */
+  role?: string;
+  /** Steps that must finish first; omitted = the previous step, [] = none. */
+  depends_on?: number[];
+  /** Runs even when a dependency failed (teardown). */
+  always?: boolean;
+  /** Values this step publishes for other roles ({{role.name}}). */
+  outputs?: string[];
+}
+
+/**
+ * One part of a coordinated QA scenario: what is tested (project), where and
+ * by whom (runtime on its own Runtime Host), with which driver. Mirrors the
+ * server QaScenarioRole (normalized by qa-roles.ts).
+ */
+export interface QaScenarioRole {
+  key: string;
+  label: string;
+  project_id: string | null;
+  runtime: Record<string, any>;
+  qa_driver: string;
+  qa_driver_config: Record<string, any> | null;
+  environment: string;
+  workspace_folder: string;
+  repo_ref: WorkspaceFolderRepoRef | null;
+  checkout_mode: CheckoutMode;
+  build_mode: BuildMode;
+  build_target: string;
+  instructions: string;
 }
 
 /**
@@ -532,6 +562,9 @@ export interface QaScenario {
   // as harness_config (the server may ship the parsed object or the raw string).
   // null/absent = legacy single-timeout run.
   qa_phases?: QaPhasesConfig | string | null;
+  // Coordinated multi-role QA (docs/qa-multi-role.md). null = single agent.
+  roles?: QaScenarioRole[] | null;
+  role_build_state?: Record<string, { last_built_commit: string; built_at: string; project_id: string | null }> | null;
   created_at: string;
   updated_at: string;
 }
@@ -557,7 +590,7 @@ export interface Deployment {
   updated_at: string;
 }
 
-export type QaRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error';
+export type QaRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'build_failed' | 'cancelled';
 
 /**
  * List view-model returned by GET /api/qa/scenarios — a QaScenario plus the
@@ -575,6 +608,44 @@ export interface QaStepResult {
   status: 'pending' | 'passed' | 'failed' | 'skipped';
   log?: string;
   artifact_resource_ids?: string[];
+  // Coordinated runs only.
+  role?: string;
+  recorded_at?: string;
+  outputs?: Record<string, string>;
+  /** Skipped by the server: these dependencies did not pass. */
+  blocked_by?: number[];
+  /** Failed by the server: the step's lane ended before recording it. */
+  lane_ended?: boolean;
+}
+
+/** A coordinated run's frozen plan (QaRun.plan_snapshot on the scenario run). */
+export interface QaRunPlan {
+  roles: Array<{
+    key: string; label: string; project_id: string | null; project_name: string;
+    host_id: string; host_name: string; cli: string; model: string | null;
+    qa_driver: string; environment: string; agent_id: string; run_id: string;
+  }>;
+  steps: Array<{
+    idx: number; role: string; action: string; expect?: string; mcp_tool?: string;
+    params?: Record<string, any>; depends_on: number[]; always: boolean; outputs: string[];
+  }>;
+}
+
+/** One role's lane of a coordinated run, as embedded in the run (REST/MCP). */
+export interface QaRunLane {
+  role: string;
+  run_id: string;
+  status: QaRunStatus;
+  room_id: string;
+  agent_id: string;
+  summary: string;
+  built_commit: string;
+  tested_commit: string;
+  tested_environment: string;
+  current_phase: string | null;
+  last_seen_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface QaRun {
@@ -611,6 +682,15 @@ export interface QaRun {
   current_phase?: string | null;
   current_phase_at?: string | null;
   phase_history?: QaPhaseHistoryEntry[] | null;
+  // Coordinated multi-role QA: a lane names its parent + role; the scenario run
+  // carries the plan, published values and its lanes.
+  parent_run_id?: string | null;
+  role_key?: string | null;
+  agent_id?: string;
+  plan_snapshot?: QaRunPlan | null;
+  context?: Record<string, string> | null;
+  last_seen_at?: string | null;
+  lanes?: QaRunLane[];
   created_at: string;
 }
 

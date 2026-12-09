@@ -181,6 +181,11 @@ export class AgentManagerCommandService {
    * (apiKey reuse, cli-home prep from a clean slate).
    *
    * `restart` bypasses the heartbeat skip and reaps stale CLI processes.
+   * `refresh` bypasses the skip too but sends `spawn_agent`: the host fetches
+   * and applies the credential again (a secret edited under the same id) and
+   * rewrites the cli-home, without stopping anything else the identity runs —
+   * a mission step re-run, where the orchestrator or sibling steps may share
+   * the identity (docs/orchestration.md "step 재실행").
    * Never throws — callers decide whether a classified failure blocks dispatch.
    * `refused` marks the one failure that is the host's own verdict (it acked
    * the command with an error, e.g. the selected credential cannot be loaded);
@@ -196,7 +201,14 @@ export class AgentManagerCommandService {
       credential_id?: string | null;
       runtime_config?: unknown;
     },
-    opts: { accountId: string; label?: string; issuedBy: string; restart?: boolean; waitForAckMs?: number },
+    opts: {
+      accountId: string;
+      label?: string;
+      issuedBy: string;
+      restart?: boolean;
+      refresh?: boolean;
+      waitForAckMs?: number;
+    },
   ): Promise<{ ok: boolean; reason: string; skipped?: boolean; refused?: boolean }> {
     const hostId = String(spec?.manager_agent_id || '').trim();
     const cli = String(spec?.cli || '').trim().toLowerCase();
@@ -221,7 +233,7 @@ export class AgentManagerCommandService {
     const prepared = slotCredentialId
       ? reported?.kind === 'subscription' || reported?.kind === 'api_key'
       : reported?.kind === 'operator_home';
-    if (!opts.restart && prepared) {
+    if (!opts.restart && !opts.refresh && prepared) {
       return { ok: true, reason: 'already_materialized', skipped: true };
     }
     const model = String((spec as any)?.model || '').trim();
@@ -242,16 +254,9 @@ export class AgentManagerCommandService {
         opts.issuedBy,
       );
       if (opts.waitForAckMs !== undefined) {
-        const deadline = Date.now() + opts.waitForAckMs;
-        while (true) {
-          const outcome = this.commandLedger.getOutcome(command_id);
-          if (outcome) {
-            if (outcome.status === 'error') return { ok: false, reason: outcome.detail || 'provision_failed', refused: true };
-            break;
-          }
-          if (Date.now() >= deadline) return { ok: false, reason: 'provision_ack_timeout' };
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
+        const outcome = await this.awaitAck(command_id, opts.waitForAckMs);
+        if (!outcome) return { ok: false, reason: 'provision_ack_timeout' };
+        if (outcome.status === 'error') return { ok: false, reason: outcome.detail || 'provision_failed', refused: true };
       }
       this.logService.info(
         'AgentManager',
@@ -264,6 +269,55 @@ export class AgentManagerCommandService {
         error: e?.message,
       });
       return { ok: false, reason: 'issue_failed' };
+    }
+  }
+
+  /**
+   * End the session one runtime identity runs in one room on its host
+   * (`stop_chat_session`) and wait for the host's answer — the previous attempt
+   * of a mission step that is about to run again. Only that room's session,
+   * one-shots and Hermes runs stop; the identity's other work keeps going.
+   * Never throws: `manager_offline` (nothing reachable to stop), a timeout, or
+   * the host's error ack (an older manager that does not know the verb) are
+   * returned for the caller to record.
+   */
+  async stopChatSession(
+    hostId: string,
+    target: { agent_id: string; room_id: string; run_ids?: string[] },
+    opts: { accountId: string; issuedBy: string; waitForAckMs: number },
+  ): Promise<{ ok: boolean; reason: string }> {
+    const inst = this.resolveLiveManagerInstance(String(hostId || '').trim());
+    if (!inst) return { ok: false, reason: 'manager_offline' };
+    if (!opts.accountId || inst.account_id !== opts.accountId) return { ok: false, reason: 'account_access_denied' };
+    try {
+      const { command_id } = await this.issue(
+        inst,
+        'stop_chat_session',
+        {
+          agent_id: target.agent_id,
+          room_id: target.room_id,
+          run_ids: (target.run_ids ?? []).filter(Boolean),
+          account_id: opts.accountId,
+        },
+        opts.issuedBy,
+      );
+      const outcome = await this.awaitAck(command_id, opts.waitForAckMs);
+      if (!outcome) return { ok: false, reason: 'stop_ack_timeout' };
+      if (outcome.status === 'error') return { ok: false, reason: outcome.detail || 'stop_failed' };
+      return { ok: true, reason: outcome.detail || 'stopped' };
+    } catch (e: any) {
+      return { ok: false, reason: `issue_failed: ${e?.message || e}` };
+    }
+  }
+
+  /** The host's ack for `commandId`, or null when none arrived within `waitMs`. */
+  private async awaitAck(commandId: string, waitMs: number): Promise<{ status: string; detail?: string } | null> {
+    const deadline = Date.now() + waitMs;
+    while (true) {
+      const outcome = this.commandLedger.getOutcome(commandId);
+      if (outcome) return outcome;
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
 }

@@ -400,6 +400,43 @@ test('mission rerun bypasses healthy heartbeat metadata and sends a full restart
   assert.equal(calls[0].args.credential_id, spec.credential_id);
 });
 
+test('a step re-run re-applies a prepared identity with spawn_agent instead of reaping it', async () => {
+  const spec = SPEC();
+  const { svc, calls } = provisionService({
+    credentials: [{ agent_id: runtimeIdentityKey(spec), kind: 'subscription' }],
+    getOutcome: () => ({ status: 'ok' }),
+  });
+  const result = await svc.provisionSlotIdentity(spec, {
+    accountId: 'w1', issuedBy: 'test', refresh: true, waitForAckMs: 1000,
+  });
+  assert.equal(result.ok, true, 'a healthy heartbeat does not skip the refresh');
+  assert.equal(calls[0].command, 'spawn_agent', 'restart_agent would stop everything else the identity runs');
+  assert.equal(calls[0].args.credential_id, spec.credential_id);
+});
+
+test('stopChatSession sends the room-scoped stop and reports what the host answered', async () => {
+  let outcome = { status: 'ok', detail: 'stop_chat_session ok' };
+  const { svc, calls } = provisionService({ getOutcome: () => outcome });
+  const target = { agent_id: 'rt-0123456789abcdef', room_id: 'room-1', run_ids: ['step-1:1', ''] };
+  assert.deepEqual(
+    await svc.stopChatSession('host-1', target, { accountId: 'w1', issuedBy: 'test', waitForAckMs: 1000 }),
+    { ok: true, reason: 'stop_chat_session ok' },
+  );
+  assert.equal(calls[0].command, 'stop_chat_session');
+  assert.deepEqual(calls[0].args, { agent_id: target.agent_id, room_id: 'room-1', run_ids: ['step-1:1'], account_id: 'w1' });
+
+  outcome = { status: 'error', detail: 'unknown command: stop_chat_session' };
+  assert.deepEqual(
+    await svc.stopChatSession('host-1', target, { accountId: 'w1', issuedBy: 'test', waitForAckMs: 1000 }),
+    { ok: false, reason: 'unknown command: stop_chat_session' },
+    'an older manager answers with an error, which the caller records',
+  );
+  assert.deepEqual(
+    await svc.stopChatSession('host-2', target, { accountId: 'w1', issuedBy: 'test', waitForAckMs: 1000 }),
+    { ok: false, reason: 'manager_offline' },
+  );
+});
+
 test('mission preparation times out without reporting a successful spawn', async () => {
   const { svc } = provisionService();
   assert.deepEqual(await svc.provisionSlotIdentity(SPEC(), {

@@ -10,7 +10,9 @@
  * per-slot concurrency, runtime preparation (credentials), the credential
  * fetch, and dispatch. The orchestrator was briefed with exactly this roster,
  * so editing the team mid-mission must not change what it may assign; a
- * reopen re-resolves it from the current team.
+ * reopen re-resolves it from the current team, and a step that runs again
+ * re-reads its own slot (`replaceRosterSlot`) so the re-run uses the slot's
+ * current model and credential.
  *
  * Steps address a SLOT (`slot_id`) plus a project, not an execution identity.
  * Identities are derived (`runtimeIdentityKey`: CLI + folder + credential) and
@@ -143,6 +145,41 @@ export function resolveMissionRoster(args: {
     };
   }
   return { roster: { version: 1, folder_scope: folderScope, orchestrator, members, runtimes } };
+}
+
+/**
+ * Put one member slot's current declaration into a roster — a step that runs
+ * again re-reads its slot from the team (docs/orchestration.md "step 재실행").
+ * The slot keeps its place in roster order and is placed again in every
+ * project its (possibly different) host has a folder for. The orchestrator and
+ * the other slots stay as they are.
+ */
+export function replaceRosterSlot(
+  roster: MissionRuntimeRoster,
+  slot: RosterSlot,
+  projects: MissionProject[],
+  hostName: (id: string) => string,
+): { roster: MissionRuntimeRoster } | { error: string } {
+  const host = slot.spec.manager_agent_id;
+  const workable = projects.filter((p) => projectFolderForHost(p, host));
+  if (workable.length === 0) {
+    return {
+      error:
+        `${slot.name} runs on ${hostName(host)}, which has no folder registered for any of this mission's ` +
+        `projects (${projects.map((p) => p.name).join(', ')}) — register one in Projects → the project → ` +
+        `host folders, or reassign the step.`,
+    };
+  }
+  const members = roster.members.some((m) => m.slot_id === slot.slot_id)
+    ? roster.members.map((m) => (m.slot_id === slot.slot_id ? slot : m))
+    : [...roster.members, slot];
+  const runtimes = [
+    ...roster.runtimes.filter((r) => r.slot_id === ORCHESTRATOR_SLOT_ID),
+    ...members.flatMap((m) => (m.slot_id === slot.slot_id
+      ? workable.map((p) => runtimeFor(slot, p, roster.folder_scope))
+      : roster.runtimes.filter((r) => r.slot_id === m.slot_id))),
+  ];
+  return { roster: { ...roster, members, runtimes } };
 }
 
 function runtimeFor(slot: RosterSlot, project: MissionProject, folderScope: MemberFolderScope): MissionRuntime {

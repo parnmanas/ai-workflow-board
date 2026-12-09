@@ -66,6 +66,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [On-done Actions](on-ticket-done-action-hook.md) | Completion hooks, tag filters, prompt variables, and idempotency. |
 | [QA scenarios](qa-scenarios.md) | Starter scenario catalogue and seeding. |
 | [QA driver guide](qa-driver-guide.md) | Browser/game/API drivers and evidence capture. |
+| [Coordinated QA (roles)](qa-multi-role.md) | One scenario across several projects and Runtime Hosts — API, web, app, DB, native client/server. |
 | [QA phases](qa-phases.md) | Per-phase timeout budgets. |
 | [QA scheduler](qa-scheduler.md) | Scheduled scenario batches and overlap policy. |
 | [Rerun on fix](qa-rerun-on-fix.md) | Failure tickets, bounded retries, and deployment-aware reruns. |

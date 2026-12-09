@@ -753,15 +753,21 @@ export class AgentStatusService implements OnModuleInit, OnModuleDestroy {
       const scById = new Map(scenarios.map((s) => [s.id, s]));
       for (const run of runs) {
         const sc = scById.get(run.scenario_id);
-        if (!sc || !sc.target_agent_id) continue;
-        let m = this.qaTasks.get(sc.target_agent_id);
+        // A coordinated run's parent has no executor — its lanes (one agent per
+        // role, docs/qa-multi-role.md) are the live tasks, each under its own
+        // agent. A single-agent run's executor is the scenario target (or the
+        // agent stamped on the run).
+        if (!sc || run.plan_snapshot) continue;
+        const agentId = run.parent_run_id ? run.agent_id : (run.agent_id || sc.target_agent_id);
+        if (!agentId) continue;
+        let m = this.qaTasks.get(agentId);
         if (!m) {
           m = new Map<string, ActiveTask>();
-          this.qaTasks.set(sc.target_agent_id, m);
+          this.qaTasks.set(agentId, m);
         }
         m.set(run.id, {
           ticket_id: run.id,
-          ticket_title: sc.name || '(QA scenario)',
+          ticket_title: run.role_key ? `${sc.name || '(QA scenario)'} · ${run.role_key}` : (sc.name || '(QA scenario)'),
           claimed_at: run.started_at || run.created_at,
           kind: 'qa',
         });

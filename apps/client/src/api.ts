@@ -1042,8 +1042,10 @@ export const api = {
     description?: string;
     steps?: QaScenario['steps'];
     target_agent_id?: string;
-    /** P4c-3b: spec-direct target. */
-    target_runtime?: Record<string, any>;
+    /** P4c-3b: spec-direct target. Optional (null) with roles. */
+    target_runtime?: Record<string, any> | null;
+    /** Coordinated multi-role QA (docs/qa-multi-role.md); null = single agent. */
+    roles?: QaScenario['roles'];
     qa_driver?: string;
     qa_driver_config?: Record<string, any> | null;
     enabled?: boolean;
@@ -1069,8 +1071,10 @@ export const api = {
       description?: string;
       steps?: QaScenario['steps'];
       target_agent_id?: string;
-      /** P4c-3b: spec-direct target. */
-      target_runtime?: Record<string, any>;
+      /** P4c-3b: spec-direct target. null clears it on a scenario with roles. */
+      target_runtime?: Record<string, any> | null;
+      /** Coordinated multi-role QA roles; null clears them. */
+      roles?: QaScenario['roles'];
       qa_driver?: string;
       qa_driver_config?: Record<string, any> | null;
       enabled?: boolean;
@@ -1094,7 +1098,13 @@ export const api = {
     return request<{ success: true; id: string }>(`/qa/scenarios/${id}?${params.toString()}`, { method: 'DELETE' });
   },
   runQaScenario: (id: string) =>
-    request<{ run_id: string; room_id: string; prompt: string }>(`/qa/scenarios/${id}/run`, { method: 'POST', body: '{}' }),
+    request<{
+      run_id: string; room_id: string; prompt: string;
+      lanes?: Array<{ role: string; run_id: string; room_id: string; agent_id: string; dispatched: boolean; error?: string }>;
+    }>(`/qa/scenarios/${id}/run`, { method: 'POST', body: '{}' }),
+  /** Stop a run (a lane id stops its whole coordinated run) — ends `cancelled`, no ticket or report. */
+  cancelQaRun: (runId: string, accountId: string) =>
+    request<QaRun>(`/qa/runs/${runId}/cancel`, { method: 'POST', body: JSON.stringify({ account_id: accountId }) }),
   listQaRuns: (id: string, accountId: string, limit = 20) => {
     const params = new URLSearchParams({ account_id: accountId, limit: String(limit) });
     return request<QaRun[]>(`/qa/scenarios/${id}/runs?${params.toString()}`);

@@ -41,7 +41,7 @@ export class QaResultDeliveryService {
       const title = `[QA ${run.status}] ${project ? `${project.name} / ` : ''}${scenario.name}`.replace(/[\r\n]/g, ' ').slice(0, 250);
       const base = publicBaseUrl();
       const body = [title, `Run: ${run.id}`, `Project: ${scenario.project_id || '—'}`, run.summary,
-        ...(run.step_results || []).map(s => `Step ${s.idx + 1}: ${s.status}${s.log ? ` — ${s.log}` : ''}`),
+        ...(run.step_results || []).map(s => `Step ${s.idx + 1}${s.role ? ` [${s.role}]` : ''}: ${s.status}${s.log ? ` — ${s.log}` : ''}`),
         run.auto_ticket_id ? `Ticket: ${base}${ticketPath(run.account_id, run.auto_ticket_id)}` : '',
         ...(run.artifact_resource_ids || []).map(id => `Artifact: ${base}/api/resources/${encodeURIComponent(id)}/raw`),
         `QA: ${base}/qa`,

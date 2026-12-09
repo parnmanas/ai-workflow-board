@@ -97,13 +97,23 @@ const zeroProgressDetector: LivenessDetector = {
     // Fast zero-progress fuse: a run that recorded ZERO steps past the global
     // QA_RUN_ZERO_PROGRESS_MS window (default 40m) is presumed dead before
     // making any progress. A run with ≥1 step is progressing — wait for the TTL.
+    //
+    // A lane of a coordinated run (docs/qa-multi-role.md) legitimately records
+    // nothing while it waits on other roles' machines; its agent calling
+    // wait_for_qa_steps / qa_run_heartbeat is its sign of life (last_seen_at), so
+    // its fuse measures SILENCE since then. last_seen_at is only ever written on
+    // lanes — a single-agent run keeps the age-from-start rule exactly.
     const stepCount = run.step_results?.length ?? 0;
-    if (stepCount === 0 && age > ctx.defaultZeroProgressMs) {
-      return (
-        `fuse: zero-progress — no step recorded after ~${toMin(age)} min ` +
-        `(threshold ${toMin(ctx.defaultZeroProgressMs)} min); the QA agent or its backing build/drive ` +
-        `job is presumed dead before making any progress. This is NOT a tested failure — re-run the scenario.`
-      );
+    const lastSeen = run.last_seen_at ? new Date(run.last_seen_at).getTime() : null;
+    const silent = lastSeen ? ctx.now.getTime() - Math.max(lastSeen, new Date(startedAt).getTime()) : age;
+    if (stepCount === 0 && silent > ctx.defaultZeroProgressMs) {
+      return lastSeen
+        ? `fuse: zero-progress — lane recorded no step and its agent has been silent for ~${toMin(silent)} min ` +
+          `(threshold ${toMin(ctx.defaultZeroProgressMs)} min); the lane's agent is presumed dead. ` +
+          `This is NOT a tested failure — re-run the scenario.`
+        : `fuse: zero-progress — no step recorded after ~${toMin(age)} min ` +
+          `(threshold ${toMin(ctx.defaultZeroProgressMs)} min); the QA agent or its backing build/drive ` +
+          `job is presumed dead before making any progress. This is NOT a tested failure — re-run the scenario.`;
     }
     return null;
   },

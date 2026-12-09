@@ -158,8 +158,18 @@ describe('MCP tool schema wire-size budget (ticket faa32380)', () => {
     // 관련 뉘앙스를 하나도 잘라내지 않았음을 확인했다. 상한선도 그에 맞춰
     // 낮췄지만 조용히 예외 처리하는 대신 여전히 명시적으로(넉넉한 여유분과 함께)
     // 추적해 향후 통제되지 않은 재증가가 계속 드러나게 한다.
+    //
+    // create_qa_scenario — the whole QA scenario config surface in one call
+    // (driver, working folder + build + artifact registry, phases, liveness,
+    // the failure-ticket → fix → rerun loop, result delivery, deployment
+    // awareness, and since 2026-11-03 coordinated multi-role QA: `roles` +
+    // per-step role/depends_on/always/outputs, docs/qa-multi-role.md). It was
+    // already ~9.9KB before roles; the failure-loop / phase / liveness prose was
+    // compressed in the same change (behaviour notes kept clause by clause) and
+    // roles were kept loosely typed, landing at ~10.0KB. Tracked here, not split
+    // into a second tool, so one MCP call still creates a complete scenario.
     const PER_TOOL_CEILING = 10_000;
-    const KNOWN_OUTLIERS = { update_board: 15_000 };
+    const KNOWN_OUTLIERS = { update_board: 15_000, create_qa_scenario: 11_000 };
 
     const oversized = [];
     for (const t of tools) {

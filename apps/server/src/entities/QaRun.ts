@@ -13,6 +13,7 @@ import type { QaScenario } from './QaScenario';
  */
 @Entity('qa_runs')
 @Index(['scenario_id', 'created_at'])
+@Index(['parent_run_id'])
 export class QaRun {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -33,7 +34,7 @@ export class QaRun {
   @Column({ type: 'simple-json', nullable: true, default: null })
   delivery_results: Array<{ target: string; status: 'sent' | 'failed'; error?: string }> | null;
 
-  // pending → running → passed | failed | error | build_failed
+  // pending → running → passed | failed | error | build_failed | cancelled
   // `build_failed` is a first-class build death (ticket 80d52250): the build step
   // itself failed, distinct from a functional `failed` or an infra `error`. It is
   // terminal and, like failed/error, files an on-failure fix ticket (carrying the
@@ -156,16 +157,97 @@ export class QaRun {
   @Column({ type: 'simple-json', nullable: true, default: null })
   phase_history: QaPhaseHistoryEntry[] | null;
 
+  // ── Coordinated multi-role QA (연계 QA — docs/qa-multi-role.md) ─────────────
+  // A run of a scenario with roles is ONE parent row (the scenario result: batch
+  // membership, aggregated step_results, failure ticket, delivery) plus ONE lane
+  // row per role (that role's agent, room, provisioning and liveness). A lane
+  // carries parent_run_id + role_key; the parent carries plan_snapshot. Rows of
+  // a single-agent scenario have all of these null/'' and behave as before.
+  //
+  // Lanes are deliberately real QaRun rows: the agent-manager binds a run session
+  // to the run id it provisioned, and its turn-end sweep / exit backstop call
+  // get_qa_run / complete_qa_run on that id — so each lane gets the existing
+  // one-shot run contract for free, and a lane that dies is closed by the same
+  // backstop and reaper as any run.
+  @Column({ type: 'varchar', nullable: true, default: null })
+  parent_run_id: string | null;
+
+  @Column({ type: 'varchar', nullable: true, default: null })
+  role_key: string | null;
+
+  // Runtime identity key of the agent executing this run (lane: the role's
+  // runtime; single-agent run: the scenario target). '' on parents and on rows
+  // written before the column existed.
+  @Column({ type: 'varchar', default: '' })
+  agent_id: string;
+
+  // Parent only: the roles + step DAG frozen at dispatch, so editing the scenario
+  // mid-run cannot reshape what the lanes were told.
+  @Column({ type: 'simple-json', nullable: true, default: null })
+  plan_snapshot: QaRunPlan | null;
+
+  // Parent only: values the lanes published (`<role>.<key>` → value), plus the
+  // deployed base URLs seeded at dispatch. Lanes read it via wait_for_qa_steps.
+  @Column({ type: 'simple-json', nullable: true, default: null })
+  context: Record<string, string> | null;
+
+  // Lane only: the last time the lane's agent called a QA tool (wait / record /
+  // heartbeat). A lane legitimately waits on other roles with zero recorded
+  // steps, so its zero-progress fuse counts silence from here, not from start.
+  @Column({ type: Date, nullable: true, default: null })
+  last_seen_at: Date | null;
+
   @CreateDateColumn()
   created_at: Date;
 }
 
-export type QaRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'build_failed';
+/** One role of a coordinated run as frozen at dispatch (QaRun.plan_snapshot). */
+export interface QaRunPlanRole {
+  key: string;
+  label: string;
+  project_id: string | null;
+  project_name: string;
+  host_id: string;
+  host_name: string;
+  cli: string;
+  model: string | null;
+  qa_driver: string;
+  environment: string;
+  /** Runtime identity key of the role's agent. */
+  agent_id: string;
+  /** This role's lane run. */
+  run_id: string;
+  /** Absolute lane folder on the role's host (`<working_dir>/.awb/qa/<folder>`). */
+  work_dir?: string;
+}
+
+/** One step of a coordinated run as frozen at dispatch — dependencies resolved. */
+export interface QaRunPlanStep {
+  idx: number;
+  role: string;
+  action: string;
+  expect?: string;
+  mcp_tool?: string;
+  params?: Record<string, any>;
+  depends_on: number[];
+  always: boolean;
+  outputs: string[];
+}
+
+export interface QaRunPlan {
+  roles: QaRunPlanRole[];
+  steps: QaRunPlanStep[];
+}
+
+export type QaRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'build_failed' | 'cancelled';
 
 // Terminal QaRun statuses — a run here is finished; heartbeats / phase moves are
 // rejected on it. `build_failed` (ticket 80d52250) is terminal exactly like
-// failed/error. One exported list so the guard never drifts across call sites.
-export const TERMINAL_QA_RUN_STATUSES: QaRunStatus[] = ['passed', 'failed', 'error', 'build_failed'];
+// failed/error. `cancelled` is a person stopping the run (QaRunService.cancelRun):
+// terminal, but not a result — no fix ticket, no result report. One exported
+// list so the guard never drifts across call sites.
+export const TERMINAL_QA_RUN_STATUSES: QaRunStatus[] = ['passed', 'failed', 'error', 'build_failed', 'cancelled'];
+export const NON_TERMINAL_QA_RUN_STATUSES: QaRunStatus[] = ['pending', 'running'];
 
 /** One phase-transition record for QaRun.phase_history (ISO timestamps). */
 export interface QaPhaseHistoryEntry {
@@ -180,4 +262,13 @@ export interface QaStepResult {
   status: 'pending' | 'passed' | 'failed' | 'skipped';
   log?: string;
   artifact_resource_ids?: string[];
+  // Coordinated runs only.
+  role?: string;
+  recorded_at?: string;
+  /** Values the step published (also merged into the parent's context). */
+  outputs?: Record<string, string>;
+  /** Server-recorded skip: these dependencies failed or were blocked. */
+  blocked_by?: number[];
+  /** Server-recorded failure: the step's lane ended before recording it. */
+  lane_ended?: boolean;
 }

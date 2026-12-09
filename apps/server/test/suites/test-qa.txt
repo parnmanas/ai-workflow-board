@@ -53,6 +53,7 @@ test/qa-flows/qa-batch-run-budget-pause.test.mjs
 test/qa-flows/qa-batch-run-budget-resume.test.mjs
 test/qa-flows/qa-batch-sequencing.test.mjs
 test/qa-flows/qa-evidence-gate.test.mjs
+test/qa-flows/qa-multi-role-mcp.test.mjs
 test/qa-flows/qa-on-failure-ticket.test.mjs
 test/qa-flows/qa-rerun-on-fix.test.mjs
 test/qa-flows/qa-run-lifecycle.test.mjs

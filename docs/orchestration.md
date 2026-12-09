@@ -67,9 +67,10 @@ project 들이 정한다 — 아래 "미션 프로젝트". 예전처럼 slot 이
 브리핑의 로스터, 계획·재배정 검증, slot 별 동시성 상한, runtime 준비(credential), 디스패치,
 매니저의 credential 조회(`slot-credential-resolver.ts`)가 전부 이 스냅샷을 읽는다 —
 오케스트레이터가 브리핑받은 로스터와 서버가 허용하는 배정이 갈리지 않고, 실행 중 팀을
-고쳐도 이 미션이 쓰는 runtime 은 바뀌지 않는다. 팀 편집은 다음 미션과 **다시 열기**(멤버를
-지금의 팀으로 다시 계산한다)가 반영한다. 그래서 slot 편집은 어느 Host 에도 명령을 보내지
-않는다.
+고쳐도 지금 돌고 있는 step 의 runtime 은 바뀌지 않는다. 팀 편집은 다음 미션, **다시 열기**(멤버와
+오케스트레이터를 지금의 팀으로 다시 계산한다), 그리고 **다시 실행하는 step**(그 step 의 slot 만
+다시 읽는다 — 아래 "step 재실행")이 반영한다. 그래서 slot 편집 자체는 어느 Host 에도 명령을
+보내지 않는다.
 
 팀 편집의 오케스트레이터·각 멤버에는 **별칭**을 설정할 수 있다(`spec.label`).
 로스터와 표시명은 `Host/별칭`을 쓰고, 별칭은 실행 identity 에 포함하지 않는다.
@@ -1091,7 +1092,8 @@ QA 런·Action 런과 **동일한 파이프라인**을 쓴다: `ChatRoom` 생성
 
 결과적으로 **오케스트레이션 자체는 agent-manager 에 새 SSE contract 를 만들지
 않았다** — 기존 `chat_room_message` / `run_provision` 필드를 QA/Action 이 이미
-쓰는 그대로 재사용한다. 구체적으로:
+쓰는 그대로 재사용한다. 예외는 step 재실행이 보내는 `agent_manager_command`
+`stop_chat_session` 하나다(아래 "step 재실행"). 구체적으로:
 
 - 룸은 `chat_rooms.orchestration_mission_id` / `orchestration_step_id` 로 표시되고,
   일반 채팅 목록(`listRooms` / `listAllAccountRooms`)에서 제외된다 — Action 룸과 같은 처리.
@@ -1101,7 +1103,8 @@ QA 런·Action 런과 **동일한 파이프라인**을 쓴다: `ChatRoom` 생성
   아니라 작업 실행이므로, subagent 는 "티켓을 만들어 미루지 말고 직접 하라" 지시를
   받아야 한다. 새 payload 필드를 만드는 대신 기존 플래그를 재사용해 contract 를 고정했다.
 - Retry 는 **매 시도마다 새 룸**을 판다. 실패한 시도의 대화가 히스토리로 재생되면
-  subagent 가 자기 막다른 길을 그대로 반복한다.
+  subagent 가 자기 막다른 길을 그대로 반복한다. 새 룸만으로는 이전 시도의 CLI 가 멈추지
+  않으므로, 다시 보내기 전에 그 룸의 세션을 끝낸다(아래 "step 재실행").
 
 > **사람 참여자 (ticket f6a0de0e):** 룸 참여자는 원래 orchestrator agent 와 의사 user
 > `system` 둘뿐이었다. `sendMessage` 는 active participant 가 아니면 403 이므로, 사람은
@@ -1182,15 +1185,52 @@ QA 런·Action 런과 **동일한 파이프라인**을 쓴다: `ChatRoom` 생성
 draft에 남는다. Runtime identity의 MCP 키는 `runtime-keys/provision`에서 발급하고, 명시된 CLI
 credential을 읽거나 적용하지 못하면 다른 로그인으로 대체하지 않는다.
 
-사람이 종료된 미션을 다시 열면 멤버를 **지금의 팀**으로 다시 계산해(종료 뒤 슬롯의 credential·
-모델을 고치고 다시 여는 것이 이 경로의 쓰임새다) 각 runtime 에 `restart_agent`를 보내 기존
-chat/ticket/subagent 프로세스를 종료하고 크리덴셜을 다시 읽는다. 오케스트레이터는 미션 방의
-참여자 그대로 둔다. 재시작 성공을 확인한 뒤에만 미션을 running으로 바꾸고 오케스트레이터를
-깨운다. 실패하면 이전 로스터와 기존 종료 상태·결과를 유지한다. 동일 identity를 공유하는 runtime
-은 한 번만 재시작한다. 오케스트레이터가 MCP로 직접 다시 여는 경우에는 호출 중인 자기 프로세스를
-보존하고 멤버만 재시작한다. 다시 연 뒤 step 을 `retry` 하면 그 step 의 runtime 을 새 로스터에서 다시
-읽는다. project 를 모르는 옛 미션(이 기능 이전)은 그 미션이 쓰던 실행 스냅샷(오케스트레이터 +
+사람이 종료된 미션을 다시 열면 멤버와 오케스트레이터를 **지금의 팀**으로 다시 계산해(종료 뒤
+슬롯의 credential·모델을 고치고 다시 여는 것이 이 경로의 쓰임새다) 각 runtime 에 `restart_agent`를
+보내 기존 chat/ticket/subagent 프로세스를 종료하고 크리덴셜을 다시 읽는다. 오케스트레이터의 대화는
+미션 방에 있으므로 프로세스만 바뀐다: identity 가 같으면 방 참여자 행의 실행 spec 만 새 설정으로
+바꾸고, credential·Host·CLI 가 바뀌어 identity 가 달라졌으면 새 identity 가 방에 들어오고 이전 것은
+나간다(그 방의 이전 세션은 `stop_chat_session` 으로 끝낸다). 새 프로세스는 방의 기록과
+`get_orchestration_mission` 으로 이어 간다 — 같은 identity 를 재시작했을 때와 같다. 재시작 성공을
+확인한 뒤에만 미션을 running으로 바꾸고 오케스트레이터를 깨운다. 실패하면 이전 로스터와 기존 종료
+상태·결과를 유지한다. 동일 identity를 공유하는 runtime 은 한 번만 재시작한다. 오케스트레이터가
+MCP로 직접 다시 여는 경우에는 호출 중인 자기 프로세스를 보존하고(그 설정도 그대로) 멤버만
+재시작한다. 다시 연 뒤 step 을 `retry` 하면 그 step 은 아래 "step 재실행"대로 돈다. project 를 모르는 옛 미션(이 기능 이전)은 그 미션이 쓰던 실행 스냅샷(오케스트레이터 +
 step)만 다시 준비한다. 일시정지 후 Resume는 진행 중인 step을 유지하는 기존 동작이다.
+
+### step 재실행 — 새 세션, 지금의 설정
+
+이미 한 번 나간 step 이 다시 나갈 때(오케스트레이터의 `retry`·`reassign`, lease 만료 뒤 자동
+재디스패치, loop 재진입) 디스패치 전에 세 가지를 한다(`prepareRerun`). 매 attempt 가 새 룸이라
+CLI 대화는 원래도 새것이었지만, 그것만으로는 이전 시도가 남긴 것이 그대로 쓰였다:
+
+1. **설정을 다시 읽는다.** 그 step 의 slot 을 지금의 팀에서 다시 읽어 미션 로스터의 그 slot 과
+   step 배정(`assignee_agent_id`·`assignee_spec`)을 바꾼다(`replaceRosterSlot`) — 실행 중에 slot 의
+   모델·credential·runtime 설정을 고쳤으면 다시 도는 step 이 그것을 쓴다. 로스터는 Host 준비보다
+   **먼저** 저장된다(credential 경로가 로스터로 identity 를 찾는다). slot 이 팀에서 빠졌으면 마지막
+   설정으로 돌고(오케스트레이터가 재배정할 수 있다), slot 의 Host 에 그 step 의 project 폴더가 없으면
+   무엇을 고칠지와 함께 디스패치가 실패한다.
+2. **이전 시도의 세션을 끝낸다.** 이전 Host 에 `stop_chat_session { agent_id, room_id, run_ids }`
+   를 보내고 ack 를 기다린다(최대 15초). 매니저는 그 방에서 그 identity 가 돌리던 chat 세션 ·
+   one-shot · Hermes run 만 끝낸다 — identity 는 (cli, 폴더, credential)이라 오케스트레이터 · 다른
+   step · 같은 폴더의 티켓이 같은 identity 일 수 있으므로 `restart_agent` 를 쓰지 않는다. 끝난
+   세션은 옛 방에 실패 안내를 남기지 않는다(`stopReason: 'superseded'`).
+3. **runtime 을 다시 준비한다.** `spawn_agent`(`refresh` — heartbeat 가 준비됐다고 해도 건너뛰지
+   않는다)로 credential 을 서버에서 다시 받아 적용하고 cli-home 을 다시 쓴 뒤 ack 를 기다린다
+   (최대 30초). 같은 credential id 로 비밀만 다시 넣은 경우도 여기서 반영된다.
+
+Host 가 준비를 **거절**하면(선택한 credential 을 못 불러옴) 아무것도 보내지 않고 그 사유로 디스패치가
+실패한다 — attempt 는 쓰지 않는다. Host 가 오프라인이거나 ack 가 늦으면 막지 않는다: 티켓 디스패치와
+같은 규칙으로, 매니저는 context 가 없는 runtime 을 work order 를 받을 때 스스로 준비하고, 내려간
+Host 의 CLI 프로세스는 이미 없다. `stop_chat_session` 을 모르는 옛 매니저(오류 ack)도 막지 않는다.
+무엇을 했는지는 타임라인의 `step_rerun_prepared` 가 남긴다(바뀐 설정, 이전 세션 종료 여부, 준비 결과).
+
+`isolated` step 의 `run_provision.run_id` 는 `<step id>:<attempt>` 다. Hermes(ACP)는 run id 로 세션을
+찾으므로, step id 하나를 쓰던 동안에는 재시도가 실패한 시도의 ACP 세션을 되살렸다. Hermes 프로세스
+자체는 identity 마다 하나라 다른 run 이 쓰고 있을 수 있어 재시작하지 않는다.
+
+회귀: `apps/server/test/orchestration-step-rerun-runtime.test.mjs`,
+`apps/agent-manager/test/stop-chat-session.test.mjs`.
 
 ## 안전장치
 

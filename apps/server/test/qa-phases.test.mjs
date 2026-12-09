@@ -53,6 +53,16 @@ function makeRunRepo(rows) {
       this.saved.push(row.id);
       return row;
     },
+    // The reaper's terminal write is a guarded UPDATE (only while the run is
+    // still open), so the stub honours the same status criterion.
+    async update(criteria, patch) {
+      const row = rows.find((r) => r.id === criteria.id);
+      const statuses = criteria.status?._value || criteria.status?._object;
+      if (!row || (statuses && !statuses.includes(row.status))) return { affected: 0 };
+      Object.assign(row, patch);
+      this.saved.push(criteria.id);
+      return { affected: 1 };
+    },
   };
 }
 

@@ -16,12 +16,13 @@
  *   Batches:   start_qa_batch / get_qa_batch (sequential multi-scenario runs —
  *              scenario N+1 dispatches only after run N terminates)
  *   Reads:     list_qa_runs / get_qa_run
+ *   Coordinated (multi-role) runs: wait_for_qa_steps (a lane asks whether its
+ *              steps may run) / cancel_qa_run — docs/qa-multi-role.md
  */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { QaScenario } from '../../../entities/QaScenario';
-import { QaRun } from '../../../entities/QaRun';
 import { QaRunBatch } from '../../../entities/QaRunBatch';
 import { ok, err } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
@@ -42,6 +43,8 @@ import {
 } from '../../../common/workspace-folder-options';
 import type { ToolContext } from './context';
 import { qaResultDeliverySchema } from '../../qa/qa-result-policy';
+import { QA_WAIT_DEFAULT_MS, QA_WAIT_MAX_MS } from '../../qa/qa-roles';
+import { runToJson } from '../../qa/qa-run-json';
 
 function scenarioToJson(s: QaScenario) {
   return {
@@ -76,50 +79,11 @@ function scenarioToJson(s: QaScenario) {
     // Normalized phase model object (or null) — the scenario's own phase model
     // qa_phases (multi-phase QA, ticket 90cc22f7).
     qa_phases: parseQaPhases(s.qa_phases),
+    // Coordinated multi-role QA (docs/qa-multi-role.md) — null = single agent.
+    roles: s.roles ?? null,
+    role_build_state: s.role_build_state ?? null,
     created_at: s.created_at,
     updated_at: s.updated_at,
-  };
-}
-
-function runToJson(r: QaRun) {
-  return {
-    id: r.id,
-    scenario_id: r.scenario_id,
-    account_id: r.account_id,
-    status: r.status,
-    room_id: r.room_id,
-    step_results: r.step_results ?? [],
-    artifact_resource_ids: r.artifact_resource_ids ?? [],
-    summary: r.summary,
-    // Warm-build provenance (ticket be2f998a): the repo HEAD SHA this run
-    // built/tested. On a PASS it advanced the scenario's last_built_commit.
-    built_commit: r.built_commit,
-    // Deployment awareness (ticket 8ce72b18): SERVER-authoritative live commit of
-    // the scenario's target environment at dispatch — the "tested against" evidence.
-    tested_commit: r.tested_commit ?? '',
-    tested_environment: r.tested_environment ?? '',
-    auto_ticket_id: r.auto_ticket_id ?? null,
-    result_policy_snapshot: r.result_policy_snapshot ?? null,
-    delivery_status: r.delivery_status ?? null,
-    delivery_results: r.delivery_results ?? [],
-    rerun_generation: r.rerun_generation ?? 0,
-    triggered_by_type: r.triggered_by_type,
-    triggered_by_id: r.triggered_by_id,
-    batch_id: r.batch_id ?? null,
-    batch_index: r.batch_index ?? null,
-    started_at: r.started_at,
-    finished_at: r.finished_at,
-    // Liveness heartbeat state (ticket 40010b25): the high-water progress token
-    // and the time it last STRICTLY advanced (the deadline baseline).
-    liveness_token: r.liveness_token ?? null,
-    liveness_token_at: r.liveness_token_at ?? null,
-    // Multi-phase QA state (ticket 90cc22f7): the active phase id, the instant it
-    // was entered (the phase_timeouts deadline baseline), and the ordered
-    // transition log for the RunDetail timeline. null on legacy single-running runs.
-    current_phase: r.current_phase ?? null,
-    current_phase_at: r.current_phase_at ?? null,
-    phase_history: r.phase_history ?? [],
-    created_at: r.created_at,
   };
 }
 
@@ -151,7 +115,27 @@ const stepSchema = z.object({
   expect: z.string().optional().describe('Expected observable outcome to assert'),
   mcp_tool: z.string().optional().describe('Optional driver MCP tool name to invoke for this step'),
   params: z.record(z.string(), z.any()).optional().describe('Optional params passed to the driver action'),
+  // Coordinated multi-role QA — described once on the `steps` parameter (the
+  // per-tool schema budget, test/mcp-tool-schema-budget.test.mjs).
+  role: z.string().optional(),
+  depends_on: z.array(z.number()).optional(),
+  always: z.boolean().optional(),
+  outputs: z.array(z.string()).optional(),
 });
+
+const STEPS_WITH_ROLES =
+  'With roles: role (required), depends_on (idx list; omit = previous step, [] = none), always (teardown), ' +
+  'outputs (values published as {{role.name}}).';
+
+// Roles stay loosely typed here on purpose: the typed schema doubled the size of
+// both scenario tools past the per-tool budget, and QaService (normalizeQaRoles)
+// validates every field with an error that names it.
+const rolesSchema = z.array(z.record(z.string(), z.any())).nullable().optional();
+const ROLES_DESCRIPTION =
+  'Parts of the system under test, each tested by its own agent on its own Runtime Host (docs/qa-multi-role.md): ' +
+  '{ key, runtime (RuntimeSpec; no working_dir = the project folder on that host, list_projects host_folders), ' +
+  'project_id?, label?, qa_driver?, qa_driver_config?, environment?, repo_ref?, checkout_mode?, build_mode?, ' +
+  'build_target?, workspace_folder?, instructions? }.';
 
 // On-failure auto-ticket policy. When enabled, a failed/errored QaRun of the
 // scenario auto-files a fix ticket carrying the failure evidence. Pass null to
@@ -169,8 +153,8 @@ const onFailureTicketSchema = z.object({
   title_template: z.string().optional().describe('Title override; {{scenario.name}} is substituted (default "QA 실패: {{scenario.name}}")'),
   rerun_on_fix: z.boolean().optional().describe('Opt-in: when the auto-filed fix ticket is done, the server re-runs THIS scenario (QA→fix→QA closed loop). Default false. Scoped to tickets carrying the qa-failure/auto/qa-scenario markers.'),
   max_rerun_attempts: z.number().optional().describe('Convergence cap: max automatic reruns before the loop halts with a "human intervention needed" comment (default 3; 0 disables reruns)'),
-  rerun_delay_seconds: z.number().optional().describe('Fixed-delay fallback, superseded by deployment_gate (below) but deliberately retained. Defers each rerun by N seconds (best-effort, in-process; a server restart drops a deferred rerun). Default 0 = fire immediately. Its role depends on the gate. Gate OFF — or ON but the scenario has no target_environment, which leaves the gate inert — this is the ONLY deploy-timing mechanism: a time guess that re-breaks whenever the real deploy lag drifts. Gate ACTIVE: this becomes an OPTIONAL safety-net cap, timed from the fix ticket reaching Done, that fires the rerun without a confirmed deploy if no deployment signal ever arrives; 0 (the default) means NO cap, so a gated rerun waits indefinitely. Prefer deployment_gate + target_environment and set this only as that cap. See docs/qa-rerun-on-fix.md.'),
-  deployment_gate: z.boolean().optional().describe('Deployment-FACT gate (ticket 8ce72b18): when true AND the scenario has a target_environment, a rerun waits until that environment actually deploys the fix commit (deployed_commit includes it, or deployed_at ≥ the fix Done when no fix-commit label) and fires the instant a matching report_deployment lands — instead of a fixed time delay. rerun_delay_seconds still applies as a best-effort fallback cap. Default false.'),
+  rerun_delay_seconds: z.number().optional().describe('Seconds to defer each rerun (best-effort, in-process: a server restart drops it). Default 0. Without an active deployment_gate (gate off, or no target_environment) this is the only deploy-timing wait — a guess that breaks when the deploy lag drifts. With the gate active it is only a safety-net cap from the fix ticket\'s Done: rerun without a confirmed deploy after N s; 0 = no cap (wait indefinitely). Prefer deployment_gate + target_environment. docs/qa-rerun-on-fix.md.'),
+  deployment_gate: z.boolean().optional().describe('With the scenario target_environment set, hold each rerun until that environment deploys the fix (its deployed commit includes the fix-commit:<sha> tag, else deployed_at ≥ the fix Done) and fire on the matching report_deployment, instead of a fixed delay. Default false.'),
 }).nullable();
 
 export function registerQaTools(server: McpServer, ctx: ToolContext): void {
@@ -211,15 +195,16 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
     'create_qa_scenario',
     'Create a QA scenario. Ordered steps drive the visualizer and run prompt. ' +
     'qa_driver selects the validating MCP driver; qa_driver_config supplies its settings. ' +
-    'See docs/qa-driver-guide.md.',
+    '`roles` spreads one scenario over several projects and Runtime Hosts. See docs/qa-driver-guide.md.',
     {
       account_id: z.string().describe('Account ID (required)'),
       project_id: z.string().nullable().optional().describe('Project ID; must belong to this Account'),
       name: z.string().describe('Scenario name (required)'),
       description: z.string().optional(),
-      steps: z.array(stepSchema).optional().describe('Ordered step definitions'),
-      target_agent_id: z.string().optional().describe('Agent that runs this scenario. One of target_agent_id / target_runtime is required.'),
+      steps: z.array(stepSchema).optional().describe(`Ordered step definitions. ${STEPS_WITH_ROLES}`),
+      target_agent_id: z.string().optional().describe('Agent that runs this scenario. One of target_agent_id / target_runtime is required (not with roles).'),
       target_runtime: z.record(z.string(), z.any()).optional().describe('RuntimeSpec declaring execution without an Agent row (mutually exclusive with target_agent_id)'),
+      roles: rolesSchema.describe(`${ROLES_DESCRIPTION} Omit/null = one agent.`),
       qa_driver: z.string().optional().describe('Driver selector, e.g. browser / game-client / http-api'),
       qa_driver_config: z.record(z.string(), z.any()).optional().describe('Driver-specific config object'),
       enabled: z.boolean().optional(),
@@ -229,19 +214,17 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
       max_runs: z.number().optional().describe('FIFO run-history budget per scenario (default 20)'),
       workspace_folder: z.string().optional().describe('agent-home-relative working folder. Omit/"" → deterministic default qa/<scenario_id>.'),
       build_target: z.string().optional().describe('Build & Artifact Registry target — free-text platform/config selector (e.g. "windows/Development"). Keys artifacts in the registry and renders into the run prompt\'s "check the registry before you build" block. Omit/"" → falls back to qa_driver.'),
-      target_environment: z.string().optional().describe('Deployment-awareness target environment (ticket 8ce72b18) — the Deployment.environment name this scenario validates (e.g. "awb-server", "production"). When set, each run records the environment\'s live deployed commit as tested_commit, and (with on_failure_ticket.deployment_gate) reruns wait until that environment actually deploys the fix commit. Omit/"" = not env-bound.'),
+      target_environment: z.string().optional().describe('Deployment.environment this scenario validates (e.g. "production"): each run records its live commit as tested_commit, and on_failure_ticket.deployment_gate holds reruns until the fix is deployed there. Omit/"" = not env-bound.'),
       repo_ref: repoRefSchema.nullable().optional(),
       checkout_mode: checkoutModeSchema.optional(),
       build_mode: buildModeSchema.optional(),
       liveness_policy: LivenessPolicySchema.nullable().optional()
-        .describe('Reaper liveness policy override for this scenario\'s runs. ' +
-          '{ "type": "zero_progress", "deadline_sec"?: N } (default: reap when run age > deadline, default the global TTL) or ' +
-          '{ "type": "heartbeat_deadline", "deadline_sec": N } (reap only when the monotonic qa_run_heartbeat token has not strictly advanced within N seconds). ' +
+        .describe('Reaper liveness policy override: zero_progress (reap when run age > deadline_sec, default the global TTL) or ' +
+          'heartbeat_deadline (reap only when the monotonic qa_run_heartbeat token has not strictly advanced within deadline_sec). ' +
           'Omit/null for the built-in zero_progress default.'),
       qa_phases: QaPhasesSchema.nullable().optional()
-        .describe('QA multi-phase model override for this scenario: { "phases": [ { "id": "import", "label"?: "Import", "timeout_sec": 600 }, ... ] }. ' +
-          'Array order = phase order; ids unique; timeout_sec a positive integer. Omit/null for legacy single-running. ' +
-          'Drives the phase_timeouts reaper detector — each phase is judged against its own timeout_sec from when the run entered it (set_qa_phase).'),
+        .describe('Ordered phases (e.g. import → build → run; ids unique): the reaper judges each against its own timeout_sec from when ' +
+          'the run entered it (set_qa_phase). Omit/null for one timeout over the whole run.'),
     },
     async (args, extra: { sessionId?: string }) => {
       if (!qaService) return err('QA service unavailable in this MCP context');
@@ -254,6 +237,7 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
           steps: args.steps,
           target_agent_id: args.target_agent_id,
           target_runtime: (args as any).target_runtime,
+          roles: args.roles,
           qa_driver: args.qa_driver,
           qa_driver_config: args.qa_driver_config ?? null,
           enabled: args.enabled,
@@ -288,9 +272,10 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
       project_id: z.string().nullable().optional(),
       name: z.string().optional(),
       description: z.string().optional(),
-      steps: z.array(stepSchema).optional(),
+      steps: z.array(stepSchema).optional().describe(STEPS_WITH_ROLES),
       target_agent_id: z.string().optional(),
-      target_runtime: z.record(z.string(), z.any()).optional().describe('RuntimeSpec declaring execution without an Agent row (mutually exclusive with target_agent_id)'),
+      target_runtime: z.record(z.string(), z.any()).nullable().optional().describe('RuntimeSpec declaring execution without an Agent row (mutually exclusive with target_agent_id); null clears it on a scenario with roles'),
+      roles: rolesSchema.describe('Roles (see create_qa_scenario): the full list; null = back to one agent (needs target_runtime, steps without role fields).'),
       qa_driver: z.string().optional(),
       qa_driver_config: z.record(z.string(), z.any()).optional(),
       enabled: z.boolean().optional(),
@@ -349,7 +334,8 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
     'start_qa_run',
     'Start (or re-run) a QA scenario. Creates a QaRun + a ChatRoom, adds the scenario\'s ' +
     'target agent, and posts the rendered step prompt. Returns run_id + room_id. Call again ' +
-    'with the same scenario to re-run — a fresh QaRun is stacked, preserving history.',
+    'with the same scenario to re-run — a fresh QaRun is stacked, preserving history. ' +
+    'A scenario with roles starts a coordinated run: run_id is the scenario run, and `lanes` lists one lane run + room per role, each dispatched to that role\'s host.',
     {
       scenario_id: z.string().describe('QaScenario ID to run'),
       initial_phase: z.string().optional()
@@ -365,7 +351,12 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
           triggeredById: caller?.agentId ?? '',
           initialPhase: initial_phase,
         });
-        return ok({ run_id: result.run.id, room_id: result.room_id, prompt: result.prompt });
+        return ok({
+          run_id: result.run.id,
+          room_id: result.room_id,
+          prompt: result.prompt,
+          ...(result.lanes ? { lanes: result.lanes.map(({ prompt: _p, ...lane }) => lane) } : {}),
+        });
       } catch (e: any) {
         return err(e?.message || 'Failed to start QA run');
       }
@@ -376,16 +367,19 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
     'record_qa_step',
     'Record one step result on a running QaRun. Upload the step\'s evidence (screenshot/video/' +
     'dump) as Resources first (save_resource), then pass their ids in artifact_resource_ids. ' +
-    'Re-recording the same idx overwrites that step.',
+    'Re-recording the same idx overwrites that step. In a coordinated (multi-role) run, use your LANE run id and record only ' +
+    'your role\'s steps: a step whose dependencies have not finished is refused (409 — call wait_for_qa_steps), a blocked ' +
+    'step cannot be recorded, `outputs` publishes values for the other roles, and a result later steps went on from cannot change.',
     {
-      run_id: z.string().describe('QaRun ID'),
+      run_id: z.string().describe('QaRun ID (in a coordinated run: your lane run id)'),
       account_id: z.string().describe('Account ID (required, scope guard)'),
       idx: z.number().describe('Step index this result is for'),
       status: z.enum(['pending', 'passed', 'failed', 'skipped']).describe('Step outcome'),
       log: z.string().optional().describe('Short evidence note for this step'),
       artifact_resource_ids: z.array(z.string()).optional().describe('Resource ids of screenshots/videos/dumps for this step'),
+      outputs: z.record(z.string(), z.string()).optional().describe('Coordinated runs only: values this step publishes to the other roles (name → value, e.g. { "base_url": "http://10.0.0.5:8080" }); readable as {{<your role>.<name>}}. Addresses must be reachable from the other hosts.'),
     },
-    async ({ run_id, account_id, idx, status, log, artifact_resource_ids }) => {
+    async ({ run_id, account_id, idx, status, log, artifact_resource_ids, outputs }) => {
       if (!qaRunService) return err('QA run service unavailable in this MCP context');
       try {
         const row = await qaRunService.recordStep({
@@ -395,6 +389,7 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
           status,
           log,
           artifactResourceIds: artifact_resource_ids,
+          outputs,
         });
         return ok(runToJson(row));
       } catch (e: any) {
@@ -485,9 +480,11 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
     'and a summary. Stamps finished_at. `built_commit` is the repo HEAD SHA you built/tested — ' +
     'REPORT IT ON A PASS so the scenario records it as last_built_commit and the NEXT run of this ' +
     'scenario builds WARM (incremental, minutes) instead of cold-rebuilding from scratch (~35min). ' +
-    'A self-reported pass that fails the step/evidence gates is downgraded and will NOT advance the warm commit.',
+    'A self-reported pass that fails the step/evidence gates is downgraded and will NOT advance the warm commit. ' +
+    'A run finishes exactly once — a later call returns it unchanged. In a coordinated (multi-role) run, complete your LANE ' +
+    'run id once all your role\'s steps are recorded or blocked; the scenario run finishes by itself when every lane is done.',
     {
-      run_id: z.string().describe('QaRun ID'),
+      run_id: z.string().describe('QaRun ID (in a coordinated run: your lane run id)'),
       account_id: z.string().describe('Account ID (required, scope guard)'),
       status: z.enum(['passed', 'failed', 'error']).describe('Final run status'),
       summary: z.string().optional().describe('Human-readable run summary'),
@@ -517,7 +514,8 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
       if (!qaRunService) return err('QA run service unavailable in this MCP context');
       try {
         const rows = await qaRunService.listRuns(scenario_id, account_id, limit ?? 20);
-        return ok(rows.map(runToJson));
+        const lanes = await qaRunService.listLanes(rows.filter((r) => r.plan_snapshot).map((r) => r.id));
+        return ok(rows.map((r) => runToJson(r, r.plan_snapshot ? lanes.get(r.id) ?? [] : undefined)));
       } catch (e: any) {
         return err(e?.message || 'Failed to list QA runs');
       }
@@ -535,9 +533,66 @@ export function registerQaTools(server: McpServer, ctx: ToolContext): void {
       if (!qaRunService) return err('QA run service unavailable in this MCP context');
       try {
         const row = await qaRunService.getRun(run_id, account_id);
-        return ok(runToJson(row));
+        const lanes = row.plan_snapshot ? (await qaRunService.listLanes([row.id])).get(row.id) ?? [] : undefined;
+        return ok(runToJson(row, lanes));
       } catch (e: any) {
         return err(e?.message || 'QA run not found');
+      }
+    },
+  );
+
+  // ── Coordinated (multi-role) runs ────────────────────────────────────────────
+
+  server.tool(
+    'wait_for_qa_steps',
+    'Coordinated (multi-role) QA runs only — docs/qa-multi-role.md. Ask whether your steps may run: long-polls (up to ' +
+    `timeout_sec, default ${QA_WAIT_DEFAULT_MS / 1000}s, max ${QA_WAIT_MAX_MS / 1000}s) until one of the asked steps is ready (its dependencies finished), ` +
+    'blocked (a dependency did not pass — the server already recorded it as skipped; do not run it) or done, or the run ' +
+    'finishes. Returns each step with other roles\' published values filled into its {{role.key}} placeholders, the run ' +
+    'context, and a `message` saying what to do next. Still `waiting` → call again. Any agent in the run\'s account may ' +
+    'call it; each call also tells the server your lane is alive.',
+    {
+      run_id: z.string().describe('Your lane run id (or the scenario run id together with idxs)'),
+      account_id: z.string().describe('Account ID (required, scope guard)'),
+      idxs: z.array(z.number()).optional().describe('Steps to wait for (usually the next step you want to run). Omit = all of your role\'s steps not recorded yet.'),
+      timeout_sec: z.number().optional().describe(`Long-poll budget in seconds (default ${QA_WAIT_DEFAULT_MS / 1000}, max ${QA_WAIT_MAX_MS / 1000}; 0 = answer immediately)`),
+    },
+    async ({ run_id, account_id, idxs, timeout_sec }) => {
+      if (!qaRunService) return err('QA run service unavailable in this MCP context');
+      try {
+        const snapshot = await qaRunService.waitForSteps({
+          runId: run_id,
+          accountId: account_id,
+          idxs,
+          timeoutMs: timeout_sec === undefined ? undefined : Number(timeout_sec) * 1000,
+        });
+        return ok(snapshot);
+      } catch (e: any) {
+        return err(e?.message || 'Failed to wait for QA steps');
+      }
+    },
+  );
+
+  server.tool(
+    'cancel_qa_run',
+    'Cancel a running QA run (single-agent or coordinated; a lane id cancels its whole coordinated run). The run ends as ' +
+    '`cancelled` — no fix ticket and no result report; agents still working on it are told to stop by their next QA tool ' +
+    'call. No-op on a finished run. Any agent in the run\'s account may call it.',
+    {
+      run_id: z.string().describe('QaRun ID (scenario run or one of its lanes)'),
+      account_id: z.string().describe('Account ID (required, scope guard)'),
+      reason: z.string().optional().describe('Short reason, recorded in the run summary'),
+    },
+    async ({ run_id, account_id, reason }, extra: { sessionId?: string }) => {
+      if (!qaRunService) return err('QA run service unavailable in this MCP context');
+      const caller = getCallerAgent(extra);
+      try {
+        const actor = [caller?.agentId ? `agent ${caller.agentId}` : 'agent', reason ? `— ${reason}` : ''].filter(Boolean).join(' ');
+        const row = await qaRunService.cancelRun(run_id, account_id, actor);
+        const lanes = row.plan_snapshot ? (await qaRunService.listLanes([row.id])).get(row.id) ?? [] : undefined;
+        return ok(runToJson(row, lanes));
+      } catch (e: any) {
+        return err(e?.message || 'Failed to cancel QA run');
       }
     },
   );

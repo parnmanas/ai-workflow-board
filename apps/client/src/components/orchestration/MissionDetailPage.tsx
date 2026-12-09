@@ -738,7 +738,7 @@ function BriefPane({ mission, teams, onCopyId }: {
         <Section title={translate('Who works where')}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, color: tokens.colors.textSecondary }}>
             <div style={{ fontSize: 11, color: tokens.colors.textMuted, lineHeight: 1.4 }}>
-              {translate('Fixed when the mission started — editing the team later does not change it (reopening does).')}</div>
+              {translate('Fixed when the mission started — editing the team later does not change it until a step runs again or the mission is reopened.')}</div>
             {mission.roster.orchestrator && (
               <div>
                 <span style={{ color: tokens.colors.textStrong }}>{mission.roster.orchestrator.name}</span>

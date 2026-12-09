@@ -189,6 +189,11 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   get_knowledge: 'caller',
   get_skill: 'caller',
   configure_host_session_checks: 'full',
+  // Coordinated multi-role QA (docs/qa-multi-role.md). Same audience as the
+  // other run tools (record_qa_step / complete_qa_run): any agent in the run's
+  // account — the service scopes every read and write to that account.
+  wait_for_qa_steps: 'caller',
+  cancel_qa_run: 'caller',
   // Role/permission + credential-minting + cross-account-cascade tools —
   // d6b56237's originally-reported set. Every one of these unconditionally
   // calls requireFullScopeCaller (directly, or via

@@ -231,6 +231,7 @@ test/orchestration-plan-dag.test.mjs
 test/orchestration-reaper-behavior.test.mjs
 test/orchestration-roster.test.mjs
 test/orchestration-runtime-preparation.test.mjs
+test/orchestration-step-rerun-runtime.test.mjs
 test/outreach-channels-leak.test.mjs
 test/outreach-channels-scope.test.mjs
 test/outreach-classifier-dispatch.test.mjs
@@ -256,10 +257,12 @@ test/qa-dispatch-failfast.test.mjs
 test/qa-flow-db-isolation.test.mjs
 test/qa-live-agent-status.test.mjs
 test/qa-liveness-policy.test.mjs
+test/qa-multi-role-run.test.mjs
 test/qa-phases-e2e.test.mjs
 test/qa-phases.test.mjs
 test/qa-project-results.test.mjs
 test/qa-rerun-on-fix-timer.test.mjs
+test/qa-roles.test.mjs
 test/qa-run-batch-reaper-behavior.test.mjs
 test/qa-run-batch-reaper-presence.test.mjs
 test/qa-run-provision-sse-forward-guard.test.mjs

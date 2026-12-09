@@ -91,6 +91,9 @@ type CommandKind =
   // admin action. args: { agent_id, room_id, minutes?, reason? }.
   | 'extend_chat_keepalive'
   | 'release_chat_keepalive'
+  // 미션 step 재실행 — 밀려난 attempt 의 방에서 그 identity 가 돌리던 세션만 끝낸다.
+  // args: { agent_id, room_id, run_ids? }. 같은 identity 의 다른 일은 건드리지 않는다.
+  | 'stop_chat_session'
   | 'restart_chat_session'
   // ticket b2e79108 — Codex CLI device-auth 자동 로그인. args:
   // { session_id, cli }. #startCliLogin은 프로세스 spawn 확인 즉시 ack하고,
@@ -138,6 +141,7 @@ const KNOWN_COMMANDS: ReadonlySet<CommandKind> = new Set<CommandKind>([
   'restart_manager',
   'extend_chat_keepalive',
   'release_chat_keepalive',
+  'stop_chat_session',
   'restart_chat_session',
   'cli_login_start',
   'cli_login_cancel',
@@ -203,7 +207,7 @@ export interface CommandHandlerDeps {
    *  specifically (not BaseSessionManager) because that method encapsulates
    *  the `roomId|agentId` composite session-key format — a detail this
    *  handler must not need to know. */
-  chatSessionManager?: Pick<ChatSessionManager, 'stopForAgent' | 'applyRoomKeepAlive'> | null;
+  chatSessionManager?: Pick<ChatSessionManager, 'stopForAgent' | 'stopForRoom' | 'applyRoomKeepAlive'> | null;
   ticketSessionManager?: Pick<BaseSessionManager, 'stopForAgent'> | null;
   /** SubagentManager — wired so stop_agent / restart_agent also reap the
    * agent's one-shot trigger / chat / mention subagents. These spawn detached
@@ -211,12 +215,12 @@ export interface CommandHandlerDeps {
    * credential rotation never reaches them and a zombie keeps burning turns
    * against the expired OAuth until its TTL sweep retires it. Optional so the
    * legacy test harness (deps without a subagent manager) keeps wiring up. */
-  subagentManager?: Pick<SubagentManager, 'stopForAgent'> | null;
+  subagentManager?: Pick<SubagentManager, 'stopForAgent' | 'stopForRoom'> | null;
   /** Circuit-breaker — reset on restart_agent so re-pushed triggers aren't
    * blocked by stale failure counts from the previous credential. */
   circuitBreaker?: CircuitBreaker | null;
   /** Protocol runtime owner; stops Hermes process trees with the Agent. */
-  runtimeSupervisor?: Pick<RuntimeSupervisor, 'stopForAgent'> | null;
+  runtimeSupervisor?: Pick<RuntimeSupervisor, 'stopForAgent' | 'closeRuns'> | null;
   /** Optional config-reload hook; resolves with a short summary string. */
   reloadConfig?: () => Promise<string> | string;
   /** Force-drop and re-establish the SSE connection. Called after a successful
@@ -404,6 +408,8 @@ export class AgentManagerCommandHandler {
         return this.#applyChatKeepalive(payload, 'extend');
       case 'release_chat_keepalive':
         return this.#applyChatKeepalive(payload, 'release');
+      case 'stop_chat_session':
+        return this.#stopChatSession(payload);
       case 'restart_chat_session':
         if (!this.#deps.restartChatSession) throw new Error('Chat settings restart is not available');
         return this.#deps.restartChatSession(payload.args || {});
@@ -1019,6 +1025,37 @@ export class AgentManagerCommandHandler {
       ? `release_chat_keepalive ok: agent=${agentId.slice(0, 8)} room=${roomId.slice(0, 8)}`
       : `extend_chat_keepalive ok: agent=${agentId.slice(0, 8)} room=${roomId.slice(0, 8)} ` +
           `until=${result.until ? new Date(result.until).toISOString() : '-'}`;
+  }
+
+  /**
+   * End what one runtime identity is running for one room — the session of a
+   * mission step attempt the server has replaced with a new one (docs/
+   * orchestration.md "step 재실행"). The new attempt runs in a room of its own,
+   * so this is not about routing: a superseded CLI still holds the settings and
+   * credential it started with and can keep editing the step's folder.
+   *
+   * Narrower than stop_agent on purpose: a runtime identity is (cli, folder,
+   * credential), so the mission's orchestrator, sibling steps, tickets and
+   * other missions in the same project folder often share it. Nothing else of
+   * the identity is stopped and its context and secrets stay — the server
+   * re-applies the runtime with spawn_agent before it dispatches the new
+   * attempt. `run_ids` names the Hermes ACP runs of that attempt so they are
+   * closed rather than restored. "Nothing was running" is a success.
+   */
+  async #stopChatSession(payload: AgentManagerCommandPayload): Promise<string> {
+    const agentId = this.#targetAgentId(payload, 'stop_chat_session');
+    const roomId = typeof payload.args?.room_id === 'string' ? payload.args.room_id.trim() : '';
+    if (!roomId) throw new Error('stop_chat_session: args.room_id is required');
+    const runIds = Array.isArray(payload.args?.run_ids)
+      ? payload.args.run_ids.filter((v: unknown): v is string => typeof v === 'string' && !!v.trim())
+      : [];
+    const sessions = (await this.#deps.chatSessionManager?.stopForRoom(roomId, agentId))?.count ?? 0;
+    const oneshots = (await this.#deps.subagentManager?.stopForRoom(roomId, agentId))?.count ?? 0;
+    const runs = (await this.#deps.runtimeSupervisor?.closeRuns(agentId, [`chat:${roomId}:${agentId}`, ...runIds])) ?? 0;
+    return (
+      `stop_chat_session ok: agent=${agentId.slice(0, 8)} room=${roomId.slice(0, 8)} ` +
+      `(chat_sessions=${sessions} subagents=${oneshots} runtime_runs=${runs})`
+    );
   }
 
   /**

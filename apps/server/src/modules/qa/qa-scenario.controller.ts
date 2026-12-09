@@ -12,6 +12,8 @@ import { QaScheduleService } from './qa-schedule.service';
 import { QaRunBatch } from '../../entities/QaRunBatch';
 import { QaSchedule } from '../../entities/QaSchedule';
 import { validateQaPhasesInput, serializeQaPhases } from './qa-phases';
+import { laneToJson } from './qa-run-json';
+import { QaRun } from '../../entities/QaRun';
 
 /**
  * Normalize a raw qa_phases field off a REST body into the pre-serialized string
@@ -193,6 +195,7 @@ export class QaScenarioController {
         run_id: result.run.id,
         room_id: result.room_id,
         prompt: result.prompt,
+        ...(result.lanes ? { lanes: result.lanes.map(({ prompt: _p, ...lane }) => lane) } : {}),
       });
     } catch (e: any) {
       return res.status(e?.status || 400).json({ error: e?.message || 'Failed to start QA run' });
@@ -209,7 +212,7 @@ export class QaScenarioController {
     try {
       const n = limit ? parseInt(limit, 10) : 20;
       const runs = await this.qaRunService.listRuns(id, accountId, Number.isFinite(n) ? n : 20);
-      return res.json(runs);
+      return res.json(await this._withLanes(runs));
     } catch (e: any) {
       return res.status(e?.status || 400).json({ error: e?.message || 'Failed to list QA runs' });
     }
@@ -245,10 +248,31 @@ export class QaScenarioController {
   @Get('runs/:runId')
   async getRun(@Param('runId') runId: string, @Query('account_id') accountId: string, @Res() res: Response) {
     try {
-      return res.json(await this.qaRunService.getRun(runId, accountId));
+      const [row] = await this._withLanes([await this.qaRunService.getRun(runId, accountId)]);
+      return res.json(row);
     } catch (e: any) {
       return res.status(e?.status || 404).json({ error: e?.message || 'QA run not found' });
     }
+  }
+
+  // Stop a run (a lane id stops its whole coordinated run). Ends `cancelled` —
+  // no fix ticket, no result report (QaRunService.cancelRun).
+  @Post('runs/:runId/cancel')
+  async cancelRun(@Param('runId') runId: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
+    try {
+      const user = (req as any).currentUser as { id: string; name?: string } | undefined;
+      const actor = user ? `user ${user.name || user.id}` : 'user';
+      const [row] = await this._withLanes([await this.qaRunService.cancelRun(runId, body?.account_id, actor)]);
+      return res.json(row);
+    } catch (e: any) {
+      return res.status(e?.status || 400).json({ error: e?.message || 'Failed to cancel QA run' });
+    }
+  }
+
+  /** Attach a coordinated run's lanes (one query for the page). */
+  private async _withLanes(runs: QaRun[]): Promise<Array<QaRun & { lanes?: ReturnType<typeof laneToJson>[] }>> {
+    const lanes = await this.qaRunService.listLanes(runs.filter((r) => r.plan_snapshot).map((r) => r.id));
+    return runs.map((r) => (r.plan_snapshot ? Object.assign(r, { lanes: (lanes.get(r.id) ?? []).map(laneToJson) }) : r));
   }
 
   // ── Batches (sequential multi-scenario runs) ────────────────────────────────

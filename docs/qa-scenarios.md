@@ -151,6 +151,17 @@ accumulation) is regression-guarded by
 [`test/qa-flows/qa-run-lifecycle.test.mjs`](../apps/server/test/qa-flows/qa-run-lifecycle.test.mjs),
 registered in the admin `run-flows` harness under category `Flow-QA`.
 
+## 여러 프로젝트·호스트에 걸친 시나리오 (연계 QA)
+
+API, 웹, 앱, DB, 네이티브 클라이언트·서버가 서로 다른 저장소와 장비에서 도는 흐름은 시나리오에
+`roles` 를 선언해 검증한다. 역할마다 자기 project·Runtime Host·driver 를 갖고, step 은 `role` 과
+다른 역할 step 에 대한 `depends_on`, 값 전달용 `outputs`(`{{api.base_url}}`)로 엮인다. 실행은
+역할마다 lane run 하나를 그 호스트로 보내고, 서버가 순서·차단·값 전달을 조율한 뒤 시나리오 run
+하나로 결과를 낸다. 전체 규칙: [qa-multi-role.md](./qa-multi-role.md).
+
+`complete_qa_run` 은 run 을 한 번만 종결한다 — 늦게 온 호출(에이전트 세션이 닫힐 때 매니저가
+보내는 backstop 포함)은 이미 끝난 결과를 바꾸지 않는다.
+
 ## Multi-phase scenarios (per-phase timeouts)
 
 A scenario whose stages have wildly different normal durations — a Unity drive is

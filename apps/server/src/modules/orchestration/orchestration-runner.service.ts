@@ -34,7 +34,7 @@
 
 import { Injectable } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, In, DataSource } from 'typeorm';
+import { Repository, In, IsNull, DataSource } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { OrchestrationMission } from '../../entities/OrchestrationMission';
 import { OrchestrationStep } from '../../entities/OrchestrationStep';
@@ -138,6 +138,7 @@ import {
   folderMatesOf,
   orchestratorRuntime,
   readRuntimeRoster,
+  replaceRosterSlot,
   resolveMissionRoster,
   resolveStepAssignment,
   runtimesForSlot,
@@ -148,6 +149,11 @@ import {
 /** Synthetic sender the dispatch messages are attributed to, mirroring QA/Actions. */
 const SYSTEM_SENDER_ID = 'system';
 const SYSTEM_SENDER_NAME = 'Orchestration';
+
+/** How long a runtime preparation (start, reopen, step re-run) waits for its host's ack. */
+const RUNTIME_PREPARE_ACK_MS = 30_000;
+/** How long a step re-run waits for the host to stop the previous attempt's session. */
+const PREVIOUS_ATTEMPT_STOP_ACK_MS = 15_000;
 
 export interface ActorRef {
   type: 'user' | 'agent' | 'system';
@@ -526,15 +532,18 @@ export class OrchestrationRunnerService {
       if (team.enabled === 0) throw orchestrationError(409, `team "${team.name}" is disabled`);
 
       // 멤버는 지금의 팀으로 다시 계산한다 — 종료 뒤 팀 슬롯(credential·모델)을 고치고
-      // 다시 여는 것이 이 경로의 쓰임새다. 오케스트레이터는 미션 방의 참여자 그대로
-      // 둔다(그 identity 가 방의 대화를 이어 가고, MCP 로 다시 여는 호출자 자신이기도 하다).
+      // 다시 여는 것이 이 경로의 쓰임새다. 사람이 다시 열면 오케스트레이터도 지금의 팀
+      // 슬롯으로 다시 읽는다 — 프로세스는 아래에서 재시작되고, 대화는 미션 방에 있으니
+      // 새 프로세스(identity 가 바뀌었으면 새 참여자)가 방의 기록으로 이어 간다
+      // (rebindOrchestrator). 오케스트레이터가 MCP 로 다시 열 때는 그 실행을 그대로 둔다 —
+      // 다시 여는 호출자 자신이라 재시작할 수 없다.
       // project 를 하나도 모르는 옛 미션은 로스터를 만들 수 없으므로, 그 미션이 이미
       // 쓰던 실행 스냅샷(오케스트레이터 + step)만 다시 준비한다.
       let targets: Array<{ spec: TeamAgentSpec; label: string }>;
       let roster: MissionRuntimeRoster | null = null;
       if (readMissionProjects(mission).length > 0) {
-        const resolved = await this.resolveRoster(mission, team);
-        roster = keepOrchestratorRuntime(resolved.roster, mission);
+        const resolved = await this.resolveRoster(mission, team, { preferOrchestrator: mission.orchestrator_agent_id });
+        roster = actor.type === 'agent' ? keepOrchestratorRuntime(resolved.roster, mission) : resolved.roster;
         await this.assertNoSharedFolderConflict(mission, roster);
         targets = this.runtimeTargets(team, roster, resolved.projects);
       } else {
@@ -563,6 +572,9 @@ export class OrchestrationRunnerService {
         }
         throw e;
       }
+      const orchestratorNote = roster && actor.type !== 'agent'
+        ? await this.rebindOrchestrator(mission, orchestratorRuntime(roster)!)
+        : '';
 
       mission.status = 'running';
       mission.finished_at = null;
@@ -573,7 +585,8 @@ export class OrchestrationRunnerService {
       await this.missions.recordEvent(mission, {
         type: 'mission_reopened',
         message:
-          `Mission reopened by ${actor.name || actor.type} (was ${previousStatus})${reason ? `: ${reason}` : ''}`,
+          `Mission reopened by ${actor.name || actor.type} (was ${previousStatus})${reason ? `: ${reason}` : ''}` +
+          `${orchestratorNote ? ` — orchestrator ${orchestratorNote}` : ''}`,
         actor_type: actor.type,
         actor_id: actor.id,
         actor_name: actor.name,
@@ -2611,6 +2624,10 @@ export class OrchestrationRunnerService {
     allSteps: OrchestrationStep[],
     opts?: { recovery?: boolean },
   ): Promise<void> {
+    // A step that ran before runs again on a fresh runtime: its slot's current
+    // settings, the previous attempt's process stopped, the runtime prepared
+    // again on its host (docs/orchestration.md "step 재실행").
+    if (step.attempt > 0) await this.prepareRerun(mission, step);
     const agentId = step.assignee_agent_id!;
     // The step runs from its execution snapshot: the slot placed in the step's
     // project folder, taken when it was (re)assigned. A step from before that
@@ -2753,7 +2770,9 @@ export class OrchestrationRunnerService {
       : await buildRunProvision(this.dataSource, {
           kind: 'orchestration',
           id: step.id,
-          runId: step.id,
+          // One run per attempt: Hermes keys its ACP session by run id, and a
+          // step-wide id made a retry restore the failed attempt's session.
+          runId: stepAttemptRunId(step.id, step.attempt),
           accountId: mission.account_id,
           workspaceFolder: stepWorkspaceFolder,
           repoRef: project ? { project_id: project.id, branch: projectRef?.branch || undefined } : mission.repo_ref,
@@ -2854,6 +2873,167 @@ export class OrchestrationRunnerService {
       `step ${step.step_key} dispatched → agent ${agentId} room ${room.id}`,
       { mission_id: mission.id, account_id: mission.account_id },
     );
+  }
+
+  /**
+   * Make a step's next attempt start clean (docs/orchestration.md "step 재실행").
+   *
+   * Every attempt already gets its own room, so its CLI conversation is new —
+   * but that alone left three things from before: the step ran on the roster
+   * frozen at mission start (a slot whose model or credential was changed since
+   * kept the old one), the previous attempt's CLI kept running (and in a shared
+   * folder kept editing the same tree), and the host kept the credential it had
+   * applied for the identity (a secret re-entered under the same credential id
+   * never reached it). So, in order:
+   *
+   *   1. the step's slot is re-read from the team as it is now;
+   *   2. the previous attempt's session is stopped on its host — only that
+   *      room's, because the orchestrator, sibling steps and tickets in the same
+   *      folder may run as the same identity;
+   *   3. the runtime is prepared again (credential fetched and applied, cli-home
+   *      rewritten) and the host's ack is awaited before the work order goes out.
+   *
+   * A host that refuses the preparation (the selected credential cannot be
+   * loaded) fails this dispatch with its reason rather than running on what was
+   * there. An offline host or a missing ack does not block — the same rule as
+   * ticket dispatch: the manager prepares a runtime it has no context for when
+   * the work order reaches it, and a host that went down took its CLI processes
+   * with it. Neither does a stop that could not be confirmed (an older manager);
+   * the timeline says which of these happened.
+   */
+  private async prepareRerun(mission: OrchestrationMission, step: OrchestrationStep): Promise<void> {
+    const previous = { ...(await this.previousAttemptRuntime(step)), attempt: step.attempt };
+    const notes: string[] = [];
+    const settings = await this.refreshStepRuntime(mission, step, previous.spec);
+    if (settings) notes.push(settings);
+    if (!this.commands) {
+      await this.recordRerunPrepared(mission, step, notes, previous);
+      return;
+    }
+
+    if (previous.roomId && previous.agentId && previous.spec) {
+      const stopped = await this.commands.stopChatSession(
+        previous.spec.manager_agent_id,
+        {
+          agent_id: previous.agentId,
+          room_id: previous.roomId,
+          // This attempt's Hermes run, and the step-wide id older dispatches used.
+          run_ids: [stepAttemptRunId(step.id, previous.attempt), step.id],
+        },
+        { accountId: mission.account_id, issuedBy: 'system:mission-step-rerun', waitForAckMs: PREVIOUS_ATTEMPT_STOP_ACK_MS },
+      );
+      notes.push(
+        stopped.ok
+          ? `stopped attempt ${previous.attempt}'s session`
+          : `could not confirm attempt ${previous.attempt}'s session stopped (${stopped.reason})`,
+      );
+    }
+
+    const spec = parseTeamAgentSpec(step.assignee_spec);
+    if (!spec) {
+      // dispatchStep reports the missing runtime with its own message.
+      await this.recordRerunPrepared(mission, step, notes, previous);
+      return;
+    }
+    const prepared = await this.commands.provisionSlotIdentity(spec, {
+      accountId: mission.account_id,
+      label: `${mission.title.slice(0, 40)}/${step.step_key}`,
+      issuedBy: 'system:mission-step-rerun',
+      refresh: true,
+      waitForAckMs: RUNTIME_PREPARE_ACK_MS,
+    });
+    if (prepared.refused) {
+      notes.push(`its host refused to prepare the runtime: ${prepared.reason}`);
+      await this.recordRerunPrepared(mission, step, notes, previous);
+      throw orchestrationError(
+        502,
+        `the host refused to prepare the runtime again for this re-run (${prepared.reason}) — ` +
+          `nothing was sent; fix the slot's credential or host and retry`,
+      );
+    }
+    notes.push(prepared.ok
+      ? 'runtime prepared again on its host'
+      : `host did not confirm a fresh runtime (${prepared.reason}) — its manager prepares one on receipt`);
+    await this.recordRerunPrepared(mission, step, notes, previous);
+  }
+
+  /**
+   * Who ran the step's previous attempt: the agent participant of that
+   * attempt's room. Not the step's assignment — a `reassign` (or a `retry` that
+   * names another assignee) has already replaced it, and the process to stop
+   * is the one that ran. Steps without such a row fall back to the assignment.
+   */
+  private async previousAttemptRuntime(
+    step: OrchestrationStep,
+  ): Promise<{ roomId: string | null; agentId: string | null; spec: TeamAgentSpec | null }> {
+    const row = step.room_id
+      ? await this.participantRepo.findOne({ where: { room_id: step.room_id, participant_type: 'agent' } })
+      : null;
+    const spec = parseTeamAgentSpec(row?.runtime_spec);
+    return row && spec
+      ? { roomId: step.room_id, agentId: row.participant_id, spec }
+      : { roomId: step.room_id, agentId: step.assignee_agent_id, spec: parseTeamAgentSpec(step.assignee_spec) };
+  }
+
+  private async recordRerunPrepared(
+    mission: OrchestrationMission,
+    step: OrchestrationStep,
+    notes: string[],
+    previous: { roomId: string | null; agentId: string | null; attempt: number },
+  ): Promise<void> {
+    await this.missions.recordEvent(mission, {
+      type: 'step_rerun_prepared',
+      step_id: step.id,
+      step_key: step.step_key,
+      message: `"${step.title}" runs again on a fresh session: ${notes.join('; ') || 'new session'}`,
+      actor_type: 'system',
+      data: {
+        previous_attempt: previous.attempt,
+        previous_room_id: previous.roomId,
+        previous_agent_id: previous.agentId,
+        agent_id: step.assignee_agent_id,
+      },
+    });
+  }
+
+  /**
+   * Re-read the step's slot from the team and put it back into the mission's
+   * roster and the step's assignment. Returns what that changed for the
+   * timeline, or '' for a step with nothing to re-read: one from before rosters
+   * (it runs on its own snapshot) or a slot no longer on the team (it keeps the
+   * settings it last ran with — the orchestrator can reassign it). A slot that
+   * can no longer run the step's project throws, naming what to fix.
+   */
+  private async refreshStepRuntime(
+    mission: OrchestrationMission,
+    step: OrchestrationStep,
+    before: TeamAgentSpec | null,
+  ): Promise<string> {
+    const roster = readRuntimeRoster(mission.runtime_roster);
+    if (!roster || !step.assignee_slot) return '';
+    const team = await this.teamRepo.findOne({ where: { id: mission.team_id } });
+    if (!team) return '';
+    const { members, hostName } = await this.effectiveSlots(mission, team);
+    const slot = members.find((m) => m.slot_id === step.assignee_slot);
+    if (!slot) {
+      const name = roster.members.find((m) => m.slot_id === step.assignee_slot)?.name ?? step.assignee_slot;
+      return `${name} is no longer on the team — kept the settings it last ran with`;
+    }
+    const label = `step "${step.step_key}"`;
+    const { loaded: projects } = await loadMissionProjects(this.projects, mission);
+    const replaced = replaceRosterSlot(roster, slot, projects, hostName);
+    if ('error' in replaced) throw orchestrationError(409, `${label}: ${replaced.error}`);
+    await this.assertNoSharedFolderConflict(mission, replaced.roster);
+    const assignment = this.assignmentFor(
+      mission, replaced.roster, projects, { assignee: slot.slot_id, project: step.project_id }, label,
+    );
+    // Stored before the host prepares the runtime: the credential route finds
+    // the identity through this roster (slot-credential-resolver.ts).
+    mission.runtime_roster = replaced.roster;
+    await this.missionRepo.save(mission);
+    Object.assign(step, assignment);
+    await this.stepRepo.save(step);
+    return describeRuntimeChange(before, parseTeamAgentSpec(step.assignee_spec), hostName);
   }
 
   /**
@@ -3612,6 +3792,7 @@ export class OrchestrationRunnerService {
   private async resolveRoster(
     mission: OrchestrationMission,
     team: OrchestrationTeam,
+    opts: { preferOrchestrator?: string | null } = {},
   ): Promise<{ roster: MissionRuntimeRoster; projects: MissionProject[] }> {
     const { loaded: projects, missing } = await loadMissionProjects(this.projects, mission);
     if (missing.length > 0) {
@@ -3646,8 +3827,11 @@ export class OrchestrationRunnerService {
       folderScope: normalizeMemberFolderScope(mission.folder_scope),
       hostName,
       // An agent-created draft carries its creator; keep it orchestrating when it
-      // is the orchestrator slot in one of this mission's project folders.
-      preferOrchestratorIdentity: mission.status === 'draft' ? mission.orchestrator_agent_id : null,
+      // is the orchestrator slot in one of this mission's project folders. A
+      // reopen keeps the folder the orchestrator already works in the same way.
+      preferOrchestratorIdentity: opts.preferOrchestrator !== undefined
+        ? opts.preferOrchestrator
+        : mission.status === 'draft' ? mission.orchestrator_agent_id : null,
     });
     if ('error' in resolved) throw orchestrationError(409, resolved.error);
     return { roster: resolved.roster, projects };
@@ -3715,6 +3899,68 @@ export class OrchestrationRunnerService {
     return out;
   }
 
+  /**
+   * Point the mission room at the orchestrator runtime a reopen re-read from the
+   * team. Its process was already restarted (prepareRuntimes); this makes the
+   * next turn run with the slot's current settings. The same identity keeps its
+   * participant row with the new spec. A different identity (another
+   * credential, host or CLI) joins the room in place of the previous one, whose
+   * session in this room is stopped — the conversation lives in the room, so the
+   * new orchestrator reads it from there. Returns what changed, '' for nothing.
+   */
+  private async rebindOrchestrator(mission: OrchestrationMission, next: MissionRuntime): Promise<string> {
+    const previousId = mission.orchestrator_agent_id;
+    const previousSpec = parseTeamAgentSpec(mission.orchestrator_spec);
+    const hostIds = [next.spec.manager_agent_id, previousSpec?.manager_agent_id ?? ''];
+    const names = await this.hostNames(hostIds);
+    const hostName = (id: string) => names.get(id) ?? id;
+    const changes = previousSpec ? runtimeChanges(previousSpec, next.spec, hostName) : [];
+    if (previousId === next.agent_id && previousSpec && changes.length === 0 && previousSpec.label === next.spec.label) return '';
+
+    const roomId = mission.room_id!;
+    const nextSpec = next.spec as unknown as Record<string, any>;
+    const now = new Date();
+    if (previousId === next.agent_id) {
+      await this.participantRepo.update(
+        { room_id: roomId, participant_type: 'agent', participant_id: next.agent_id, left_at: IsNull() },
+        { runtime_spec: nextSpec },
+      );
+    } else {
+      if (previousId) {
+        await this.participantRepo.update(
+          { room_id: roomId, participant_type: 'agent', participant_id: previousId, left_at: IsNull() },
+          { left_at: now },
+        );
+      }
+      await this.participantRepo.save(this.participantRepo.create({
+        room_id: roomId,
+        participant_type: 'agent',
+        participant_id: next.agent_id,
+        runtime_spec: nextSpec,
+        last_read_at: now,
+        left_at: null,
+      }));
+    }
+    let note = changes.length ? `settings re-read from the team (${changes.join(', ')})` : 'settings re-read from the team';
+    if (previousId !== next.agent_id) note += '; it joined the mission room as a new runtime in place of the previous one';
+    // prepareRuntimes restarted the identity on the host it runs on now. A
+    // session the previous runtime still holds elsewhere — another identity, or
+    // the same identity on the host it moved off — is stopped here.
+    const movedOff = !!previousSpec && previousSpec.manager_agent_id !== next.spec.manager_agent_id;
+    if (previousId && previousSpec && this.commands && (previousId !== next.agent_id || movedOff)) {
+      const stopped = await this.commands.stopChatSession(
+        previousSpec.manager_agent_id,
+        { agent_id: previousId, room_id: roomId },
+        { accountId: mission.account_id, issuedBy: 'system:mission-reopen', waitForAckMs: PREVIOUS_ATTEMPT_STOP_ACK_MS },
+      );
+      if (!stopped.ok) note += ` (the previous session could not be confirmed stopped: ${stopped.reason})`;
+    }
+    mission.orchestrator_agent_id = next.agent_id;
+    mission.orchestrator_spec = nextSpec;
+    await this.missionRepo.save(mission);
+    return note;
+  }
+
   /** Prepare each distinct runtime and wait for its host acknowledgement before dispatch. */
   private async prepareRuntimes(
     mission: OrchestrationMission,
@@ -3732,7 +3978,7 @@ export class OrchestrationRunnerService {
         label,
         issuedBy: opts.restart ? 'system:mission-reopen' : 'system:mission-start',
         restart: opts.restart,
-        waitForAckMs: 30_000,
+        waitForAckMs: RUNTIME_PREPARE_ACK_MS,
       });
       if (!result.ok) throw new Error(`${label}: ${result.reason}`);
     }));
@@ -3965,10 +4211,11 @@ function planAssignee(input: { assignee?: string | null; assignee_agent_id?: str
 }
 
 /**
- * A reopen keeps the orchestrator the mission room already has: the members
- * are re-resolved from the current team, but the orchestrator's runtime is
- * carried over from the mission's snapshot when there is one — that identity is
- * the room's participant and, on an MCP reopen, the very caller.
+ * An orchestrator reopening its own mission over MCP keeps its runtime: the
+ * members are re-resolved from the current team, but the orchestrator's runtime
+ * is carried over from the mission's snapshot — that identity is the very
+ * caller and cannot be restarted under its own tool call. A person's reopen
+ * re-reads the orchestrator too (rebindOrchestrator).
  */
 function keepOrchestratorRuntime(roster: MissionRuntimeRoster, mission: OrchestrationMission): MissionRuntimeRoster {
   const spec = parseTeamAgentSpec(mission.orchestrator_spec);
@@ -3981,6 +4228,45 @@ function keepOrchestratorRuntime(roster: MissionRuntimeRoster, mission: Orchestr
     spec,
   };
   return { ...roster, runtimes: [kept, ...roster.runtimes.filter((r) => r.slot_id !== ORCHESTRATOR_SLOT_ID)] };
+}
+
+/**
+ * The run id a step attempt's `run_provision` carries. Hermes keys its ACP
+ * session by run id, so it must change with every attempt or a re-run restores
+ * the previous attempt's conversation.
+ */
+function stepAttemptRunId(stepId: string, attempt: number): string {
+  return `${stepId}:${attempt}`;
+}
+
+/** What re-reading a slot changed, in the words the timeline uses. */
+function describeRuntimeChange(
+  before: TeamAgentSpec | null,
+  after: TeamAgentSpec | null,
+  hostName: (id: string) => string,
+): string {
+  if (!before || !after) return 'settings re-read from the team';
+  const changes = runtimeChanges(before, after, hostName);
+  return changes.length
+    ? `settings re-read from the team (${changes.join(', ')})`
+    : 'settings re-read from the team (unchanged)';
+}
+
+function runtimeChanges(before: TeamAgentSpec, after: TeamAgentSpec, hostName: (id: string) => string): string[] {
+  const changes: string[] = [];
+  if (before.manager_agent_id !== after.manager_agent_id) {
+    changes.push(`host ${hostName(before.manager_agent_id)} → ${hostName(after.manager_agent_id)}`);
+  }
+  if (before.cli !== after.cli) changes.push(`CLI ${before.cli} → ${after.cli}`);
+  if ((before.model || '') !== (after.model || '')) {
+    changes.push(`model ${before.model || 'CLI default'} → ${after.model || 'CLI default'}`);
+  }
+  if ((before.credential_id || '') !== (after.credential_id || '')) changes.push('credential changed');
+  if (JSON.stringify(before.runtime_config ?? null) !== JSON.stringify(after.runtime_config ?? null)) {
+    changes.push('runtime config changed');
+  }
+  if (before.working_dir !== after.working_dir) changes.push(`folder ${before.working_dir} → ${after.working_dir}`);
+  return changes;
 }
 
 function promptProject(project: MissionProject): PromptProject {

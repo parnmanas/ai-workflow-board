@@ -24,6 +24,21 @@ import {
   buildWorkspaceFolderPayload,
   type WorkspaceFolderFormState,
 } from './WorkspaceFolderOptions';
+import QaRolesEditor from './QaRolesEditor';
+import { QaRoleLanes, QaRunContext, QaRunLanesTable, laneHeadersFromRun, type QaLaneHeader } from './QaRoleLanes';
+import {
+  exampleRoleSteps,
+  isCoordinatedRun,
+  parseStepsText,
+  planProblems,
+  roleFormFromRole,
+  roleFormProblems,
+  rolesPayload,
+  stripCoordination,
+  type QaPlanProblem,
+  type QaRoleForm,
+} from './qaRoles.logic';
+import { useRuntimeHosts } from '../../runtime/useRuntimeHosts';
 
 // QaManager 내부에서 다루는 agent 표시용 최소 형태. 서버 GET /api/agents 가
 // _enrichManagerNames 로 채워주는 manager_name 을 보존해 full name 렌더에 사용한다.
@@ -38,10 +53,17 @@ const RUN_STATUS_VARIANT: Record<string, 'success' | 'danger' | 'warning' | 'inf
   passed: 'success',
   failed: 'danger',
   error: 'danger',
+  build_failed: 'danger',
   running: 'info',
   pending: 'neutral',
   skipped: 'neutral',
+  cancelled: 'neutral',
 };
+
+/** A plan problem from qaRoles.logic, in the current language. */
+function problemText(p: QaPlanProblem): string {
+  return translate(p.key, p.params);
+}
 
 function statusVariant(s: string) {
   return RUN_STATUS_VARIANT[s] ?? 'neutral';
@@ -127,7 +149,15 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
     setRunning(s.id);
     try {
       const result = await api.runQaScenario(s.id);
-      showToast(translate('QA run started (room {0})', { 0: result.room_id.slice(0, 8) }), 'success');
+      if (result.lanes) {
+        const failed = result.lanes.filter((l) => !l.dispatched).map((l) => l.role);
+        showToast(failed.length
+          ? translate('QA run started, but these roles could not be dispatched: {roles}', { roles: failed.join(', ') })
+          : translate('Coordinated QA run started — {count} roles dispatched to their hosts', { count: result.lanes.length }),
+        failed.length ? 'error' : 'success');
+      } else {
+        showToast(translate('QA run started (room {0})', { 0: result.room_id.slice(0, 8) }), 'success');
+      }
       // Keep the selected scenario in sync so the detail view can refresh runs.
       setSelected(s);
     } catch (err: any) {
@@ -288,6 +318,7 @@ export default function QaManager({ accountId, allScopes = false }: QaManagerPro
           scenario={selected}
           accountId={selected.account_id || effectiveAccountId}
           agentName={agentName}
+          projectName={(id) => projects.find((p) => p.id === id)?.name || ''}
           onBack={() => { setSelected(null); load(); }}
           onRun={() => handleRun(selected)}
           running={running === selected.id}
@@ -712,9 +743,15 @@ function ScenarioRow({ projectName, s, agentName, running, selected, onToggleSel
         ].filter(Boolean).join(' · ') || translate('기록만')}</div>
       </td>
       <td data-label={translate('Driver')} style={TD}>
-        {s.qa_driver ? <Badge variant="info" size="sm">{s.qa_driver}</Badge> : <span style={{ color: tokens.colors.textMuted }}>—</span>}
+        {s.roles?.length
+          ? <Badge variant="info" size="sm">{translate('{count} roles', { count: s.roles.length })}</Badge>
+          : s.qa_driver ? <Badge variant="info" size="sm">{s.qa_driver}</Badge> : <span style={{ color: tokens.colors.textMuted }}>—</span>}
       </td>
-      <td data-label={translate('Agent')} style={{ ...TD, color: tokens.colors.textSecondary, whiteSpace: 'nowrap' }}>{agentName(s.target_agent_id, (s as any).target_runtime)}</td>
+      <td data-label={translate('Agent')} style={{ ...TD, color: tokens.colors.textSecondary, whiteSpace: 'nowrap' }}>
+        {s.roles?.length
+          ? <span title={s.roles.map((r) => `${r.key}: ${r.runtime?.label || r.runtime?.cli || ''}`).join('\n')}>{s.roles.map((r) => r.key).join(' · ')}</span>
+          : agentName(s.target_agent_id, (s as any).target_runtime)}
+      </td>
       <td data-label={translate('Last run')} style={{ ...TD, color: tokens.colors.textSecondary, whiteSpace: 'nowrap' }}>
         {s.last_run_at ? relativeTime(s.last_run_at) : <span style={{ color: tokens.colors.textMuted }}>{translate('never run')}</span>}
       </td>
@@ -742,15 +779,26 @@ interface ScenarioDetailProps {
   scenario: QaScenario;
   accountId: string;
   agentName: (id: string, spec?: any) => string;
+  projectName: (id: string | null) => string;
   onBack: () => void;
   onRun: () => void;
   running: boolean;
   onEdit: () => void;
 }
 
-function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running, onEdit }: ScenarioDetailProps) {
+function ScenarioDetail({ scenario, accountId, agentName, projectName, onBack, onRun, running, onEdit }: ScenarioDetailProps) {
   useLocale();
   const { showToast } = useToast();
+  const roles = scenario.roles ?? [];
+  // Host names for the role columns (a run's frozen plan carries its own).
+  const { hosts } = useRuntimeHosts(roles.length > 0, accountId);
+  const roleHeaders: QaLaneHeader[] = roles.map((r) => ({
+    key: r.key,
+    label: r.label,
+    host: hosts.find((h) => h.id === r.runtime?.manager_agent_id)?.name,
+    project: projectName(r.project_id) || undefined,
+    driver: r.qa_driver,
+  }));
   const [runs, setRuns] = useState<QaRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; kind: 'image' | 'video'; gallery?: Array<{ src: string; kind: 'image' | 'video' }> } | null>(null);
@@ -795,8 +843,14 @@ function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running
         <div className="awb-inspection-detail-title">
           <div style={{ fontSize: 18, fontWeight: 600, color: tokens.colors.textPrimary }}>{scenario.name}</div>
           <div className="awb-inspection-meta" style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-            {scenario.qa_driver && <Badge variant="info" size="sm">{scenario.qa_driver}</Badge>}
-            <Badge variant="neutral" size="sm">{translate('agent:')} {agentName(scenario.target_agent_id, (scenario as any).target_runtime)}</Badge>
+            {roles.length > 0 ? (
+              <Badge variant="info" size="sm">{translate('Coordinated QA — {count} roles on their own hosts', { count: roles.length })}</Badge>
+            ) : (
+              <>
+                {scenario.qa_driver && <Badge variant="info" size="sm">{scenario.qa_driver}</Badge>}
+                <Badge variant="neutral" size="sm">{translate('agent:')} {agentName(scenario.target_agent_id, (scenario as any).target_runtime)}</Badge>
+              </>
+            )}
           </div>
         </div>
         <Button variant="ghost" size="sm" onClick={onEdit}>{translate('Edit')}</Button>
@@ -805,9 +859,22 @@ function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running
         </Button>
       </div>
 
-      {/* Step visualizer */}
+      {/* Step visualizer — one column per role for a coordinated scenario */}
       <div style={{ marginBottom: 24 }}>
         <SectionLabel>{translate('Scenario steps')} {latestRun ? translate('(badges = latest run)') : ''}</SectionLabel>
+        {roles.length > 0 ? (
+          <QaRoleLanes
+            // The scenario's current roles (its steps are current too); a host
+            // name the catalog has not loaded yet comes from the latest run's plan.
+            roles={roleHeaders.map((h) => ({
+              ...h,
+              host: h.host ?? latestRun?.plan_snapshot?.roles.find((r) => r.key === h.key)?.host_name,
+            }))}
+            steps={scenario.steps ?? []}
+            results={latestRun?.step_results}
+            onPreview={(id) => setLightbox({ src: rawResourceUrl(id), kind: 'image' })}
+          />
+        ) : (
         <div style={{ display: 'flex', gap: 12, overflowX: 'auto', paddingBottom: 8 }}>
           {(scenario.steps ?? []).length === 0 && (
             <div style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>{translate('No steps defined. Edit the scenario to add steps.')}</div>
@@ -852,6 +919,7 @@ function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Run history + detail — wraps to one column on a narrow screen */}
@@ -884,7 +952,20 @@ function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running
           {!activeRun ? (
             <div style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>{translate('Select a run.')}</div>
           ) : (
-            <RunDetail run={activeRun} phases={resolvedPhases} onPreview={(src, kind) => setLightbox({ src, kind })} />
+            <RunDetail
+              run={activeRun}
+              phases={resolvedPhases}
+              onPreview={(src, kind) => setLightbox({ src, kind })}
+              onCancel={async () => {
+                try {
+                  await api.cancelQaRun(activeRun.id, accountId);
+                  showToast(translate('QA run cancelled'), 'success');
+                  await loadRuns();
+                } catch (err: any) {
+                  showToast(err?.message || translate('Failed to cancel QA run'), 'error');
+                }
+              }}
+            />
           )}
         </div>
       </div>
@@ -896,8 +977,16 @@ function ScenarioDetail({ scenario, accountId, agentName, onBack, onRun, running
   );
 }
 
-function RunDetail({ run, phases, onPreview }: { run: QaRun; phases: QaPhasesConfig | null; onPreview: (src: string, kind: 'image' | 'video') => void }) {
+function RunDetail({ run, phases, onPreview, onCancel }: {
+  run: QaRun;
+  phases: QaPhasesConfig | null;
+  onPreview: (src: string, kind: 'image' | 'video') => void;
+  onCancel: () => void;
+}) {
   useLocale();
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const active = run.status === 'running' || run.status === 'pending';
+  const coordinated = isCoordinatedRun(run);
   // Run-level artifacts (attach_qa_artifact) that aren't already shown in a
   // per-step gallery. recordStep folds step artifacts into artifact_resource_ids,
   // so subtract them here to render only the run-level extras (and avoid dupes).
@@ -913,6 +1002,9 @@ function RunDetail({ run, phases, onPreview }: { run: QaRun; phases: QaPhasesCon
     <div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
         <Badge variant={statusVariant(run.status)} size="md">{run.status}</Badge>
+        {active && (
+          <Button variant="danger" size="sm" onClick={() => setConfirmCancel(true)}>{translate('Cancel run')}</Button>
+        )}
         {run.current_phase && (
           <span title={translate('현재 진행 중인 QA phase')} style={{ display: 'inline-flex' }}>
             <Badge variant={run.status === 'running' || run.status === 'pending' ? 'warning' : 'info'} size="md">
@@ -956,6 +1048,20 @@ function RunDetail({ run, phases, onPreview }: { run: QaRun; phases: QaPhasesCon
           )
         )}
       </div>
+      {confirmCancel && (
+        <ConfirmDialog
+          isOpen={true}
+          title={translate('Cancel QA run')}
+          message={coordinated
+            ? translate('Stop this run on every host? Each role\'s agent stops at its next QA call. No fix ticket or result report is created.')
+            : translate('Stop this run? The agent stops at its next QA call. No fix ticket or result report is created.')}
+          confirmLabel={translate('Cancel run')}
+          onConfirm={() => { setConfirmCancel(false); onCancel(); }}
+          onCancel={() => setConfirmCancel(false)}
+        />
+      )}
+      {coordinated && <QaRunLanesTable run={run} />}
+      {coordinated && <QaRunContext context={run.context} />}
       <PhaseTimeline run={run} phases={phases} />
       {run.delivery_status && <div style={{ fontSize: 12, marginBottom: 12 }}>
         <strong>{translate('결과 전달')}: </strong>{({ sending: translate('전송 중 / 결과 확인 필요'), sent: translate('전송 완료'), partial: translate('일부 전송 실패'), failed: translate('전송 실패') })[run.delivery_status]}
@@ -973,11 +1079,24 @@ function RunDetail({ run, phases, onPreview }: { run: QaRun; phases: QaPhasesCon
           <Gallery ids={runLevelArtifactIds} onPreview={onPreview} />
         </div>
       )}
+      {coordinated && run.plan_snapshot && (
+        <QaRoleLanes
+          roles={laneHeadersFromRun(run)}
+          steps={run.plan_snapshot.steps}
+          results={run.step_results}
+          onPreview={(id) => onPreview(rawResourceUrl(id), 'image')}
+        />
+      )}
+      {coordinated && (run.step_results ?? []).some((sr) => sr.artifact_resource_ids?.length) && (
+        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, color: tokens.colors.textMuted, margin: '12px 0 6px' }}>
+          {translate('Step evidence')}</div>
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {(run.step_results ?? []).map((sr) => (
+        {(run.step_results ?? []).filter((sr) => !coordinated || sr.artifact_resource_ids?.length).map((sr) => (
           <div key={sr.idx} style={{ border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.sm, padding: 10, background: tokens.colors.surfaceCard }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: sr.log || sr.artifact_resource_ids?.length ? 6 : 0 }}>
               <span style={{ fontSize: 12, fontWeight: 700, color: tokens.colors.textMuted }}>{translate('STEP')} {sr.idx}</span>
+              {sr.role && <code style={{ fontSize: 11, color: tokens.colors.textMuted }}>{sr.role}</code>}
               <Badge variant={statusVariant(sr.status)} size="sm">{sr.status}</Badge>
             </div>
             {sr.log && <div style={{ fontSize: 12, color: tokens.colors.textSecondary, marginBottom: 6 }}>{sr.log}</div>}
@@ -1261,6 +1380,17 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
   // the fix before re-running, instead of the fixed rerun_delay_seconds.
   const [oftDeploymentGate, setOftDeploymentGate] = useState(!!oft?.deployment_gate);
 
+  // Coordinated multi-role QA (docs/qa-multi-role.md). On = the scenario's
+  // steps run on several hosts, one role each; the scenario-level runtime,
+  // driver and working folder give way to each role's own.
+  const [rolesOn, setRolesOn] = useState(!!scenario?.roles?.length);
+  const [roleForms, setRoleForms] = useState<QaRoleForm[]>(() => (scenario?.roles ?? []).map(roleFormFromRole));
+  const parsedSteps = parseStepsText(stepsText);
+  const roleKeys = roleForms.map((r) => r.key.trim().toLowerCase()).filter(Boolean);
+  const rolesProblems: QaPlanProblem[] = rolesOn
+    ? [...roleFormProblems(roleForms), ...(parsedSteps.steps ? planProblems(roleKeys, parsedSteps.steps) : [])]
+    : [];
+
   // Per-scenario QA phases (ticket 90cc22f7). Off = no phase model (legacy
   // single-timeout run). On = the run moves through these phases.
   const initialPhases = parseQaPhasesValue(scenario?.qa_phases);
@@ -1269,9 +1399,13 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
 
   const handleSave = async () => {
     if (!name.trim()) { showToast(translate('Name is required'), 'error'); return; }
-    if (!pendingSpec) { showToast(translate('Target agent is required'), 'error'); return; }
+    if (!rolesOn && !pendingSpec) { showToast(translate('Target agent is required'), 'error'); return; }
     let steps: any; let config: any;
     try { steps = stepsText.trim() ? JSON.parse(stepsText) : []; } catch { showToast(translate('Steps must be valid JSON array'), 'error'); return; }
+    if (rolesOn && rolesProblems.length) { showToast(problemText(rolesProblems[0]), 'error'); return; }
+    // A single-agent scenario ignores coordination fields; the server refuses
+    // them, so turning roles off drops them from the steps.
+    if (!rolesOn && Array.isArray(steps)) steps = stripCoordination(steps);
     try { config = configText.trim() ? JSON.parse(configText) : {}; } catch { showToast(translate('Driver config must be valid JSON'), 'error'); return; }
     const tags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
     // Build the on-failure policy. Disabled → send an explicit { enabled:false }
@@ -1304,7 +1438,10 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
     try {
       let saved: QaScenario;
       // P4c-3b: pendingSpec이 있으면 spec-direct 저장 (서버가 identity 키 매김).
-      const targetPayload = { target_runtime: pendingSpec };
+      // With roles every lane brings its own runtime; the scenario-level one is cleared.
+      const targetPayload = rolesOn
+        ? { target_runtime: null, roles: rolesPayload(roleForms) }
+        : { target_runtime: pendingSpec, roles: null };
       if (scenario) {
         saved = await api.updateQaScenario(scenario.id, {
           account_id: accountId, name, description, ...targetPayload,
@@ -1344,7 +1481,7 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
       isOpen={true}
       onClose={onClose}
       title={scenario ? translate('Edit QA scenario') : translate('New QA scenario')}
-      maxWidth={640}
+      maxWidth={rolesOn ? 960 : 640}
       footer={
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <Button variant="ghost" onClick={onClose}>{translate('Cancel')}</Button>
@@ -1358,7 +1495,35 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
         <Select aria-label={translate('프로젝트')} label={translate('프로젝트')} value={projectId}
           options={projectSelectOptions(projects, projectId, translate('프로젝트 미지정'))}
           onChange={e => setProjectId(e.target.value)} />
-        <div style={{ fontSize: 12 }}>{projectsError || translate('검증할 프로젝트입니다. 별도 저장소·티켓 프로젝트를 지정하지 않으면 이 프로젝트를 사용합니다.')}</div>
+        <div style={{ fontSize: 12 }}>{projectsError || (rolesOn
+          ? translate('The scenario\'s main project, used for grouping and fix tickets without a failing role. Each role tests its own project below.')
+          : translate('검증할 프로젝트입니다. 별도 저장소·티켓 프로젝트를 지정하지 않으면 이 프로젝트를 사용합니다.'))}</div>
+
+        {/* Coordinated multi-role QA (docs/qa-multi-role.md) */}
+        <div style={{ border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md, padding: 12 }}>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, fontWeight: 600, color: tokens.colors.textPrimary }}>
+            <input type="checkbox" checked={rolesOn} onChange={(e) => {
+              setRolesOn(e.target.checked);
+              if (e.target.checked && roleForms.length === 0) setRoleForms([roleFormFromRole({
+                key: 'api', label: '', project_id: projectId || null, runtime: pendingSpec as any, qa_driver: qaDriver, qa_driver_config: null,
+                environment: targetEnvironment, workspace_folder: '', repo_ref: null, checkout_mode: 'reuse', build_mode: 'cold_then_warm', build_target: '', instructions: '',
+              })]);
+            }} />
+            {translate('Coordinated QA across projects and hosts (roles)')}</label>
+          <div style={{ fontSize: 12, color: tokens.colors.textMuted, margin: '4px 0 0 24px' }}>
+            {rolesOn
+              ? translate('Each role is one part of the system (API, web, app, database, native client or server) tested by its own agent on its own host against its own repository. Steps name their role, wait for steps of other roles and hand values on to them.')
+              : translate('Off: one agent on one host runs every step. Turn on when the flow spans several repositories or machines.')}
+          </div>
+          {rolesOn && (
+            <div style={{ marginTop: 10 }}>
+              <QaRolesEditor accountId={accountId} forms={roleForms} projects={projects} onChange={setRoleForms} />
+            </div>
+          )}
+        </div>
+
+        {!rolesOn && (
+          <>
         <DeclareRuntimeSection
           initialValue={pendingSpec}
           accountId={accountId}
@@ -1372,6 +1537,8 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
           }}
         />
         <Input label={translate('QA driver (browser / game-client / http-api)')} value={qaDriver} onChange={(e) => setQaDriver((e.target as HTMLInputElement).value)} />
+          </>
+        )}
         <div>
           <Input
             label={translate('Target environment (배포 인지 — Deployment.environment)')}
@@ -1383,19 +1550,47 @@ function ScenarioEditor({ scenario, accountId, agents, onClose, onSaved }: Scena
             {translate('설정 시 각 run 이 이 환경의 live 배포 commit 을')} <code>tested_commit</code> {translate('으로 기록하고, 아래 배포 게이트가 이 환경에 fix 가 배포될 때까지 재실행을 대기시킵니다.')}</div>
         </div>
         <div>
-          <label style={fieldLabel}>{translate('Steps (JSON array of')} {'{ idx, action, expect?, mcp_tool?, params? }'})</label>
-          <textarea style={textareaStyle} value={stepsText} onChange={(e) => setStepsText(e.target.value)} />
+          <label style={fieldLabel}>
+            {translate('Steps (JSON array of')} {rolesOn ? '{ idx, role, action, expect?, depends_on?, always?, outputs?, mcp_tool?, params? }' : '{ idx, action, expect?, mcp_tool?, params? }'})
+          </label>
+          <textarea data-testid="qa-steps-json" style={{ ...textareaStyle, minHeight: rolesOn ? 200 : 120 }} value={stepsText} onChange={(e) => setStepsText(e.target.value)} />
+          {rolesOn && (
+            <div style={{ fontSize: 12, color: tokens.colors.textMuted, marginTop: 4 }}>
+              {translate('role: the role that performs the step. depends_on: steps that must finish first (omit = the previous step, [] = none). always: run even after a failure (teardown). outputs: names of values the step publishes; other roles read them as')} <code>{'{{role.name}}'}</code>.
+              {parsedSteps.steps && parsedSteps.steps.length === 0 && roleKeys.length > 0 && (
+                <> <Button variant="ghost" size="sm" onClick={() => setStepsText(JSON.stringify(exampleRoleSteps(roleKeys), null, 2))}>{translate('Insert example steps')}</Button></>
+              )}
+            </div>
+          )}
         </div>
+        {rolesOn && (
+          <div>
+            <SectionLabel>{translate('Plan preview')}</SectionLabel>
+            {rolesProblems.length > 0 && (
+              <ul data-testid="qa-plan-problems" style={{ margin: '0 0 8px 0', paddingLeft: 18, fontSize: 12, color: tokens.colors.danger }}>
+                {rolesProblems.map((p, i) => <li key={i}>{problemText(p)}</li>)}
+              </ul>
+            )}
+            {parsedSteps.steps && roleKeys.length > 0 && (
+              <QaRoleLanes
+                roles={roleForms.map((r) => ({ key: r.key.trim().toLowerCase(), label: r.label || r.key, project: projects.find((p) => p.id === r.projectId)?.name, driver: r.qaDriver }))}
+                steps={parsedSteps.steps}
+              />
+            )}
+          </div>
+        )}
+        {!rolesOn && (
         <div>
           <label style={fieldLabel}>{translate('Driver config (JSON)')}</label>
           <textarea style={{ ...textareaStyle, minHeight: 80 }} value={configText} onChange={(e) => setConfigText(e.target.value)} />
         </div>
+        )}
         <Input label={translate('Tags (comma separated)')} value={tagsText} onChange={(e) => setTagsText((e.target as HTMLInputElement).value)} />
         <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: tokens.colors.textSecondary }}>
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> {translate('Enabled')}</label>
 
-        {/* 작업폴더 옵션 (workspace_folder / repo_ref / checkout_mode / build_mode) */}
-        <WorkspaceFolderOptions kind="qa" state={wf} onChange={patchWf} accountId={accountId} />
+        {/* 작업폴더 옵션 (workspace_folder / repo_ref / checkout_mode / build_mode) — per role when roles are on */}
+        {!rolesOn && <WorkspaceFolderOptions kind="qa" state={wf} onChange={patchWf} accountId={accountId} />}
 
         {/* QA phases (ticket 90cc22f7) */}
         <div style={{ borderTop: `1px solid ${tokens.colors.border}`, paddingTop: 12, marginTop: 4 }}>

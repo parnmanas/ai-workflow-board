@@ -10,6 +10,10 @@ authoring a new driver, and two reference drivers (browser + game-client) plus a
 http-api extension example. It also gives the **scenario-step ↔ driver-action mapping**
 the QA agent uses at runtime.
 
+> One scenario can use several drivers at once — a `browser` web role, an `http-api` server role,
+> a `game-client` native role — each on its own Runtime Host against its own project. See
+> [`docs/qa-multi-role.md`](./qa-multi-role.md).
+
 > A QA driver is **not** part of the AWB server. It is an external MCP the QA agent
 > calls — exactly like the existing Unity `host` MCP. AWB only stores the scenario, runs
 > the agent, and accumulates results (screenshots/videos as `Resource`s). The driver is

@@ -93,10 +93,20 @@ export async function countRunsInWindow(
   accountId: string,
   since: Date,
 ): Promise<number> {
-  return runRepo(dataSource, kind).createQueryBuilder('r')
+  const qb = runRepo(dataSource, kind).createQueryBuilder('r')
     .where('r.account_id = :accountId', { accountId: accountId })
-    .andWhere('r.created_at >= :since', { since: sinceBoundaryParam(dataSource, since) })
-    .getCount();
+    .andWhere('r.created_at >= :since', { since: sinceBoundaryParam(dataSource, since) });
+  scopeToCountedRuns(qb, kind);
+  return qb.getCount();
+}
+
+/**
+ * The budget counts scenario runs. A coordinated QA run (docs/qa-multi-role.md)
+ * writes one lane row per role next to its parent — counting those would make a
+ * five-role scenario cost six runs.
+ */
+function scopeToCountedRuns(qb: { andWhere(sql: string): unknown }, kind: RunBudgetKind): void {
+  if (kind === 'qa') qb.andWhere('r.parent_run_id IS NULL');
 }
 
 /**
@@ -117,9 +127,11 @@ async function oldestRunAt(
   accountId: string,
   since: Date,
 ): Promise<Date | null> {
-  const oldest = await runRepo(dataSource, kind).createQueryBuilder('r')
+  const qb = runRepo(dataSource, kind).createQueryBuilder('r')
     .where('r.account_id = :accountId', { accountId: accountId })
-    .andWhere('r.created_at >= :since', { since: sinceBoundaryParam(dataSource, since) })
+    .andWhere('r.created_at >= :since', { since: sinceBoundaryParam(dataSource, since) });
+  scopeToCountedRuns(qb, kind);
+  const oldest = await qb
     .orderBy('r.created_at', 'ASC')
     .limit(1)
     .getOne();

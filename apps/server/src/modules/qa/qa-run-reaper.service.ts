@@ -61,6 +61,7 @@ import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { QaRun } from '../../entities/QaRun';
+import { isCoordinatedParent } from './qa-roles';
 import { QaScenario } from '../../entities/QaScenario';
 import { LogService } from '../../services/log.service';
 import { QaRunService } from './qa-run.service';
@@ -163,6 +164,17 @@ export class QaRunReaperService implements OnModuleInit, OnModuleDestroy {
     const details: Array<{ id: string; reason: string; age_min: number }> = [];
     for (const run of candidates) {
       try {
+        // A coordinated run's parent has no agent to time out — its lanes do.
+        // The sweep only closes it when every lane has finished but the closing
+        // step was lost (QaRunService.healCoordinatedRun).
+        if (isCoordinatedParent(run)) {
+          const healed = await this.qaRunService.healCoordinatedRun(run, now);
+          if (healed) {
+            reaped.push(run.id);
+            details.push({ id: run.id, reason: healed, age_min: this._ageMin(run, now) });
+          }
+          continue;
+        }
         const { policy, phases } = resolveForRun(run);
         // Unknown type can only happen if a registered detector was removed after
         // a scenario stored its policy; fall back to zero_progress so the run is
@@ -173,16 +185,20 @@ export class QaRunReaperService implements OnModuleInit, OnModuleDestroy {
         const reason = detector ? detector.evaluate(run, policy, { ...baseCtx, phases }) : null;
         if (!reason) continue;
 
-        const startedAt = run.started_at ?? run.created_at;
-        const ageMin = startedAt
-          ? Math.round((now.getTime() - new Date(startedAt).getTime()) / 60_000)
-          : 0;
-        run.status = 'error';
-        run.finished_at = now;
+        const ageMin = this._ageMin(run, now);
         const marker = `[auto-reaped by QaRunReaperService] ${reason}`;
-        run.summary = run.summary ? `${marker}\n\n${run.summary}` : marker;
-        // Preserve a concurrent result-delivery claim; only persist the reaper's fields.
-        await this.runRepo.save({ id: run.id, status: run.status, summary: run.summary, finished_at: run.finished_at });
+        const summary = run.summary ? `${marker}\n\n${run.summary}` : marker;
+        // Only the reaper's fields, and only while the run is still open: an agent
+        // completing it between the SELECT and here keeps its own result (and a
+        // concurrent result-delivery claim is preserved).
+        const claim = await this.runRepo.update(
+          { id: run.id, status: In(NON_TERMINAL) },
+          { status: 'error', summary, finished_at: now },
+        );
+        if (!claim.affected) continue;
+        run.status = 'error';
+        run.summary = summary;
+        run.finished_at = now;
         reaped.push(run.id);
         details.push({ id: run.id, reason, age_min: ageMin });
         // If this dead run belonged to a sequential batch, advance the batch
@@ -202,6 +218,11 @@ export class QaRunReaperService implements OnModuleInit, OnModuleDestroy {
       });
     }
     return { reaped, details };
+  }
+
+  private _ageMin(run: QaRun, now: Date): number {
+    const startedAt = run.started_at ?? run.created_at;
+    return startedAt ? Math.round((now.getTime() - new Date(startedAt).getTime()) / 60_000) : 0;
   }
 
   /**

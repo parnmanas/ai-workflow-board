@@ -1,6 +1,7 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
 import { LogService } from '../../services/log.service';
+import { SESSION_WORKSPACE_FILES_ROUTE } from '../types/agent-sessions';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -49,9 +50,18 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const originalUrl = request?.originalUrl || request?.url || '?';
     // OAuth callbacks can carry a Google code and state even on an upstream failure.
     // A parser or DB error can contain submitted data. Keep personal site-access diagnostics opaque.
-    const siteAccess = /^\/api\/site-access(?:[/?]|$)/i.test(originalUrl);
-    if (siteAccess) { message = 'Site access request failed'; stack = ''; }
-    const url = siteAccess ? '/api/site-access' : /^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl) ? originalUrl.split('?')[0] : originalUrl;
+    let url = originalUrl;
+    if (SESSION_WORKSPACE_FILES_ROUTE.test(originalUrl)) {
+      message = 'Workspace file request failed';
+      stack = '';
+      url = '/api/agent-sessions/workspace-files';
+    } else if (/^\/api\/site-access(?:[/?]|$)/i.test(originalUrl)) {
+      message = 'Site access request failed';
+      stack = '';
+      url = '/api/site-access';
+    } else if (/^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl)) {
+      url = originalUrl.split('?')[0];
+    }
     const userId = request?.currentUser?.id || '-';
     const userName = request?.currentUser?.name || request?.currentUser?.email || '-';
 

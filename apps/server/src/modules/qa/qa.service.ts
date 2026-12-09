@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { In, Repository, DataSource } from 'typeorm';
-import { QaScenario, QaScenarioStep, QaOnFailureTicketConfig } from '../../entities/QaScenario';
+import { In, IsNull, Repository, DataSource } from 'typeorm';
+import { QaScenario, QaScenarioStep, QaOnFailureTicketConfig, QaScenarioRole } from '../../entities/QaScenario';
 import { QaRun, QaRunStatus } from '../../entities/QaRun';
 import { ApiKey } from '../../entities/ApiKey';
 import { RuntimeHost } from '../../entities/RuntimeHost';
+import { Project } from '../../entities/Project';
+import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
 import { findOrFail } from '../../common/find-or-fail';
 import { agentIsVisibleInAccount } from '../../common/agent-account-scope';
 import { normalizeRuntimeSpec, runtimeIdentityKey } from '../../common/runtime-spec';
@@ -19,6 +21,7 @@ import { normalizeBuildTarget } from '../../common/build-artifact-options';
 import { normalizeTags as normalizeTicketTags } from '../tickets/ticket.service';
 import { QaRunService } from './qa-run.service';
 import { normalizeResultDelivery, validateQaProject, validateResultDelivery } from './qa-result-policy';
+import { normalizeQaRoles, normalizeStepCoordinationFields, validateQaPlan } from './qa-roles';
 
 function makeError(status: number, message: string): Error & { status: number } {
   const err = new Error(message) as Error & { status: number };
@@ -26,7 +29,11 @@ function makeError(status: number, message: string): Error & { status: number } 
   return err;
 }
 
-/** Normalize the loose `steps` input into a clean ordered array. */
+/**
+ * Normalize the loose `steps` input into a clean ordered array. The
+ * coordination fields (role / depends_on / always / outputs) are kept only when
+ * given — validateQaPlan decides whether they are allowed.
+ */
 function normalizeSteps(steps: any): QaScenarioStep[] {
   if (!Array.isArray(steps)) return [];
   return steps.map((s, i) => ({
@@ -35,6 +42,7 @@ function normalizeSteps(steps: any): QaScenarioStep[] {
     expect: s?.expect != null ? String(s.expect) : undefined,
     mcp_tool: s?.mcp_tool != null ? String(s.mcp_tool) : undefined,
     params: s?.params && typeof s.params === 'object' ? s.params : undefined,
+    ...normalizeStepCoordinationFields(s, i),
   }));
 }
 
@@ -97,7 +105,12 @@ export interface CreateScenarioInput {
   name: string;
   description?: string;
   steps?: any;
-  /** P4c-3b: target_agent_id / target_runtime 중 하나 필수 (service resolveTarget). */
+  /**
+   * Coordinated multi-role QA (docs/qa-multi-role.md). Loose input normalized
+   * by normalizeQaRoles; null / [] = a single-agent scenario.
+   */
+  roles?: unknown;
+  /** P4c-3b: target_agent_id / target_runtime 중 하나 필수 (service resolveTarget). Optional with roles. */
   target_agent_id?: string;
   /**
    * P4c-3b: spec-direct target. Present → normalized, identity-keyed, and
@@ -167,8 +180,11 @@ export class QaService {
   private async _attachLastRun(scenarios: QaScenario[]): Promise<QaScenarioListItem[]> {
     if (scenarios.length === 0) return [];
     const ids = scenarios.map((s) => s.id);
+    // Parent / single-agent runs only — a coordinated run's lanes are parts of
+    // one run, not runs of their own (they would inflate run_count and could
+    // report a lane's status as the scenario's last result).
     const runs = await this.runRepo.find({
-      where: { scenario_id: In(ids) },
+      where: { scenario_id: In(ids), parent_run_id: IsNull() },
       select: ['scenario_id', 'status', 'started_at', 'finished_at', 'created_at'],
       order: { created_at: 'DESC' },
     });
@@ -229,11 +245,19 @@ export class QaService {
   async create(input: CreateScenarioInput): Promise<QaScenario> {
     if (!input.account_id) throw makeError(400, 'account_id is required');
     if (!input.name || !input.name.trim()) throw makeError(400, 'name is required');
-    const target = await this.resolveTarget(input.account_id, input.target_agent_id, input.target_runtime);
+    const roles = normalizeQaRoles(await this.resolveRoleFolders(input.account_id, input.roles));
+    const steps = normalizeSteps(input.steps);
+    validateQaPlan(roles, steps);
+    // A coordinated scenario's agents are its roles; a scenario-level runtime is
+    // then optional (kept only as the fix-ticket assignee fallback).
+    const target = roles && input.target_runtime == null
+      ? { target_agent_id: '', target_runtime: null }
+      : await this.resolveTarget(input.account_id, input.target_agent_id, input.target_runtime);
     const projectId = input.project_id?.trim() || null;
     const resultDelivery = normalizeResultDelivery(input.result_delivery);
     const failureTicket = normalizeOnFailureTicket(input.on_failure_ticket);
     await this.validateSettings(input.account_id, projectId, resultDelivery, failureTicket);
+    await this.validateRoles(input.account_id, roles);
 
     const created = this.scenarioRepo.create({
       account_id: input.account_id,
@@ -241,7 +265,9 @@ export class QaService {
       result_delivery: resultDelivery,
       name: input.name.trim(),
       description: input.description ?? '',
-      steps: normalizeSteps(input.steps),
+      steps,
+      roles,
+      role_build_state: null,
       target_agent_id: target.target_agent_id,
       target_runtime: target.target_runtime,
       qa_driver: input.qa_driver ?? '',
@@ -282,7 +308,12 @@ export class QaService {
     }
     if (patch.description !== undefined) existing.description = patch.description ?? '';
     if (patch.steps !== undefined) existing.steps = normalizeSteps(patch.steps);
-    if (patch.target_agent_id !== undefined || patch.target_runtime !== undefined) {
+    if (patch.roles !== undefined) existing.roles = normalizeQaRoles(await this.resolveRoleFolders(accountId, patch.roles));
+    if (patch.target_runtime === null && existing.roles?.length) {
+      // Clearing the scenario-level runtime is allowed once roles run the steps.
+      existing.target_agent_id = '';
+      existing.target_runtime = null;
+    } else if (patch.target_agent_id !== undefined || patch.target_runtime !== undefined) {
       // P4c-3b: spec present → spec path (sets both columns); id-only → legacy.
       const target = await this.resolveTarget(
         accountId,
@@ -313,8 +344,72 @@ export class QaService {
     if (patch.liveness_policy !== undefined) existing.liveness_policy = patch.liveness_policy ?? null;
     // qa_phases arrives pre-validated + serialized (string) or null to clear.
     if (patch.qa_phases !== undefined) existing.qa_phases = patch.qa_phases ?? null;
+    validateQaPlan(existing.roles?.length ? existing.roles : null, Array.isArray(existing.steps) ? existing.steps : []);
+    if (!existing.roles?.length && !existing.target_runtime) {
+      throw makeError(400, 'target_runtime is required for a scenario without roles');
+    }
     await this.validateSettings(accountId, existing.project_id, existing.result_delivery, existing.on_failure_ticket);
+    if (patch.roles !== undefined) await this.validateRoles(accountId, existing.roles);
     return this.scenarioRepo.save(existing);
+  }
+
+  /**
+   * A role may leave `runtime.working_dir` out: its folder on the role's host is
+   * then that project's main clone there (ProjectHostFolder — what list_projects
+   * reports as host_folders), the same rule mission slots follow. This is what
+   * lets an MCP author declare a role from a project + host alone. A host with
+   * no folder for the project is an error that says how to fix it; a project
+   * outside the account is left for validateRoles to refuse.
+   */
+  private async resolveRoleFolders(accountId: string, input: unknown): Promise<unknown> {
+    if (!Array.isArray(input)) return input;
+    const resolved: unknown[] = [];
+    for (const [i, raw] of input.entries()) {
+      const role = raw as Record<string, any> | null;
+      const runtime = role?.runtime;
+      const projectId = String(role?.project_id ?? '').trim();
+      const hostId = String(runtime?.manager_agent_id ?? '').trim();
+      if (!runtime || typeof runtime !== 'object' || String(runtime.working_dir ?? '').trim() || !projectId || !hostId) {
+        resolved.push(raw);
+        continue;
+      }
+      const project = await this.dataSource.getRepository(Project).findOne({ where: { id: projectId, account_id: accountId } });
+      if (!project) {
+        resolved.push(raw);
+        continue;
+      }
+      const folder = await this.dataSource.getRepository(ProjectHostFolder).findOne({ where: { project_id: projectId, host_id: hostId } });
+      if (!folder?.path) {
+        throw makeError(
+          400,
+          `roles[${i}] (${role?.key ?? i}): project "${project.name}" has no folder registered on host ${hostId} — ` +
+            `register its main clone there (save_project host_folders, or Projects → host folders) or give runtime.working_dir`,
+        );
+      }
+      resolved.push({ ...role, runtime: { ...runtime, working_dir: folder.path } });
+    }
+    return resolved;
+  }
+
+  /**
+   * Referential half of role validation (the shape is normalizeQaRoles'): each
+   * role's Runtime Host and project must belong to the scenario's account —
+   * the same boundary target_runtime and project_id already keep.
+   */
+  private async validateRoles(accountId: string, roles: QaScenarioRole[] | null): Promise<void> {
+    for (const role of roles ?? []) {
+      try {
+        await this.resolveTarget(accountId, undefined, role.runtime);
+      } catch (e: any) {
+        throw makeError(e?.status || 400, `role "${role.key}": ${e?.message || 'invalid runtime'}`);
+      }
+      try {
+        await validateQaProject(this.dataSource, accountId, role.project_id);
+        if (role.repo_ref?.project_id) await validateQaProject(this.dataSource, accountId, role.repo_ref.project_id);
+      } catch (e: any) {
+        throw makeError(400, `role "${role.key}": ${e?.message || 'project not found'}`);
+      }
+    }
   }
 
   private async validateSettings(accountId: string, projectId: string | null, delivery: QaScenario['result_delivery'], ticket: QaOnFailureTicketConfig | null) {
