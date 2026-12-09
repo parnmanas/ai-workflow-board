@@ -22,7 +22,7 @@ ChatGPT에서 세션에 메시지를 보내려면 Business, Enterprise 또는 Ed
 
 새 대화에서 AWB를 선택하고 “실행 중인 Codex 세션을 보여줘. 내가 고른 세션에 빌드 결과를 물어보고 답을 읽어줘”라고 요청하세요. 로그인한 사용자에게 `agent_sessions.use` 권한이 있어야 합니다.
 
-1. `list_sessions`에 `running_only: true`를 주면 실행 중인 세션의 제목과 주소를 찾을 수 있습니다. 새 세션을 만들 때는 `list_session_hosts`에서 호스트를 고른 뒤 `open_session`에 호스트·CLI·작업 폴더를 넘기세요.
+1. `list_sessions`에 `running_only: true`를 주면 실행 중인 세션의 제목과 주소를 찾을 수 있습니다. 새 세션을 만들 때는 `list_session_hosts`에서 호스트를 고른 뒤 `open_session`에 호스트·CLI·작업 폴더를 넘기세요. 모델과 추론 강도는 `open_session`의 `model`·`effort`나 `update_session_settings`로 그 세션에만 정할 수 있습니다(저장된 기본값은 그대로).
 2. `send_session_message`에 세션 주소와 메시지를 보내세요. `submitted`는 호스트에 전달했다는 뜻입니다. 세션이 작업 중이면 해당 CLI가 메시지를 현재 작업에 반영하거나 대기열에 둡니다.
 3. `get_session_messages`로 같은 세션의 답변을 읽으세요. 처리 중이면 잠시 후 다시 조회하세요. 후속 질문에는 같은 주소를 사용하고 이전 대화는 `next_before`로 읽을 수 있습니다.
 

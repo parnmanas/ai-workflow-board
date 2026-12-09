@@ -90,6 +90,8 @@ export const COMPACT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   'continue_unfinished_session',
   'list_event_types', 'subscribe_to_event', 'list_event_subscriptions', 'cancel_event_subscription',
   'open_session',
+  // 연 세션(또는 다른 세션)의 모델 · effort 를 그 세션에만 바꾼다 — open_session 과 짝.
+  'update_session_settings',
   // 세션 주소를 찾는 도구 — 이것 없이는 send_session_message 에 넘길 주소를 사람이 알려 줘야 한다.
   'list_session_hosts',
   'list_session_folders',

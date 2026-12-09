@@ -300,6 +300,37 @@ function str(v: unknown, max: number): string {
   return typeof v === 'string' ? v.slice(0, max) : '';
 }
 
+export interface SessionSettingChange {
+  setting: 'model' | 'effort';
+  config_id: string;
+  value: string;
+  /** 선택지의 표시 이름(없으면 value). */
+  label: string;
+}
+
+const SESSION_SETTING_CATEGORY = { model: 'model', effort: 'thought_level' } as const;
+
+/**
+ * 사람이나 에이전트가 말한 모델 · effort 를 세션 선택지의 값으로 고른다: value 그대로 → 대소문자 무시 value →
+ * 표시 이름(공백 · `-` · `_` 무시, "Fable 5.2" = "fable5.2") 순. 맞는 것이 없으면 고를 수 있는 값을 알려 준다.
+ */
+export function resolveSessionSetting(options: AgentSessionConfigOption[], setting: 'model' | 'effort', raw: string): Omit<SessionSettingChange, 'setting'> {
+  const option = options.find((o) => o.category === SESSION_SETTING_CATEGORY[setting] && o.type === 'select');
+  if (!option) throw new AgentSessionError(409, 'setting_unsupported', `This session offers no ${setting} choice.`);
+  const wanted = raw.trim();
+  if (!option.options.length) return { config_id: option.config_id, value: wanted, label: wanted };
+  const loose = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, '');
+  const hit = option.options.find((c) => c.value === wanted)
+    ?? option.options.find((c) => c.value.toLowerCase() === wanted.toLowerCase())
+    ?? option.options.find((c) => !!c.name && loose(c.name) === loose(wanted))
+    ?? option.options.find((c) => loose(c.value) === loose(wanted));
+  if (!hit) {
+    const offered = option.options.map((c) => (c.name && c.name !== c.value ? `${c.value} (${c.name})` : c.value)).join(', ');
+    throw new AgentSessionError(400, 'config_value_invalid', `"${wanted}" is not offered for ${option.name}. Choose one of: ${offered}.`);
+  }
+  return { config_id: option.config_id, value: hit.value, label: hit.name || hit.value };
+}
+
 /** 매니저가 보낸 config option 목록을 크기 상한 안에서 그대로 투영한다(알 수 없는 type/category 도 보존 — UI 가 무시). */
 function normalizeConfigOptions(input: unknown): AgentSessionConfigOption[] {
   if (!Array.isArray(input)) return [];
@@ -1909,8 +1940,13 @@ export class AgentSessionsService implements OnModuleDestroy {
     return live;
   }
 
-  /** ACP session config option(모델·reasoning 등)을 바꾼다 — 매니저가 `session/set_config_option` 을 부르고 전체 목록을 다시 보낸다. */
-  async setConfigOption(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, configIdInput: unknown, valueInput: unknown): Promise<AgentSessionLiveSnapshot> {
+  /**
+   * ACP session config option(모델·reasoning 등)을 바꾼다 — 매니저가 `session/set_config_option` 을 부르고 전체 목록을 다시 보낸다.
+   * 화면에서 고른 값은 이 Host×CLI 의 다음 새 세션 기본값으로도 기억한다. 에이전트가 MCP 로 바꾼 값은 그 세션에만 둔다
+   * (`rememberDefault: false`) — 사람이 고른 기본값을 에이전트가 몰래 바꾸지 않는다.
+   */
+  async setConfigOption(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, configIdInput: unknown, valueInput: unknown,
+    opts: { rememberDefault?: boolean } = {}): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
     this.assertSessionId(sessionId);
     const configId = typeof configIdInput === 'string' ? configIdInput.trim() : '';
@@ -1927,7 +1963,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     const state = await this.settingsTarget(rec, managerId, cli, sessionId, userId);
     // 고른 값을 기억한다 — 어댑터는 프로세스가 회수되면 기본값으로 돌아간다.
     const changesMode = state.config_options.some((o) => o.config_id === configId && o.category === 'mode');
-    await this.rememberDefault(accountId, managerId, cli, configId, valueInput, userId, changesMode);
+    if (opts.rememberDefault !== false) await this.rememberDefault(accountId, managerId, cli, configId, valueInput, userId, changesMode);
     await this.rememberExecutionOption(managerId, cli, sessionId, configId, valueInput, changesMode);
     if (changesMode) delete execution.config_defaults.__permission_mode;
     execution.config_defaults[configId] = valueInput;
@@ -1939,6 +1975,31 @@ export class AgentSessionsService implements OnModuleDestroy {
       driver_user_id: userId,
     });
     return this.snapshot(state);
+  }
+
+  /**
+   * MCP `update_session_settings` · `open_session` 의 모델 · effort — 사람 말("Fable 5.2", "max")을 그 세션의 선택지
+   * (category `model` · `thought_level`)와 값으로 바꿔 화면과 같은 `setConfigOption` 경로로 보낸다. 그 세션에만 적용한다.
+   * 권한 모드(category `mode`)는 받지 않는다 — 사람만 바꾼다. 모델을 먼저 바꾼다(모델마다 effort 선택지가 다르다).
+   */
+  async setSessionSettings(accountId: string, userId: string, managerId: string, cli: string, sessionId: string,
+    input: { model?: string | null; effort?: string | null }): Promise<{ applied: SessionSettingChange[]; session: AgentSessionLiveSnapshot }> {
+    this.requireHost(accountId, managerId, cli);
+    this.assertSessionId(sessionId);
+    const wanted = (['model', 'effort'] as const)
+      .map((setting) => ({ setting, raw: typeof input[setting] === 'string' ? input[setting]!.trim() : '' }))
+      .filter((w) => w.raw);
+    if (!wanted.length) throw new AgentSessionError(400, 'setting_required', 'Give a model, an effort, or both.');
+    const applied: SessionSettingChange[] = [];
+    let session: AgentSessionLiveSnapshot | null = null;
+    for (const { setting, raw } of wanted) {
+      const live = this.live.get(liveKey(managerId, cli, sessionId));
+      const options = live?.config_options.length ? live.config_options : (await this.getCliSettings(accountId, managerId, cli)).known_config_options;
+      const choice = resolveSessionSetting(options, setting, raw);
+      session = await this.setConfigOption(accountId, userId, managerId, cli, sessionId, choice.config_id, choice.value, { rememberDefault: false });
+      applied.push({ setting, ...choice });
+    }
+    return { applied, session: session! };
   }
 
   async cancel(accountId: string, userId: string, managerId: string, cli: string, sessionId: string): Promise<AgentSessionLiveSnapshot> {

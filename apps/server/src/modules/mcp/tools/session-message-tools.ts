@@ -17,6 +17,11 @@ async function directory(ctx: ToolContext, run: (svc: NonNullable<ToolContext['s
   }
 }
 
+const SESSION_MODEL_ARG = z.string().trim().min(1).max(120).optional()
+  .describe('Model value or display name from the session\'s choices, e.g. "fable" or "Fable 5.2".');
+const SESSION_EFFORT_ARG = z.string().trim().min(1).max(40).optional()
+  .describe('Effort value or display name from the session\'s choices, e.g. "high" or "max".');
+
 export function registerSessionMessageTools(server: McpServer, ctx: ToolContext): void {
   server.tool(
     'list_session_hosts',
@@ -72,13 +77,15 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'open_session',
-    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings and returns the session address and UI path. Then use send_session_message. Operators use proposals. ${SESSION_TOOL_AUTH}`,
+    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; model/effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators use proposals. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('Target Host UUID from list_session_hosts. Required for account apps; defaults to the calling Host for native callers.'),
       cli: z.string().trim().min(1).max(40).describe('Installed session CLI, e.g. codex or claude.'),
       session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional().describe('Native session ID to resume; omit to create.'),
       cwd: z.string().trim().min(1).max(1024).optional().describe('Working directory on the Host. Required for a new session.'),
       title: z.string().trim().max(200).optional().describe('Title for a new session.'),
+      model: SESSION_MODEL_ARG,
+      effort: SESSION_EFFORT_ARG,
     },
     async (args, extra) => {
       if (!ctx.sessionOpenService) return err('Opening sessions requires the NestJS-integrated AWB server.');
@@ -86,6 +93,25 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
         return ok(await ctx.sessionOpenService.open(getCallerAgent(extra), args));
       } catch (e: any) {
         return err(e?.message || 'Opening session failed', { code: e?.code, status: e?.status });
+      }
+    },
+  );
+  server.tool(
+    'update_session_settings',
+    `Change a native CLI session's model and/or reasoning effort, for that session only (saved defaults stay). Same path as the session screen; a stopped session is started to apply it. Values match the offered choices by value or display name; an unknown value returns the choices. Cannot change permission mode, credentials or prompts. ${SESSION_TOOL_AUTH}`,
+    {
+      session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).describe('Native session ID.'),
+      cli: z.string().trim().min(1).max(40).describe('CLI of the session, e.g. claude or codex.'),
+      manager_id: z.string().uuid().optional().describe('Host UUID of the session; defaults to the calling Host for native callers.'),
+      model: SESSION_MODEL_ARG,
+      effort: SESSION_EFFORT_ARG,
+    },
+    async (args, extra) => {
+      if (!ctx.sessionOpenService) return err('Changing session settings requires the NestJS-integrated AWB server.');
+      try {
+        return ok(await ctx.sessionOpenService.settings(getCallerAgent(extra), args));
+      } catch (e: any) {
+        return err(e?.message || 'Changing session settings failed', { code: e?.code, status: e?.status });
       }
     },
   );

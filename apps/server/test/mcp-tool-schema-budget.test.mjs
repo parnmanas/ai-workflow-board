@@ -263,7 +263,7 @@ describe('MCP tool schema wire-size budget — compact profile (ticket ee26302d)
     // see shared/tool-profiles.ts's module doc comment). This ceiling exists
     // only to catch the allowlist quietly growing (e.g. a careless copy-paste
     // add) without anyone raising it on purpose.
-    const CURRENT_COMPACT_BASELINE_BYTES = 37_608; // 19 tools, 2026-08-22 실측
+    const CURRENT_COMPACT_BASELINE_BYTES = 47_103; // 34 tools, 2026-12-09 실측(update_session_settings 추가). 처음은 19 tools 37,608
     const COMPACT_BYTES_CEILING = Math.ceil(CURRENT_COMPACT_BASELINE_BYTES * 1.25);
     assert.ok(
       totalBytes <= COMPACT_BYTES_CEILING,

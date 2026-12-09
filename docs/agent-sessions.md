@@ -37,8 +37,29 @@ DB에 등록된 full-scope Host MCP 키와 Account 소유자의 `agent_sessions.
 read-only·runtime·환경 키는 세션을 열 수 없다. 호출 때마다 Host의 현재 소유 Account와
 소유자 상태·권한을 확인하며, 다른 Account의 세션이나 다른 사용자가 운전 중인 세션은 거절한다.
 새 세션은 저장된 CLI 설정·credential을, 재연결은 기존 실행 snapshot을 사용한다.
-도구는 프롬프트를 함께 전송하거나 실행 옵션을 덮어쓰거나 잠긴 CLI를 강제로 인수하지 않는다.
+도구는 프롬프트를 함께 전송하거나 권한 모드·credential을 덮어쓰거나 잠긴 CLI를 강제로 인수하지 않는다.
+`model`·`effort`를 주면 연 뒤 그 세션에만 적용한다(아래 `update_session_settings`와 같다). 값이 거절돼도
+열린 세션의 주소는 돌려주고 `settings_error`에 이유를 싣는다. 적용하면 `settings`에 고른 값을 싣는다.
 full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버에서 제공한다.
+
+## MCP에서 세션의 모델·effort 바꾸기
+
+`update_session_settings`는 세션 화면의 모델·effort 선택과 같은 경로(`setConfigOption` → 매니저의
+`session/set_config_option`)로 **그 세션에만** 모델과 추론 강도를 바꾼다.
+
+```json
+{ "cli": "claude", "session_id": "…", "manager_id": "…", "model": "Fable 5.2", "effort": "max" }
+```
+
+- 값은 세션이 알려 준 선택지(category `model`·`thought_level`)에서 고른다. value 그대로, 대소문자를 무시한 value,
+  표시 이름(공백·`-`·`_` 무시) 순으로 맞추고, 맞는 것이 없으면 고를 수 있는 값 목록을 오류로 돌려준다.
+  세션이 살아 있지 않으면 그 Host×CLI 에 캐시된 선택지로 고르고, 화면처럼 세션을 띄워 적용한다.
+- 모델을 먼저 바꾼다(모델마다 effort 선택지가 다르다). 반환값의 `applied`가 실제로 고른 value·표시 이름이다.
+- 화면에서 고른 값은 그 Host×CLI 의 새 세션 기본값으로도 기억되지만, 에이전트가 바꾼 값은 그 세션의 실행
+  snapshot에만 남는다 — 사람이 저장한 기본값을 에이전트가 바꾸지 않는다.
+- 권한 모드(category `mode`)·credential·프롬프트는 이 도구로 바꿀 수 없다. 경계는 `open_session`과 같다: full-scope
+  Host 키와 소유자 권한, 같은 Account의 Host, 다른 사용자가 운전 중인 세션 거절.
+- operator도 쓸 수 있다(프롬프트 전달과 달리 승인 절차가 없다 — 사람의 승인을 대신하는 일이 아니다).
 
 ## MCP에서 세션 찾기
 

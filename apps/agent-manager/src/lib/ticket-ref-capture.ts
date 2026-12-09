@@ -467,6 +467,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   start_voice_phone_call: 'non-ticket', list_voice_phone_calls: 'read', get_voice_phone_call: 'read', cancel_voice_phone_call: 'non-ticket',
   subscribe_to_event: 'assistant', cancel_event_subscription: 'assistant',
   open_session: 'assistant', // Opens a native CLI session; no ticket/artifact mutation.
+  update_session_settings: 'assistant', // Changes a session's model/effort; no ticket/artifact mutation.
   // Native session directory lookups (hosts, folders, sessions, one session's settings).
   list_session_hosts: 'read', list_session_folders: 'read', list_sessions: 'read', get_session_info: 'read',
   get_session_messages: 'read',

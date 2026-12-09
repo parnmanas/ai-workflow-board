@@ -7,6 +7,16 @@ import { openSseStream } from './helpers/sse-listener.mjs';
 import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
 import { SessionOpenService } from '../dist/modules/agent-sessions/session-open.service.js';
 
+// What a codex adapter reports on open: model, reasoning effort and an approval mode.
+const CONFIG_OPTIONS = [
+  { config_id: 'model', name: 'Model', category: 'model', type: 'select', current_value: 'saved-model',
+    options: [{ value: 'saved-model', name: 'Saved Model' }, { value: 'fast-model', name: 'Fast Model 5.2' }] },
+  { config_id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', current_value: 'medium',
+    options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+  { config_id: 'approval', name: 'Approval', category: 'mode', type: 'select', current_value: 'auto',
+    options: [{ value: 'auto', name: 'Auto' }, { value: 'read-only', name: 'Read only' }] },
+];
+
 test('MCP open_session uses native open RPC, owner settings, and same-account execution boundaries', async (t) => {
   const { app, port, modules } = await bootApp({ port: 0 });
   t.after(() => closeTestApp(app));
@@ -63,6 +73,7 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     nextError = null;
     const reply = error ? { ok: false, error: error.message, code: error.code } : { ok: true, result: {
       session_id: p.session_id || `created-${events.length}`, cwd: p.cwd || '/repo', title: p.title || 'Native session', status: 'ready',
+      config_options: CONFIG_OPTIONS,
     } };
     void fetch(`${base}/api/agent/sessions/rpc/${p.request_id}`, {
       method: 'POST', headers: { 'X-Agent-Key': hosts.get(p.manager_id).key, 'Content-Type': 'application/json' },
@@ -119,6 +130,54 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     assert.deepEqual(events.at(-1).config_defaults, { model: 'saved-model' });
   });
 
+  await t.test('agents change model and effort for one session only, never the saved defaults or the permission mode', async () => {
+    const settings = (args, c = client) => c.callTool('update_session_settings', { cli: 'codex', session_id: source.session_id, ...args });
+    const before = events.length;
+    // Display names and loose spelling match the offered choices; the model is changed before the effort.
+    const changed = await settings({ model: 'fast model 5.2', effort: 'HIGH' });
+    assert.deepEqual(changed.applied, [
+      { setting: 'model', value: 'fast-model', label: 'Fast Model 5.2' },
+      { setting: 'effort', value: 'high', label: 'High' },
+    ], JSON.stringify(changed));
+    const sent = events.slice(before);
+    assert.deepEqual(sent.map(e => [e.op, e.config_id, e.config_value]), [
+      ['set_config_option', 'model', 'fast-model'], ['set_config_option', 'reasoning_effort', 'high'],
+    ]);
+    assert.equal(sent[1].driver_user_id, owner.id);
+    assert.equal(sent[1].config_defaults.model, 'fast-model', 'the session keeps both choices when its process is respawned');
+    const pinned = await ds.getRepository('AgentSessionExecution').findOneBy({ manager_id: first.id, cli: 'codex', session_id: source.session_id });
+    assert.deepEqual({ model: JSON.parse(pinned.config_defaults).model, effort: JSON.parse(pinned.config_defaults).reasoning_effort },
+      { model: 'fast-model', effort: 'high' });
+    const saved = await sessions.getCliSettings(account.id, first.id, 'codex');
+    assert.equal(saved.default_config.model, 'new-default', 'new sessions still start with what the user saved');
+    assert.equal(saved.default_config.reasoning_effort, undefined);
+
+    const unknown = await settings({ model: 'imaginary' });
+    denied(unknown, 'config_value_invalid');
+    assert.match(unknown.error.error, /fast-model \(Fast Model 5\.2\)/, 'the error lists what can be chosen');
+    denied(await settings({}), 'setting_required');
+    // The tool has no way to name the permission mode, and extra fields are dropped.
+    const sneaky = await settings({ effort: 'low', approval: 'read-only', config_id: 'approval' });
+    assert.deepEqual(sneaky.applied.map(a => a.setting), ['effort']);
+    assert.ok(!events.some(e => e.config_id === 'approval'));
+  });
+
+  await t.test('open_session applies model and effort to the new session and still returns it when a value is refused', async () => {
+    const opened = await open({ cwd: '/settings', model: 'fast-model', effort: 'low' });
+    assert.equal(opened.status, 'ready', JSON.stringify(opened));
+    assert.deepEqual(opened.settings, [
+      { setting: 'model', value: 'fast-model', label: 'Fast Model 5.2' }, { setting: 'effort', value: 'low', label: 'Low' },
+    ]);
+    assert.deepEqual(events.slice(-2).map(e => [e.op, e.session_id, e.config_value]), [
+      ['set_config_option', opened.session_id, 'fast-model'], ['set_config_option', opened.session_id, 'low'],
+    ]);
+    const refused = await open({ cwd: '/settings-2', effort: 'ultra' });
+    assert.equal(refused.isError, undefined, JSON.stringify(refused));
+    assert.ok(refused.session_id, 'the session that did open is still reported');
+    assert.equal(refused.settings_error.code, 'config_value_invalid');
+    assert.equal((await sessions.getCliSettings(account.id, first.id, 'codex')).default_config.model, 'new-default');
+  });
+
   await t.test('bad inputs, offline or unsupported Hosts and cross-account targets cannot dispatch', async () => {
     const before = events.length;
     denied(await open({}), 'cwd_required');
@@ -171,6 +230,7 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     await sessions.prompt(account.id, other.id, first.id, 'codex', source.session_id, 'another driver');
     const before = events.length;
     denied(await open({ session_id: source.session_id }), 'session_driver_mismatch');
+    denied(await client.callTool('update_session_settings', { cli: 'codex', session_id: source.session_id, model: 'saved-model' }), 'session_driver_mismatch');
     assert.equal(events.length, before);
   });
 

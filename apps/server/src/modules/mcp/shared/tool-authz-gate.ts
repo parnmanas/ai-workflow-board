@@ -105,6 +105,7 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   list_event_subscriptions: 'full',
   cancel_event_subscription: 'full',
   open_session: 'full',
+  update_session_settings: 'full',
   start_voice_phone_call: 'full',
   list_voice_phone_calls: 'full',
   get_voice_phone_call: 'full',
