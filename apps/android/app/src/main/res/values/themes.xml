@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 단말의 다크 모드를 따른다(다크는 values-night/themes.xml). WebView 의 prefers-color-scheme 도 이 테마의
+     밝기(isLightTheme)를 따르므로, 웹의 "시스템" 테마가 단말 설정과 같아진다. 웹이 라이트·다크를 직접 고르면
+     MainActivity.applyChrome 이 앱 테두리를 그 색으로 다시 칠한다. -->
 <resources>
-    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/surface</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorPrimary">@color/surface</item>
         <item name="android:statusBarColor">@color/surface</item>
         <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

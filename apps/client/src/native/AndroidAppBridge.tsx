@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { wakeStore } from '../voice/wakeState';
 import { useToast } from '../contexts/ToastContext';
 import { interceptDownloadsInAndroidApp } from '../components/common/mediaActions';
+import { useResolvedTheme, useThemePreference } from '../design/theme';
 import {
   NATIVE_VOICE_OFF,
   hiddenInAndroidApp,
@@ -11,6 +12,7 @@ import {
   nativeVoiceStatus,
   onNativeEvent,
   parseAwbDeepLink,
+  syncNativeTheme,
   type NativeVoiceStatus,
 } from './androidBridge';
 
@@ -20,12 +22,17 @@ import {
  *   - 앱의 상시 음성 스위치와 화면의 음성 지원 스위치를 맞춘다(단말의 스위치는 하나).
  *   - 화면이 숨으면 깨어 있던 대화를 내려놓는다 — 숨은 동안은 앱의 상시 음성이 듣는다.
  *   - 화면의 내려받기 링크(`<a download>`)를 앱의 다운로드 폴더로 돌린다 — WebView 는 blob: 을 내려받지 못한다.
+ *   - 화면 테마(라이트·다크)를 앱에 알린다 — 앱의 상단 바 · 서버 목록 · 상태 표시줄이 화면과 같은 색이 된다.
  */
 export default function AndroidAppBridge() {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const theme = useResolvedTheme();
+  const themePreference = useThemePreference();
 
   useEffect(() => interceptDownloadsInAndroidApp((message) => showToast(message, 'error')), [showToast]);
+
+  useEffect(() => { syncNativeTheme(theme, themePreference); }, [theme, themePreference]);
 
   useEffect(() => {
     if (!isAndroidApp()) return;

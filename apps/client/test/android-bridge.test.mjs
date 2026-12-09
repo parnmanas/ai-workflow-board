@@ -130,6 +130,27 @@ test('서버 여러 개 — 머리줄 계정 메뉴는 지금 서버를 보이�
   assert.match(java, /"server_name", s\.label\(\)/);
 });
 
+test('앱 테두리는 화면 테마(라이트·다크)를 따른다 — 화면이 알리고, 앱은 다크 모드 자원을 둘 다 갖는다', () => {
+  const bridge = read('apps/client/src/native/AndroidAppBridge.tsx');
+  assert.match(bridge, /syncNativeTheme\(theme, themePreference\)/, '테마가 바뀔 때마다 앱에 알린다');
+  const java = read('apps/android/app/src/main/java/com/parnmanas/awb/WebBridge.java');
+  assert.match(java, /case "ui\.theme":[\s\S]*?onScreenTheme\(req\.optString\("theme"/);
+  // WebView 의 prefers-color-scheme 은 앱 테마의 밝기를 따른다 — 라이트 기본 + values-night 다크여야 웹의 "시스템" 이 단말과 같다.
+  const res = 'apps/android/app/src/main/res';
+  assert.match(read(`${res}/values/themes.xml`), /parent="android:Theme\.Material\.Light\.NoActionBar"/);
+  assert.match(read(`${res}/values-night/themes.xml`), /parent="android:Theme\.Material\.NoActionBar"/);
+  // 앱 색은 웹 팔레트와 같은 값이다.
+  const palette = read('apps/client/src/design/palette.ts');
+  const color = (file, name) => read(`${res}/${file}/colors.xml`).match(new RegExp(`name="${name}">(#[0-9a-f]{6})<`))?.[1];
+  const web = (theme, key) => palette.match(new RegExp(`${theme}: \\{[\\s\\S]*?${key}: '(#[0-9a-f]{6})'`))?.[1];
+  for (const [file, theme] of [['values', 'light'], ['values-night', 'dark']]) {
+    for (const [name, key] of [['surface', 'surface'], ['surface_card', 'surfaceCard'], ['text_primary', 'textPrimary'],
+      ['text_secondary', 'textSecondary'], ['accent', 'accent'], ['accent_light', 'accentLight']]) {
+      assert.equal(color(file, name), web(theme, key), `${file} ${name} = palette.${theme}.${key}`);
+    }
+  }
+});
+
 test('알림 링크는 어느 서버의 소식인지 싣고, 앱은 그 서버로 돌아가며 그 표시를 웹 경로에서 뗀다', () => {
   const voice = read('apps/android/app/src/main/java/com/parnmanas/awb/voice/VoiceService.java');
   const api = read('apps/android/app/src/main/java/com/parnmanas/awb/voice/VoiceApi.java');

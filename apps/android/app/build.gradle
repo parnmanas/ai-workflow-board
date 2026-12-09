@@ -12,9 +12,10 @@ android {
         minSdk 26
         targetSdk 36
         // 11: Qwen PCM 스트리밍과 operator 호출 응답. 12: 서버 여러 개(목록 · 전환 · 서버마다 로그인).
+        // 2.3: 앱 테두리가 웹과 같은 라이트 · 다크(단말 다크 모드 · 화면의 ui.theme)를 따른다.
         // Source values are floors; automation supplies a monotonically increasing release version.
         versionCode providers.gradleProperty('awbVersionCode').getOrElse('12').toInteger()
-        versionName providers.gradleProperty('awbVersionName').getOrElse('2.2.0')
+        versionName providers.gradleProperty('awbVersionName').getOrElse('2.3.0')
         buildConfigField 'String', 'DEFAULT_SERVER_URL', '"https://awb.parnmanas.com"'
     }
 

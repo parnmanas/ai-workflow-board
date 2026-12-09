@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 다크 테마 — 웹 apps/client/src/design/palette.ts 의 dark 값과 같다. -->
+<resources>
+    <color name="surface">#0f172a</color>
+    <color name="surface_card">#1e293b</color>
+    <color name="border">#334155</color>
+    <color name="text_primary">#f1f5f9</color>
+    <color name="text_secondary">#a3b1c4</color>
+    <color name="text_muted">#94a3b8</color>
+    <color name="accent">#2457d6</color>
+    <color name="accent_light">#9dbbff</color>
+    <color name="accent_badge">#402457d6</color>
+    <color name="row_active">#1f325a</color>
+    <color name="ripple">#402457d6</color>
+    <color name="server_up">#34d399</color>
+    <color name="server_down">#fb8585</color>
+</resources>

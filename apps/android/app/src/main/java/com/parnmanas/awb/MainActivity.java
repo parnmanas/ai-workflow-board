@@ -24,9 +24,12 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputFilter;
+import android.view.ContextThemeWrapper;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.Gravity;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -85,11 +88,14 @@ public class MainActivity extends Activity {
   private static final int REQ_WEB_MIC = 12;
   private static final int REQ_STORAGE = 13;
   private static final String BATTERY_ASKED = "battery_asked";
+  /** 웹에서 사용자가 직접 고른 테마(light · dark). "시스템" 이면 지운다 — 다음 실행의 첫 화면부터 그 색으로. */
+  private static final String SCREEN_THEME = "screen_theme";
   private static final int MAX_SHORTCUTS = 4;
   private static final int PING_TIMEOUT_MS = 8000;
 
   private enum Panel { NONE, SERVERS, ADD, ADD_PAGE, OFFLINE }
 
+  private View root;
   private WebView web;
   private ScrollView panel;
   private ProgressBar progress;
@@ -109,6 +115,10 @@ public class MainActivity extends Activity {
   private WebPageView customPage;
   private String selectedPageId = "";
   private String editingPageId;
+  /** AWB 화면이 알린 테마 — true 다크 · false 라이트 · null 이면 단말의 다크 모드. */
+  private Boolean screenDark;
+  /** 단말 다크 모드와 반대 테마를 칠할 때 쓰는 자원 컨텍스트(그 테마의 values / values-night). */
+  private Context oppositeChrome;
 
   private WebBridge bridge;
   private String bridgedOrigin = "";
@@ -145,7 +155,7 @@ public class MainActivity extends Activity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.activity_main);
-    View root = findViewById(R.id.root);
+    root = findViewById(R.id.root);
     web = findViewById(R.id.web);
     panel = findViewById(R.id.panel);
     progress = findViewById(R.id.progress);
@@ -169,7 +179,10 @@ public class MainActivity extends Activity {
     });
     findViewById(R.id.navigation_more).setOnClickListener(v -> showPageActions(selectedPageId));
 
+    String savedTheme = getPreferences(Context.MODE_PRIVATE).getString(SCREEN_THEME, "");
+    screenDark = "dark".equals(savedTheme) ? Boolean.TRUE : "light".equals(savedTheme) ? Boolean.FALSE : null;
     applyInsets(root);
+    applyChrome();
     bridge = new WebBridge(this);
     setupWebView();
     registerBack();
@@ -275,7 +288,9 @@ public class MainActivity extends Activity {
   @Override
   public void onConfigurationChanged(Configuration configuration) {
     super.onConfigurationChanged(configuration);
-    renderNavigation();
+    // 단말의 다크 모드가 바뀌어도 액티비티를 다시 만들지 않는다(uiMode) — 이미 그린 테두리를 다시 칠한다.
+    oppositeChrome = null;
+    applyChrome();
   }
 
   /** Only a visible AWB document owns voice; the service takes over while a dashboard is open. */
@@ -291,6 +306,90 @@ public class MainActivity extends Activity {
   }
 
   // ─── 화면 ────────────────────────────────────────────────────────────────
+
+  // ─── 테마 — 상단 바 · 전환 바 · 서버 목록 · 상태 표시줄은 AWB 화면과 같은 라이트 · 다크로 ───
+
+  /** AWB 화면이 실제로 그리는 테마를 알린다(`ui.theme`). preference 가 light · dark 면 다음 실행에도 쓴다. */
+  void onScreenTheme(String theme, String preference) {
+    Boolean dark = "dark".equals(theme) ? Boolean.TRUE : "light".equals(theme) ? Boolean.FALSE : null;
+    if (dark == null) return;
+    boolean explicit = "light".equals(preference) || "dark".equals(preference);
+    if (explicit) getPreferences(Context.MODE_PRIVATE).edit().putString(SCREEN_THEME, theme).apply();
+    else getPreferences(Context.MODE_PRIVATE).edit().remove(SCREEN_THEME).apply();
+    if (dark.equals(screenDark)) return;
+    screenDark = dark;
+    applyChrome();
+  }
+
+  private boolean systemDark() {
+    return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+  }
+
+  private boolean chromeDark() {
+    return screenDark != null ? screenDark : systemDark();
+  }
+
+  /** 테두리 색 · 서버 목록 줄을 만들 컨텍스트 — 화면 테마가 단말 다크 모드와 다르면 반대 테마의 자원을 쓴다. */
+  private Context chrome() {
+    if (chromeDark() == systemDark()) return this;
+    if (oppositeChrome == null) {
+      Configuration flipped = new Configuration(getResources().getConfiguration());
+      flipped.uiMode = (flipped.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+          | (chromeDark() ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+      oppositeChrome = new ContextThemeWrapper(createConfigurationContext(flipped), R.style.AppTheme);
+    }
+    return oppositeChrome;
+  }
+
+  private AlertDialog.Builder dialog() {
+    return new AlertDialog.Builder(this, chromeDark()
+        ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
+  }
+
+  /** 레이아웃의 고정 색은 단말 테마로 부풀려진다 — 화면 테마가 다르거나 바뀌면 여기서 다시 칠한다. */
+  @SuppressWarnings("deprecation")
+  private void applyChrome() {
+    Context c = chrome();
+    boolean dark = chromeDark();
+    int surface = c.getColor(R.color.surface);
+    int primary = c.getColor(R.color.text_primary);
+    int secondary = c.getColor(R.color.text_secondary);
+    int muted = c.getColor(R.color.text_muted);
+    root.setBackgroundColor(surface);
+    web.setBackgroundColor(surface);
+    panel.setBackgroundColor(surface);
+    ((TextView) findViewById(R.id.navigation_button)).setTextColor(primary);
+    navigationTitle.setTextColor(primary);
+    navigationSubtitle.setTextColor(secondary);
+    ((TextView) findViewById(R.id.navigation_refresh)).setTextColor(secondary);
+    ((TextView) findViewById(R.id.navigation_more)).setTextColor(secondary);
+    panelTitle.setTextColor(primary);
+    panelMessage.setTextColor(secondary);
+    for (EditText input : new EditText[] { serverInput, nameInput }) {
+      input.setTextColor(primary);
+      input.setHintTextColor(muted);
+      input.setBackground(c.getDrawable(R.drawable.input_bg));
+    }
+    pageUseBrowser.setTextColor(primary);
+    pageUseBrowser.setButtonTintList(new ColorStateList(
+        new int[][] { { android.R.attr.state_checked }, {} },
+        new int[] { c.getColor(R.color.accent), secondary }));
+    ((TextView) findViewById(R.id.page_browser_hint)).setTextColor(secondary);
+    secondaryButton.setTextColor(c.getColor(R.color.accent_light));
+    getWindow().setStatusBarColor(surface);
+    getWindow().setNavigationBarColor(surface);
+    if (Build.VERSION.SDK_INT >= 30) {
+      WindowInsetsController bars = getWindow().getInsetsController();
+      int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+      if (bars != null) bars.setSystemBarsAppearance(dark ? 0 : light, light);
+    } else {
+      int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+      int flags = root.getSystemUiVisibility();
+      root.setSystemUiVisibility(dark ? flags & ~light : flags | light);
+    }
+    if (serverList.getVisibility() == View.VISIBLE) renderServers();
+    else renderNavigation();
+  }
 
   @SuppressWarnings("deprecation")
   private void applyInsets(View root) {
@@ -326,7 +425,7 @@ public class MainActivity extends Activity {
     s.setUserAgentString(s.getUserAgentString() + " AWBAndroid/" + BuildConfig.VERSION_NAME);
     CookieManager.getInstance().setAcceptCookie(true);
     WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
-    web.setBackgroundColor(0xff0f172a);
+    web.setBackgroundColor(chrome().getColor(R.color.surface));
 
     web.setWebViewClient(new WebViewClient() {
       @Override
@@ -667,7 +766,7 @@ public class MainActivity extends Activity {
     addSection(serverList, getString(R.string.awb_servers));
     Server active = Servers.active(this);
     for (Server s : Servers.list(this)) {
-      View row = getLayoutInflater().inflate(R.layout.item_server, serverList, false);
+      View row = LayoutInflater.from(chrome()).inflate(R.layout.item_server, serverList, false);
       boolean current = selectedPageId.isEmpty() && active != null && active.id.equals(s.id);
       row.setTag(s.id);
       row.setBackgroundResource(current ? R.drawable.server_row_active_bg : R.drawable.server_row_bg);
@@ -688,13 +787,13 @@ public class MainActivity extends Activity {
     addListButton(R.string.add_server, this::showAddServer);
     addSection(serverList, getString(R.string.web_pages));
     for (WebPage page : WebPages.list(this)) {
-      View row = getLayoutInflater().inflate(R.layout.item_server, serverList, false);
+      View row = LayoutInflater.from(chrome()).inflate(R.layout.item_server, serverList, false);
       boolean current = page.id.equals(selectedPageId);
       row.setBackgroundResource(current ? R.drawable.server_row_active_bg : R.drawable.server_row_bg);
       ((TextView) row.findViewById(R.id.server_name)).setText(page.label());
       ((TextView) row.findViewById(R.id.server_url)).setText(page.url);
       row.findViewById(R.id.server_status).setVisibility(View.GONE);
-      row.findViewById(R.id.server_dot).setBackgroundTintList(ColorStateList.valueOf(getColor(R.color.accent_light)));
+      row.findViewById(R.id.server_dot).setBackgroundTintList(ColorStateList.valueOf(chrome().getColor(R.color.accent_light)));
       row.findViewById(R.id.server_badge).setVisibility(current ? View.VISIBLE : View.GONE);
       row.findViewById(R.id.server_more).setContentDescription(getString(R.string.page_manage) + ": " + page.label());
       row.findViewById(R.id.server_more).setOnClickListener(v -> showPageActions(page.id));
@@ -708,29 +807,30 @@ public class MainActivity extends Activity {
   }
 
   private void addSection(LinearLayout into, String label) {
-    TextView heading = new TextView(this);
+    TextView heading = new TextView(chrome());
     heading.setText(label);
     heading.setTextSize(12);
-    heading.setTextColor(getColor(R.color.text_secondary));
+    heading.setTextColor(chrome().getColor(R.color.text_secondary));
     heading.setPadding(dp(4), dp(16), dp(4), dp(10));
     into.addView(heading);
   }
 
   private void addHint(int text) {
-    TextView hint = new TextView(this);
+    TextView hint = new TextView(chrome());
     hint.setText(text);
-    hint.setTextColor(getColor(R.color.text_secondary));
+    hint.setTextColor(chrome().getColor(R.color.text_secondary));
     hint.setTextSize(13);
     hint.setPadding(dp(4), dp(6), dp(4), dp(6));
     serverList.addView(hint);
   }
 
   private void addListButton(int text, Runnable action) {
-    Button button = new Button(this);
+    Button button = new Button(chrome());
     button.setText(text);
     button.setAllCaps(false);
-    button.setTextColor(getColor(R.color.accent_light));
+    button.setTextColor(chrome().getColor(R.color.accent_light));
     button.setBackgroundResource(R.drawable.server_row_bg);
+    button.setStateListAnimator(null); // 웹처럼 얇은 테두리만 — Material 버튼 그림자 없이
     button.setMinimumHeight(dp(48));
     button.setOnClickListener(v -> action.run());
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -779,10 +879,10 @@ public class MainActivity extends Activity {
   }
 
   private void addRailItem(String initials, String label, boolean selected, Runnable action, Runnable manage) {
-    TextView item = new TextView(this);
+    TextView item = new TextView(chrome());
     item.setText(initials);
     item.setTextSize(16);
-    item.setTextColor(getColor(selected ? R.color.text_primary : R.color.text_secondary));
+    item.setTextColor(chrome().getColor(selected ? R.color.text_primary : R.color.text_secondary));
     item.setGravity(Gravity.CENTER);
     item.setBackgroundResource(selected ? R.drawable.server_row_active_bg : R.drawable.server_row_bg);
     item.setContentDescription(label + (selected ? " · " + getString(R.string.server_current) : ""));
@@ -892,7 +992,7 @@ public class MainActivity extends Activity {
     labels.add(getString(R.string.open_browser));
     actions.add(() -> openPageInBrowser(page));
     labels.add("목록에서 삭제");
-    actions.add(() -> new AlertDialog.Builder(this)
+    actions.add(() -> dialog()
         .setTitle(page.label() + " 삭제")
         .setMessage("이 단말의 웹 페이지 목록에서 삭제합니다.")
         .setNegativeButton(R.string.cancel, null)
@@ -901,7 +1001,7 @@ public class MainActivity extends Activity {
           if (id.equals(selectedPageId)) discardSelectedPage();
           showServers();
         }).show());
-    new AlertDialog.Builder(this).setTitle(page.label())
+    dialog().setTitle(page.label())
         .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
         .setNegativeButton(R.string.cancel, null).show();
   }
@@ -909,7 +1009,7 @@ public class MainActivity extends Activity {
   /** 응답 점 · 상태 줄 — 응답 확인이 끝날 때마다 그 줄만 다시 칠한다. */
   private void paintRow(View row, Server s) {
     Boolean up = reachable.get(s.id);
-    int color = getColor(up == null ? R.color.text_muted : up ? R.color.server_up : R.color.server_down);
+    int color = chrome().getColor(up == null ? R.color.text_muted : up ? R.color.server_up : R.color.server_down);
     row.findViewById(R.id.server_dot).setBackgroundTintList(ColorStateList.valueOf(color));
     StringBuilder status = new StringBuilder();
     if (!s.signedIn()) status.append("로그인 필요");
@@ -966,7 +1066,7 @@ public class MainActivity extends Activity {
     }
     labels.add("목록에서 삭제");
     actions.add(() -> confirmRemove(id));
-    new AlertDialog.Builder(this)
+    dialog()
         .setTitle(s.label())
         .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
         .setNegativeButton(R.string.cancel, null)
@@ -985,7 +1085,7 @@ public class MainActivity extends Activity {
     FrameLayout box = new FrameLayout(this);
     box.setPadding(dp(20), dp(4), dp(20), 0);
     box.addView(input);
-    new AlertDialog.Builder(this)
+    dialog()
         .setTitle("이름 바꾸기")
         .setMessage("비우면 주소(" + ServerUrls.hostLabel(s.url) + ")로 보입니다.")
         .setView(box)
@@ -1002,7 +1102,7 @@ public class MainActivity extends Activity {
   private void confirmSignOut(String id) {
     Server s = Servers.get(this, id);
     if (s == null) return;
-    new AlertDialog.Builder(this)
+    dialog()
         .setTitle(s.label() + " 로그아웃")
         .setMessage("이 단말의 로그인 자격을 회수합니다. 이 서버를 다시 쓰려면 로그인해야 합니다.")
         .setPositiveButton("로그아웃", (d, w) -> signOut(id))
@@ -1031,7 +1131,7 @@ public class MainActivity extends Activity {
   private void confirmRemove(String id) {
     Server s = Servers.get(this, id);
     if (s == null) return;
-    new AlertDialog.Builder(this)
+    dialog()
         .setTitle(s.label() + " 삭제")
         .setMessage("목록에서 지우고 이 단말의 로그인 자격도 회수합니다.")
         .setPositiveButton("삭제", (d, w) -> removeServer(id))

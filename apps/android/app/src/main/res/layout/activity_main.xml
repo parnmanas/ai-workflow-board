@@ -227,6 +227,7 @@
                     android:text="@string/page_use_browser"
                     android:textColor="@color/text_primary" />
                 <TextView
+                    android:id="@+id/page_browser_hint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/page_browser_hint"

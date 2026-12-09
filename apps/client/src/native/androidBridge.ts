@@ -167,6 +167,17 @@ export function changeNativeServer(): void {
   callNative('server.change').catch(() => undefined);
 }
 
+/**
+ * 화면이 실제로 그리는 테마(라이트·다크)와 사용자의 선택(system·light·dark)을 앱에 알린다 — 앱의 상단 바 ·
+ * 서버 목록 · 상태 표시줄이 같은 색을 쓰고, 직접 고른 테마는 다음 실행의 첫 화면부터 쓴다.
+ * "시스템" 이면 WebView 가 앱 테마(단말의 다크 모드)를 따르므로 둘은 이미 같다.
+ * 2.3 이전 앱은 `unknown_type` 으로 답한다 — 그 앱의 테두리는 예전 색 그대로다.
+ */
+export function syncNativeTheme(theme: 'light' | 'dark', preference: 'system' | 'light' | 'dark'): void {
+  if (!isAndroidApp()) return;
+  callNative('ui.theme', { theme, preference }).catch(() => undefined);
+}
+
 export interface NativeAppInfo {
   app: 'android';
   version: string;

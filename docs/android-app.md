@@ -80,6 +80,20 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 
 이 전환 셸과 커스텀 페이지는 APK 기능이다. 서로 다른 서버의 웹 앱을 브라우저 한 오리진에 합치거나 인증을 공유하지 않는다.
 
+### 화면 테마(라이트 · 다크)
+
+앱 테두리(상단 바 · 전환 바 · 서버 목록 · 대화상자 · 상태/내비게이션 표시줄)는 웹과 같은 팔레트
+(`apps/client/src/design/palette.ts` — `values/colors.xml` 은 light, `values-night/colors.xml` 은 dark)를 쓴다.
+
+- 앱 테마는 라이트 기본 + `values-night` 다크다. WebView 의 `prefers-color-scheme` 은 앱 테마의 밝기를 따르므로
+  웹의 **시스템** 테마가 단말의 다크 모드와 같아진다. 예전 앱은 다크 테마 고정이라 단말이 라이트여도 화면이 늘 다크였다.
+- 웹에서 라이트 · 다크를 직접 고르면 화면이 `ui.theme {theme, preference}` 로 알리고(`AndroidAppBridge`), 앱이 테두리를
+  그 색으로 다시 칠한다(`MainActivity.applyChrome` — 반대 테마 자원은 `createConfigurationContext`). 직접 고른 값은 단말에
+  저장해 다음 실행의 첫 화면부터 쓰고, **시스템** 으로 돌리면 지운다. 단말의 다크 모드를 바꿔도 액티비티를 다시 만들지
+  않고(`configChanges` 의 `uiMode`) 다시 칠한다.
+- 2.3 이전 앱은 `ui.theme` 에 `unknown_type` 으로 답한다 — 화면은 그 답을 무시하고, 그 앱의 테두리는 예전 색 그대로다.
+- 웹 팔레트를 바꾸면 앱 색도 바꾼다 — `apps/client/test/android-bridge.test.mjs` 가 두 테마의 바탕 · 카드 · 글자 · 강조색을 비교한다.
+
 ### WebView 가 대신 해 주지 않는 것 — 화면 쪽에서 맞춘다
 
 - **당겨서 새로고침**은 공통 웹 셸의 `components/PullToRefresh.tsx`가 맡는다. 본문 스크롤이 맨 위일 때

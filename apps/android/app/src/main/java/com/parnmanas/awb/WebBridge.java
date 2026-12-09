@@ -140,6 +140,11 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
         reply(to, id, new JSONObject());
         main.post(activity::showServers);
         break;
+      case "ui.theme":
+        // 화면이 그리는 라이트 · 다크 — 앱의 상단 바 · 서버 목록 · 상태 표시줄을 같은 색으로.
+        reply(to, id, new JSONObject());
+        main.post(() -> activity.onScreenTheme(req.optString("theme", ""), req.optString("preference", "")));
+        break;
       case "oauth.google":
         reply(to, id, new JSONObject());
         main.post(() -> GoogleLogin.start(activity, s));

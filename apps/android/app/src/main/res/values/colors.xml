@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 라이트 테마 — 웹 apps/client/src/design/palette.ts 의 light 값과 같다. 다크는 values-night/colors.xml. -->
 <resources>
-    <color name="surface">#0f172a</color>
-    <color name="text_primary">#f1f5f9</color>
-    <color name="text_secondary">#cbd5e1</color>
-    <color name="text_muted">#64748b</color>
-    <color name="accent">#6366f1</color>
-    <color name="accent_light">#a5b4fc</color>
-    <color name="server_up">#22c55e</color>
-    <color name="server_down">#ef4444</color>
+    <color name="surface">#f5f7fa</color>
+    <color name="surface_card">#ffffff</color>
+    <color name="border">#d5dce5</color>
+    <color name="text_primary">#0f1723</color>
+    <color name="text_secondary">#475467</color>
+    <color name="text_muted">#556070</color>
+    <color name="accent">#2457d6</color>
+    <color name="accent_light">#1f4bb8</color>
+    <color name="accent_badge">#1f2457d6</color>
+    <color name="row_active">#e9effc</color>
+    <color name="ripple">#332457d6</color>
+    <color name="server_up">#11713a</color>
+    <color name="server_down">#b42318</color>
 </resources>
