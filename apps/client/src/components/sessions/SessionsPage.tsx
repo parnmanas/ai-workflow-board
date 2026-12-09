@@ -1,7 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useBoardStream, useBoardStreamEvent } from '../../contexts/BoardStreamContext';
 import { useConfirm } from '../../contexts/ConfirmContext';
@@ -37,6 +37,7 @@ import SessionTranscript from './SessionTranscript';
 import SessionUsageLimits from './SessionUsageLimits';
 import { useSessionUsageRefresh } from './useSessionUsageRefresh';
 import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentSessions, type CwdGroup } from './sessionList.logic';
+import { KEEP_FRAME, keepsFrame } from '../../modes/registry';
 import { acpSessionClis, useCliCatalog } from '../../cli/catalog';
 import { useReadRepliesSetting, useSpeechState, useVoiceConfig } from '../../voice/useVoice';
 import { speechPlayer, type TextSpeechStream } from '../../voice/speechPlayer';
@@ -427,6 +428,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
 }) {
   useLocale();
   const navigate = useNavigate();
+  // An operator session opened inside another workspace stays there when it moves to a new conversation.
+  const keepFrame = keepsFrame(useLocation().state);
   const { showToast } = useToast();
   const confirm = useConfirm();
   const webPreviewPath = `/sessions/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/${encodeURIComponent(sessionId)}/web-preview`;
@@ -793,8 +796,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
     }
     const opened = await api.newHostConversation(managerId, cli, sessionId, title);
     window.dispatchEvent(new Event(AGENT_SESSIONS_CHANGED_EVENT));
-    if (viewActiveRef.current) navigate(sessionPath('', managerId, cli, opened.session_id));
-  }, [managerId, cli, sessionId, navigate]);
+    if (viewActiveRef.current) navigate(sessionPath('', managerId, cli, opened.session_id), keepFrame ? { state: KEEP_FRAME } : undefined);
+  }, [managerId, cli, sessionId, navigate, keepFrame]);
   // 어댑터가 mode 를 config option 으로도 주면(category 'mode') 그쪽을 쓰고 옛 mode 셀렉트는 숨긴다.
   const showLegacyModeSelect = !!live && live.available_modes.length > 0 && !configOptions.some((o) => o.category === 'mode');
 
@@ -853,7 +856,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
         // 다른 operator 를 불렀다 — 그쪽이 깨어난다.
         playEarcon('wake');
         wakeStore.wake(match.operator.id, heard);
-        navigate(sessionPath(``, match.operator.manager_id, match.operator.cli, match.operator.session_id));
+        navigate(sessionPath(``, match.operator.manager_id, match.operator.cli, match.operator.session_id), { state: KEEP_FRAME });
         return null;
       },
       onSleep: () => {

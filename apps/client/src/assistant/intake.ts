@@ -347,20 +347,111 @@ export function stockQueries(phrase: string, max = 4): string[] {
 
 export interface StockCandidate { item_id: string; name: string; sku: string; model: string }
 
+// ─── Size / spec check ────────────────────────────────────────────────────────
+// Inventory search matches a substring, and findStock falls back to single words, so "MGN9H 220 mm 레일" can
+// find only "MGN9H 150 mm 레일" through "MGN9H". Before an item is picked without asking, every size, model
+// and word of the request must be on it; a different value of the same unit (150 mm for 220 mm) rules it out.
+
+/** Unit spellings → one canonical unit, so "220 미리" and "220mm" compare equal. */
+const UNIT_CANON: Record<string, string> = {
+  미리: 'mm', 밀리: 'mm', 센치: 'cm', 센티: 'cm', 미터: 'm', 볼트: 'v', vdc: 'v', 와트: 'w', 암페어: 'a', 그램: 'g',
+  inches: 'in', inch: 'in', ohms: 'ohm', 'ω': 'ohm', 'kω': 'kohm', lbs: 'lb', um: 'µm',
+};
+const MEASURE = new RegExp(`(?<![\\p{L}\\d.])(\\d+(?:\\.\\d+)?)\\s*(${SPEC_UNIT})(?![a-z\\d])`, 'giu');
+
+export interface StockMeasure { value: number; unit: string; text: string }
+
+function measuresIn(text: string): { measures: StockMeasure[]; rest: string } {
+  const measures: StockMeasure[] = [];
+  // NFKC turns the micro sign into Greek mu; SPEC_UNIT spells µm with the micro sign.
+  const rest = text.normalize('NFKC').replace(/μ/g, 'µ').toLowerCase().replace(MEASURE, (whole, value: string, unit: string) => {
+    const canon = UNIT_CANON[unit] ?? unit;
+    measures.push({ value: Number(value), unit: canon, text: `${value} ${canon}` });
+    return ' ';
+  });
+  return { measures, rest };
+}
+
+/** Letters, digits and Hangul only — "28BYJ-48" and "28byj48" compare equal. */
+const squash = (text: string) => text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** The words of a request that the item must carry (particle and English plural removed). */
+function requestWords(rest: string): string[] {
+  return rest.split(/\s+/)
+    .map((w) => w.replace(PARTICLE, ''))
+    .map((w) => (/^[a-z]{3,}s$/i.test(w) && !/ss$/i.test(w) ? w.slice(0, -1) : w))
+    // A bare number keeps its decimal point; anything else is compared squashed.
+    .map((w) => (/^\d+(?:\.\d+)?$/.test(w.replace(/[^\d.]+$/, '')) && /^\d/.test(w) ? w.replace(/[^\d.]+$/, '') : squash(w)))
+    .filter(Boolean);
+}
+
+/** `value` appears in `label` as a number of its own (not part of 1220 or 22.05). */
+const hasNumber = (label: string, value: string) => new RegExp(`(?<![\\d.])${value.replace('.', '\\.')}(?!\\d|\\.\\d)`).test(label);
+
+export type StockSpecFit = 'fits' | 'unconfirmed' | 'conflicts';
+
 /**
- * Which item a reservation is for. A chosen one → it. One match → it. Several → the one whose name, SKU or
- * model is exactly the phrase, otherwise ask. Never picks among look-alikes.
+ * How an item relates to the requested phrase. `fits`: every size, model and word is on it. `conflicts`: it
+ * has a different value for a requested unit (150 mm for 220 mm). `unconfirmed`: something requested is not
+ * on it, so it may or may not be the one.
  */
-export function decideStockItem<T extends StockCandidate>(phrase: string, matches: T[], chosenId?: string | null): TargetDecision<T> {
+export function stockSpecFit(requested: string, item: StockCandidate): { fit: StockSpecFit; conflicts: string[] } {
+  const want = measuresIn(requested);
+  const words = requestWords(want.rest);
+  const label = [item.name, item.sku, item.model].filter(Boolean).join(' ');
+  const have = measuresIn(label);
+  const haystack = squash(label);
+  const conflicts: string[] = [];
+  let unconfirmed = false;
+  for (const m of want.measures) {
+    const sameUnit = have.measures.filter((h) => h.unit === m.unit);
+    if (sameUnit.some((h) => h.value === m.value)) continue;
+    if (sameUnit.length > 0) { conflicts.push(m.text); continue; }
+    // A size written into a SKU without its unit ("RAIL-MGN9H-220") still counts.
+    if (hasNumber(label, String(m.value))) continue;
+    unconfirmed = true;
+  }
+  for (const word of words) {
+    if (/^\d+(?:\.\d+)?$/.test(word)) {
+      if (!hasNumber(label, word)) unconfirmed = true;
+    } else if (!haystack.includes(word)) {
+      unconfirmed = true;
+    }
+  }
+  return { fit: conflicts.length ? 'conflicts' : unconfirmed ? 'unconfirmed' : 'fits', conflicts };
+}
+
+export type StockDecision<T> =
+  | { state: 'ready'; target: T }
+  /** `unconfirmed`: nothing carries everything that was asked for; these might be it, so the user picks. */
+  | { state: 'choose'; reason: 'target' | 'unconfirmed'; options: T[] }
+  /** Every match has a different size or spec than requested — nothing to offer, nothing is reserved. */
+  | { state: 'mismatch'; options: T[]; conflicts: string[] };
+
+/**
+ * Which item a reservation is for. A chosen one → it. Otherwise only items that carry every size, model and
+ * word of the request (`requested`, the whole item phrase) are picked without asking: one → it; several → the
+ * one whose name, SKU or model is exactly the search phrase, otherwise ask. Items missing part of the request
+ * are offered as a choice; items with a different size (150 mm for 220 mm) are never picked or offered.
+ * Never picks among look-alikes.
+ */
+export function decideStockItem<T extends StockCandidate>(phrase: string, matches: T[], chosenId?: string | null, requested: string = phrase): StockDecision<T> {
   if (chosenId) {
     const chosen = matches.find((m) => m.item_id === chosenId);
     return chosen ? { state: 'ready', target: chosen } : { state: 'choose', reason: 'target', options: matches };
   }
-  if (matches.length === 1) return { state: 'ready', target: matches[0] };
-  const wanted = phrase.trim().toLowerCase();
-  const exact = matches.filter((m) => [m.name, m.sku, m.model].some((v) => !!v && v.trim().toLowerCase() === wanted));
-  if (exact.length === 1) return { state: 'ready', target: exact[0] };
-  return { state: 'choose', reason: 'target', options: matches };
+  const checked = matches.map((m) => ({ item: m, ...stockSpecFit(requested, m) }));
+  const fits = checked.filter((c) => c.fit === 'fits').map((c) => c.item);
+  if (fits.length === 1) return { state: 'ready', target: fits[0] };
+  if (fits.length > 1) {
+    const wanted = phrase.trim().toLowerCase();
+    const exact = fits.filter((m) => [m.name, m.sku, m.model].some((v) => !!v && v.trim().toLowerCase() === wanted));
+    if (exact.length === 1) return { state: 'ready', target: exact[0] };
+    return { state: 'choose', reason: 'target', options: fits };
+  }
+  const unconfirmed = checked.filter((c) => c.fit === 'unconfirmed').map((c) => c.item);
+  if (unconfirmed.length) return { state: 'choose', reason: 'unconfirmed', options: unconfirmed };
+  return { state: 'mismatch', options: matches, conflicts: [...new Set(checked.flatMap((c) => c.conflicts))] };
 }
 
 /** Reservation create body. The request key is the idempotency key, so a retry returns the same reservation. */

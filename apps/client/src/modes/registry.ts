@@ -112,7 +112,7 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     // Labels are functions so they follow the locale. InventoryApp shows the same rows as tabs on phones.
     nav: [
       { key: 'inventory-home', path: '/inventory', label: () => t('Items & equipment'), icon: '▦', exact: true },
-      { key: 'inventory-locations', path: '/inventory/locations', label: () => t('Storage locations'), icon: '⌂' },
+      { key: 'inventory-locations', path: '/inventory/locations', label: () => t('Storage locations'), icon: '▣' },
       { key: 'inventory-reservations', path: '/inventory/reservations', label: () => t('Reservations & loans'), icon: '◆' },
       { key: 'inventory-history', path: '/inventory/history', label: () => t('Stock history'), icon: '≡' },
       { key: 'inventory-export', path: '/inventory/export', label: () => t('Export'), icon: '⇩' },
@@ -308,24 +308,41 @@ export function workspaceForPath(pathname: string): WorkspaceId | null {
 }
 
 /**
+ * Router `state` for a link that opens its page inside the current frame.
+ * Operators are common to every workspace, so their sessions use it: an
+ * operator picked in the Assistant stays in the Assistant instead of moving
+ * the frame to Dev, which owns `/sessions/...`. The state lives in the
+ * history entry, so Back and reload keep the frame.
+ */
+export const KEEP_FRAME = { awbKeepFrame: true } as const;
+
+/** True when a location's router state asks to keep the current frame. */
+export function keepsFrame(state: unknown): boolean {
+  return !!state && typeof state === 'object' && (state as { awbKeepFrame?: unknown }).awbKeepFrame === true;
+}
+
+/**
  * Frame workspace for a location: the URL owner first, then the workspace the
  * user was in when this history entry was opened, then the remembered one,
  * then the default. Unreleased or unavailable workspaces are skipped except
  * when the URL itself names a released one (the page shows its own
- * permission notice).
+ * permission notice). With `keepFrame` the history entry and the remembered
+ * workspace come before the URL owner, which is only the fallback.
  */
 export function resolveWorkspace(input: {
   pathname: string;
   entryWorkspace?: string | null;
   remembered?: string | null;
   can: (perm: string) => boolean;
+  keepFrame?: boolean;
 }): WorkspaceId {
   const owned = workspaceForPath(input.pathname);
-  if (owned) return owned;
+  if (owned && !input.keepFrame) return owned;
   for (const candidate of [input.entryWorkspace, input.remembered]) {
     const w = workspaceById(candidate);
     if (w && isWorkspaceAvailable(w, input.can)) return w.id;
   }
+  if (owned) return owned;
   const fallback = workspaceById(DEFAULT_WORKSPACE)!;
   if (isWorkspaceAvailable(fallback, input.can)) return fallback.id;
   return availableWorkspaces(input.can)[0]?.id ?? 'dev';

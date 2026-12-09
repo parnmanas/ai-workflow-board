@@ -8056,6 +8056,8 @@
   "Which item should be reserved?": "要预留哪个物品？",
   "{0} {1} available": "可用 {0} {1}",
   "Several items match “{0}”. Choose one — nothing is reserved until you do.": "有多个物品与“{0}”匹配。请选择一个——在您选择之前不会预留任何内容。",
+  "No item matches “{0}”. {1} has a different size or spec, so it was not used. Nothing was reserved.": "没有与“{0}”匹配的物品。{1} 的尺寸或规格不同，因此未使用。未预留任何内容。",
+  "No item has everything in “{0}”. If one of these is it, choose it — nothing is reserved until you do.": "没有物品完全符合“{0}”。如果其中有您要的，请选择——在您选择之前不会预留任何内容。",
   "Check stock": "查询库存",
   "Ctrl+Enter to send. Payments, sending mail, secrets and moving or using stock are never done from here.": "按 Ctrl+Enter 发送。付款、发送邮件、机密以及库存出入库和移动绝不会在这里执行。"
 }

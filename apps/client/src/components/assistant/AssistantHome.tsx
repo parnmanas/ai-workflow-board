@@ -6,7 +6,7 @@ import { api } from '../../api';
 import { inventoryApi } from '../../inventory/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../modes/WorkspaceContext';
-import { workspaceById } from '../../modes/registry';
+import { KEEP_FRAME, workspaceById } from '../../modes/registry';
 import { loadAssistantResults, rememberAssistantResult, type AssistantResult } from '../../modes/memory';
 import {
   INTAKE_CREATES,
@@ -241,17 +241,31 @@ export default function AssistantHome() {
         finish({ ...base, status: 'failed', path: `/inventory?q=${encodeURIComponent(stock.item)}`, message: translate('No item matches “{0}” in Inventory. Nothing was reserved.', { 0: stock.item }) });
         return;
       }
-      // The exact-name check uses the term that found the matches ("motors" found "Motor" through "motor").
-      const item = decideStockItem(found.query, found.matches, request.picked?.item);
-      if (item.state === 'choose' || !item.target) {
-        const options = item.state === 'choose' ? item.options : found.matches;
+      // The exact-name check uses the term that found the matches ("motors" found "Motor" through "motor"); the
+      // size/spec check uses the whole item phrase, because a fallback word ("MGN9H") drops the size ("220 mm").
+      const item = decideStockItem(found.query, found.matches, request.picked?.item, stock.item);
+      if (item.state === 'mismatch') {
+        finish({
+          ...base,
+          status: 'failed',
+          path: `/inventory?q=${encodeURIComponent(found.query)}`,
+          message: translate('No item matches “{0}”. {1} has a different size or spec, so it was not used. Nothing was reserved.', {
+            0: stock.item,
+            1: item.options.slice(0, 3).map((m) => m.name).join(', '),
+          }),
+        });
+        return;
+      }
+      if (item.state === 'choose') {
         setChoice({
           step: 'item',
           reason: 'target',
           label: translate('Which item should be reserved?'),
-          options: options.map((m) => ({ id: m.item_id, name: m.name, hint: translate('{0} {1} available', { 0: m.available, 1: m.unit }) })),
+          options: item.options.map((m) => ({ id: m.item_id, name: m.name, hint: translate('{0} {1} available', { 0: m.available, 1: m.unit }) })),
         });
-        ask(translate('Several items match “{0}”. Choose one — nothing is reserved until you do.', { 0: found.query }));
+        ask(item.reason === 'unconfirmed'
+          ? translate('No item has everything in “{0}”. If one of these is it, choose it — nothing is reserved until you do.', { 0: stock.item })
+          : translate('Several items match “{0}”. Choose one — nothing is reserved until you do.', { 0: found.query }));
         return;
       }
       finish(await reserveInventory(intakeApi, { text: request.text, key: request.key, accountId, project: project.target, item: item.target, quantity: stock.quantity }));
@@ -432,7 +446,7 @@ export default function AssistantHome() {
           <Section title={translate('Operators')} testId="assistant-operators" note={translate('Say “hey <name>” with voice support on, or open one here.')}>
             <ul className="ui-list">
               {operators.map((op) => (
-                <RowLink key={op.id} to={sessionPath('', op.manager_id, op.cli, op.session_id)} title={op.name} meta={<span>{op.title}</span>} />
+                <RowLink key={op.id} to={sessionPath('', op.manager_id, op.cli, op.session_id)} state={KEEP_FRAME} title={op.name} meta={<span>{op.title}</span>} />
               ))}
             </ul>
           </Section>

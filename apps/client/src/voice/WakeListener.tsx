@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { getNotificationPrefs } from '../contexts/notificationPrefs';
 import { sessionPath } from '../components/sessions/sessionList.logic';
+import { KEEP_FRAME } from '../modes/registry';
 import { playEarcon } from './earcon';
 import { startHandsFree, type HandsFreeSession } from './handsFree';
 import { useVoiceOperators } from './operator';
@@ -179,7 +180,7 @@ export default function WakeListener() {
           if (!operator) return;
           playEarcon('wake');
           wakeStore.wake(operator.id, text);
-          go(sessionPath(``, operator.manager_id, operator.cli, operator.session_id));
+          go(sessionPath(``, operator.manager_id, operator.cli, operator.session_id), { state: KEEP_FRAME });
         })
         .catch((err: any) => { failure = err?.message || translate('이름을 확인하지 못했습니다'); })
         .finally(() => {

@@ -85,6 +85,7 @@ function installServer(options) {
     ticketFailures: options.ticketFailures ?? 0,
     tickets: [],
     stock: (options.stock ?? []).map((i) => ({ ...i })),
+    operators: options.operators ?? [],
     reservations: [],
     reservationFailures: options.reservationFailures ?? 0,
     tasks: [],
@@ -140,6 +141,8 @@ function installServer(options) {
       if (state.reservationFailures > 0) { state.reservationFailures -= 1; return json({ error: 'Bad gateway' }, 502); }
       return json(view(reservation, false), 201);
     }
+    if (path === '/voice/operators') return json({ operators: state.operators });
+    if (path === '/voice/config') return json({ stt: { ready: false, error: null }, tts: { ready: false, error: null, voice: '' }, wake: { ready: false, error: null } });
     if (path === '/business/companies') return json(state.companies);
     const company = /^\/business\/companies\/([^/?]+)$/.exec(path);
     if (company) {
@@ -167,7 +170,7 @@ function installServer(options) {
   return { state, restore: () => { globalThis.fetch = previous; } };
 }
 
-async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, seed } = {}) {
+async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, operators, seed } = {}) {
   const dom = setupDom({ width });
   const previousAudio = globalThis.Audio;
   globalThis.Audio = class { constructor() { this.volume = 0; this.currentTime = 0; } play() { return Promise.resolve(); } pause() {} };
@@ -177,7 +180,7 @@ async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [
   localStorage.setItem('auth_token', 'test-token');
   if (lastUser) sessionStorage.setItem('awb.ws.lastUser', lastUser);
   seed?.();
-  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures });
+  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures, operators });
   probe.pathname = null;
   probe.search = null;
 
@@ -278,6 +281,36 @@ test('switching returns to the last place in a workspace; common and settings ke
   await go(-1);
   assert.equal(probe.pathname, '/settings/credentials');
   assert.equal(menuWorkspace(view), 'automation', 'Back shows the settings page in the frame it was opened from');
+});
+
+test('an operator opened from the Assistant or the sidebar keeps the frame; Back and Forward keep it; a plain session link is Dev', async (t) => {
+  const operator = { id: 'op1', name: 'Rolf', aliases: [], manager_id: 'm1', cli: 'claude', session_id: 's1', cwd: '/w', title: 'Site operator', created_at: '', created_by: 'u1', updated_at: '' };
+  const { view } = await mountShell(t, { entry: '/assistant', permissions: ['agent_sessions.use', 'voice.use'], operators: [operator] });
+  assert.equal(menuWorkspace(view), 'assistant');
+  const link = $(view, '[data-testid="assistant-operators"] a');
+  assert.ok(link, 'the Assistant lists the operator');
+  click(link);
+  await flush(3);
+  assert.equal(probe.pathname, '/sessions/m1/claude/s1');
+  assert.equal(menuWorkspace(view), 'assistant', 'the operator session opens inside the Assistant, not Dev');
+
+  await go(-1);
+  assert.equal(probe.pathname, '/assistant');
+  await go(1);
+  assert.equal(probe.pathname, '/sessions/m1/claude/s1');
+  assert.equal(menuWorkspace(view), 'assistant', 'Forward shows it in the frame it was opened from');
+
+  await chooseWorkspace(view, 'automation');
+  assert.equal(menuWorkspace(view), 'automation');
+  const row = $(view, '#sidebar-operators-list button');
+  assert.ok(row, 'the sidebar lists the operator');
+  click(row);
+  await flush(3);
+  assert.equal(probe.pathname, '/sessions/m1/claude/s1');
+  assert.equal(menuWorkspace(view), 'automation', 'the sidebar operator opens in the current workspace too');
+
+  await go('/sessions/m1/claude/s1');
+  assert.equal(menuWorkspace(view), 'dev', 'a session opened by a plain link still belongs to Dev');
 });
 
 test('Alt+digit switches workspace, but never while typing', async (t) => {
@@ -571,6 +604,45 @@ test('Assistant: “MGN9H 220 mm 레일 2개” reserves 2, not 220', async (t) 
   assert.equal(posts.length, 1);
   assert.deepEqual([posts[0].body.item_id, posts[0].body.quantity], ['i-rail', 2]);
   assert.equal(server.state.stock[1].reserved, 2);
+});
+
+const RAIL_150 = { id: 'i-rail-150', sku: 'RAIL-MGN9H-150', name: 'MGN9H 150 mm 레일', on_hand: 8, reserved: 0 };
+const RAIL_220 = { id: 'i-rail-220', sku: 'RAIL-MGN9H-220', name: 'MGN9H 220 mm 레일', on_hand: 6, reserved: 0 };
+
+test('Assistant: with only a 150 mm rail in stock, “MGN9H 220 mm 레일 2개” reserves nothing — also when sent again', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: [RAIL_150] });
+  const card = await ask(view, 'MGN9H 220 mm 레일 2개 잡아줘');
+  assert.equal(card.getAttribute('data-status'), 'failed');
+  assert.ok(card.textContent.includes('MGN9H 150 mm 레일'), 'names the item it did not use');
+  assert.equal(Boolean(card.querySelector('[role="group"] button')), false, 'the 150 mm rail is not even offered');
+  await act(async () => { $(view, '[data-testid="assistant-intake"]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await flush(4);
+  assert.equal($(view, '[data-testid="assistant-result"]').getAttribute('data-status'), 'failed');
+  assert.equal(reservationPosts(server).length, 0, 'no reservation write of any kind');
+  assert.equal(server.state.reservations.length, 0);
+  assert.equal(server.state.stock[0].reserved, 0);
+});
+
+test('Assistant: with 150 mm and 220 mm rails, “MGN9H 220 mm 레일 2개” reserves 2 of the 220 mm one — one reservation after a retry', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: [RAIL_150, RAIL_220], reservationFailures: 1 });
+  const first = await ask(view, 'MGN9H 220 mm 레일 2개 잡아줘');
+  assert.equal(first.getAttribute('data-status'), 'failed', 'the response was lost');
+  await act(async () => { $(view, '[data-testid="assistant-intake"]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await flush(4);
+  assert.equal($(view, '[data-testid="assistant-result"]').getAttribute('data-status'), 'replayed');
+  const posts = reservationPosts(server);
+  assert.deepEqual(posts.map((p) => [p.body.item_id, p.body.quantity, p.body.project_id]), [['i-rail-220', 2, 'p-rover'], ['i-rail-220', 2, 'p-rover']]);
+  assert.equal(posts[0].body.idempotency_key, posts[1].body.idempotency_key, 'the retry sent the same key');
+  assert.equal(server.state.reservations.length, 1, 'exactly one reservation');
+  assert.deepEqual(server.state.stock.map((i) => [i.id, i.reserved]), [['i-rail-150', 0], ['i-rail-220', 2]]);
+});
+
+test('Assistant: a rail whose size is not written on it is offered as a choice, never reserved without asking', async (t) => {
+  const { view, server } = await mountShell(t, { entry: '/assistant', permissions: ['inventory.manage'], projects: KO_PROJECTS, stock: [{ id: 'i-rail-x', sku: 'RAIL-MGN9H', name: 'MGN9H 레일', on_hand: 4, reserved: 0 }] });
+  const card = await ask(view, 'MGN9H 220 mm 레일 2개 잡아줘');
+  assert.equal(card.getAttribute('data-status'), 'choose');
+  assert.deepEqual([...card.querySelectorAll('[role="group"] button')].map((b) => b.textContent.includes('MGN9H 레일')), [true], 'offered, for the user to confirm');
+  assert.equal(reservationPosts(server).length, 0);
 });
 
 test('Assistant: no count, a bare number or two different counts only ask — nothing is sent to Inventory', async (t) => {

@@ -17,6 +17,7 @@ import { useNotifications } from '../../contexts/NotificationContext';
 import { NOTIFICATION_SOUNDS, notificationSoundClip, type NotificationSound } from '../../voice/notificationSound';
 import { speechPlayer } from '../../voice/speechPlayer';
 import { sessionPath } from '../sessions/sessionList.logic';
+import { KEEP_FRAME } from '../../modes/registry';
 import { runtimeLabel } from '../sessions/sessionTranscript.logic';
 import { startVoiceRecording, voiceRecordingSupported, type ActiveRecording } from '../../voice/recorder';
 import { Button, Card, Input, Select, Textarea } from '../common';
@@ -481,7 +482,7 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
                 </div>
               </div>
               {currentAccountId && (
-                <Button variant="ghost" size="sm" onClick={() => navigate(sessionPath(``, op.manager_id, op.cli, op.session_id))}>{translate('Open')}</Button>
+                <Button variant="ghost" size="sm" onClick={() => navigate(sessionPath(``, op.manager_id, op.cli, op.session_id), { state: KEEP_FRAME })}>{translate('Open')}</Button>
               )}
               <Button variant="secondary" size="sm" onClick={() => setEditing(op)}>{translate('Edit')}</Button>
             </div>

@@ -9,7 +9,9 @@ import { readFileSync } from 'node:fs';
 import {
   ROUTES,
   WORKSPACES,
+  KEEP_FRAME,
   classifyPath,
+  keepsFrame,
   resolveWorkspace,
   workspaceForPath,
 } from '../src/modes/registry.ts';
@@ -110,6 +112,18 @@ test('resolveWorkspace: URL owner, then this history entry, then remembered, the
   assert.equal(resolveWorkspace({ pathname: '/inventory/history', remembered: 'dev', can: all }), 'inventory', 'the URL owner wins');
   assert.equal(resolveWorkspace({ pathname: '/business/mail', remembered: 'dev', can: none }), 'business', 'URL owner wins; the page shows its own permission notice');
   assert.equal(resolveWorkspace({ pathname: '/settings', remembered: 'nonsense', can: all }), 'assistant');
+});
+
+test('resolveWorkspace: keepFrame (operator links) keeps the entry or remembered frame; the URL owner is the fallback', () => {
+  const all = () => true;
+  const none = () => false;
+  const session = '/sessions/m1/claude/s1';
+  assert.equal(resolveWorkspace({ pathname: session, remembered: 'assistant', can: all }), 'dev', 'a plain session link is Dev');
+  assert.equal(resolveWorkspace({ pathname: session, remembered: 'assistant', can: all, keepFrame: true }), 'assistant');
+  assert.equal(resolveWorkspace({ pathname: session, entryWorkspace: 'business', remembered: 'assistant', can: all, keepFrame: true }), 'business', 'the history entry wins');
+  assert.equal(resolveWorkspace({ pathname: session, remembered: 'business', can: none, keepFrame: true }), 'dev', 'an unavailable frame falls back to the URL owner');
+  assert.equal(keepsFrame(KEEP_FRAME), true);
+  for (const state of [null, undefined, 'x', {}, { awbKeepFrame: 'yes' }]) assert.equal(keepsFrame(state), false);
 });
 
 test('workspace order and homes are fixed', () => {

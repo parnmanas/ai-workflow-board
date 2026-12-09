@@ -51,6 +51,26 @@ test('OPERATORS is a common menu row with the registered operators nested under 
   assert.match(settingsMapSource, /key: 'hosts', path: '\/hosts', title: \(\) => t\('Host management'\)/);
 });
 
+test('the sidebar looks alike everywhere: Operators and Chat are the same kind of row, folds sit at the right end, nested rows show initials', () => {
+  // Chat used to be a section header (▼ CHAT +) under COMMON while Operators was a row — two looks for two lists.
+  assert.match(sidebarSource, /<span id="sidebar-chat-heading" style=\{\{ flex: 1/, 'Chat is a group row like Operators');
+  assert.ok(!sidebarSource.includes("key: 'all-chats'"), 'the Chat row itself opens all chats');
+  assert.ok(!sidebarSource.includes("translate('OPERATORS')"), 'row labels are in sentence case');
+  // One fold toggle for headers, group rows and host rows — no tiny chevron in front of a header label
+  // (the session tree's folder rows keep their tree chevron).
+  assert.doesNotMatch(sidebarSource, /style=\{sectionFoldButtonStyle\}\s*>\s*<span aria-hidden/);
+  assert.ok((sidebarSource.match(/renderFoldButton\(/g) || []).length >= 6, 'every fold uses renderFoldButton');
+  // Header labels start at the same place: no icon in front of the workspace name.
+  assert.match(sidebarSource, /<span id="sidebar-workspace">\{workspace\.title\(\)\}<\/span>/);
+  // Operators, chat rooms, teams and missions all show the item's own initials in the same tile.
+  assert.match(sidebarSource, /icon: nameInitials\(op\.name\)/);
+  assert.match(sidebarSource, /nameInitials\(roomDisplayName\(room\)\)/);
+  assert.match(sidebarSource, /icon: nameInitials\(child\.label\)/);
+  assert.doesNotMatch(sidebarSource, /borderRadius: '50%'/, 'no round tiles next to square ones');
+  // Colour emoji are drawn monochrome in tiles.
+  assert.match(sidebarSource, /function TileGlyph/);
+});
+
 test('sidebar nav is a single scroll container (no nested chat-room scroll area) with canonical room paths', () => {
   // 이중 스크롤 제거(티켓 0f3a0ec9) — Chat 방 목록은 더 이상 자체 maxHeight/overflowY 를
   // 갖지 않는다. <nav> 하나가 Chat 섹션 + Work/Automation/... 섹션을 함께 스크롤한다.

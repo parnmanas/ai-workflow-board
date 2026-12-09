@@ -8056,6 +8056,8 @@
   "Which item should be reserved?": "どの物品を予約しますか?",
   "{0} {1} available": "利用可能 {0} {1}",
   "Several items match “{0}”. Choose one — nothing is reserved until you do.": "「{0}」に一致する物品が複数あります。1 つ選んでください。選ぶまで何も予約しません。",
+  "No item matches “{0}”. {1} has a different size or spec, so it was not used. Nothing was reserved.": "「{0}」に一致する物品はありません。{1} はサイズや仕様が違うため使いませんでした。何も予約していません。",
+  "No item has everything in “{0}”. If one of these is it, choose it — nothing is reserved until you do.": "「{0}」の内容をすべて満たす物品はありません。この中に該当するものがあれば選んでください。選ぶまで何も予約しません。",
   "Check stock": "在庫を確認",
   "Ctrl+Enter to send. Payments, sending mail, secrets and moving or using stock are never done from here.": "Ctrl+Enter で送信します。支払い、メール送信、シークレット、在庫の入出庫・移動はここでは行いません。"
 }

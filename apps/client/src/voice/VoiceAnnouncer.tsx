@@ -15,6 +15,7 @@ import { notificationSoundClip } from './notificationSound';
 import { wakeStore } from './wakeState';
 import { announceOperatorsChanged, loadVoiceOperators, useVoiceOperators } from './operator';
 import { sessionPath } from '../components/sessions/sessionList.logic';
+import { KEEP_FRAME } from '../modes/registry';
 import { hiddenInAndroidApp } from '../native/androidBridge';
 
 const KEY_PREFIX = 'announcement:';
@@ -102,7 +103,7 @@ export default function VoiceAnnouncer() {
         // Open the actual composer before the user speaks. Cue playback can be blocked;
         // microphone startup must not depend on an audio completion callback.
         wakeStore.wake(operator.id, null, 'notification');
-        navigate(sessionPath(``, operator.manager_id, operator.cli, operator.session_id));
+        navigate(sessionPath(``, operator.manager_id, operator.cli, operator.session_id), { state: KEEP_FRAME });
       }
     })();
   }, [navigate, showToast]));

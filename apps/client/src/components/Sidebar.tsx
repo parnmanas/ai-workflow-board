@@ -40,7 +40,7 @@ import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamCont
 
 import { loadSidebarFold, saveSidebarFold } from './sidebarFold';
 import { useWorkspace } from '../modes/WorkspaceContext';
-import { navItemVisible } from '../modes/registry';
+import { KEEP_FRAME, navItemVisible } from '../modes/registry';
 import { settingsGroupForPath, visibleSettingsGroups } from '../modes/settingsMap';
 
 /** 호스트 세션 목록이 실패했을 때 다시 묻는 간격·횟수 — 매니저가 서버 재시작 뒤 다시 붙는 데 걸리는 시간을 덮는다. */
@@ -79,6 +79,8 @@ interface NavItem {
   active?: boolean;
   /** 이름이 길어 말줄임될 때 전체 이름을 보여줄 툴팁. */
   title?: string;
+  /** Router state for the navigation (KEEP_FRAME keeps the current workspace frame). */
+  state?: unknown;
   /** 이 행이 지금 돌고 있나 — 공용 진행 점(src/activity.ts). */
   activity?: ActivityView;
 }
@@ -88,13 +90,25 @@ function roomDisplayName(room: ChatRoomListItem): string {
   return room.name || translate('Unnamed Group');
 }
 
-function roomInitials(room: ChatRoomListItem): string {
-  return roomDisplayName(room)
+/**
+ * A tile's glyph. Pictographs (🎙 💬 🔒 🛡) are drawn without colour so they sit with the letters and
+ * monochrome symbols of the other rows — colour emoji fonts would otherwise make a few tiles stand out.
+ */
+function TileGlyph({ icon }: { icon: React.ReactNode }) {
+  if (typeof icon === 'string' && /\p{Extended_Pictographic}/u.test(icon) && !/^[\u2190-\u2BFF]\uFE0E?$/u.test(icon)) {
+    return <span style={{ filter: 'grayscale(1)', opacity: 0.8, fontSize: 12, lineHeight: 1 }}>{icon}</span>;
+  }
+  return <>{icon}</>;
+}
+
+/** Up to two initials of a name — the icon of every nested list row (operators, chat rooms, teams, missions). */
+function nameInitials(name: string): string {
+  return name
     .split(/\s+/)
     .filter(Boolean)
-    .map((part) => part[0])
-    .join('')
     .slice(0, 2)
+    .map((part) => Array.from(part)[0])
+    .join('')
     .toUpperCase() || '#';
 }
 
@@ -199,9 +213,9 @@ export default function Sidebar({
   const isPathActive = (path: string): boolean =>
     location.pathname === path || location.pathname.startsWith(`${path}/`);
 
-  const handleNavClick = (path: string) => {
+  const handleNavClick = (path: string, state?: unknown) => {
     if (!path) return;
-    navigate(path);
+    navigate(path, state === undefined ? undefined : { state });
     if (overlay) onClose();
   };
 
@@ -444,6 +458,33 @@ export default function Sidebar({
     fontWeight: 700,
   });
 
+  /**
+   * The fold toggle every list uses — headers (SESSIONS, SETTINGS), group rows (Operators, Chat, Teams,
+   * Missions) and host rows: the same ▼/▶ at the right end, so labels line up and folds look alike.
+   * In a header the label button is the accessible toggle; this one only mirrors it for the pointer.
+   */
+  const renderFoldButton = (expanded: boolean, onClick: () => void, options: { label?: string; controls?: string; header?: boolean } = {}) => (
+    <button
+      type="button"
+      onClick={onClick}
+      {...(options.header
+        ? { tabIndex: -1, 'aria-hidden': true }
+        : { 'aria-label': options.label, 'aria-expanded': expanded, 'aria-controls': options.controls })}
+      style={{
+        width: 24, height: 24, marginRight: options.header ? -4 : 8, padding: 0, border: 'none', borderRadius: 6,
+        background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 10, lineHeight: 1, flexShrink: 0,
+      }}
+    >
+      {expanded ? '\u25BC' : '\u25B6'}
+    </button>
+  );
+
+  /** "+" next to a header or group row (New session, New chat). */
+  const addButtonStyle: React.CSSProperties = {
+    width: 24, height: 24, padding: 0, border: 'none', borderRadius: 6, background: 'transparent',
+    color: tokens.colors.textSecondary, cursor: 'pointer', fontSize: 17, lineHeight: 1, flexShrink: 0,
+  };
+
   const navRowStyle = (active: boolean, nested = false): React.CSSProperties => ({
     width: '100%',
     minHeight: nested ? 32 : 36,
@@ -469,7 +510,7 @@ export default function Sidebar({
       <button
         key={item.key}
         type="button"
-        onClick={() => handleNavClick(item.path)}
+        onClick={() => handleNavClick(item.path, item.state)}
         aria-current={active ? 'page' : undefined}
         title={item.title}
         style={navRowStyle(active, nested)}
@@ -480,7 +521,7 @@ export default function Sidebar({
           if (!active) event.currentTarget.style.background = 'transparent';
         }}
       >
-        <span style={iconStyle(active)} aria-hidden="true">{item.icon}</span>
+        <span style={iconStyle(active)} aria-hidden="true"><TileGlyph icon={item.icon} /></span>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {item.label}
         </span>
@@ -558,32 +599,15 @@ export default function Sidebar({
               if (!group.active) event.currentTarget.style.background = 'transparent';
             }}
           >
-            <span style={iconStyle(group.active)} aria-hidden="true">{group.icon}</span>
+            <span style={iconStyle(group.active)} aria-hidden="true"><TileGlyph icon={group.icon} /></span>
             <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {group.label}
             </span>
             {!!group.badge && group.badge > 0 && <NavBadge count={group.badge} label={group.badgeLabel} />}
           </button>
-          <button
-            type="button"
-            aria-label={expanded ? translate('Collapse {0} list', { 0: group.label }) : translate('Expand {0} list', { 0: group.label })}
-            aria-expanded={expanded}
-            onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: expanded }))}
-            style={{
-              width: 24,
-              height: 24,
-              marginRight: 8,
-              border: 'none',
-              borderRadius: 6,
-              background: 'transparent',
-              color: tokens.colors.textMuted,
-              cursor: 'pointer',
-              fontSize: 10,
-              flexShrink: 0,
-            }}
-          >
-            {expanded ? '\u25BC' : '\u25B6'}
-          </button>
+          {renderFoldButton(expanded, () => setCollapsedGroups((prev) => ({ ...prev, [group.key]: expanded })), {
+            label: expanded ? translate('Collapse {0} list', { 0: group.label }) : translate('Expand {0} list', { 0: group.label }),
+          })}
         </div>
 
         {expanded && (
@@ -598,9 +622,9 @@ export default function Sidebar({
                   {
                     key: `${group.key}-${child.id}`,
                     path: child.path,
-                    // 목록 이름은 임의 길이라 아이콘은 그룹 아이콘을 그대로 쓰고,
-                    // 잘린 이름 전체는 title 툴팁으로 보여준다.
-                    icon: group.icon,
+                    // Every nested list (operators, chat rooms, teams, missions) shows the item's own initials;
+                    // the full name, cut off when long, is in the title tooltip.
+                    icon: nameInitials(child.label),
                     label: child.label,
                     title: child.label,
                     active: child.active,
@@ -722,10 +746,7 @@ export default function Sidebar({
       >
         <section aria-labelledby="sidebar-workspace" data-workspace={workspace.id}>
           <div style={sectionHeaderStyle}>
-            <span id="sidebar-workspace" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span aria-hidden="true">{workspace.icon}</span>
-              {workspace.title()}
-            </span>
+            <span id="sidebar-workspace">{workspace.title()}</span>
             {workspace.id === 'dev' && counts.tickets.total > 0 && (
               <button
                 type="button"
@@ -776,9 +797,6 @@ export default function Sidebar({
                 onClick={() => setSessionsCollapsed((v) => !v)}
                 style={sectionFoldButtonStyle}
               >
-                <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
-                  {sessionsCollapsed ? '▶' : '▼'}
-                </span>
                 <span id="sidebar-sessions-heading">{translate('Sessions')}</span>
               </button>
               <button
@@ -786,10 +804,11 @@ export default function Sidebar({
                 aria-label={translate('New session')}
                 title={translate('New session')}
                 onClick={() => handleNavClick(`${basePath}/sessions?new=1`)}
-                style={{ width: 24, height: 24, border: 'none', borderRadius: 6, background: 'transparent', color: tokens.colors.textSecondary, cursor: 'pointer', fontSize: 17, lineHeight: 1 }}
+                style={addButtonStyle}
               >
                 +
               </button>
+              {renderFoldButton(!sessionsCollapsed, () => setSessionsCollapsed((v) => !v), { header: true })}
             </div>
 
             {/* 호스트 > cwd > 세션 트리 */}
@@ -825,15 +844,9 @@ export default function Sidebar({
                               {host.name}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            aria-label={hostExpanded ? translate('Collapse {0}', { 0: host.name }) : translate('Expand {0}', { 0: host.name })}
-                            aria-expanded={hostExpanded}
-                            onClick={() => toggleHostSessions(host)}
-                            style={{ width: 24, height: 24, marginRight: 6, border: 'none', borderRadius: 6, background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 8, flexShrink: 0 }}
-                          >
-                            {hostExpanded ? '▼' : '▶'}
-                          </button>
+                          {renderFoldButton(hostExpanded, () => toggleHostSessions(host), {
+                            label: hostExpanded ? translate('Collapse {0}', { 0: host.name }) : translate('Expand {0}', { 0: host.name }),
+                          })}
                         </div>
 
                         {/* 세션 트리 */}
@@ -1017,21 +1030,15 @@ export default function Sidebar({
                   onMouseEnter={(event) => { event.currentTarget.style.background = tokens.colors.surfaceHover; }}
                   onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; }}
                 >
-                  <span style={iconStyle(false)} aria-hidden="true">🎙</span>
+                  <span style={iconStyle(false)} aria-hidden="true"><TileGlyph icon="🎙" /></span>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {translate('OPERATORS')}</span>
+                    {translate('Operators')}</span>
                   {!expanded && foldedActivity && <ActivityDot view={foldedActivity} size={6} />}
                 </button>
                 <WakeToggle operators={operators} />
-                <button
-                  type="button"
-                  aria-label={expanded ? translate('Collapse Operators list') : translate('Expand Operators list')}
-                  aria-expanded={expanded}
-                  onClick={toggle}
-                  style={{ width: 24, height: 24, marginRight: 8, border: 'none', borderRadius: 6, background: 'transparent', color: tokens.colors.textMuted, cursor: 'pointer', fontSize: 10, flexShrink: 0 }}
-                >
-                  {expanded ? '\u25BC' : '\u25B6'}
-                </button>
+                {renderFoldButton(expanded, toggle, {
+                  label: expanded ? translate('Collapse Operators list') : translate('Expand Operators list'),
+                })}
               </div>
               {expanded && (
                 <div id="sidebar-operators-list" aria-label={translate('Operators list')}>
@@ -1040,8 +1047,10 @@ export default function Sidebar({
                     return renderNavItem({
                       key: `operator-${op.id}`,
                       path: sessionPath(``, op.manager_id, op.cli, op.session_id),
+                      // Operators are common to every workspace: open the session in the current frame.
+                      state: KEEP_FRAME,
                       label: op.name,
-                      icon: (op.name.trim()[0] || 'O').toUpperCase(),
+                      icon: nameInitials(op.name),
                       title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
                       activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
                     }, true);
@@ -1055,49 +1064,45 @@ export default function Sidebar({
           key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
         })}
 
+        {/* Chat — a group row like Operators above it (and Teams/Missions): the row opens all chats, "+" starts one,
+            ▼ folds the rooms. */}
         <section aria-labelledby="sidebar-chat-heading">
-          <div style={sectionHeaderStyle}>
-            <button
-              type="button"
-              aria-expanded={!chatsCollapsed}
-              onClick={() => setChatsCollapsed((v) => !v)}
-              style={sectionFoldButtonStyle}
-            >
-              <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
-                {chatsCollapsed ? '▶' : '▼'}
-              </span>
-              <span id="sidebar-chat-heading">{translate('Chat')}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={translate('New chat')}
-              title={translate('New chat')}
-              onClick={() => handleNavClick(`${basePath}/chat?new=1`)}
-              style={{
-                width: 24,
-                height: 24,
-                border: 'none',
-                borderRadius: 6,
-                background: 'transparent',
-                color: tokens.colors.textSecondary,
-                cursor: 'pointer',
-                fontSize: 17,
-                lineHeight: 1,
-              }}
-            >
-              +
-            </button>
-          </div>
-
-          {!chatsCollapsed && renderNavItem({
-            key: 'all-chats',
-            path: `${basePath}/chat`,
-            label: translate('All chats'),
-            icon: 'C',
-            badge: counts.chat.total,
-            badgeLabel: translate('읽지 않은 채팅 메시지 {0}건', { 0: counts.chat.total }),
-            exact: true,
-          })}
+          {(() => {
+            const chatPath = `${basePath}/chat`;
+            const chatActive = location.pathname === chatPath;
+            return (
+              <div style={{ display: 'flex', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => handleNavClick(chatPath)}
+                  aria-current={chatActive ? 'page' : undefined}
+                  title={translate('All chats')}
+                  style={{ ...navRowStyle(chatActive), width: 'auto', flex: 1, minWidth: 0 }}
+                  onMouseEnter={(event) => { if (!chatActive) event.currentTarget.style.background = tokens.colors.surfaceHover; }}
+                  onMouseLeave={(event) => { if (!chatActive) event.currentTarget.style.background = 'transparent'; }}
+                >
+                  <span style={iconStyle(chatActive)} aria-hidden="true"><TileGlyph icon="💬" /></span>
+                  <span id="sidebar-chat-heading" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {translate('Chat')}</span>
+                  {counts.chat.total > 0 && (
+                    <NavBadge count={counts.chat.total} label={translate('읽지 않은 채팅 메시지 {0}건', { 0: counts.chat.total })} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label={translate('New chat')}
+                  title={translate('New chat')}
+                  onClick={() => handleNavClick(`${basePath}/chat?new=1`)}
+                  style={addButtonStyle}
+                >
+                  +
+                </button>
+                {renderFoldButton(!chatsCollapsed, () => setChatsCollapsed((v) => !v), {
+                  label: chatsCollapsed ? translate('Expand {0} list', { 0: translate('Chat') }) : translate('Collapse {0} list', { 0: translate('Chat') }),
+                })}
+              </div>
+            );
+          })()}
 
           {!chatsCollapsed && <div
             aria-label={translate('Chat rooms')}
@@ -1107,11 +1112,9 @@ export default function Sidebar({
             }}
           >
             {roomsLoading && rooms.length === 0 ? (
-              <div style={{ padding: '8px 14px 10px 46px', fontSize: 11, color: tokens.colors.textMuted }}>
-                {translate('Loading chats...')}</div>
+              <div style={subListTextStyle}>{translate('Loading chats...')}</div>
             ) : rooms.length === 0 ? (
-              <div style={{ padding: '8px 14px 10px 46px', fontSize: 11, color: tokens.colors.textMuted }}>
-                {translate('No chats yet')}</div>
+              <div style={subListTextStyle}>{translate('No chats yet')}</div>
             ) : (
               displayRooms.map((room) => {
                 const roomPath = `${basePath}/chat/${room.id}`;
@@ -1132,15 +1135,8 @@ export default function Sidebar({
                       if (!active) event.currentTarget.style.background = 'transparent';
                     }}
                   >
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        ...iconStyle(active),
-                        borderRadius: '50%',
-                        fontSize: 9,
-                      }}
-                    >
-                      {roomInitials(room)}
+                    <span aria-hidden="true" style={iconStyle(active)}>
+                      {nameInitials(roomDisplayName(room))}
                     </span>
                     <span
                       style={{
@@ -1214,11 +1210,9 @@ export default function Sidebar({
               onClick={() => toggleSection('settings')}
               style={sectionFoldButtonStyle}
             >
-              <span aria-hidden="true" style={{ fontSize: 7, color: tokens.colors.textMuted, lineHeight: 1 }}>
-                {(sectionCollapsed['settings'] ?? false) ? '▶' : '▼'}
-              </span>
               <span id="sidebar-settings">{translate('Settings')}</span>
             </button>
+            {renderFoldButton(!(sectionCollapsed['settings'] ?? false), () => toggleSection('settings'), { header: true })}
           </div>
           {!(sectionCollapsed['settings'] ?? false) && (
             <>

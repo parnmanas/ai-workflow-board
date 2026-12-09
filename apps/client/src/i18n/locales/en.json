@@ -8056,6 +8056,8 @@
   "Which item should be reserved?": "Which item should be reserved?",
   "{0} {1} available": "{0} {1} available",
   "Several items match “{0}”. Choose one — nothing is reserved until you do.": "Several items match “{0}”. Choose one — nothing is reserved until you do.",
+  "No item matches “{0}”. {1} has a different size or spec, so it was not used. Nothing was reserved.": "No item matches “{0}”. {1} has a different size or spec, so it was not used. Nothing was reserved.",
+  "No item has everything in “{0}”. If one of these is it, choose it — nothing is reserved until you do.": "No item has everything in “{0}”. If one of these is it, choose it — nothing is reserved until you do.",
   "Check stock": "Check stock",
   "Ctrl+Enter to send. Payments, sending mail, secrets and moving or using stock are never done from here.": "Ctrl+Enter to send. Payments, sending mail, secrets and moving or using stock are never done from here."
 }

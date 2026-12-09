@@ -5,6 +5,7 @@ import { applyWorkspaceAttribute } from '../design/theme';
 import {
   availableWorkspaces,
   isWorkspaceAvailable,
+  keepsFrame,
   resolveWorkspace,
   workspaceById,
   workspaceForPath,
@@ -89,6 +90,7 @@ function useResolved(): {
     entryWorkspace: location.key === UNKEYED ? firstEntry.current : entries.current.get(location.key) ?? null,
     remembered: previous.current ?? loadRecentWorkspace(scope),
     can: hasPermission,
+    keepFrame: keepsFrame(location.state),
   });
   return {
     workspace: workspaceById(id)!,

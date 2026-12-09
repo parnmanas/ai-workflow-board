@@ -31,6 +31,7 @@ import {
   reservationInput,
   scheduleDraft,
   stockQueries,
+  stockSpecFit,
   stockRequest,
   ticketInput,
 } from '../src/assistant/intake.ts';
@@ -332,6 +333,33 @@ test('reservation item: one match, an exact name, or ask — look-alikes are nev
   assert.deepEqual(decideStockItem('mot', [motor, motorMount]), { state: 'choose', reason: 'target', options: [motor, motorMount] });
   assert.deepEqual(decideStockItem('mot', [motor, motorMount], 'i-mount'), { state: 'ready', target: motorMount });
   assert.equal(decideStockItem('mot', [motor, motorMount], 'gone').state, 'choose', 'an unknown choice asks again');
+});
+
+test('stock items: a different size is never picked; a missing size or model is asked; the whole request phrase decides', () => {
+  const rail150 = { item_id: 'r150', name: 'MGN9H 150 mm 레일', sku: 'RAIL-MGN9H-150', model: '' };
+  const rail220 = { item_id: 'r220', name: 'MGN9H 220 mm 레일', sku: 'RAIL-MGN9H-220', model: '' };
+  const railBare = { item_id: 'rx', name: 'MGN9H 레일', sku: 'RAIL-MGN9H', model: '' };
+  const railSku = { item_id: 'rs', name: 'MGN9H 레일', sku: 'RAIL-MGN9H-220', model: '' };
+  const stepper = { item_id: 'st', name: '28BYJ-48 5 V B87 모터', sku: 'MOT-28BYJ', model: '' };
+  const wanted = 'MGN9H 220 mm 레일';
+
+  // The bug: "MGN9H" (a fallback word) found only the 150 mm rail, and one match used to be picked.
+  assert.deepEqual(decideStockItem('MGN9H', [rail150], null, wanted), { state: 'mismatch', options: [rail150], conflicts: ['220 mm'] });
+  assert.deepEqual(decideStockItem('MGN9H', [rail150, rail220], null, wanted), { state: 'ready', target: rail220 });
+  assert.deepEqual(decideStockItem('MGN9H', [railBare], null, wanted), { state: 'choose', reason: 'unconfirmed', options: [railBare] });
+  assert.deepEqual(decideStockItem('MGN9H', [rail150, railBare], null, wanted), { state: 'choose', reason: 'unconfirmed', options: [railBare] }, 'the 150 mm rail is not offered');
+  assert.deepEqual(decideStockItem('MGN9H', [railSku], null, wanted), { state: 'ready', target: railSku }, 'a size in the SKU counts');
+  assert.deepEqual(decideStockItem('MGN9H', [rail150], 'r150', wanted), { state: 'ready', target: rail150 }, 'an explicit choice is the user’s');
+
+  assert.equal(stockSpecFit('MGN9H 220미리 레일', rail220).fit, 'fits', '미리 is mm');
+  assert.equal(stockSpecFit('MGN9H 220mm 레일을', rail220).fit, 'fits');
+  assert.equal(stockSpecFit('MGN9H 22 mm 레일', rail220).fit, 'conflicts', '22 mm is not 220 mm');
+  assert.equal(stockSpecFit('MGN12H 220 mm 레일', rail220).fit, 'unconfirmed', 'another model is not on it');
+  assert.equal(stockSpecFit('28BYJ-48 5 V B87 모터', stepper).fit, 'fits');
+  assert.equal(stockSpecFit('28byj48 5V 모터', stepper).fit, 'fits', 'spacing and hyphens do not matter');
+  assert.equal(stockSpecFit('28BYJ-48 12 V 모터', stepper).fit, 'conflicts', '12 V is not 5 V');
+  assert.equal(stockSpecFit('motors', { item_id: 'm', name: 'Motor', sku: 'MOT-1', model: '' }).fit, 'fits', 'plural');
+  assert.equal(stockSpecFit('M3 볼트 10mm', { item_id: 'b', name: 'M3 볼트 12 mm', sku: '', model: '' }).fit, 'conflicts');
   const body = reservationInput('Reserve 4 motors for Rover', 'intake:r1', { projectId: 'p-rover', itemId: 'i-motor', quantity: 4 });
   assert.deepEqual(Object.keys(body).sort(), ['item_id', 'note', 'project_id', 'quantity']);
   assert.match(body.note, /\[intake:r1\] via Assistant$/);
