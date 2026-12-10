@@ -66,6 +66,9 @@ export const VAULT_LOGIN_HOST_LIMIT = 50;
 // How long one with-logins run may ask for one-time codes of the logins it was issued.
 export const VAULT_GRANT_TTL_MS = 15 * 60_000;
 export const VAULT_REQUEST_LOGIN_LIMIT = 20;
+// What an `edit` record says about the login's host grants.
+export const VAULT_EDIT_HOSTS_KEPT = 'hosts_kept';
+export const VAULT_EDIT_HOSTS_CLEARED = 'hosts_cleared:not_usable_in_env';
 const LOG_PAGE_LIMIT = 200;
 // How long a login program may wait for its owner to finish a sign-in.
 export const VAULT_HANDOFF_DEFAULT_SECONDS = 600;
@@ -203,15 +206,21 @@ export class PersonalVaultService {
       const row = await this.current(em, owner, id, revision);
       const next = { ...login, id: row.source_id };
       const before = readLogin(row);
-      if (JSON.stringify(next) !== JSON.stringify(before)) {
-        // A changed login starts owner-only again; the owner re-grants each host.
-        await em.delete(PersonalVaultLoginHost, { login_id: row.id });
-        await em.update(PersonalVaultLogin, row.id, {
-          encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
-        });
-        await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'edit', { fields: changedFields(before, next) }));
-      }
-      return { saved: true };
+      if (JSON.stringify(next) === JSON.stringify(before)) return { saved: true };
+      // Editing keeps the hosts the owner allowed: only setHosts changes them.
+      // The one exception is a login no process can receive any more; its
+      // grants are cleared and the edit record says why.
+      const hosts = await em.countBy(PersonalVaultLoginHost, { login_id: row.id });
+      const cleared = hosts > 0 && !usableInEnvironment(next);
+      if (cleared) await em.delete(PersonalVaultLoginHost, { login_id: row.id });
+      await em.update(PersonalVaultLogin, row.id, {
+        encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
+      });
+      await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'edit', {
+        fields: changedFields(before, next),
+        detail: cleared ? VAULT_EDIT_HOSTS_CLEARED : hosts ? VAULT_EDIT_HOSTS_KEPT : null,
+      }));
+      return cleared ? { saved: true, hostsCleared: 'not_usable_in_env' as const } : { saved: true };
     });
   }
 

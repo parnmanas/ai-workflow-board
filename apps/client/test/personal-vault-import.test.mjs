@@ -98,3 +98,13 @@ test('login activity names each step of a sign-in an agent asked the owner for',
   assert.equal(entry('open_browser', { actor: 'owner', host: { id: 'h', name: 'ralf' } }), 'You opened the sign-in window on ralf');
   assert.equal(entry('denied', { fields: ['handoff'], detail: 'grant_expired' }), 'Refused an agent’s sign-in help request: the login program’s permission expired');
 });
+
+test('login activity says whether an edit kept the agent access', async () => {
+  const { describeVaultActivity } = await import('../src/components/VaultActivity.tsx');
+  const edit = extra => describeVaultActivity({ id: '1', at: '', actor: 'owner', action: 'edit', fields: ['password'], login_id: null, request_id: null,
+    host: null, agent: null, session_id: null, cli: null, command: null, detail: null, ...extra });
+  assert.equal(edit({ detail: 'hosts_kept' }), 'You changed password · agent access kept');
+  assert.equal(edit({ detail: 'hosts_cleared:not_usable_in_env' }), 'You changed password · agent access removed because the login cannot be passed to a program');
+  // Owner-only logins and records from before this change say nothing about hosts.
+  assert.equal(edit({}), 'You changed password');
+});

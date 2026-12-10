@@ -44,7 +44,12 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
     case 'open_browser': return t('You opened the sign-in window on {host}', { host: entry.host?.name ?? t('Unavailable host') });
     case 'reveal': return t('You opened this login');
     case 'create': return t('You saved this login');
-    case 'edit': return entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');
+    case 'edit': {
+      const changed = entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');
+      if (entry.detail === 'hosts_kept') return changed + ' · ' + t('agent access kept');
+      if (entry.detail === 'hosts_cleared:not_usable_in_env') return changed + ' · ' + t('agent access removed because the login cannot be passed to a program');
+      return changed;
+    }
     case 'access': {
       const hosts = (entry.hosts ?? []).map(name => name ?? t('Unavailable host'));
       return hosts.length ? t('You allowed agents on {hosts}', { hosts: hosts.join(', ') }) : t('You set this login to owner only');

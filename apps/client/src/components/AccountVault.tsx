@@ -161,9 +161,14 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     await loadHandoffs();
   }
   async function save(entry: VaultEntry) {
-    if (editor?.mode === 'edit') await request('/logins/' + editor.entry.id + '/edit', { entry, revision: editor.revision });
-    else if (editor?.mode === 'new') await request('/logins', { entries: [{ ...entry, id: editor.id }] });
+    let cleared = false;
+    if (editor?.mode === 'edit') {
+      const result = await request<{ hostsCleared?: string }>('/logins/' + editor.entry.id + '/edit', { entry, revision: editor.revision });
+      cleared = !!result?.hostsCleared;
+    } else if (editor?.mode === 'new') await request('/logins', { entries: [{ ...entry, id: editor.id }] });
     setEditor(null); await refresh();
+    // Edits keep agent access; the server clears it only when no process can receive the login.
+    if (cleared) setProblem(t('Agent access was removed: this login now contains a character that cannot be passed to a program, so agents cannot use it. Remove that character, then allow hosts again.'));
   }
   function downloadLegacyBackup() {
     try {
@@ -291,7 +296,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
           </form>}
         </li>)}</ul>}
         {editor && <>
-          {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Editing this login resets its agent access.')}</p>}
+          {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Saving changes keeps this login’s agent access.')}</p>}
           <LoginForm key={editor.mode === 'edit' ? editor.entry.id : editor.id} entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy}
             providerLogins={view.logins.filter(r => r.kind === 'website' && r.id !== (editor.mode === 'edit' ? editor.entry.id : '')).map(r => ({ id: r.id, label: vaultLoginLabel(r) + (r.kind === 'website' && r.username ? ' · ' + r.username : '') }))}
             onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />

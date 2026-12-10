@@ -224,17 +224,39 @@ test('central logins follow the owner across sessions and reach only the granted
   assert.equal((await call(path + '/host', { revision: current.revision, hostId: null })).status, 201);
   current = (await call()).body.logins.find(r => r.id === item.id);
   assert.deepEqual(current.hostIds, []);
-  // Editing the login clears every host grant.
+  // Editing the login keeps every host grant; agents get the new values.
   await call(path + '/host', { revision: current.revision, hostIds: [granted.host.id, sibling.host.id] });
   current = (await call()).body.logins.find(r => r.id === item.id);
   assert.equal(current.hostIds.length, 2);
-  assert.equal((await call(path + '/edit', { revision: current.revision, entry: { ...login, password: 'rotated fixture' } })).status, 201);
-  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
-  assert.equal(await grants.countBy({ login_id: item.id }), 0);
+  const rotated = { ...login, username: 'rotated-user', password: 'rotated fixture' };
+  const edited = await call(path + '/edit', { revision: current.revision, entry: rotated });
+  assert.equal(edited.status, 201);
+  assert.deepEqual(edited.body, { saved: true });
+  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], 'rotated fixture');
+  assert.equal(await grants.countBy({ login_id: item.id }), 2);
+  assert.equal((await vault.agentMetadata(alice.account.id, granted.host.id, granted.keyId)).filter(row => row.id === item.id).length, 1);
+  assert.ok((await siblingList()).some(row => row.id === item.id));
   assert.deepEqual((await call('/logins', { entries: [login] })).body, { added: 0, skipped: 1 });
   current = (await call()).body.logins.find(r => r.id === item.id);
-  assert.deepEqual(current.hostIds, []);
+  assert.deepEqual([...current.hostIds].sort(), [granted.host.id, sibling.host.id].sort());
   assert.equal((await call(path + '/reveal', { revision: current.revision })).body.password, 'rotated fixture');
+  const edits = async () => (await call('/logs?login=' + item.id)).body.entries.filter(entry => entry.action === 'edit');
+  const kept = (await edits()).find(entry => entry.detail === 'hosts_kept');
+  assert.deepEqual(kept.fields, ['password', 'username']);
+  // Only an edit that no process can receive clears the grants, and says so.
+  const unusable = { ...rotated, password: 'fixture' + String.fromCharCode(0) + 'secret' };
+  const clearing = await call(path + '/edit', { revision: current.revision, entry: unusable });
+  assert.equal(clearing.status, 201);
+  assert.deepEqual(clearing.body, { saved: true, hostsCleared: 'not_usable_in_env' });
+  assert.equal(await grants.countBy({ login_id: item.id }), 0);
+  for (const key of [granted.key, sibling.key]) assert.equal((await issued(key, item.id))[pwName], undefined);
+  assert.deepEqual((await edits()).find(entry => entry.detail === 'hosts_cleared:not_usable_in_env')?.fields, ['password']);
+  current = (await call()).body.logins.find(r => r.id === item.id);
+  assert.deepEqual(current.hostIds, []);
+  // A usable login again stays owner only until the owner allows hosts.
+  assert.deepEqual((await call(path + '/edit', { revision: current.revision, entry: rotated })).body, { saved: true });
+  current = (await call()).body.logins.find(r => r.id === item.id);
+  assert.deepEqual(current.hostIds, []);
   // Removing the login removes its grants.
   await call(path + '/host', { revision: current.revision, hostIds: [granted.host.id, sibling.host.id] });
   current = (await call()).body.logins.find(r => r.id === item.id);
@@ -391,6 +413,21 @@ test('agents get logins and one-time codes only on request, and the owner sees e
   const restored = (await call()).body.logins.find(row => row.id === otpRow.id);
   await call('/logins/' + otpRow.id + '/host', { revision: restored.revision, hostIds: [granted.host.id] });
   assert.equal((await agent('otp', granted.key, { token, login: otpRow.id })).status, 200);
+  // Changing the password and the setup key keeps the host: the same program gets
+  // codes from the new key, and a new with-logins run gets the new password.
+  const newSecret = base32('ABCDEFGHIJKLMNOPQRST');
+  const rekey = (await call()).body.logins.find(row => row.id === otpRow.id);
+  assert.deepEqual((await call('/logins/' + otpRow.id + '/edit', { revision: rekey.revision,
+    entry: { ...withOtp, password: 'otp-password-2', totp: { secret: newSecret } } })).body, { saved: true });
+  assert.deepEqual((await call()).body.logins.find(row => row.id === otpRow.id).hostIds, [granted.host.id]);
+  const newBefore = totpCode({ secret: newSecret, digits: 6, period: 30, algorithm: 'SHA1' }).code;
+  const rekeyed = await agent('otp', granted.key, { token, login: otpRow.id });
+  const newAfter = totpCode({ secret: newSecret, digits: 6, period: 30, algorithm: 'SHA1' }).code;
+  assert.equal(rekeyed.status, 200);
+  assert.ok([newBefore, newAfter].includes(rekeyed.body.code));
+  const reissue = await agent('logins', granted.key, { logins: [otpRow.id], ...context });
+  assert.equal(reissue.status, 200);
+  assert.equal(reissue.body.env[prefix(otpRow.id) + '_PASSWORD'], 'otp-password-2');
   await ds.getRepository('PersonalVaultAccessLog').update({ request_id: issue.body.request_id, action: 'issue' }, { token_expires_at: new Date(0) });
   await refused(granted.key, { token, login: otpRow.id }, 'grant_expired');
 
@@ -411,7 +448,7 @@ test('agents get logins and one-time codes only on request, and the owner sees e
   assert.deepEqual([issueEntry.session_id, issueEntry.cli, issueEntry.command, issueEntry.detail],
     ['session-fixture', 'claude', 'node pay-login.mjs', 'payment page sign-in']);
   const otpEntries = entries.filter(entry => entry.action === 'otp');
-  assert.equal(otpEntries.length, 2);
+  assert.equal(otpEntries.length, 3);
   assert.ok(otpEntries.every(entry => entry.request_id === issue.body.request_id && entry.session_id === 'session-fixture'));
   const denied = entries.filter(entry => entry.action === 'denied');
   assert.deepEqual(denied.map(entry => entry.detail).sort(),
