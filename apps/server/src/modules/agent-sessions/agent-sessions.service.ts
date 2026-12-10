@@ -49,6 +49,7 @@ import type {
   AgentSessionRequestPayload,
 } from '../../common/types/stream-events';
 import { HOST_RPC_FAILED_STATUS, HOST_RPC_TIMEOUT_STATUS } from '../../common/host-rpc-status';
+import { operatorInstructionsForSession, type OperatorInstructions } from '../voice/operator-instructions';
 
 /** 컨트롤러가 HTTP 상태로 옮기는 도메인 오류. */
 export class AgentSessionError extends Error {
@@ -1677,6 +1678,8 @@ export class AgentSessionsService implements OnModuleDestroy {
       result = await this.rpc<Record<string, any>>(managerId, cli, sourceId ? 'new_conversation' : 'open', {
         account_id: accountId, session_id: sourceId ?? sessionId, cwd, title, credential_id: credentialId,
         config_defaults: configDefaults, runtime_profile: runtimeProfile, force: 'force' in input && input.force === true,
+        // 새 대화(new_conversation)는 다른 세션 id 로 열린다 — operator 로 등록된 것은 원래 세션이다.
+        ...(sessionId ? { operator_instructions: await this.operatorInstructions(managerId, cli, sessionId) } : {}),
       }, userId);
     } catch (err: any) {
       if (sourceId && err?.code === 'bad_request' && err.message.includes('Unknown RPC op')) {
@@ -1800,6 +1803,8 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (options.userPrompt && execution.session_check_paused) {
       await this.setSessionCheckPaused(accountId, managerId, cli, sessionId, false);
     }
+    // 상태를 보기 전에 읽는다 — 아래 판정부터 요청을 내보낼 때까지는 기다림이 없어야 한다(겹친 프롬프트가 둘 다 턴을 열지 않게).
+    const operatorInstructions = await this.operatorInstructions(managerId, cli, sessionId);
     const opensTurn = agentSessionAcceptsPrompt(state.status);
     if (!opensTurn && !options.duringTurn) {
       throw new AgentSessionError(409, 'session_busy', 'A turn is already in progress. Cancel it or wait for it to finish.');
@@ -1836,6 +1841,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       // prompt 도 세션을 (재)열 수 있는 경로다 — 기억된 설정과 backend 를 같이 보낸다.
       config_defaults: execution.config_defaults,
       runtime_profile: execution.runtime_profile,
+      operator_instructions: operatorInstructions,
       driver_user_id: userId,
     });
     return { turn_id: turnId, live };
@@ -1972,6 +1978,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       cwd: state.cwd, title: state.title, credential_id: execution.credential_id,
       config_defaults: execution.config_defaults,
       runtime_profile: execution.runtime_profile,
+      operator_instructions: await this.operatorInstructions(managerId, cli, sessionId),
       driver_user_id: userId,
     });
     return this.snapshot(state);
@@ -2031,6 +2038,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       cwd: state.cwd, title: state.title, credential_id: execution.credential_id,
       config_defaults: execution.config_defaults,
       runtime_profile: execution.runtime_profile,
+      operator_instructions: await this.operatorInstructions(managerId, cli, sessionId),
       driver_user_id: userId,
     });
     return this.snapshot(state);
@@ -2114,6 +2122,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       : await this.executionFor(accountId, managerId, cli, sessionId);
     accountId = execution.account_id;
     const credentialId = changes ? execution.credential_id : await this.rebindCredentialForRestart(userId, managerId, cli, sessionId, execution);
+    const operatorInstructions = await this.operatorInstructions(managerId, cli, sessionId);
     const state = this.live.get(liveKey(managerId, cli, sessionId))
       ?? await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: 'starting', driver_user_id: userId });
     state.status = 'starting';
@@ -2129,6 +2138,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       cwd: state.cwd, title: state.title, credential_id: credentialId,
       config_defaults: execution.config_defaults,
       runtime_profile: execution.runtime_profile,
+      operator_instructions: operatorInstructions,
       driver_user_id: userId,
     });
     return this.emitUpdate(state, 'restart');
@@ -2387,6 +2397,10 @@ export class AgentSessionsService implements OnModuleDestroy {
       updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : new Date().toISOString(),
       source: raw.source === 'awb' ? 'awb' : 'cli',
       size_bytes: typeof raw.size_bytes === 'number' ? raw.size_bytes : undefined,
+      // 1 이상의 유한한 수만 받는다 — 이 칸을 모르는 구버전 매니저, 0, 수가 아닌 값은 "모름"이라 칸 자체를 두지 않는다.
+      ...(typeof raw.context_tokens === 'number' && Number.isFinite(raw.context_tokens) && raw.context_tokens >= 1
+        ? { context_tokens: Math.round(raw.context_tokens) }
+        : {}),
     };
   }
 
@@ -2587,6 +2601,20 @@ export class AgentSessionsService implements OnModuleDestroy {
       timestamp: snap.updated_at,
     });
     return snap;
+  }
+
+  /**
+   * 세션을 (다시) 띄울 수 있는 요청에 싣는 operator 지침 — 등록된 operator 세션이면 `{ version, text }`, 아니면 null
+   * (docs/voice-operator.md "지침"). 지침을 못 읽어도 프롬프트는 보낸다: 그때는 필드를 비워(undefined) 매니저가
+   * 이미 받은 판을 그대로 쓰게 한다 — null 로 보내면 "operator 가 아니다" 로 읽힌다.
+   */
+  private async operatorInstructions(managerId: string, cli: string, sessionId: string): Promise<OperatorInstructions | null | undefined> {
+    try {
+      return await operatorInstructionsForSession(this.dataSource, { manager_id: managerId, cli, session_id: sessionId });
+    } catch (err: any) {
+      this.logService.warn('AgentSession', `operator instructions unavailable: ${err?.message ?? err}`);
+      return undefined;
+    }
   }
 
   private emitRequest(fields: Omit<AgentSessionRequestPayload, 'issued_at'>): void {

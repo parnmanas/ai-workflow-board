@@ -1,6 +1,13 @@
 import { SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY, validateSessionLaunchOptions } from './session-launch-options.js';
 import { SessionWorkspaces, sessionWorkflowInstruction, type SessionWorkspace } from './session-workspace.js';
 import { DIRECT_WORK_POLICY, isDirectWorkPolicyTitle } from './ticket-creation-policy.js';
+import {
+  composeOperatorInstructionsBlock,
+  operatorInstructionsEventPayload,
+  parseOperatorInstructions,
+  splitOperatorInstructionsBlock,
+  type OperatorInstructionsNotice,
+} from './operator-instructions.js';
 import { HOST_AWB_MCP_INSTRUCTION } from './awb-mcp-preference.js';
 // Agent Session (CLI 직접 세션) 러너 — docs/agent-sessions.md.
 //
@@ -122,6 +129,11 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   elicitation_content?: Record<string, unknown> | null;
   /** CLI 설정에 묶인 계정 Credential(open/prompt). 없으면 운영자 로그인 그대로. */
   credential_id?: string | null;
+  /**
+   * 세션을 (다시) 띄울 수 있는 op 에 실리는 operator 지침(operator-instructions.ts). 등록된 operator 세션이면
+   * `{ version, text }`, 아니면 `null`. 없으면(다른 op · 구버전 서버) 아무것도 바꾸지 않는다.
+   */
+  operator_instructions?: { version: string; text: string } | null;
   /** open — 세션 잠금을 쥔 **외부** 프로세스까지 종료하고 연다.
    *
    *  기본(false)에서도 AWB 가 띄운 유령 ACP 어댑터는 알아서 정리한다. 이 플래그가 여는
@@ -297,6 +309,13 @@ interface LiveSession {
   stateSeq: number;
   publishedState?: AgentSessionStatePatch;
   queuedStatus?: string;
+  /**
+   * 이 프로세스가 받은 operator 지침의 판 — 시스템 지침으로 넣었거나 턴 앞에 전문을 붙였을 때 찍는다. 요청의 판과
+   * 다르면 다음 새 턴 앞에 새 전문을 한 번 붙인다. `null` = 받은 적 없다(operator 가 아니거나, 아직 첫 턴 전).
+   */
+  operatorInstructionsVersion: string | null;
+  /** 시스템 지침으로 넣고 떴다 — 첫 턴 앞에 한 줄 "시스템 지침 적용" 표시를 붙여야 한다(대화에 남은 예전 판 대신). */
+  operatorInstructionsApplied: boolean;
   /** 이 프로세스에 적용된 CLI 설정 credential('' = 운영자 로그인). 바인딩이 바뀌면 재오픈한다. */
   credentialId: string;
   /** 자격증명의 출처 — 매니저가 아는 사실. 어댑터가 알려 주는 신원과 합쳐 `auth` 로 보고한다. */
@@ -765,9 +784,16 @@ export class AgentSessionRunner {
             await this.#reply(requestId, op, { ok: false, error: 'Session not found on this Runtime Host.', code: 'not_found' });
             return;
           }
+          const session = info.session ?? (live ? this.#summaryOf(live) : null);
+          // 지금 컨텍스트 크기 — 실행 중이어도 기록에서 읽는다(usage 를 보고하지 않는 어댑터가 있다). 모르면 칸을 싣지 않는다.
+          const contextTokens = await this.#store.readContextTokens(cli, sessionId);
           await this.#reply(requestId, op, {
             ok: true,
-            result: { session: info.session ?? (live ? this.#summaryOf(live) : null), settings: info.settings, live: live ? this.#stateOf(live) : null },
+            result: {
+              session: session && contextTokens !== undefined ? { ...session, context_tokens: contextTokens } : session,
+              settings: info.settings,
+              live: live ? this.#stateOf(live) : null,
+            },
           });
           return;
         }
@@ -1109,6 +1135,13 @@ export class AgentSessionRunner {
       // 글자 그대로 'new' 를 보내서, AWB 에서 새로 연 세션은 다시 띄우기 전까지 어느 세션의 연결인지 알 수 없었다.
       const sessionIdForMcp = requestedSessionId || `pending-${randomUUID()}`;
       const mcpServers = this.#options.mcpServers ? this.#options.mcpServers(sessionIdForMcp) : this.#defaultMcpServers(sessionIdForMcp);
+      // operator 세션이면 지침을 시스템 지침으로 넣는다(그 CLI 에 통로가 있을 때). 통로가 없으면 받은 판을 비워 두어
+      // 첫 턴 앞에 전문이 붙게 한다(#operatorInstructionsBlock).
+      const operatorInstructions = parseOperatorInstructions(request.operator_instructions) ?? null;
+      const systemMeta = operatorInstructions ? cliSessions(cli)?.systemInstructions?.sessionMeta(operatorInstructions.text) : undefined;
+      if (operatorInstructions) {
+        log(`${tag} operator instructions v${operatorInstructions.version}: ${systemMeta ? 'system prompt' : 'first turn (no system channel for this CLI)'}`);
+      }
 
       live = {
         workspace,
@@ -1147,6 +1180,8 @@ export class AgentSessionRunner {
         seq: 0,
         stateSeq: 0,
         nonce: randomUUID().slice(0, 8),
+        operatorInstructionsVersion: systemMeta && operatorInstructions ? operatorInstructions.version : null,
+        operatorInstructionsApplied: !!systemMeta,
         credentialId: request.credential_id || '',
         authSource: auth.source,
         authStatus: null,
@@ -1170,7 +1205,9 @@ export class AgentSessionRunner {
         if (!loadSupported) {
           throw Object.assign(new Error(`The ${cli} ACP adapter cannot resume existing sessions (no loadSession capability).`), { code: 'resume_unsupported' });
         }
-        const attemptLoad = () => this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.loadSession({ sessionId: requestedSessionId, cwd, mcpServers }));
+        const attemptLoad = () => this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.loadSession({
+          sessionId: requestedSessionId, cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
+        }));
         live.loading = true;
         try {
           let loaded: unknown;
@@ -1189,7 +1226,9 @@ export class AgentSessionRunner {
           live.loading = false;
         }
       } else {
-        const created = await this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.newSession({ cwd, mcpServers }));
+        const created = await this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.newSession({
+          cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
+        }));
         if (request.op === 'new_conversation' && (created.sessionId === request.session_id || this.#live.has(this.#key(cli, created.sessionId)))) {
           throw new Error('The adapter returned an existing session instead of a new conversation.');
         }
@@ -1817,10 +1856,14 @@ export class AgentSessionRunner {
     }
     const { turnId, text, images, request } = prompt;
     // Native slash commands must remain unwrapped for adapter command dispatch.
-    const instruction = text.trimStart().startsWith('/') ? '' : [
+    const slashCommand = text.trimStart().startsWith('/');
+    // operator 지침의 판이 바뀌었으면(또는 이 프로세스가 아직 받지 못했으면) 이 턴 앞에 한 번 붙인다.
+    const operatorNotice = slashCommand ? null : this.#operatorInstructionsNotice(live, request);
+    const instruction = slashCommand ? '' : [
       DIRECT_WORK_POLICY,
       live.hasHostAwbMcp && HOST_AWB_MCP_INSTRUCTION,
       sessionWorkflowInstruction(live.workspace),
+      operatorNotice?.block,
     ].filter(Boolean).join('\n\n');
     const content = this.#promptContent(live, turnId, text, images, instruction);
     if (!content) return;
@@ -1833,6 +1876,11 @@ export class AgentSessionRunner {
       await this.#store.touchAwbSession(live.cli, live.sessionId, { title: live.title }).catch(() => undefined);
     }
     this.#enqueue(live, [{ type: 'turn', payload: { phase: 'started' }, turn_id: turnId }], { status: 'busy', title: live.title, reason: 'turn_started' });
+    if (operatorNotice) {
+      // 기록을 다시 읽을 때와 같은 모양으로 남긴다 — 화면이 접어서 보여 주고, 펼치면 붙인 글이 보인다.
+      const block = splitOperatorInstructionsBlock(operatorNotice.block).block;
+      if (block) this.#enqueue(live, [{ type: 'system', payload: operatorInstructionsEventPayload(block), turn_id: turnId }]);
+    }
     // 보낸 이미지는 에코로 그린다 — 받은 이미지와 같은 `image` 파이프라인이라 전사·다시열기·
     // 이미지 RPC 가 그대로 동작한다(다시열기는 opencode `file` 파트에서 같은 그림을 복원한다).
     for (const valid of validImages) this.#emitImage(live, { ...valid, uri: '' }, turnId);
@@ -1847,6 +1895,9 @@ export class AgentSessionRunner {
         // 어댑터 쪽 턴은 여기서 끝났다 — 남은 출력을 흘려보내는 동안 온 프롬프트는 끼워 넣지 않고 다음 턴으로 보낸다.
         if (live.turn?.turnId === turnId) live.turn.settled = true;
       });
+      // 어댑터가 이 턴을 받아 끝냈다 — 붙인 지침을 받은 것으로 찍는다. 턴이 실패했으면 찍지 않아 다음 턴에 다시 붙는다
+      // (한 번 더 받는 쪽이 못 받는 쪽보다 낫다).
+      operatorNotice?.commit();
       this.#flushBuffers(live, turnId);
       const events: AgentSessionEventInput[] = [];
       const responseUsage = normalizeSessionUsage({
@@ -1914,6 +1965,37 @@ export class AgentSessionRunner {
         if (next && !live.closing && !live.exited) await this.#runPrompt(live, next);
       }
     }
+  }
+
+  /**
+   * 이 턴 앞에 붙일 operator 지침 블록(operator-instructions.ts). 요청이 지침을 싣고 왔고 프로세스가 받은 판과 다르면
+   * 전문을, 시스템 지침으로 넣고 뜬 뒤 첫 턴이면 한 줄 표시를, 서버가 "operator 가 아니다"(`null`)라고 했는데 받은
+   * 판이 있으면 해제를 붙인다. 요청에 필드가 없으면(매니저가 스스로 만든 프롬프트 · 구버전 서버) 판을 건드리지 않는다.
+   */
+  #operatorInstructionsNotice(live: LiveSession, request: AgentSessionRequest | undefined): { kind: OperatorInstructionsNotice; version: string | null; block: string; commit: () => void } | null {
+    const wanted = parseOperatorInstructions(request?.operator_instructions);
+    if (wanted === null) {
+      if (!live.operatorInstructionsVersion) return null;
+      return {
+        kind: 'released', version: null, block: composeOperatorInstructionsBlock('released'),
+        commit: () => { live.operatorInstructionsVersion = null; live.operatorInstructionsApplied = false; },
+      };
+    }
+    if (wanted && wanted.version !== live.operatorInstructionsVersion) {
+      const kind = live.operatorInstructionsVersion ? 'changed' : 'initial';
+      return {
+        kind, version: wanted.version, block: composeOperatorInstructionsBlock(kind, wanted),
+        commit: () => { live.operatorInstructionsVersion = wanted.version; live.operatorInstructionsApplied = false; },
+      };
+    }
+    if (live.operatorInstructionsApplied && live.operatorInstructionsVersion) {
+      const version = live.operatorInstructionsVersion;
+      return {
+        kind: 'applied', version, block: composeOperatorInstructionsBlock('applied', { version, text: '' }),
+        commit: () => { live.operatorInstructionsApplied = false; },
+      };
+    }
+    return null;
   }
 
   async #dispatchDeferredPrompt(live: LiveSession, prompt: QueuedPrompt, fallback?: AgentSessionRequest): Promise<void> {

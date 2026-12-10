@@ -14,6 +14,8 @@ import {
   defaultBranchOptions,
   emptyProjectForm,
   isProjectFormDirty,
+  normalizeProjectCompletion,
+  projectCompletionOptions,
   projectCredentialChoices,
   projectToForm,
   testConnectionView,
@@ -230,6 +232,17 @@ export default function ProjectForm({ project, accountId, credentials, hosts, on
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: tokens.colors.textStrong, cursor: 'pointer' }}>
         <input type="checkbox" checked={form.usePr} onChange={(e) => set({ usePr: e.target.checked })} />
         {translate('Pull Request 로 반영 (끄면 직접 fast-forward 머지)')}</label>
+
+      <div>
+        <Select
+          label={translate('Delegated work goes up to')}
+          value={form.completionDefault}
+          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ completionDefault: normalizeProjectCompletion(e.target.value) })}
+          options={projectCompletionOptions()}
+        />
+        <div style={HELP}>
+          {translate('Operators put this into the prompt when they hand work to a session in this project\'s folder.')}</div>
+      </div>
 
       <div>
         <label style={LABEL}>{translate('Clone 정책')}</label>

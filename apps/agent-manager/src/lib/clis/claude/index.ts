@@ -106,6 +106,11 @@ export const claudeModule = defineCliModule({
         { value: 'bypassPermissions', name: '--dangerously-skip-permissions', description: 'Skip tool permission prompts. The CLI can reject this mode when host policy or root execution forbids it.' },
       ],
     }],
+    // claude-agent-acp 는 new · load 모두에서 `_meta.systemPrompt` 를 받는다 — 객체는 claude_code preset 에 덧붙는
+    // 옵션이다(`{ append }`). 그래서 컴팩션 뒤에도, 프로세스를 다시 띄워도 지침이 남는다.
+    systemInstructions: {
+      sessionMeta: (text) => ({ systemPrompt: { append: text } }),
+    },
     async detect(_env, findOnPath) {
       return !!(await findOnPath('claude-agent-acp')) || !!(await findOnPath('claude'));
     },

@@ -11,10 +11,12 @@ import { LogService } from '../../services/log.service';
 import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { cachedOperators } from './operator-config';
 import { OperatorDecisionService, type DecisionCaller } from './operator-decision.service';
+import type { OperatorEntry } from './operator-config';
 import {
   PROPOSAL_OPEN_STATUSES,
   PROPOSAL_REASON_MAX_CHARS,
   PROPOSAL_TEXT_MAX_CHARS,
+  PROPOSAL_VIA_DIRECT,
   composeOperatorTaskPrompt,
   proposalView,
   type SessionProposalView,
@@ -162,6 +164,68 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
     return this.emit(row, 'proposed');
   }
 
+  /**
+   * 직접 위임 — 사용자가 operator 에게 직접 시킨 일을 승인 없이 바로 보낸다(MCP `send_session_message`,
+   * 2026-12-10 사용자 결정). **사용자가 시작한 operator 턴에서만**: 보고 턴 · 점검 턴 · 다른 operator 가 시킨 작업
+   * 턴에서는 믿을 수 없는 글이 섞여 있으므로 제안만 남길 수 있다(호출자 `SessionMessagesService` 가 이미 그 문을
+   * 확인하고 부른다 — 여기서 한 번 더 본다).
+   *
+   * 승인된 제안과 **같은 배달 경로**를 탄다: 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 보낸다(`queued`).
+   * 그래서 배달 규칙이 그대로다 — 받는 세션이 operator 면 그 턴은 작업 턴으로 표시돼 승인 권한이 새지 않고, 보낸
+   * 턴(`delivered_turn_id`)이 끝나면 결과가 `delegated` 로 **맡긴 operator 에게** 돌아간다.
+   */
+  async sendDirect(
+    operator: OperatorEntry,
+    userId: string,
+    input: { manager_id: string; cli: string; session_id: string; text: string; account_id: string },
+  ): Promise<SessionProposalView> {
+    const turnId = this.decisions.requireUserTurn(operator);
+    const text = typeof input.text === 'string' ? input.text.trim() : '';
+    if (!text) throw new OperatorProposalError(400, 'text_required', 'Write the prompt you want the session to receive.');
+    const { manager_id: managerId, cli, session_id: sessionId } = input;
+    if (!managerId || !cli || !sessionId) throw new OperatorProposalError(400, 'target_required', 'manager_id, cli and session_id are required.');
+    const live = this.sessions.liveSnapshot(managerId, cli, sessionId);
+    if (live?.driver_user_id && live.driver_user_id !== userId) {
+      throw new OperatorProposalError(403, 'not_this_user', 'That session is driven by someone other than the user you work for — AWB does not send work there.');
+    }
+    const execution = await this.dataSource.getRepository(AgentSessionExecution).findOne({ where: { manager_id: managerId, cli, session_id: sessionId } });
+    const now = new Date();
+    const row = await this.repo.save(this.repo.create({
+      account_id: execution?.account_id || input.account_id || operator.account_id || '',
+      user_id: userId,
+      operator_id: operator.id,
+      operator_name: operator.name,
+      origin: 'user',
+      manager_id: managerId,
+      cli,
+      session_id: sessionId,
+      target_title: (live?.title || '').slice(0, 300),
+      text,
+      reason: '',
+      status: 'queued',
+      decided_by: userId,
+      decided_via: PROPOSAL_VIA_DIRECT,
+      decided_at: now,
+    }));
+    this.logService.info('Voice', `operator "${operator.name}" sent work straight to a session in a user-started turn`, {
+      proposal_id: row.id, operator_id: operator.id, user_id: userId, operator_turn_id: turnId,
+      manager_id: managerId, cli, session_id: sessionId, chars: text.length,
+    });
+    this.#queuedTargets.add(targetKey(row));
+    const delivered = await this.deliver(row);
+    if (delivered.status === 'failed') {
+      // 바로 보내려다 실패했다 — 사유를 operator 에게 돌려주고 행은 거둔다. 실패로 남기면 화면의 Retry 와
+      // operator 의 재시도가 같은 일을 두 번 보낼 수 있다.
+      await this.repo.update({ id: row.id, status: 'failed' }, { status: 'withdrawn', decided_via: PROPOSAL_VIA_DIRECT });
+      const closed = await this.repo.findOne({ where: { id: row.id } });
+      if (closed) await this.emit(closed, 'withdrawn');
+      throw new OperatorProposalError(502, 'delivery_failed', delivered.error || 'The session did not take the prompt.');
+    }
+    // 대상이 턴 중이라 기다리게 됐으면 화면에 대기 카드를 띄운다(사용자가 Cancel 할 수 있다). 바로 간 것은
+    // `deliver` 가 이미 sent 를 알렸다.
+    return delivered.status === 'queued' ? this.emit(row, 'approved') : delivered;
+  }
+
   /** 사용자가 말로 승인했다 — 그 사용자가 시작한 operator 턴에서만. */
   async sendByVoice(caller: DecisionCaller | undefined, proposalId: string): Promise<SessionProposalView> {
     const operator = await this.decisions.operatorFor(caller);
@@ -259,15 +323,16 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
       const fresh = await this.repo.findOne({ where: { id: row.id } });
       if (!fresh || fresh.status !== 'queued') return this.view(fresh ?? row);
       try {
-        const { turn_id } = await this.sessions.promptOnBehalf(
-          fresh.account_id, fresh.user_id, fresh.manager_id, fresh.cli, fresh.session_id,
-          composeOperatorTaskPrompt(fresh.operator_name, fresh.text),
-        );
-        // 대상이 operator 세션이면 이 턴을 작업 턴으로 표시 — 그 operator 의 "사용자 턴" 으로 세어져
-        // 말로 승인·전달하는 힘이 새지 않게 한다(배달에 성공해 턴이 생겼을 때만 표시한다).
+        // 대상이 operator 세션이면 이 턴을 작업 턴으로 표시 — 그 operator 의 "사용자 턴" 으로 세어져 말로
+        // 승인·전달하거나 바로 보내는 힘이 새지 않게 한다. 요청이 매니저로 나가기 **전에** 표시한다: 턴 시작
+        // 이벤트가 먼저 돌아와도 대화로 세어지지 않게(표시는 그 턴 id 에만 걸리므로 배달이 실패해도 무해하다).
         const targetIsOperator = (await cachedOperators(this.dataSource).catch(() => []))
           .some((op) => op.manager_id === fresh.manager_id && op.cli === fresh.cli && op.session_id === fresh.session_id);
-        if (targetIsOperator) this.reports.noteOperatorTaskTurn(turn_id);
+        const { turn_id } = await this.sessions.promptOnBehalf(
+          fresh.account_id, fresh.user_id, fresh.manager_id, fresh.cli, fresh.session_id,
+          composeOperatorTaskPrompt(fresh.operator_name, fresh.text, fresh.decided_via === PROPOSAL_VIA_DIRECT),
+          { beforeDispatch: (turnId) => { if (targetIsOperator) this.reports.noteOperatorTaskTurn(turnId); } },
+        );
         await this.repo.update({ id: fresh.id, status: 'queued' }, { status: 'sent', delivered_turn_id: turn_id });
         this.logService.info('Voice', `sent an approved operator proposal to its session`, {
           proposal_id: fresh.id, operator: fresh.operator_name, turn_id,

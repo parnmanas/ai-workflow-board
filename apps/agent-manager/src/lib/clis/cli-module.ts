@@ -128,6 +128,11 @@ export interface CliSessionSummary {
   updated_at: string;
   source: 'cli' | 'awb';
   size_bytes?: number;
+  /**
+   * 지금 이 세션의 모델 컨텍스트가 담고 있는 토큰 수 — **가장 최근 모델 호출 하나의 입력 쪽**(캐시 포함)이다.
+   * 턴이나 세션의 합계가 아니다. 모르면 싣지 않는다(0 을 지어내지 않는다).
+   */
+  context_tokens?: number;
 }
 
 /**
@@ -262,6 +267,12 @@ export interface CliSessionStoreDriver {
    * 절대 throw 하지 않는다 — 못 읽으면 `null`.
    */
   readLatestUsage?(ctx: CliSessionStoreContext, sessionId: string): Promise<SessionUsage | null>;
+  /**
+   * 세션 하나의 지금 컨텍스트 크기 — 요약의 `context_tokens` 와 같은 값이다(가장 최근 모델 호출의 입력 토큰).
+   * 목록은 `listSessions` 가 요약마다 실어 주고, 세션 하나를 묻는 조회(`info` RPC)가 이것을 부른다 — 목록보다
+   * 멀리(더 큰 꼬리) 읽어도 된다. 모르면 `null`. 절대 throw 하지 않는다.
+   */
+  readContextTokens?(ctx: CliSessionStoreContext, sessionId: string): Promise<number | null>;
 }
 
 export interface CliSessionSpec {
@@ -278,6 +289,15 @@ export interface CliSessionSpec {
   readonly storeSubdir?: string;
   /** Process-local adapter env. Saved session settings can override CLI defaults before new/load. */
   adjustEnv?(env: Record<string, string>, configDefaults?: Readonly<Record<string, string | boolean>>): void;
+  /**
+   * 세션 시스템 지침의 통로 — operator 지침처럼 "이 세션은 언제나 이것을 따른다" 는 글을 세션을 띄울 때 넣는 방법
+   * (operator-instructions.ts). ACP `session/new` · `session/load` 의 `_meta` 로 넣는다(claude `systemPrompt.append`).
+   * **재개한 세션에도 적용되는** 통로만 선언한다 — operator 는 이미 있는 세션을 등록하는 것이라 재개가 기본 경로다.
+   * 선언하지 않은 CLI 는 통로가 없다고 보고 프로세스의 첫 턴 앞에 전문을 붙인다 — 조용히 빠뜨리지 않는다.
+   */
+  readonly systemInstructions?: {
+    sessionMeta(text: string): Record<string, unknown>;
+  };
   /** Claude backend profile 을 세션에 적용할 수 있는가. */
   readonly supportsBackendProfile?: boolean;
   /** 기록 스캐너. 없으면 목록/기록은 AWB 인덱스만으로 답한다(hermes). */

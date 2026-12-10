@@ -1,4 +1,4 @@
-import { stripDirectWorkPolicy } from '../../ticket-creation-policy.js';
+import { operatorInstructionsEventPayload } from '../../operator-instructions.js';
 // opencode 세션 기록 스캐너.
 //
 // opencode 는 파일이 아니라 SQLite(`~/.local/share/opencode/opencode.db`, WAL)에 세션을
@@ -25,10 +25,11 @@ import {
   type HistoryEvent,
   isRecord,
   isSyntheticPrompt,
+  splitManagerPromptPrefix,
   parseJsonObject,
   toEpochMs,
 } from '../../agent-session-history.js';
-import { normalizeSessionUsage, usageEventPayload, type SessionUsage } from '../../session-usage.js';
+import { normalizeSessionUsage, sumTokens, usageEventPayload, type SessionUsage } from '../../session-usage.js';
 import { sniffImageMime } from '../../session-local-image.js';
 import { sessionFailureDetails } from '../../session-failure.js';
 import type { CliSessionStoreContext, CliSessionStoreDriver, CliSessionSummary } from '../cli-module.js';
@@ -110,7 +111,41 @@ export function opencodeUsageFromPart(part: Record<string, any> | null): Session
   });
 }
 
-async function query<T>(ctx: CliSessionStoreContext, sql: string, options: { history?: boolean } = {}): Promise<T[]> {
+/**
+ * `tokens`(assistant 메시지와 `step-finish` 가 같은 모양이다) → 그 모델 호출이 **본** 컨텍스트 크기:
+ * input + cache.read + cache.write. `tokens.input` 은 캐시를 뺀 값이라 하나만 보면 1,530 같은 수가 나온다
+ * (실측: input 1,530 · cache.read 291,057).
+ */
+export function opencodeContextTokens(tokens: unknown): number | undefined {
+  if (!isRecord(tokens)) return undefined;
+  const cache = isRecord(tokens.cache) ? tokens.cache : {};
+  return sumTokens(tokens.input, cache.read, cache.write);
+}
+
+/**
+ * 세션의 **가장 최근 모델 호출**을 고르는 부질의 — assistant 메시지 하나가 호출 하나이고 `data.tokens` 가 그 호출의
+ * usage 다. 입력이 0 인 메시지(오류·중단으로 호출이 끝나지 않은 것)는 건너뛴다. `message` 의
+ * (session_id, time_created, id) 인덱스를 뒤에서부터 타므로 세션마다 몇 행만 읽는다.
+ */
+function lastCallSql(sessionRef: string): string {
+  const tokens = (path: string) => `COALESCE(json_extract(m.data, '$.tokens.${path}'), 0)`;
+  return "SELECT json_object('tokens', json_extract(m.data, '$.tokens'), 'summary', json_extract(m.data, '$.summary')) "
+    + `FROM message m WHERE m.session_id = ${sessionRef} AND json_extract(m.data, '$.role') = 'assistant' `
+    + `AND ${tokens('input')} + ${tokens('cache.read')} + ${tokens('cache.write')} > 0 `
+    + 'ORDER BY m.time_created DESC, m.id DESC LIMIT 1';
+}
+
+/**
+ * `lastCallSql` 의 결과 → 지금 컨텍스트 크기. 압축 요약 호출(`summary: true`)의 입력은 압축 **전** 대화 전체라
+ * (실측 548,062) 그 뒤에 답이 올 때까지는 모른다고 답한다.
+ */
+function contextTokensOfLastCall(value: unknown): number | undefined {
+  const call = parseJsonObject(value);
+  if (!call || call.summary === true || call.summary === 1) return undefined;
+  return opencodeContextTokens(call.tokens);
+}
+
+async function query<T>(ctx: CliSessionStoreContext, sql: string, options: { history?: boolean; strict?: boolean } = {}): Promise<T[]> {
   // runToFile 우선 — 위 주석의 파이프 잘림 회피. 없는 옛 호출자(테스트)는 pipe 그대로.
   const run = ctx.runToFile ?? ctx.exec;
   try {
@@ -125,6 +160,7 @@ async function query<T>(ctx: CliSessionStoreContext, sql: string, options: { his
         : 'database query failed';
       throw Object.assign(new Error(`Unable to read OpenCode session history: ${reason}. Retry after checking OpenCode on the Runtime Host.`), { code: 'history_read_failed' });
     }
+    if (options.strict) throw err;
     return [];
   }
 }
@@ -200,12 +236,19 @@ export const opencodeSessionStore: CliSessionStoreDriver = {
 
   /** `time_archived` 가 찍힌 세션은 opencode 에서 보관 처리된 것이므로 제외한다. */
   async listSessions(ctx) {
-    const rows = await query<Record<string, unknown>>(
-      ctx,
-      'SELECT id, directory, title, time_created, time_updated FROM session '
+    const select = (columns: string) => `SELECT ${columns} FROM session `
       + 'WHERE time_archived IS NULL AND parent_id IS NULL '
-      + `ORDER BY time_updated DESC LIMIT ${ctx.listLimit}`,
-    );
+      + `ORDER BY time_updated DESC LIMIT ${ctx.listLimit}`;
+    const columns = 'id, directory, title, time_created, time_updated';
+    // 컨텍스트 크기를 같은 질의에 싣는다 — 질의 하나가 opencode 프로세스 하나(약 1초)라 따로 물으면 목록이 그만큼
+    // 늦어진다. 그 열 때문에 질의가 깨지면(message 모양이 다른 버전) 열 없이 다시 묻는다: 목록이 통째로 비면 안 된다.
+    // opencode 가 없거나 멎은 경우는 다시 물어도 같으므로 빈 목록으로 답한다.
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await query<Record<string, unknown>>(ctx, select(`${columns}, (${lastCallSql('session.id')}) AS last_call`), { strict: true });
+    } catch (err: any) {
+      rows = err?.code === 'ENOENT' || err?.code === 'ETIMEDOUT' ? [] : await query<Record<string, unknown>>(ctx, select(columns));
+    }
     const out: CliSessionSummary[] = [];
     for (const row of rows) {
       if (!isRecord(row)) continue;
@@ -216,6 +259,7 @@ export const opencodeSessionStore: CliSessionStoreDriver = {
       // 둘 다 없으면 0 으로 접어 목록에는 남긴다(정렬 맨 뒤로 간다).
       const created = toEpochMs(row.time_created);
       const updated = toEpochMs(row.time_updated) ?? created ?? 0;
+      const contextTokens = contextTokensOfLastCall(row.last_call);
       out.push({
         cli: 'opencode',
         session_id: id,
@@ -224,9 +268,16 @@ export const opencodeSessionStore: CliSessionStoreDriver = {
         created_at: created === null ? null : new Date(created).toISOString(),
         updated_at: new Date(updated).toISOString(),
         source: 'cli',
+        ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
       });
     }
     return out;
+  },
+
+  /** 세션 하나의 가장 최근 모델 호출만 질의한다 — 목록과 같은 부질의다. */
+  async readContextTokens(ctx, sessionId) {
+    const [row] = await query<Record<string, unknown>>(ctx, `SELECT (${lastCallSql(`'${sessionId}'`)}) AS last_call`);
+    return contextTokensOfLastCall(row?.last_call) ?? null;
   },
 
   /**
@@ -275,7 +326,10 @@ export const opencodeSessionStore: CliSessionStoreDriver = {
       switch (part.type) {
         case 'text': {
           const rawText = typeof part.text === 'string' ? part.text : '';
-          const text = role === 'user' ? stripDirectWorkPolicy(rawText) : rawText;
+          // 매니저가 턴 앞에 붙인 operator 지침 블록은 사용자 말이 아니다 — 떼어서 system 이벤트로 남긴다.
+          const prefix = role === 'user' ? splitManagerPromptPrefix(rawText) : null;
+          if (prefix?.operatorInstructions) push('system', operatorInstructionsEventPayload(prefix.operatorInstructions));
+          const text = prefix ? prefix.text : rawText;
           if (!text.trim()) break;
           // 사용자 턴에 CLI 가 끼워 넣는 컨텍스트(지침·환경 블록)는 프롬프트가 아니다.
           if (role === 'user') {

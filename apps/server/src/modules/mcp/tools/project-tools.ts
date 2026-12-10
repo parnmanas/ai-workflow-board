@@ -14,6 +14,7 @@ import { ok, err } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import { callerCanAccessAccount } from '../shared/authz';
 import { ProjectInputError } from '../../projects/projects.service';
+import { PROJECT_COMPLETION_VALUES } from '../../../common/project-completion';
 import type { ToolContext } from './context';
 
 export function registerProjectTools(server: McpServer, ctx: ToolContext): void {
@@ -34,7 +35,8 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'get_project',
-    'Get one project: repository url, default branch, use_pr, instructions, default assignee and `host_folders` — the main clone folder on each Runtime Host. ' +
+    'Get one project: repository url, default branch, use_pr, completion_default (how far work handed to a session goes: commit, push or deploy), ' +
+    'instructions, default assignee and `host_folders` — the main clone folder on each Runtime Host. ' +
     'When you work on this project on a host that has a folder, that folder is the project\'s canonical checkout there.',
     { project_id: z.string().describe('Project ID') },
     async ({ project_id }, extra: { sessionId?: string }) => {
@@ -61,6 +63,10 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
       credential_id: z.string().nullable().optional(),
       clone_policy: z.record(z.string(), z.any()).nullable().optional(),
       use_pr: z.boolean().optional().describe('Land through pull requests instead of direct fast-forward merges'),
+      completion_default: z.enum(PROJECT_COMPLETION_VALUES).optional().describe(
+        'How far work handed to a native CLI session in this project\'s folder goes by default: ' +
+        '"commit" = commit locally, do not push (the default); "push" = commit and push; "deploy" = commit, push and deploy.',
+      ),
       instructions: z.string().optional().describe('Shown to every agent working on the project (build/test commands, conventions)'),
       default_assignee: z.record(z.string(), z.any()).nullable().optional().describe('RuntimeSpec applied to new tickets of this project that name no assignee'),
       host_folders: z.array(z.object({ host_id: z.string(), path: z.string() })).optional(),

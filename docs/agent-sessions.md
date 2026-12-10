@@ -70,7 +70,7 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
 |---|---|
 | `list_session_hosts` | 이 Account 의 Runtime Host — `manager_id`·이름·`online`·세션 CLI·`last_seen_at`·등록된 project 폴더, 호출자 Host 는 `is_you` |
 | `list_session_folders` | Host 별 작업 폴더 — 경로·project·세션 수·실행 중 수·CLI·`last_used_at`. 세션 없는 project 폴더도 싣는다 |
-| `list_sessions` | 세션 목록(최근 사용 순) — 주소·제목·`cwd`·`created_at`·`last_used_at`·`status`·`model`·`effort`·`mode`·`opened_in_awb` |
+| `list_sessions` | 세션 목록(최근 사용 순) — 주소·제목·`cwd`·`created_at`·`last_used_at`·`status`·`model`·`effort`·`mode`·`context_tokens`·`opened_in_awb` |
 | `get_session_info` | 세션 하나 — 위 항목 + 설정별 출처, 기록 원문(CLI 버전·git branch·sandbox), AWB 상태(처음 연 시각·credential 이름·실행 snapshot) |
 
 - `list_sessions` 필터: `manager_id`·`cli`·`cwd`(그 폴더와 **하위 폴더** — 작업 트리 `.awb/wt/…` 도 포함, Windows 경로는
@@ -92,6 +92,24 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
   `effort`, 사람이 쓴 프롬프트의 `permissionMode`, Codex 는 마지막 `turn_context` 의 `model`·`effort`·`approval_policy`·
   `sandbox_policy` 와 `session_meta` 의 CLI 버전·branch 를 읽는다. 다른 CLI 는 아직 기록 설정이 없다(`record: null`).
   `info` 를 모르는 구버전 매니저면 `notes` 에 `manager_outdated` 를 싣고 목록에서 본 요약으로 답한다.
+- **`context_tokens`** 는 그 세션의 모델 컨텍스트가 지금 담고 있는 토큰 수다 — **가장 최근 모델 호출 하나의 입력 쪽**
+  (캐시 포함)이고, 턴이나 세션의 합계가 아니다. 일을 맡기기 전에 컨텍스트가 작은 세션을 고를 때 본다. `list_sessions` 는
+  `details` 없이도 싣고 `get_session_info` 도 싣는다. 모르면 칸이 없다(0 으로 채우지 않는다) — 답이 아직 없는 세션,
+  기록 저장소가 없는 CLI(hermes), usage 를 남기지 않는 provider, 이 칸을 모르는 구버전 매니저.
+  매니저가 CLI 기록에서 읽어 `list`·`info` RPC 의 세션 요약에 싣는다(실행 중인 세션도 기록에서 읽는다).
+
+  | CLI | 읽는 곳 |
+  |---|---|
+  | Claude | `<id>.jsonl` 의 마지막 main-chain assistant 레코드 `message.usage` 의 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`. 서브에이전트(sidechain)와 usage 가 0 인 합성 답은 건너뛴다 |
+  | Codex | rollout 의 마지막 `token_count` 의 `last_token_usage.input_tokens`(캐시 포함), `token_usage_record` 만 있으면 그 `usage.input_tokens`. 세션 누적(`total_token_usage`)·턴 합계(`turn_token_usage`)는 쓰지 않는다 — 전사의 usage 줄(`ctx`)도 같은 값이다 |
+  | OpenCode | 마지막 assistant 메시지(`message.data`)의 `tokens.input + tokens.cache.read + tokens.cache.write` |
+
+  압축 직후에는 압축 **전** 크기를 내지 않는다: Claude 는 `compact_boundary` 의 `compactMetadata.postTokens`, Codex 는 압축 뒤에
+  남는 `input_tokens: 0`·`total_tokens: <추정치>` 인 `token_count` 를 쓴다(둘 다 CLI 의 추정치라 다음 호출의 실제 입력과
+  다르다). 추정치가 없거나 OpenCode 의 압축 요약 호출(`summary: true`)이 마지막이면 다음 답이 올 때까지 칸이 없다.
+  Claude·Codex 는 파일 끝에서부터 줄 단위로 거꾸로 훑어 처음 만나는 값에서 멈춘다 — 목록은 세션마다 꼬리 1MiB, `info` 는
+  32MiB 까지 읽고, 답은 경로·크기·mtime 으로 기억해 파일이 그대로면 다시 읽지 않는다. 마지막 호출 뒤로 큰 줄만 1MiB 넘게
+  이어지는 세션은 목록에는 칸이 없고 `get_session_info` 가 찾는다. OpenCode 는 목록 질의에 부질의를 더해 한 번에 읽는다.
 - `send_session_message` 는 이 목록에 나오는 세션이면 받는다 — AWB 에서 연 적 없는(터미널에서만 쓰던) 세션도 된다. 주소는
   `locate()`(위의 id 찾기와 같은 순서)로 찾고, 주소만 받은 모르는 세션은 `info` 로 그 Host 에 있는지 먼저 확인한다(없는 id 로
   실행 설정을 고정하지 않게). 받는 세션이 돌고 있지 않으면 화면의 Connect 와 같은 `openSession` 으로 **먼저 연다** —

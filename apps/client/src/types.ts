@@ -1329,6 +1329,13 @@ export interface ProjectHostFolder {
   host_name?: string;
 }
 
+/**
+ * How far work handed to a session in a project's folder goes by default:
+ * commit locally / commit and push / commit, push and deploy. Mirror of
+ * apps/server/src/common/project-completion.ts — keep in sync.
+ */
+export type ProjectCompletion = 'commit' | 'push' | 'deploy';
+
 export interface Project {
   id: string;
   account_id: string;
@@ -1340,6 +1347,7 @@ export interface Project {
   // Parsed object (project ⊕ account default at dispatch). null = no override.
   clone_policy: ClonePolicy | null;
   use_pr: boolean;
+  completion_default: ProjectCompletion;
   instructions: string;
   // Applied to new tickets of this project that name no assignee.
   default_assignee: RuntimeSpecDraft | null;
@@ -1357,6 +1365,7 @@ export interface ProjectInput {
   credential_id?: string | null;
   clone_policy?: ClonePolicy | null;
   use_pr?: boolean;
+  completion_default?: ProjectCompletion;
   instructions?: string;
   default_assignee?: RuntimeSpecDraft | Record<string, any> | null;
 }
@@ -3446,6 +3455,19 @@ export interface VoiceOperator {
   created_at: string;
   created_by: string;
   updated_at: string;
+}
+
+/** 계정의 운영 지침(docs/voice-operator.md "지침") — operator 지침의 고칠 수 있는 부분. */
+export interface OperatorGuidance {
+  account_id: string;
+  /** 지금 쓰이는 글. `{{model.top}}` 같은 자리는 채우기 전 그대로다. */
+  guidance: string;
+  /** 따로 고치지 않아 기본값(위임 규칙)을 쓰고 있다. */
+  is_default: boolean;
+  default_guidance: string;
+  max_chars: number;
+  /** `{{model.<tier>}}` 에 들어갈 값 — Admin Settings `operator.model_tier.*`. */
+  model_tiers: Record<'top' | 'high' | 'standard' | 'light', string>;
 }
 
 /** 공급자 API 가 알려 준 목소리(Voice lab 의 목소리 고르기). */

@@ -96,6 +96,8 @@ export type AcpMcpServer =
 export interface AcpNewSessionRequest {
   cwd: string;
   mcpServers?: AcpMcpServer[];
+  /** 어댑터 확장 — claude-agent-acp 는 `systemPrompt`(`{ append }`)를 new · load 모두에서 받는다. */
+  _meta?: Record<string, unknown>;
 }
 
 export interface AcpNewSessionResponse {

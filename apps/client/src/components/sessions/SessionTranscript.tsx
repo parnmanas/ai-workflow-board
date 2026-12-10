@@ -7,7 +7,7 @@ import { tokens, alpha } from '../../tokens';
 import CodeBlock from '../common/CodeBlock';
 import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
 import { formatReceivedAt, usageSummaryParts } from './sessionTranscript.logic';
-import type { ElicitationFieldView, PermissionOptionView, TranscriptBlock } from './sessionTranscript.logic';
+import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, TranscriptBlock } from './sessionTranscript.logic';
 import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
 import MediaLightbox, { type MediaLightboxItem } from '../common/MediaLightbox';
 import { isAndroidApp } from '../../native/androidBridge';
@@ -165,16 +165,20 @@ function ReportPromptBlock({ text, createdAt }: { text: string; createdAt?: stri
   );
 }
 
-/** operator 가 제안하고 사용자가 승인한 작업 — 왼쪽 주황 카드로 그려 사용자 직접 입력과 구분한다. */
-function OperatorTaskPromptBlock({ text, operator, createdAt }: { text: string; operator: string; createdAt?: string }) {
+/**
+ * operator 가 보낸 작업 — 왼쪽 주황 카드로 그려 사용자 직접 입력과 구분한다. 제안을 사용자가 승인한 것과, 사용자가
+ * 시킨 일을 operator 가 바로 보낸 것(`direct`)을 라벨로 가른다.
+ */
+function OperatorTaskPromptBlock({ text, operator, createdAt, direct }: { text: string; operator: string; createdAt?: string; direct?: boolean }) {
   useLocale();
   const time = createdAt ? promptTime(createdAt) : '';
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
-      <SenderLabel align="left">🧭 {operator} {translate('제안 · 사용자 승인 — 내가 쓴 말이 아닙니다')}{time ? ` · ${time}` : ''}</SenderLabel>
+      <SenderLabel align="left">🧭 {operator} {direct ? translate('delegated this · the user asked for it — not written by me') : translate('제안 · 사용자 승인 — 내가 쓴 말이 아닙니다')}{time ? ` · ${time}` : ''}</SenderLabel>
       <div
         data-block="operator-task"
         data-origin="operator-task"
+        data-operator-task={direct ? 'direct' : 'approved'}
         style={{
           maxWidth: 860, alignSelf: 'flex-start',
           padding: '9px 13px', borderRadius: tokens.radii.md,
@@ -187,6 +191,38 @@ function OperatorTaskPromptBlock({ text, operator, createdAt }: { text: string; 
       >
         {text}
       </div>
+    </div>
+  );
+}
+
+/**
+ * AWB 가 턴 앞에 붙인 operator 지침 — 사람이 쓴 말이 아니라서 접어 두고, 펼치면 붙인 글을 보여 준다.
+ * 시스템 지침으로 들어간 판은 붙인 글이 한 줄 표시뿐이다(전문은 operator 설정에서 본다).
+ */
+function OperatorInstructionsBlock({ note }: { note: OperatorInstructionsNote }) {
+  useLocale();
+  const summary = note.kind === 'released' ? translate('Operator instructions withdrawn — this session is no longer an operator')
+    : note.kind === 'applied' ? translate('Operator instructions v{0} — in the system prompt since the session started', { 0: note.version })
+      : note.kind === 'changed' ? translate('Operator instructions changed — v{0} was added to this turn', { 0: note.version })
+        : translate('Operator instructions v{0} — added to this turn', { 0: note.version });
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
+      <SenderLabel align="left">{translate('🧭 AWB · operator instructions — not written by me')}</SenderLabel>
+      <details
+        data-block="operator-instructions"
+        data-operator-instructions={note.kind}
+        style={{
+          maxWidth: 860, padding: '8px 12px', borderRadius: tokens.radii.md, fontSize: 12.5,
+          background: tokens.colors.surfaceSubtle, border: `1px dashed ${tokens.colors.border}`,
+          borderLeft: `3px solid ${tokens.colors.accent}`,
+          color: tokens.colors.textSecondary, alignSelf: 'flex-start',
+        }}
+      >
+        <summary style={{ cursor: 'pointer' }}>{summary}</summary>
+        {note.detail && (
+          <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, color: tokens.colors.textMuted }}>{note.detail}</div>
+        )}
+      </details>
     </div>
   );
 }
@@ -1690,7 +1726,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
               return <ReportPromptBlock key={block.key} text={block.text} createdAt={block.createdAt} />;
             }
             if (origin === 'operator-task' || block.operatorTask) {
-              return <OperatorTaskPromptBlock key={block.key} text={block.text} operator={block.operatorTask || ''} createdAt={block.createdAt} />;
+              return <OperatorTaskPromptBlock key={block.key} text={block.text} operator={block.operatorTask || ''} createdAt={block.createdAt} direct={block.operatorTaskDirect} />;
             }
             if (origin === 'async-answer') {
               return <SystemPromptBlock key={block.key} origin="async-answer" label={translate('💬 질문 답변 자동 전달 · 시스템')} text={block.text} createdAt={block.createdAt} dropFirstLine />;
@@ -1772,6 +1808,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
               </Note>
             );
           case 'system':
+            if (block.operatorInstructions) return <OperatorInstructionsBlock key={block.key} note={block.operatorInstructions} />;
             return (
               <Note key={block.key} tone="muted">
                 {block.text}

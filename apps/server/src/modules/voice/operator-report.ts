@@ -45,6 +45,8 @@ export interface ReportedDelegation {
   operator_name: string;
   /** 보낸 프롬프트(출처 줄 없이). */
   task: string;
+  /** 사용자가 시킨 일을 operator 가 바로 보낸 것(send_session_message) — 아니면 제안을 사용자가 승인한 것. */
+  direct?: boolean;
 }
 
 /** 턴 안에서 정해진 것 — 권한 요청의 선택 · 질문의 답(누가 정했는지 포함). 끝난 턴의 보고에 실린다. */
@@ -151,7 +153,7 @@ const DETAIL_LABEL: Record<AnnouncementLanguage, Record<SessionReportKind, strin
 };
 
 /**
- * operator 에게 보내는 보고 프롬프트. 첫 줄의 지시는 지침(`operatorBrief`)과 같은 말을 되풀이한다 — 긴
+ * operator 에게 보내는 보고 프롬프트. 첫 줄의 지시는 지침(`operator-instructions.ts`)과 같은 말을 되풀이한다 — 긴
  * operator 세션에서 지침이 요약돼 흐려져도 보고 하나하나가 무엇을 해야 하는지 스스로 말하게.
  */
 export function composeReportPrompt(reports: readonly SessionReport[], lang: AnnouncementLanguage): string {
@@ -188,8 +190,8 @@ export function composeReportPrompt(reports: readonly SessionReport[], lang: Ann
   }
   if (reports.some((r) => r.delegated)) {
     lines[0] += lang === 'ko'
-      ? ' "네가 시킨 작업" 표시가 붙은 건은 네가 제안하고 사용자가 승인한 작업의 결과입니다 — 결과를 그대로 옮기지 말고 무엇이 됐는지 1~2문장으로 요약하세요.'
-      : ' Items marked "your task" are results of work you proposed and the user approved — do not copy the result; summarise what happened in one or two sentences.';
+      ? ' "네가 시킨 작업" 표시가 붙은 건은 네가 다른 세션에 보낸 작업(사용자가 시켜서 바로 보냈거나, 제안을 사용자가 승인한 것)의 결과입니다 — 결과를 그대로 옮기지 말고 무엇이 됐는지 1~2문장으로 요약하세요.'
+      : ' Items marked "your task" are results of work you sent to another session (the user asked for it, or approved your proposal) — do not copy the result; summarise what happened in one or two sentences.';
   }
   // 소리로 읽히는 것은 답의 첫 문단뿐이다(speakable.ts toSpokenSummary) — 이미 등록된 operator 도 여기서 배운다.
   lines[0] += lang === 'ko'
@@ -204,7 +206,8 @@ export function composeReportPrompt(reports: readonly SessionReport[], lang: Ann
     lines.push(`${i + 1}. ${KIND_LABEL[lang][r.kind]} — ${s.manager_name} / ${s.cli_label}${title}${r.kind === 'finished' ? minutes(r.duration_ms, lang) : ''}${viewed}`);
     if (s.cwd) lines.push(`   ${lang === 'ko' ? '작업 폴더' : 'Folder'}: ${s.cwd}`);
     if (r.delegated) {
-      lines.push(`   ${lang === 'ko' ? `네가 시킨 작업(${r.delegated.operator_name}, 사용자 승인)` : `Your task (${r.delegated.operator_name}, user-approved)`}: "${clip(r.delegated.task, 300, lang)}"`);
+      const how = r.delegated.direct ? (lang === 'ko' ? '사용자 요청' : 'user-requested') : (lang === 'ko' ? '사용자 승인' : 'user-approved');
+      lines.push(`   ${lang === 'ko' ? `네가 시킨 작업(${r.delegated.operator_name}, ${how})` : `Your task (${r.delegated.operator_name}, ${how})`}: "${clip(r.delegated.task, 300, lang)}"`);
     }
     // 승인·질문은 답 전하기 줄이 같은 값을 싣는다. 그 밖의 보고에도 제안할 때 쓸 세션 참조를 단다.
     if (!r.request) lines.push(`   ${lang === 'ko' ? '세션' : 'Session'}: manager_id="${s.manager_id}", cli="${s.cli}", session_id="${s.session_id}"`);

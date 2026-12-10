@@ -7,6 +7,7 @@ import type {
   ClonePolicy,
   Credential,
   Project,
+  ProjectCompletion,
   ProjectHostFolder,
   ProjectInput,
   ProjectTestConnectionResult,
@@ -29,9 +30,33 @@ export interface ProjectFormState {
   credentialId: string;
   clonePolicy: ClonePolicyFormState;
   usePr: boolean;
+  completionDefault: ProjectCompletion;
   instructions: string;
   /** null = no default assignee (new tickets of this project stay unassigned). */
   defaultAssignee: RuntimeSpecDraft | null;
+}
+
+/**
+ * How far delegated work goes, in the order it escalates. The same three values
+ * the server accepts (apps/server/src/common/project-completion.ts) — the select
+ * offers exactly these.
+ */
+export const PROJECT_COMPLETION_VALUES: readonly ProjectCompletion[] = ['commit', 'push', 'deploy'];
+export const DEFAULT_PROJECT_COMPLETION: ProjectCompletion = 'commit';
+
+/** A missing or unknown value reads as the default, the stage that goes least far. */
+export function normalizeProjectCompletion(value: unknown): ProjectCompletion {
+  return PROJECT_COMPLETION_VALUES.includes(value as ProjectCompletion) ? (value as ProjectCompletion) : DEFAULT_PROJECT_COMPLETION;
+}
+
+const COMPLETION_LABELS: Record<ProjectCompletion, string> = {
+  get commit() { return translate('Commit (no push)'); },
+  get push() { return translate('Commit and push'); },
+  get deploy() { return translate('Commit, push and deploy'); },
+};
+
+export function projectCompletionOptions(): Array<{ value: ProjectCompletion; label: string }> {
+  return PROJECT_COMPLETION_VALUES.map((value) => ({ value, label: COMPLETION_LABELS[value] }));
 }
 
 export interface ProjectFormErrors {
@@ -49,6 +74,7 @@ export function emptyProjectForm(): ProjectFormState {
     credentialId: '',
     clonePolicy: EMPTY_CLONE_POLICY_FORM,
     usePr: false,
+    completionDefault: DEFAULT_PROJECT_COMPLETION,
     instructions: '',
     defaultAssignee: null,
   };
@@ -63,6 +89,7 @@ export function projectToForm(project: Project): ProjectFormState {
     credentialId: project.credential_id || '',
     clonePolicy: clonePolicyToForm(project.clone_policy),
     usePr: project.use_pr === true,
+    completionDefault: normalizeProjectCompletion(project.completion_default),
     instructions: project.instructions || '',
     defaultAssignee: project.default_assignee ? { ...project.default_assignee } : null,
   };
@@ -97,6 +124,7 @@ export function buildProjectPayload(
       credential_id: form.credentialId || null,
       clone_policy: clonePolicy,
       use_pr: form.usePr,
+      completion_default: form.completionDefault,
       instructions: form.instructions,
       default_assignee: form.defaultAssignee,
     },

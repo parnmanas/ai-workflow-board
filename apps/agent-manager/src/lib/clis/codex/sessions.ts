@@ -1,6 +1,6 @@
 import { codexUsageLimits } from './usage-limits.js';
 import type { SessionUsageLimits } from '../../session-usage-limits.js';
-import { stripDirectWorkPolicy } from '../../ticket-creation-policy.js';
+import { operatorInstructionsEventPayload } from '../../operator-instructions.js';
 // Codex 세션 기록 스캐너 — `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl`.
 
 import { stat } from 'node:fs/promises';
@@ -10,10 +10,14 @@ import {
   BoundedHistory,
   boundHistoryPayload,
   cleanTitle,
+  CONTEXT_SCAN_INFO_BYTES,
+  CONTEXT_SCAN_LIST_BYTES,
   HEAD_BYTES,
   type HistoryEvent,
   isRecord,
   isSyntheticPrompt,
+  splitManagerPromptPrefix,
+  latestContextTokens,
   latestRecordFields,
   parseLines,
   readChunk,
@@ -27,7 +31,7 @@ import {
   truncate,
   walkJsonl,
 } from '../../agent-session-history.js';
-import { normalizeSessionUsage, usageEventPayload, type SessionUsage } from '../../session-usage.js';
+import { normalizeSessionUsage, sumTokens, usageEventPayload, type SessionUsage } from '../../session-usage.js';
 import { LOCAL_IMAGE_MAX_BYTES, sniffImageMime } from '../../session-local-image.js';
 import type { CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionSummary } from '../cli-module.js';
 import { watchCodexAsyncQuestions } from './async-questions.js';
@@ -41,9 +45,14 @@ import { watchCodexAsyncQuestions } from './async-questions.js';
  * 빼지 않으면 캐시가 두 번 세어져 claude 와 같은 뜻이 되지 않는다.
  *
  * `last_token_usage` 가 그 턴의 값, `total_token_usage` 는 세션 누적이다. 전사는
- * 턴 단위로 보여 주므로 last 를 쓰고, 누적은 컨텍스트 점유로 따로 싣는다.
+ * 턴 단위로 보여 주므로 last 를 쓴다.
+ *
+ * 컨텍스트 점유(`context_tokens`)는 **가장 최근 API 호출 하나**(`call`)의 입력이다 — 누적이 아니다. 누적 total 은
+ * 호출마다 같은 컨텍스트를 다시 더해서 긴 세션에서는 창의 천 배를 넘는다(실측: 누적 365,509,828 · 마지막 호출의
+ * 입력 149,813 · 창 258,400 — 예전에는 누적을 실어 전사에 "ctx 365.5M/258.4k" 가 찍혔다). `token_count` 는
+ * `last_token_usage` 가 곧 그 호출이고, `token_usage_record` 는 턴 값이 그 턴 호출들의 합이라 호출을 따로 받는다.
  */
-export function codexUsageFromInfo(info: Record<string, any> | null): SessionUsage | null {
+export function codexUsageFromInfo(info: Record<string, any> | null, call?: Record<string, any> | null): SessionUsage | null {
   if (!info) return null;
   const last = isRecord(info.last_token_usage) ? info.last_token_usage : null;
   const total = isRecord(info.total_token_usage) ? info.total_token_usage : null;
@@ -58,10 +67,19 @@ export function codexUsageFromInfo(info: Record<string, any> | null): SessionUsa
     cacheWriteTokens: turn.cache_write_input_tokens,
     reasoningTokens: turn.reasoning_output_tokens,
     totalTokens: turn.total_tokens,
-    // 세션 누적 total 이 곧 현재 컨텍스트 점유에 가장 가까운 값이다.
-    contextTokens: total?.total_tokens,
+    contextTokens: codexCallContextTokens(call === undefined ? last : call),
     contextWindow: info.model_context_window,
   });
+}
+
+/**
+ * API 호출 하나의 usage → 그 호출이 본 컨텍스트 크기. codex 의 `input_tokens` 는 캐시를 포함하므로 그대로가 입력
+ * 전부다. 압축 직후에는 호출 없이 `input_tokens: 0 · total_tokens: <압축된 기록의 추정치>` 인 token_count 가 남는다
+ * (실측: 압축 전 입력 244,084 → 추정 42,230 → 다음 호출의 입력 34,582) — 그때는 그 추정치가 지금 크기다.
+ */
+function codexCallContextTokens(call: Record<string, any> | null): number | undefined {
+  if (!call) return undefined;
+  return sumTokens(call.input_tokens) ?? sumTokens(call.total_tokens);
 }
 
 /** 한 레코드에서 usage 를 뽑는다(event_msg `token_count` / `token_usage_record` 둘 다). */
@@ -75,9 +93,28 @@ function codexUsageFromRecord(rec: Record<string, any>): SessionUsage | null {
     return codexUsageFromInfo({
       last_token_usage: payload.turn_token_usage ?? payload.usage,
       total_token_usage: payload.total_token_usage ?? payload.thread_token_usage,
-    });
+    }, isRecord(payload.usage) ? payload.usage : null);
   }
   return null;
+}
+
+/**
+ * rollout 의 줄 하나가 말해 주는 "지금 컨텍스트 크기" — 파일 끝에서부터 거꾸로 물어 처음 답하는 줄이 세션의 값이다
+ * (`latestContextTokens`). `undefined` = 이 줄은 아니다, `null` = 여기서 멈추되 크기는 모른다.
+ *
+ * 압축 레코드(`compacted`)를 token_count 보다 먼저 만나면 그 앞의 값은 압축 **전** 크기라 모른다고 답한다. 이 레코드는
+ * 교체된 기록 전체를 담아 수 MB 라서 JSON 으로 풀지 않고 머리만 본다.
+ */
+export function codexContextTokensOfLine(line: string): number | null | undefined {
+  if (/"type"\s*:\s*"compacted"/.test(line.slice(0, 256))) return null;
+  if (!line.includes('token_count') && !line.includes('token_usage_record')) return undefined;
+  let rec: unknown;
+  try {
+    rec = JSON.parse(line);
+  } catch {
+    return undefined; // 쓰는 중인 마지막 줄
+  }
+  return isRecord(rec) ? codexUsageFromRecord(rec)?.context_tokens : undefined;
 }
 
 export function codexToolKind(name: string): string {
@@ -111,9 +148,10 @@ function codexUserPrompt(recordType: unknown, payload: Record<string, any>) {
     if (isInputImage(blocks[i + 1]) && (block.text === '<image>' || /^<image name=.+>$/s.test(block.text))) return false;
     return !(block.text === '</image>' && isInputImage(blocks[i - 1]));
   }) : blocks;
-  const text = stripDirectWorkPolicy(textOfBlocks(visible));
-  if (!images.length && isSyntheticPrompt(text)) return null;
-  return { text, images, title: text.trim() || `${images.length} image(s)` };
+  // 매니저가 턴 앞에 붙인 operator 지침 블록은 사용자 말이 아니다 — 떼어서 따로 돌려준다(system 이벤트로 남긴다).
+  const { text, operatorInstructions } = splitManagerPromptPrefix(textOfBlocks(visible));
+  if (!images.length && isSyntheticPrompt(text) && !operatorInstructions) return null;
+  return { text, images, title: text.trim() || `${images.length} image(s)`, operatorInstructions };
 }
 
 /** Messages and tool results use data URLs. Native image-generation results use bare base64. */
@@ -243,6 +281,7 @@ export const codexSessionStore: CliSessionStoreDriver = {
       if (out.length >= ctx.listLimit) break;
       const meta = await codexMeta(file.path, file.size);
       if (!meta) continue;
+      const contextTokens = await latestContextTokens(file, CONTEXT_SCAN_LIST_BYTES, codexContextTokensOfLine);
       out.push({
         cli: 'codex',
         session_id: meta.sessionId,
@@ -252,9 +291,22 @@ export const codexSessionStore: CliSessionStoreDriver = {
         updated_at: new Date(file.mtimeMs).toISOString(),
         source: 'cli',
         size_bytes: file.size,
+        ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
       });
     }
     return out;
+  },
+
+  /** rollout 꼬리에서 가장 최근 API 호출의 입력 크기를 읽는다 — 목록보다 멀리(32MiB) 거슬러 간다. */
+  async readContextTokens(ctx, sessionId) {
+    const path = await findSessionFile(ctx, sessionId);
+    if (!path) return null;
+    try {
+      const st = await stat(path);
+      return await latestContextTokens({ path, size: st.size, mtimeMs: st.mtimeMs }, CONTEXT_SCAN_INFO_BYTES, codexContextTokensOfLine) ?? null;
+    } catch {
+      return null;
+    }
   },
 
   async readSessionInfo(ctx, sessionId) {
@@ -325,6 +377,8 @@ export const codexSessionStore: CliSessionStoreDriver = {
       turnId = `turn-${++turnCounter}`;
       seenToolImages.clear();
       const text = prompt.text.trim() ? prompt.text : echo?.text ?? '';
+      const operatorInstructions = prompt.operatorInstructions ?? echo?.operatorInstructions ?? null;
+      if (operatorInstructions) push('system', operatorInstructionsEventPayload(operatorInstructions), ts);
       if (!firstPrompt) firstPrompt = text || prompt.title;
       if (text) push('user_prompt', { text }, ts);
       const images = prompt.images.length ? prompt.images : echo?.images ?? [];

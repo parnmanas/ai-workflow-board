@@ -87,7 +87,9 @@ test('③ codex 매핑: 캐시를 input 에서 빼 claude 와 같은 뜻으로 �
   assert.equal(usage.output_tokens, 207);
   assert.equal(usage.total_tokens, 15565, 'CLI 가 주는 total 이 있으면 그것을 쓴다');
   assert.equal(usage.context_window, 258400);
-  assert.equal(usage.context_tokens, 15565, '세션 누적이 현재 컨텍스트 점유에 가장 가깝다');
+  // 컨텍스트 점유는 마지막 호출의 **입력**(캐시 포함)이다. 예전에는 세션 누적 total 을 실었는데, 누적은 호출마다
+  // 같은 컨텍스트를 다시 더해 긴 세션에서 창을 천 배 넘는다(session-context-tokens.test.mjs 의 실측 수치).
+  assert.equal(usage.context_tokens, 15358, '마지막 호출의 input_tokens — 출력(207)과 누적은 넣지 않는다');
   assert.equal(codexUsageFromInfo(null), null);
 });
 

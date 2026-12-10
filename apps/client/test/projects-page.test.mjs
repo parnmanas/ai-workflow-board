@@ -4,7 +4,8 @@ import { ui, uiPattern } from './helpers/i18n.mjs';
 //
 // 고정하는 계약:
 //   1. 새 프로젝트: 연결 테스트가 원격 기본 브랜치를 채우고, 생성 payload 가
-//      docs 의 POST body 키 그대로 나간다.
+//      docs 의 POST body 키 그대로 나간다. "맡긴 작업의 완료 기준" 은 서버가 받는
+//      세 값만 고를 수 있고, 고른 값이 payload 에 실린다.
 //   2. Host 폴더: Runtime Host 마다 한 행, 상대 경로는 저장을 막고, 절대 경로는
 //      PUT /projects/:id/host-folders/:hostId 로 저장된다. 목록에 없는 Host 의 폴더도
 //      지울 수 있다.
@@ -99,6 +100,13 @@ test('새 프로젝트 — 연결 테스트가 기본 브랜치를 채우고, �
   assert.match(container.querySelector('[data-testid="project-test-success"]').textContent, uiPattern('연결 성공 — 브랜치 {0}개{1}', {0: 2, 1: ui(' (기본: {0})', {0: 'develop'})}));
   assert.equal(container.querySelector(`input[aria-label="${ui("기본 브랜치")}"]`).value, 'develop', '비어 있던 기본 브랜치를 원격 기본으로 채운다');
 
+  // 맡긴 작업의 완료 기준 — 기본은 커밋까지이고, 선택지는 서버가 받는 세 값뿐이다.
+  const completion = fieldByLabel(container, "Delegated work goes up to", 'select');
+  assert.equal(completion.value, 'commit');
+  assert.deepEqual([...completion.options].map((o) => o.value), ['commit', 'push', 'deploy']);
+  act(() => { completion.value = 'deploy'; completion.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  assert.equal(completion.value, 'deploy');
+
   click(buttonByText(container, ui("프로젝트 만들기")));
   await flush();
   await flush();
@@ -107,9 +115,10 @@ test('새 프로젝트 — 연결 테스트가 기본 브랜치를 채우고, �
   assert.ok(createCall, '생성 요청이 나간다');
   assert.equal(createCall[1], 'ws-create');
   assert.deepEqual(Object.keys(createCall[2]).sort(), [
-    'clone_policy', 'credential_id', 'default_assignee', 'default_branch', 'description',
+    'clone_policy', 'completion_default', 'credential_id', 'default_assignee', 'default_branch', 'description',
     'instructions', 'name', 'repo_url', 'use_pr',
   ]);
+  assert.equal(createCall[2].completion_default, 'deploy');
   assert.equal(createCall[2].default_branch, 'develop');
   assert.equal(createCall[2].default_assignee, null);
   // 만든 프로젝트가 선택되어 Host 폴더 탭이 열린다.

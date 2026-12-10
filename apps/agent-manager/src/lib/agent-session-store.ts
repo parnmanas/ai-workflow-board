@@ -48,6 +48,12 @@ export interface SessionSummary {
   updated_at: string;
   source: 'cli' | 'awb';
   size_bytes?: number;
+  /**
+   * 지금 이 세션의 모델 컨텍스트가 담고 있는 토큰 수 — 가장 최근 모델 호출 하나의 입력 쪽(캐시 포함).
+   * `list` 는 드라이버가 요약마다 싣고 `info` 는 `readContextTokens` 로 읽어 싣는다. 모르면 없다(0 이 아니다).
+   * 서버 `AgentSessionSummary.context_tokens` 와 같은 칸이다(공동 contract).
+   */
+  context_tokens?: number;
 }
 
 export interface HistoryResult {
@@ -404,6 +410,23 @@ export class AgentSessionStore {
       return await bound.driver.readLatestUsage(bound.ctx, sessionId);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * 세션 하나의 지금 컨텍스트 크기(가장 최근 모델 호출의 입력 토큰, 캐시 포함) — `info` RPC 가 요약에 싣는다.
+   * 목록은 드라이버가 요약마다 이미 실어 준다. `readSessionInfo` 에 넣지 않은 이유: 그쪽은 세션을 열 때마다
+   * 부르는데(cwd·제목 복원) opencode 는 이 값 하나에 질의 프로세스가 하나 든다.
+   * 드라이버가 없거나(hermes) 모르면 `undefined` — 0 을 지어내지 않는다.
+   */
+  async readContextTokens(cli: string, sessionId: string): Promise<number | undefined> {
+    if (!SESSION_ID_RE.test(sessionId)) return undefined;
+    const bound = this.#driverFor(cli);
+    if (!bound?.driver.readContextTokens) return undefined;
+    try {
+      return (await bound.driver.readContextTokens(bound.ctx, sessionId)) ?? undefined;
+    } catch {
+      return undefined;
     }
   }
 

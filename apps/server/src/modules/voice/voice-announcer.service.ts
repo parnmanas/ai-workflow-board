@@ -32,6 +32,7 @@ import { OperatorReportService, type OperatorSummary } from './operator-report.s
 import { SPOKEN_SUMMARY_CHARS, toSpokenSummary } from './speakable';
 import { VoicePresenceService } from './voice-presence.service';
 import { VoiceSupportService } from './voice-support.service';
+import { PROPOSAL_VIA_DIRECT } from './operator-proposal';
 
 /**
  * 작업 알림(docs/voice-operator.md) — 작업 보고는 알림음, 사용자 대화 답변은 TTS.
@@ -329,13 +330,18 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     await this.announceReportsDirectly([report]);
   }
 
-  /** 이 턴이 operator 가 제안하고 사용자가 승인해 보낸 작업이었나(docs/voice-operator.md "작업 제안"). */
+  /**
+   * 이 턴이 operator 가 보낸 작업이었나(docs/voice-operator.md "작업 제안") — 제안을 사용자가 승인한 것이든, 사용자가
+   * 시킨 일을 operator 가 바로 보낸 것이든 같은 행(`delivered_turn_id`)으로 남는다. 그 결과는 보낸 operator 에게 간다.
+   */
   private async delegationFor(session: any, turnId: string): Promise<ReportedDelegation | undefined> {
     try {
       const row: any = await this.dataSource.getRepository('AgentSessionPromptProposal').findOne({
         where: { manager_id: session.manager_id, cli: session.cli, session_id: session.session_id, delivered_turn_id: turnId },
       });
-      return row ? { proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text } : undefined;
+      return row
+        ? { proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text, ...(row.decided_via === PROPOSAL_VIA_DIRECT ? { direct: true } : {}) }
+        : undefined;
     } catch (err: any) {
       this.logService.debug('Voice', `delegated-task lookup failed: ${err?.message ?? err}`);
       return undefined;

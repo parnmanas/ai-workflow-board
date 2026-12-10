@@ -11,6 +11,13 @@ import { InventoryReservation } from '../../entities/InventoryReservation';
 import { parseClonePolicy, serializeClonePolicy, validateClonePolicyInput } from '../../common/clone-policy';
 import { normalizeRuntimeSpec, parseRuntimeSpec, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
+import {
+  DEFAULT_PROJECT_COMPLETION,
+  PROJECT_COMPLETION_VALUES,
+  isProjectCompletion,
+  normalizeProjectCompletion,
+  type ProjectCompletion,
+} from '../../common/project-completion';
 
 /** Thrown for caller mistakes; `status` is the HTTP status the REST layer returns. */
 export class ProjectInputError extends Error {
@@ -36,6 +43,8 @@ export interface ProjectView {
   credential_id: string | null;
   clone_policy: ReturnType<typeof parseClonePolicy>;
   use_pr: boolean;
+  /** How far work handed to a session in this project goes by default (common/project-completion.ts). */
+  completion_default: ProjectCompletion;
   instructions: string;
   default_assignee: RuntimeSpec | null;
   host_folders: ProjectHostFolderView[];
@@ -110,6 +119,7 @@ export class ProjectsService {
       credential_id: p.credential_id,
       clone_policy: parseClonePolicy(p.clone_policy),
       use_pr: !!p.use_pr,
+      completion_default: normalizeProjectCompletion(p.completion_default),
       instructions: p.instructions || '',
       default_assignee: parseRuntimeSpec(p.default_assignee),
       host_folders: folders
@@ -138,6 +148,7 @@ export class ProjectsService {
       credential_id: null,
       clone_policy: null,
       use_pr: false,
+      completion_default: DEFAULT_PROJECT_COMPLETION,
       instructions: '',
       default_assignee: null,
     });
@@ -165,6 +176,12 @@ export class ProjectsService {
     if (body.repo_url !== undefined) project.repo_url = str(body.repo_url);
     if (body.default_branch !== undefined) project.default_branch = str(body.default_branch);
     if (body.use_pr !== undefined) project.use_pr = body.use_pr === true || body.use_pr === 'true';
+    if (body.completion_default !== undefined) {
+      if (!isProjectCompletion(body.completion_default)) {
+        throw new ProjectInputError(`completion_default must be one of: ${PROJECT_COMPLETION_VALUES.join(', ')}`);
+      }
+      project.completion_default = body.completion_default;
+    }
     if (body.instructions !== undefined) project.instructions = body.instructions == null ? '' : String(body.instructions);
     if (body.credential_id !== undefined) {
       const credentialId = str(body.credential_id) || null;

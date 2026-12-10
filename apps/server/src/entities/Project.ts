@@ -43,6 +43,12 @@ export class Project {
   @Column({ type: 'boolean', default: false })
   use_pr: boolean;
 
+  // How far work handed to a session in this project's folder goes by default:
+  // 'commit' | 'push' | 'deploy' (common/project-completion.ts). Read through
+  // normalizeProjectCompletion — an unknown stored value means 'commit'.
+  @Column({ type: 'varchar', default: 'commit' })
+  completion_default: string;
+
   // Shown to every agent that works on the project (build/test commands, conventions).
   @Column({ type: 'text', default: '' })
   instructions: string;

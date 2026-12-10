@@ -44,7 +44,7 @@ import { speechPlayer, type TextSpeechStream } from '../../voice/speechPlayer';
 import { TurnAnswerTracker, shouldSpeakFinishedTurn, SEGMENT_BREAKS } from '../../voice/turnAnswer.logic';
 import { sessionTargetKey, setViewingSession } from '../../voice/announcements';
 import { reportViewingSession } from '../../voice/presence';
-import { operatorBrief, operatorForSession, useVoiceOperators } from '../../voice/operator';
+import { operatorForSession, operatorRegistrationNotice, useVoiceOperators } from '../../voice/operator';
 import OperatorDialog from '../../voice/OperatorDialog';
 import { playEarcon } from '../../voice/earcon';
 import { isFillerUtterance, matchWake, splitSleepMarker, withWakeNote } from '../../voice/wake.logic';
@@ -832,8 +832,9 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
     }
   }, [managerId, cli, sessionId, showToast]);
 
+  // 등록을 알리는 짧은 프롬프트 — 지침 전문은 Agent Manager 가 이 턴 앞에 붙이거나 시스템 지침으로 넣는다.
   const sendBrief = useCallback((name: string) => {
-    void send({ text: operatorBrief(name), images: [] }).catch(() => undefined); // 실패는 send 가 토스트로 알린다
+    void send({ text: operatorRegistrationNotice(name), images: [] }).catch(() => undefined); // 실패는 send 가 토스트로 알린다
   }, [send]);
 
   // 깨어 있는 동안 컴포저의 대화 모드와 잇는다.
@@ -1307,7 +1308,6 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
             showToast(created ? translate('"{0}" 을(를) operator 로 등록했습니다 — "헤이 {1}" 으로 부르세요.', { 0: saved.name, 1: saved.name }) : translate('Operator 를 고쳤습니다.'), 'success');
           }}
           onRemoved={() => showToast(translate('Operator 등록을 해제했습니다 — 세션은 그대로 남습니다.'), 'info')}
-          onSendBrief={sendBrief}
         />
       )}
     </>

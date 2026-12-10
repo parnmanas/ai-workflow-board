@@ -16,6 +16,8 @@ import {
   isProjectFormDirty,
   isProjectInUseError,
   mergeSavedProject,
+  normalizeProjectCompletion,
+  projectCompletionOptions,
   projectCredentialChoices,
   projectInUseCounts,
   projectToForm,
@@ -33,6 +35,7 @@ function project(overrides = {}) {
     credential_id: 'cred-1',
     clone_policy: { clone_depth: 1, single_branch: true },
     use_pr: true,
+    completion_default: 'push',
     instructions: 'npm run build',
     default_assignee: null,
     host_folders: [],
@@ -77,6 +80,7 @@ test('저장된 프로젝트 → 폼 → payload 왕복은 모든 필드를 보�
     credential_id: 'cred-1',
     clone_policy: { clone_depth: 1, single_branch: true },
     use_pr: true,
+    completion_default: 'push',
     instructions: 'npm run build',
     default_assignee: SPEC,
   });
@@ -101,6 +105,27 @@ test('비운 필드는 PATCH 에서도 실제로 비워진다 — credential/clo
   assert.equal(r.value.name, 'AWB 2', '이름은 trim');
   assert.equal(r.value.repo_url, 'https://x.test/r.git', 'URL 은 trim');
   assert.equal(r.value.default_branch, '', '빈 기본 브랜치 = origin/HEAD');
+});
+
+test('맡긴 작업의 완료 기준 — 기본은 커밋까지, 서버가 받는 세 값만 고를 수 있고, 모르는 값은 커밋까지로 읽는다', () => {
+  assert.equal(emptyProjectForm().completionDefault, 'commit', '새 프로젝트는 push 하지 않는다');
+  assert.deepEqual(projectCompletionOptions().map((o) => o.value), ['commit', 'push', 'deploy']);
+  assert.deepEqual(projectCompletionOptions().map((o) => o.label), [ui('Commit (no push)'), ui('Commit and push'), ui('Commit, push and deploy')]);
+
+  // 필드가 없는 응답(이 필드 이전 서버)이나 모르는 값은 가장 덜 나가는 단계로 읽는다.
+  const legacy = project();
+  delete legacy.completion_default;
+  assert.equal(projectToForm(legacy).completionDefault, 'commit');
+  assert.equal(projectToForm(project({ completion_default: 'release' })).completionDefault, 'commit');
+  assert.equal(normalizeProjectCompletion('deploy'), 'deploy');
+  assert.equal(normalizeProjectCompletion(null), 'commit');
+
+  const p = project({ completion_default: 'commit' });
+  const form = { ...projectToForm(p), completionDefault: 'deploy' };
+  assert.equal(isProjectFormDirty(form, p), true, '기준을 바꾸면 저장할 것이 생긴다');
+  const r = buildProjectPayload(form);
+  assert.equal(r.ok, true);
+  assert.equal(r.value.completion_default, 'deploy');
 });
 
 test('잘못된 clone 정책은 그 칸의 오류로 돌아온다', () => {

@@ -163,7 +163,7 @@ export type TranscriptBlock =
    * `origin` — 말풍선 색·정렬을 정하는 출처. 기존 flag 와 같은 정보를 한 곳에 모은 것으로,
    *   둘 중 하나만 봐도 같은 결론이 나게 유지한다 (flag 는 구 렌더러·테스트 호환용).
    */
-  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; origin: PromptOrigin }
+  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; origin: PromptOrigin }
   | { kind: 'automatic_prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string }
   | { kind: 'assistant'; key: string; seq: number; turnId: string; text: string; createdAt: string }
   | { kind: 'reasoning'; key: string; seq: number; turnId: string; text: string }
@@ -253,7 +253,25 @@ export type TranscriptBlock =
       uri: string;
       from: 'user' | 'agent';
     }
-  | { kind: 'system'; key: string; seq: number; text: string };
+  /**
+   * `operatorInstructions` — AWB 가 턴 앞에 붙인 operator 지침(docs/voice-operator.md "지침"). 사람이 쓴 말이 아니라
+   * 접어서 보여 주고, 펼치면 붙인 글(`detail`)이 보인다.
+   */
+  | { kind: 'system'; key: string; seq: number; text: string; operatorInstructions?: OperatorInstructionsNote };
+
+/** Agent Manager `operator-instructions.ts` 의 `operatorInstructionsEventPayload` 와 같은 모양(바꾸면 같이). */
+export interface OperatorInstructionsNote {
+  /** 처음 받음 · 판이 바뀜 · 시스템 지침으로 들어가 있음 · operator 에서 풀림. */
+  kind: 'initial' | 'changed' | 'applied' | 'released';
+  version: string;
+  detail: string;
+}
+
+export function operatorInstructionsNote(payload: Record<string, unknown>): OperatorInstructionsNote | null {
+  if (payload.code !== 'operator_instructions') return null;
+  const kind = payload.kind === 'changed' || payload.kind === 'applied' || payload.kind === 'released' ? payload.kind : 'initial';
+  return { kind, version: typeof payload.version === 'string' ? payload.version : '', detail: typeof payload.detail === 'string' ? payload.detail : '' };
+}
 
 function str(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : v == null ? fallback : String(v);
@@ -337,7 +355,13 @@ export function isSessionResumePrompt(text: string): boolean {
 }
 
 /** user_prompt 한 건의 출처 — payload 에 명시(origin)가 있으면 그것을 믿고, 없으면 텍스트 앞머리로 안다. */
-export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null } {
+export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null; operatorTaskDirect?: boolean } {
+  const resolved = resolvePromptOriginBase(rawText, noted, payloadOrigin);
+  // 사용자가 시킨 일을 operator 가 바로 보낸 것인가(제안을 승인한 것이 아니라) — 첫 줄이 말해 준다.
+  return resolved.origin === 'operator-task' && parseOperatorTaskPrompt(rawText)?.direct ? { ...resolved, operatorTaskDirect: true } : resolved;
+}
+
+function resolvePromptOriginBase(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null } {
   const text = rawText;
   const task = parseOperatorTaskPrompt(text);
   if (typeof payloadOrigin === 'string') {
@@ -447,6 +471,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
           ...(resolved.origin === 'voice' ? { voice: true } : {}),
           ...(resolved.report ? { report: true } : {}),
           ...(resolved.operatorTask ? { operatorTask: resolved.operatorTask } : {}),
+          ...(resolved.operatorTaskDirect ? { operatorTaskDirect: true } : {}),
         });
         break;
       }
@@ -667,9 +692,11 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
       case 'error':
         blocks.push({ kind: 'error', key: ev.id, seq: ev.seq, turnId, message: str(p.message) || translate('Unknown error'), code: p.code ? str(p.code) : null });
         break;
-      case 'system':
-        blocks.push({ kind: 'system', key: ev.id, seq: ev.seq, text: str(p.text) });
+      case 'system': {
+        const note = operatorInstructionsNote(p as Record<string, unknown>);
+        blocks.push({ kind: 'system', key: ev.id, seq: ev.seq, text: str(p.text), ...(note ? { operatorInstructions: note } : {}) });
         break;
+      }
       default:
         break;
     }
@@ -936,15 +963,16 @@ export function describeSessionAuth(auth: AgentSessionAuth | null | undefined, c
 }
 
 /**
- * operator 가 제안하고 사용자가 승인해 AWB 가 보낸 작업(docs/voice-operator.md "작업 제안"). 첫 줄이 출처다 —
- * server `modules/voice/operator-proposal.ts` 의 `composeOperatorTaskPrompt` 와 같은 모양(바꾸면 같이).
+ * operator 가 다른 세션에 보낸 작업(docs/voice-operator.md "작업 제안"). 첫 줄이 출처다 — server
+ * `modules/voice/operator-proposal.ts` 의 `composeOperatorTaskPrompt` 와 같은 모양(바꾸면 같이). "사용자 승인" 은
+ * operator 가 제안하고 사용자가 승인한 것, "사용자 요청"(`direct`)은 사용자가 시킨 일을 operator 가 바로 보낸 것이다.
  */
 export const OPERATOR_TASK_PREFIX = '[AWB 오퍼레이터 작업]';
-const OPERATOR_TASK_RE = /^\[AWB 오퍼레이터 작업\] (.+?) — 사용자 승인\n([\s\S]*)$/;
+const OPERATOR_TASK_RE = /^\[AWB 오퍼레이터 작업\] (.+?) — 사용자 (승인|요청)\n([\s\S]*)$/;
 
-export function parseOperatorTaskPrompt(text: string): { operator: string; text: string } | null {
+export function parseOperatorTaskPrompt(text: string): { operator: string; text: string; direct?: true } | null {
   const m = OPERATOR_TASK_RE.exec(text || '');
-  return m ? { operator: m[1], text: m[2] } : null;
+  return m ? { operator: m[1], text: m[3], ...(m[2] === '요청' ? { direct: true as const } : {}) } : null;
 }
 
 /**

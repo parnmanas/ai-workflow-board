@@ -9,6 +9,7 @@ import { encrypt, decrypt } from '../../services/encryption.service';
 import { maskSecret } from '../../common/mask';
 import { sessionStore, DEFAULT_MAX_SESSIONS } from '../../modules/mcp/internal/session-store';
 import { LIVE_PROVIDERS, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { OPERATOR_INSTRUCTION_SETTING_DEFINITIONS, invalidateOperatorInstructions } from '../voice/operator-instructions';
 import { PUBLIC_URL_DETECTED_SETTING, PUBLIC_URL_SETTING, learnedPublicUrl, normalizeConfiguredBase, setConfiguredPublicUrl } from '../../common/public-url';
 
 const SETTING_DEFINITIONS: Record<string, { description: string; is_secret: boolean; default_value: string; read_only?: boolean }> = {
@@ -58,6 +59,8 @@ const SETTING_DEFINITIONS: Record<string, { description: string; is_secret: bool
   },
   // 음성 게이트웨이 — 의미는 voice 모듈이 안다(docs/voice-operator.md).
   ...VOICE_SETTING_DEFINITIONS,
+  // operator 지침에 채워 넣는 등급→모델 이름(docs/voice-operator.md "지침").
+  ...OPERATOR_INSTRUCTION_SETTING_DEFINITIONS,
 };
 
 /**
@@ -170,6 +173,7 @@ export class SettingsController {
     // 음성 설정은 짧게 캐시된다 — 키(secret)만 바꿔도 다음 요청부터 새 값을 쓰게 여기서 버린다.
     // (applyLiveSettingChange 는 secret 을 거치지 않으므로 그 안에 둘 수 없다.)
     if (Object.keys(settings).some((key) => key.startsWith('voice.'))) invalidateVoiceConfig();
+    if (Object.keys(settings).some((key) => key.startsWith('operator.model_tier.'))) invalidateOperatorInstructions();
 
     return res.json({ success: true, updated: results });
   }

@@ -114,7 +114,7 @@ import type {
   OrchestrationApprovalDecision,
   OrchestrationConfirmPolicy,
   OrchestrationUserChatMode,
-  OrchestrationStepStatus, OrchestrationStepSession, OrchestrationStepAttachment, OrchestrationEvidenceItem, AgentSessionHost, AgentSessionSummary, AgentSessionLiveSnapshot, AgentSessionDetail, AgentSessionEventRecord, AgentSessionCliSettings, TerminalHost, TerminalSummary, TerminalSnapshot, MemoryHostInfo, MemoryHostSnapshot, MemoryFileInfo, MemoryVersionInfo, MemoryBatchOp, MemoryBatchResultItem, SkillAssignment, SkillAssignmentTarget, SessionProposal, VoiceConfigView, VoiceOperator, VoiceOptionView, VoiceTranscript, LibraryItem } from './types';
+  OrchestrationStepStatus, OrchestrationStepSession, OrchestrationStepAttachment, OrchestrationEvidenceItem, AgentSessionHost, AgentSessionSummary, AgentSessionLiveSnapshot, AgentSessionDetail, AgentSessionEventRecord, AgentSessionCliSettings, TerminalHost, TerminalSummary, TerminalSnapshot, MemoryHostInfo, MemoryHostSnapshot, MemoryFileInfo, MemoryVersionInfo, MemoryBatchOp, MemoryBatchResultItem, SkillAssignment, SkillAssignmentTarget, SessionProposal, VoiceConfigView, VoiceOperator, OperatorGuidance, VoiceOptionView, VoiceTranscript, LibraryItem } from './types';
 import type {
   MarketingCampaign,
   MarketingCampaignInput,
@@ -2123,6 +2123,11 @@ export const api = {
     request<{ operator: VoiceOperator }>(`/voice/operators/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteVoiceOperator: (id: string) =>
     request<{ operators: VoiceOperator[] }>(`/voice/operators/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** 운영 지침 — 그 계정의 모든 operator 가 고정 지침 뒤에 함께 받는 글. `guidance: null` 은 기본값으로 되돌린다. */
+  getOperatorGuidance: (accountId?: string) =>
+    request<OperatorGuidance>(`/voice/operators/guidance${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ''}`),
+  saveOperatorGuidance: (input: { account_id?: string; guidance: string | null }) =>
+    request<OperatorGuidance>('/voice/operators/guidance', { method: 'PUT', body: JSON.stringify(input) }),
   /** 이 탭이 보고 있는 세션 — 서버는 보고 있는 세션의 완료를 operator 에게 보고하지 않는다. */
   reportVoicePresence: async (input: { tab_id: string; session: { manager_id: string; cli: string; session_id: string } | null; visible: boolean }): Promise<void> => {
     await fetchOk('/voice/presence', { method: 'PUT', body: JSON.stringify(input), contentType: 'application/json' });

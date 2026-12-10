@@ -1060,6 +1060,13 @@ export interface AgentSessionRequestPayload {
   /** CLI 설정에 묶인 계정 Credential — open/prompt 에만 실린다. 매니저는
    *  `GET /api/agent/sessions/credential/:id` 로 원문을 받아 세션 cli-home 에 적용한다. */
   credential_id?: string | null;
+  /**
+   * 세션을 (다시) 띄울 수 있는 op(open · prompt · set_mode · set_config_option · restart)에 싣는 operator 지침
+   * (docs/voice-operator.md "지침"). 등록된 operator 세션이면 `{ version, text }`, 아니면 `null`. 매니저는 세션을
+   * 띄울 때 시스템 지침으로 넣고, 떠 있는 프로세스가 받은 판과 다르면 다음 턴 앞에 새 전문을 한 번 붙인다.
+   * 필드가 아예 없으면(다른 op · 구버전 서버) 매니저는 아무것도 바꾸지 않는다.
+   */
+  operator_instructions?: { version: string; text: string } | null;
   /** open — 세션 잠금을 쥔 **외부** 프로세스까지 종료하고 연다.
    *
    *  기본(false)에서도 매니저는 AWB 가 띄운 유령 ACP 어댑터를 알아서 정리한다. 이 플래그가

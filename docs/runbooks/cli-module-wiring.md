@@ -19,6 +19,8 @@
    - `credentials` — prefix 는 반드시 `<id>_`; provider id 도 그 접두어. 없으면 "credential 개념 없음"(pi).
    - `login` — `clis/<id>/login.ts` 에 `plan`/`createLineParser`/`harvest`. `harvestProvider` 는 위 provider 중 하나.
    - `sessions` — `detect`/`resolveAcpCommand`/`operatorHome`(+ `storeSubdir`, `adjustEnv`, `supportsBackendProfile`, `store`). 기록 스캐너는 `clis/<id>/sessions.ts` 에 `CliSessionStoreDriver` 로 — 공용 헬퍼는 `agent-session-history.ts`.
+     - `systemInstructions.sessionMeta(text)` — 세션을 띄울 때 시스템 지침을 넣는 통로(ACP `session/new` · `session/load` 의 `_meta`). operator 지침이 여기로 간다([Voice Operator — 지침](../voice-operator.md#지침-persona)). **재개한 세션에도 적용되는 통로만** 선언한다 — 새 세션에만 듣는 설정(codex `developer_instructions`)은 선언하지 않는다. 선언하지 않으면 매니저가 프로세스의 첫 턴 앞에 전문을 붙인다.
+     - 기록 리더는 사용자 글을 `splitManagerPromptPrefix` 로 다듬는다 — 매니저가 턴 앞에 붙인 작업 정책은 버리고, operator 지침 블록은 `system` 이벤트(`operatorInstructionsEventPayload`)로 내보낸다.
    - `effort` — `keys` 와(빌려 쓰면) `sliceKey`.
    - `memory`(선택) — 그 CLI 가 메모리를 두는 곳: `root`/`locate`(+ `extraHomes`, `settings`). `clis/<id>/memory.ts` 에 두고 공용 헬퍼는 `clis/memory-common.ts`. 선언한 파일·디렉터리만 `/memory` 화면이 읽고 쓴다 — docs/cli-memory.md.
    - `dispatch` — 필요한 게이트 플래그만.

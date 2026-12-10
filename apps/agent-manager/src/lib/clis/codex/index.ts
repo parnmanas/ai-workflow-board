@@ -126,6 +126,10 @@ export const codexModule = defineCliModule({
         env.CODEX_CONFIG = JSON.stringify({ ...config, ...overrides });
       }
     },
+    // `systemInstructions` 를 선언하지 않는다. codex 의 `developer_instructions`(env `CODEX_CONFIG` 로 넣을 수 있다)는
+    // **새 스레드에만** 적용되고 재개한 스레드는 처음 뜰 때의 지침을 그대로 쓴다(0.174 실측: resume 에 다른 값을 줘도
+    // rollout 에 남지 않는다). operator 는 이미 있는 세션을 등록하는 것이라 언제나 재개 경로다 — 그래서 codex 는
+    // 프로세스가 뜬 뒤 첫 턴 앞에 지침 전문을 붙인다(operator-instructions.ts).
     store: codexSessionStore,
     // codex 는 스레드마다 writer 잠금을 건다. 파일은 0바이트라 안에 주인 정보가 없고,
     // 그 스레드가 터미널이나 Codex 앱에서 열려 있으면 재개가

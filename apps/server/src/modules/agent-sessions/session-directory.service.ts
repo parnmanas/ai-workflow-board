@@ -331,7 +331,7 @@ export class SessionDirectoryService {
     const page = remaining.slice(0, limit);
 
     const context = await this.sessionContext(who, caller, page);
-    const details = new Map<string, { settings: AgentSessionRecordSettings | null; live: AgentSessionInfoLive | null }>();
+    const details = new Map<string, { session: AgentSessionSummary | null; settings: AgentSessionRecordSettings | null; live: AgentSessionInfoLive | null }>();
     if (input.details) {
       const targets = page.slice(0, DETAILS_MAX);
       for (let i = 0; i < targets.length; i += DETAILS_CONCURRENCY) {
@@ -352,6 +352,8 @@ export class SessionDirectoryService {
         : memory && RUNNING_STATUSES.has(memory.status) ? memory : null;
       const options = await context.options(address.manager_id, address.cli);
       const settings = this.resolveSettings(running, detail?.settings ?? null, running ? null : memory, execution, options);
+      // 지금 컨텍스트 크기 — 매니저가 목록의 요약마다 싣는다(details 없이도 온다). details 로 기록을 더 멀리 읽었으면 그 값이 먼저다.
+      const contextTokens = detail?.session?.context_tokens ?? summary.context_tokens;
       return {
         manager_id: address.manager_id,
         host: host.name,
@@ -365,6 +367,8 @@ export class SessionDirectoryService {
         model: settings.model?.value ?? null,
         effort: settings.effort?.value ?? null,
         mode: settings.mode?.value ?? null,
+        // 모르면(구버전 매니저 · 기록에 usage 가 없는 세션) 칸이 없다 — 0 은 "비어 있다"로 읽힌다.
+        ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
         opened_in_awb: !!execution,
         ...(execution?.session_check_paused ? { session_check_paused: true } : {}),
         ...(context.isYou(address) ? { is_you: true } : {}),
@@ -413,6 +417,8 @@ export class SessionDirectoryService {
     const status = (info ? info.live?.status : online ? memory?.status : null) ?? 'not_running';
     // 기록을 못 읽었으면(구버전 매니저 등) 주소를 찾을 때 본 목록의 요약이라도 쓴다.
     const summary = info?.session ?? listed;
+    // 지금 컨텍스트 크기(가장 최근 모델 호출의 입력 토큰) — `info` 가 목록보다 기록을 멀리 읽으므로 먼저다.
+    const contextTokens = info?.session?.context_tokens ?? listed?.context_tokens;
     const operators = await cachedOperators(this.dataSource);
     const operator = operators.find((op) => op.manager_id === address.manager_id && op.cli === address.cli && op.session_id === address.session_id);
     const credential = execution?.credential_id
@@ -429,6 +435,7 @@ export class SessionDirectoryService {
       created_at: summary?.created_at ?? (execution ? new Date(execution.created_at).toISOString() : null),
       last_used_at: summary?.updated_at ?? memory?.updated_at ?? null,
       ...(summary?.size_bytes !== undefined ? { size_bytes: summary.size_bytes } : {}),
+      ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
       status,
       ...(memory?.last_error ? { last_error: memory.last_error } : {}),
       settings,

@@ -2,9 +2,9 @@ import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { Button, Input, Modal } from '../components/common';
+import { Button, Input, Modal, Textarea } from '../components/common';
 import { tokens } from '../tokens';
-import type { VoiceOperator } from '../types';
+import type { OperatorGuidance, VoiceOperator } from '../types';
 import { startHandsFree, type HandsFreeSession } from './handsFree';
 import { announceOperatorsChanged, parseAliasInput } from './operator';
 import { voiceRecordingSupported } from './recorder';
@@ -33,19 +33,20 @@ export interface OperatorDialogSession {
  * operator 등록·수정(docs/voice-operator.md "Operator"). 이름은 부르는 말이라, 저장하기 전에 **불러 보게**
  * 한다: "헤이 <이름>" 을 실제 엔진으로 받아 적어 보고, 엔진이 이름을 다르게 적으면(`Jarvis` → `자비스`)
  * 그 철자를 별칭으로 더한다. 키워드 모델 학습 대신 이 한 번의 확인이 인식률을 정한다.
+ *
+ * 등록된 operator 를 고칠 때는 그 계정의 **운영 지침**도 여기서 고친다(docs/voice-operator.md "지침"). 지침의 원본은
+ * 서버에 있고 AWB 가 세션을 띄울 때마다 넣으므로 "지침 다시 보내기" 는 없다 — 고치면 다음 턴에 새 판이 간다.
  */
-export default function OperatorDialog({ open, onClose, operator, session, onSaved, onRemoved, onSendBrief }: {
+export default function OperatorDialog({ open, onClose, operator, session, onSaved, onRemoved }: {
   open: boolean;
   onClose: () => void;
   /** 고칠 operator — 없으면 `session` 을 새로 등록한다. */
   operator?: VoiceOperator | null;
   session?: OperatorDialogSession | null;
-  /** 저장 뒤. `sendBrief` 는 새 등록에서 지침 보내기를 골랐는가. */
+  /** 저장 뒤. `sendBrief` 는 새 등록에서 "등록을 지금 알리기" 를 골랐는가. */
   onSaved?: (saved: VoiceOperator, opts: { sendBrief: boolean; created: boolean }) => void;
   /** 등록을 푼 뒤 — 세션은 그 장비에 그대로 남는다. */
   onRemoved?: () => void;
-  /** 세션 화면에서만 — 지침을 다시 보낸다(이름을 바꿨거나, 긴 세션에서 지침이 흐려졌을 때). */
-  onSendBrief?: (name: string) => void;
 }) {
   useLocale();
   const [name, setName] = useState('');
@@ -56,6 +57,10 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<TestState>({ phase: 'idle' });
+  /** 이 operator 계정의 운영 지침 — 서버가 준 것(`guidance`)과 고치는 중인 글(`guidanceText`). */
+  const [guidance, setGuidance] = useState<OperatorGuidance | null>(null);
+  const [guidanceText, setGuidanceText] = useState('');
+  const [guidanceError, setGuidanceError] = useState<string | null>(null);
   const testSessionRef = useRef<HandsFreeSession | null>(null);
   const releaseMicRef = useRef<(() => void) | null>(null);
   const testTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,6 +75,19 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
     setError(null);
     setTest({ phase: 'idle' });
   }, [open, operator]);
+
+  const guidanceAccountId = operator?.account_id || '';
+  useEffect(() => {
+    setGuidance(null);
+    setGuidanceText('');
+    setGuidanceError(null);
+    if (!open || !guidanceAccountId) return;
+    let alive = true;
+    api.getOperatorGuidance(guidanceAccountId)
+      .then((view) => { if (alive) { setGuidance(view); setGuidanceText(view.guidance); } })
+      .catch((err: any) => { if (alive) setGuidanceError(err?.message || translate('Could not load the operating guidance')); });
+    return () => { alive = false; };
+  }, [open, guidanceAccountId]);
 
   const stopTest = useCallback(() => {
     if (testTimerRef.current) clearTimeout(testTimerRef.current);
@@ -135,6 +153,12 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
           : null;
       if (!saved) return;
       announceOperatorsChanged();
+      // 운영 지침은 계정의 것이라 operator 저장과 따로 간다 — 고쳤을 때만 보낸다.
+      if (guidance && guidanceText !== guidance.guidance) {
+        const view = await api.saveOperatorGuidance({ account_id: guidance.account_id, guidance: guidanceText });
+        setGuidance(view);
+        setGuidanceText(view.guidance);
+      }
       onSaved?.(saved, { sendBrief: !operator && sendBrief, created: !operator });
       onClose();
     } catch (err: any) {
@@ -177,13 +201,9 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
               {confirmRemove ? translate('정말 해제') : translate('해제')}
             </Button>
           )}
-          {operator && onSendBrief && (
-            <Button variant="ghost" size="sm" onClick={() => { onSendBrief(operator.name); onClose(); }} title={translate('operator 지침을 이 세션의 다음 프롬프트로 다시 보냅니다')}>
-              {translate('지침 다시 보내기')}</Button>
-          )}
           <Button variant="secondary" size="sm" onClick={onClose}>{translate('취소')}</Button>
           <Button variant="primary" size="sm" onClick={() => void save()} loading={saving} disabled={!draft.name}>
-            {operator ? translate('저장') : sendBrief ? translate('등록하고 지침 보내기') : translate('등록')}
+            {operator ? translate('저장') : sendBrief ? translate('Register and notify') : translate('등록')}
           </Button>
         </div>
       )}
@@ -229,10 +249,41 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
         </label>
         {!operator && (
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
-            <input type="checkbox" checked={sendBrief} onChange={(e) => setSendBrief(e.target.checked)} style={{ marginTop: 3 }} />
+            <input type="checkbox" aria-label={translate('Notify the session now')} checked={sendBrief} onChange={(e) => setSendBrief(e.target.checked)} style={{ marginTop: 3 }} />
             <span>
-              {translate('operator 지침을 이 세션의 다음 프롬프트로 보냅니다 — 말로 듣기 좋은 답, 되돌리기 어려운 일의 복창 확인, 대화를 마칠 때 잠드는 규칙.')}</span>
+              {translate('Tell the session now that it is an operator, so it reads its instructions and answers that it is ready. AWB adds the operator instructions itself every time the session starts, and sends them again when they change. After registering, edit the operating guidance in this dialog.')}</span>
           </label>
+        )}
+        {operator && guidanceAccountId && (
+          <div data-operator-guidance style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Textarea
+              label={guidance?.is_default && guidanceText === guidance.guidance ? translate('Operating guidance (default)') : translate('Operating guidance')}
+              aria-label={translate('Operating guidance')}
+              value={guidanceText}
+              rows={10}
+              maxLength={guidance?.max_chars}
+              disabled={!guidance || saving}
+              onChange={(e) => setGuidanceText(e.target.value)}
+            />
+            <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, lineHeight: 1.5 }}>
+              {translate('Every operator in this account follows this, after the fixed operator instructions. When you save a change, each operator receives the new instructions at the start of its next turn.')}
+              {guidance && (
+                <>
+                  {' '}
+                  {translate('Model placeholders are filled from Admin Settings (operator.model_tier.*): {0}.', {
+                    0: (['top', 'high', 'standard', 'light'] as const).map((tier) => `{{model.${tier}}} = ${guidance.model_tiers[tier]}`).join(', '),
+                  })}
+                </>
+              )}
+            </div>
+            {guidance && guidanceText !== guidance.default_guidance && (
+              <div>
+                <Button variant="ghost" size="sm" onClick={() => setGuidanceText(guidance.default_guidance)} disabled={saving}>
+                  {translate('Restore the default guidance')}</Button>
+              </div>
+            )}
+            {guidanceError && <div role="status" style={{ fontSize: 12, color: tokens.colors.warningLight }}>{guidanceError}</div>}
+          </div>
         )}
         {error && <div role="alert" style={{ color: tokens.colors.dangerLight, fontSize: 12 }}>{error}</div>}
       </div>

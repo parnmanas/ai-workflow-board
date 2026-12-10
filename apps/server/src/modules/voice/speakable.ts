@@ -16,7 +16,7 @@
 export const DEFAULT_MAX_SPEAKABLE_CHARS = 1500;
 
 /**
- * operator 의 답에서 소리로 읽는 첫 문단의 상한 — 1~3문장. 지침(`operatorBrief` "말하는 방식")이 답의 맨 앞에
+ * operator 의 답에서 소리로 읽는 첫 문단의 상한 — 1~3문장. 지침(`operator-instructions.ts` "말하는 방식")이 답의 맨 앞에
  * 귀로 들을 요약을 쓰고 상세는 빈 줄 뒤에 화면용으로 덧붙이게 한다.
  */
 export const SPOKEN_SUMMARY_CHARS = 300;

@@ -21,6 +21,7 @@ import {
   readOperators,
   updateOperators,
 } from './operator-config';
+import { OperatorGuidanceError, readOperatorGuidance, writeOperatorGuidance } from './operator-instructions';
 import { matchWakeOperator, toWakeMatchResponse } from './wake-match';
 
 async function run(res: Response, fn: () => Promise<unknown> | unknown) {
@@ -271,9 +272,38 @@ export class VoiceOperatorsController {
     try {
       return res.json(await fn());
     } catch (err) {
-      if (err instanceof OperatorInputError) return res.status(err.status).json({ error: err.code, message: err.message });
+      if (err instanceof OperatorInputError || err instanceof OperatorGuidanceError) return res.status(err.status).json({ error: err.code, message: err.message });
       throw err;
     }
+  }
+
+  /** 운영 지침을 읽거나 고칠 계정 — 요청이 고른 계정이고, 이 사용자가 볼 수 있는 계정이어야 한다. */
+  private guidanceAccount(req: Request, requested: unknown): string | null {
+    const accountId = String((typeof requested === 'string' && requested.trim()) || (req as any).currentAccountId || '').trim();
+    return accountId && (req as any).accessibleAccountIds?.includes(accountId) ? accountId : null;
+  }
+
+  /**
+   * 운영 지침 — 그 계정의 모든 operator 가 고정 지침 뒤에 함께 받는 글(docs/voice-operator.md "지침"). 기본값은 위임
+   * 규칙이다. `?account_id=` 를 생략하면 지금 고른 계정.
+   */
+  @Get('guidance')
+  async guidance(@Query('account_id') accountIdInput: string, @Req() req: Request, @Res() res: Response) {
+    const accountId = this.guidanceAccount(req, accountIdInput);
+    if (!accountId) return res.status(403).json({ error: 'account_access_denied' });
+    return this.write(res, () => readOperatorGuidance(this.dataSource, accountId));
+  }
+
+  /**
+   * `{ account_id?, guidance }` — 운영 지침을 저장한다. `guidance: null` 은 기본값으로 되돌린다. 저장하면 그 계정의
+   * operator 들이 다음 턴 앞에 새 지침 전문을 한 번 받는다(매니저가 판을 견준다).
+   */
+  @Put('guidance')
+  async saveGuidance(@Body() body: any, @Req() req: Request, @Res() res: Response) {
+    const accountId = this.guidanceAccount(req, body?.account_id);
+    if (!accountId) return res.status(403).json({ error: 'account_access_denied' });
+    if (body?.guidance === undefined) return res.status(400).json({ error: 'guidance_required', message: 'Send guidance (text), or null to restore the default.' });
+    return this.write(res, () => writeOperatorGuidance(this.dataSource, accountId, body.guidance));
   }
 
   @Get()

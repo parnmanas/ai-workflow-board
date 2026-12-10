@@ -1,4 +1,5 @@
 import { stripDirectWorkPolicy } from './ticket-creation-policy.js';
+import { splitOperatorInstructionsBlock, stripOperatorInstructionsBlock, type OperatorInstructionsBlock } from './operator-instructions.js';
 // Agent Session 기록 스캐너들이 공유하는 순수 헬퍼 — CLI 이름을 모른다.
 //
 // `agent-session-store.ts` 가 CLI 별 스캐너(`clis/<id>/sessions.ts`)를 레지스트리로
@@ -40,7 +41,19 @@ export function truncate(text: string, max: number): string {
 }
 
 export function cleanTitle(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX);
+  // 턴 앞에 붙은 operator 지침 블록은 사용자가 쓴 글이 아니다 — 제목이 되지 않게 뗀다.
+  return stripOperatorInstructionsBlock(text).replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX);
+}
+
+/**
+ * 기록의 사용자 글에서 매니저가 붙인 머리를 뗀다 — 작업 정책(버린다)과 operator 지침 블록(따로 돌려준다).
+ * 리더는 블록을 `system` 이벤트로 내보내고(`operatorInstructionsEventPayload`) 남은 글만 사용자 프롬프트로 쓴다:
+ * 지침 블록은 사람이 한 말이 아니라서, 전사를 읽는 다른 쪽(다른 세션의 get_session_messages, 끊긴 턴 잇기)이
+ * 사용자 요청으로 보면 안 된다.
+ */
+export function splitManagerPromptPrefix(raw: string): { text: string; operatorInstructions: OperatorInstructionsBlock | null } {
+  const { block, rest } = splitOperatorInstructionsBlock(stripDirectWorkPolicy(raw));
+  return { text: rest, operatorInstructions: block };
 }
 
 /** 프롬프트 텍스트로 쓸 수 없는 CLI 내부 마크업(명령 XML, 환경 컨텍스트, 지침 주입). */
@@ -194,6 +207,101 @@ export async function latestRecordFields<T extends object>(
     await fh.close();
   }
   return out;
+}
+
+/**
+ * 목록에서 세션 하나의 컨텍스트 크기를 찾느라 파일 끝에서부터 읽는 상한. 대부분은 첫 조각(64KiB)에서 끝난다 —
+ * 그 뒤로 큰 줄(이미지가 든 tool 결과 등)만 이어지는 세션은 목록에서는 모른다고 답하고 `info` 가 더 멀리 읽는다.
+ */
+export const CONTEXT_SCAN_LIST_BYTES = 1024 * 1024;
+/** 세션 하나를 묻는 조회(`info`)의 상한 — 실행 설정 조회와 같다. */
+export const CONTEXT_SCAN_INFO_BYTES = SETTINGS_SCAN_MAX_BYTES;
+
+/**
+ * 파일 끝에서부터 **줄 단위로 거꾸로** 훑어, `pick` 이 처음으로 `undefined` 가 아닌 값을 낸 줄(= 가장 나중 기록)에서
+ * 멈춘다. 끝에서 `maxBytes` 까지만 읽는다. `pick` 은 **원문 줄**을 받는다 — 찾는 레코드가 아닌 줄(수 MB 짜리 tool
+ * 출력 등)은 JSON 으로 풀지 않고 부분 문자열 검사로 걸러 내라는 뜻이다. 조각은 줄바꿈(0x0A)에서만 자르므로 UTF-8
+ * 문자가 갈리지 않고, 조각보다 긴 줄은 시작을 볼 때까지 모았다가 한 번만 이어 붙인다.
+ */
+export async function findLatestLine<T>(
+  path: string,
+  size: number,
+  maxBytes: number,
+  pick: (line: string) => T | undefined,
+): Promise<T | undefined> {
+  const fh = await open(path, 'r');
+  try {
+    let end = size;
+    let chunkBytes = TAIL_BYTES;
+    // 이미 읽은 구간 맨 앞에 걸친, 아직 시작을 못 본 줄의 조각들(파일 순서).
+    let partial: Buffer[] = [];
+    while (end > 0 && size - end < maxBytes) {
+      const len = Math.min(end, chunkBytes, maxBytes - (size - end));
+      const start = end - len;
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(buf, 0, len, start);
+      const chunk = buf.subarray(0, bytesRead);
+      end = start;
+      chunkBytes = Math.min(chunkBytes * 4, SETTINGS_CHUNK_BYTES);
+      // 파일 맨 앞이 아니면 조각의 첫 줄은 앞이 잘려 있다 — 첫 줄바꿈 뒤부터가 온전한 줄이다.
+      const firstNewline = start > 0 ? chunk.indexOf(0x0a) : -1;
+      if (start > 0 && firstNewline === -1) {
+        partial.unshift(chunk);
+        continue;
+      }
+      const lines = Buffer.concat([chunk.subarray(firstNewline + 1), ...partial]).toString('utf8').split('\n');
+      partial = start > 0 ? [chunk.subarray(0, firstNewline)] : [];
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (!lines[i]) continue;
+        const found = pick(lines[i]);
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
+  } finally {
+    await fh.close();
+  }
+}
+
+/** 파일 하나에서 읽은 컨텍스트 크기 — `scanned` 는 그 답을 내느라 끝에서부터 읽은 범위다. */
+interface ContextScan {
+  size: number;
+  mtimeMs: number;
+  scanned: number;
+  value: number | null | undefined;
+}
+const CONTEXT_SCAN_CACHE_MAX = 2000;
+const contextScans = new Map<string, ContextScan>();
+
+/**
+ * 기록 파일에서 **지금 컨텍스트 크기**를 읽는다. `pick` 은 줄 하나가 말해 주는 값이다: 수 = 그 크기, `null` = 여기서
+ * 멈추되 크기는 모른다(압축 직후처럼 앞의 값이 낡은 경우), `undefined` = 이 줄은 아니다(더 앞을 본다).
+ *
+ * 목록은 세션마다 이것을 부른다. 그래서 (a) 끝에서 `maxBytes` 까지만 읽고 (b) 파일이 그대로면(경로·크기·mtime)
+ * 앞서 읽은 답을 다시 쓴다 — 목록을 열 때마다 읽는 것은 그 사이 바뀐 파일뿐이다. 못 찾은 답은 읽은 범위와 함께
+ * 기억해서, 더 멀리 읽으라는 조회(`info`)만 다시 읽는다. 못 읽거나 못 찾으면 `undefined` — 0 을 지어내지 않는다.
+ */
+export async function latestContextTokens(
+  file: { path: string; size: number; mtimeMs: number },
+  maxBytes: number,
+  pick: (line: string) => number | null | undefined,
+): Promise<number | undefined> {
+  const scanned = Math.min(maxBytes, file.size);
+  const known = contextScans.get(file.path);
+  if (known && known.size === file.size && known.mtimeMs === file.mtimeMs
+      && (known.value !== undefined || known.scanned >= scanned)) {
+    return known.value ?? undefined;
+  }
+  let value: number | null | undefined;
+  try {
+    value = await findLatestLine(file.path, file.size, maxBytes, pick);
+  } catch {
+    return undefined; // 사라졌거나 못 읽는 파일 — 다음 조회가 다시 본다.
+  }
+  contextScans.delete(file.path);
+  contextScans.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, scanned, value });
+  if (contextScans.size > CONTEXT_SCAN_CACHE_MAX) contextScans.delete(contextScans.keys().next().value!);
+  return value ?? undefined;
 }
 
 /** 기록의 문자열 칸 — 비었거나 문자열이 아니면 없음. */

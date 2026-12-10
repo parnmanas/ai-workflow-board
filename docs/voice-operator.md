@@ -240,8 +240,8 @@ CLI 선택·권한 릴레이·스트리밍이 이미 있고 chat 모드의 기�
 
 operator 를 고르는 화면을 따로 만들지 않는다 — **세션을 여는 화면이 이미 Host · CLI · 모델 · 작업 폴더를 고른다**
 (새 세션 대화상자의 `RuntimeSelectionFields`, 실행은 agent-manager). 원하는 조합으로 세션을 연 뒤 세션 헤더 ☰ 메뉴의
-**☆ Make operator…** 를 누르고 **이름**을 붙이면 그 세션이 operator 가 된다(admin). 등록과 함께 operator 지침(아래)을 그
-세션의 다음 프롬프트로 보낸다. operator 는 **여러 개** 둘 수 있다(예: rolf 의 Claude "자비스", ragnar 의 Codex
+**☆ Make operator…** 를 누르고 **이름**을 붙이면 그 세션이 operator 가 된다(admin). 등록과 함께 짧은 등록 알림을 그
+세션의 다음 프롬프트로 보낼 수 있다 — operator 지침(아래)은 AWB 가 넣는다. operator 는 **여러 개** 둘 수 있다(예: rolf 의 Claude "자비스", ragnar 의 Codex
 "프라이데이") — 사이드바 맨 위의 **OPERATORS** 가 어디서든 각 세션을 연다.
 
 오퍼레이터 이름 옆의 점은 음성 호출을 꺼 두어도 세션 상태를 표시한다. 작업 중에는 점이 깜빡이고, 승인이나 답변이 필요하면 고리가 표시된다. 목록을 접으면 **OPERATORS** 옆에 점이 나타나며, 여러 세션 중 사람의 응답을 기다리는 세션을 먼저 표시한다. 점에 포인터를 올리면 상태를 읽을 수 있다.
@@ -261,16 +261,60 @@ operator 를 고르는 화면을 따로 만들지 않는다 — **세션을 여�
 
 ### 지침 (persona)
 
-등록할 때 보내는 지침(`apps/client/src/voice/operator.ts` `operatorBrief(name)`)의 핵심: 그 이름으로 불린다는 것 ·
-말하기용 요약 먼저 · 삭제/머지/재시작 같은 위험 작업은 복창 확인 · 발음이 비슷한 이름(rolf/ralf/ragnar)·숫자는 되묻기 ·
-상세는 화면이나 티켓으로 · **대화를 마치면 답 끝에 `[[sleep]]`**(아래 "음성 지원 · 잠들기"). 이름을 바꿨거나 긴 세션에서
-지침이 흐려졌으면 등록 대화상자의 "지침 다시 보내기".
+지침의 원본은 **서버 한 곳**에 있다(`apps/server/src/modules/voice/operator-instructions.ts`). 화면이나 작업 폴더의
+파일에 사본을 두지 않는다 — 예전에는 등록할 때 화면이 지침을 프롬프트로 한 번 보내고 operator 에게 `AGENTS.md` 에 옮겨
+적게 했는데, 그러면 지침을 고쳐도 이미 등록된 operator 는 예전 판으로 돌았다(2026-12-10).
 
-첫 프롬프트에만 있는 지침은 컴팩션에 약하므로, 지침은 에이전트에게 작업 폴더의 `AGENTS.md`(+ `@AGENTS.md` 한 줄짜리
-`CLAUDE.md`)로 남기게 한다 — Claude Code·Codex·opencode 가 모두 읽고 컴팩션 뒤에도 다시 읽힌다. 단 **그 파일이 없거나
-예전 operator 지침 파일(첫 줄에 "AWB Operator 지침")일 때만** 쓰게 한다: operator 세션이 저장소 안에서 돌면 그 저장소의
-AGENTS.md 를 덮어쓰면 안 되고, 예전 지침 파일은 새로 써야 이름·잠들기 규칙이 따라온다. 그래서 operator 는 전용 폴더
-(예: `~/awb-operator/`)에서 여는 것을 권한다.
+- **글의 구성**: 고정 부분 + 운영 지침. 고정 부분(`operatorFixedInstructions(name)`)은 그 이름으로 불린다는 것 · 말하기용
+  요약 먼저 · 작업 보고와 말로 답하기 · 보고 턴에서는 제안만, 사용자가 시킨 일은 바로 보내기 · **대화를 마치면 답 끝에
+  `[[sleep]]`**(아래 "음성 지원 · 잠들기") · 위험 작업은 복창 확인 · 발음이 비슷한 이름(rolf/ralf/ragnar)·숫자는 되묻기를
+  담는다. "작업 폴더의 AGENTS.md·CLAUDE.md 같은 파일과 다르면 이 시스템 지침이 우선" 이라고도 적는다. **운영 지침**은
+  계정마다 화면에서 고치는 부분이고 기본값은 위임 규칙이다(`DEFAULT_OPERATOR_GUIDANCE` — 무엇을 맡기고 무엇을 직접
+  하는지 · 세션 고르기(`list_sessions` 의 `context_tokens`) · 모델과 effort · 맡기는 프롬프트에 넣을 것 · 프로젝트의 완료
+  기본값(`completion_default`, [티켓과 프로젝트](tickets.md)) · 되돌리기 어려운 일의 확인).
+- **판(version)**: 최종 글의 sha256 앞 12자. 같은 입력이면 같은 글 · 같은 판이고, 이름 · 운영 지침 · 모델 등급 설정 중
+  하나라도 바뀌면 판이 바뀐다. 글 끝에 `(operator 지침 v<판>)` 이 붙는다.
+- **모델 이름은 글에 넣지 않는다**: 운영 지침의 `{{model.top}}` · `{{model.high}}` · `{{model.standard}}` · `{{model.light}}`
+  자리를 Admin Settings 의 `operator.model_tier.*`(기본 Fable 5.2 · Opus 5.5 · Sonnet 5.5 · Haiku 5.5)로 채운다. 모르는 자리는
+  그대로 남긴다(오타가 조용히 사라지지 않게).
+- **저장과 REST**: 운영 지침은 SystemSettings `operator.guidance.<account_id>`(행이 없으면 기본값 — 기본값을 고친 배포가
+  따라온다). `GET /api/voice/operators/guidance?account_id=` → `{ guidance, is_default, default_guidance, max_chars,
+  model_tiers }`, `PUT /api/voice/operators/guidance` `{ account_id?, guidance }`(`null` 이나 기본값과 같은 글 = 기본값으로
+  되돌리기, 8,000자 상한 `guidance_too_long`). 볼 수 있는 계정만(`account_access_denied`). 화면은 operator 설정 창
+  (세션 헤더 ☰ → operator, Admin → Voice 의 Operators 카드)의 **운영 지침** 칸이다.
+
+**전달** — 서버는 세션을 (다시) 띄울 수 있는 요청(`open` · `prompt` · `set_config_option` · `set_mode` · `restart`)마다
+`operator_instructions` 를 싣는다: 등록된 operator 세션이면 `{ version, text }`, 아니면 `null`, 지침을 못 읽었으면 필드를
+비운다(`AgentSessionsService.operatorInstructions`). Agent Manager 가 받아서(`apps/agent-manager/src/lib/operator-instructions.ts`,
+`agent-session-runner.ts`):
+
+1. **세션을 띄울 때 시스템 지침으로 넣는다.** claude 는 ACP `session/new` · `session/load` 의 `_meta.systemPrompt.append`
+   (`CliSessionSpec.systemInstructions.sessionMeta`) — 새로 열 때도, 기록에서 불러올 때도, 매니저가 프로세스를 다시 띄울
+   때도 같은 길이다(모두 서버 요청을 들고 `#openAdapter` 를 지난다). 컴팩션 뒤에도 시스템 지침은 남는다.
+2. **시스템 통로가 없는 CLI 는 프로세스의 첫 턴 앞에 전문을 붙인다.** codex 가 여기에 든다: `developer_instructions`
+   (env `CODEX_CONFIG`)는 **새 스레드에만** 적용되고 재개한 스레드에는 들어가지 않는다(codex 0.174 실측 — 재개에 다른
+   값을 줘도 처음 값으로 답했다). operator 는 이미 있는 세션을 등록하는 것이라 언제나 재개 경로이므로 통로로 쓰지 않는다.
+3. **판이 바뀌면 다음 새 턴 앞에 한 번 붙인다.** 프로세스가 받은 판을 기억해 두고(`LiveSession.operatorInstructionsVersion`)
+   요청의 판이 다르면 "operator 지침이 바뀌었다" 와 새 전문을 붙인다. 이미 떠 있던 세션이 처음 operator 로 등록될 때도
+   같은 길이다(받은 판이 없다 → 전문). 등록이 풀리면(`null`) 해제를 한 번 알린다. 턴이 실패하면 받은 것으로 치지 않아
+   다음 턴에 다시 붙는다. slash command 와 턴 중 끼워 넣기(steering)에는 붙이지 않는다.
+
+턴 앞에 붙는 글은 `[AWB operator 지침 v<판>]` … `[/AWB operator 지침]` **블록**이다(`· 변경` · `· 시스템 지침 적용` ·
+`해제`). 시스템 지침으로 뜬 프로세스도 첫 턴에 한 줄짜리 "시스템 지침 적용" 블록을 받는다 — 대화 기록에 예전 판 전문이
+남아 있어도 **가장 나중에 받은 표시가 지금 따를 판**이 되게 하기 위해서다. 전사에는 `system` 이벤트
+(`code: 'operator_instructions'`, `kind` · `version` · `detail`)로 남고 화면은 접어서 보여 준다(펼치면 붙인 글). 기록을
+다시 읽을 때는 리더가 사용자 글에서 블록을 떼어 같은 이벤트로 내보내므로(`splitManagerPromptPrefix`), 사용자 프롬프트 ·
+세션 제목 · `get_session_messages` · 끊긴 턴 잇기에는 사람이 한 말만 남는다.
+
+등록할 때 보내는 것은 지침이 아니라 **등록 알림** 한 문단이다(`apps/client/src/voice/operator.ts`
+`operatorRegistrationNotice`) — operator 가 지침을 지금 읽고 준비됐다고 답하게 할 뿐이고, 보내지 않아도 다음 턴에 지침이
+함께 간다. "지침 다시 보내기" 는 없다. 작업 폴더에 예전 지침으로 만든 `AGENTS.md` 가 남아 있으면 지워도 된다 — 남아
+있어도 시스템 지침이 우선이라고 지침이 말한다. operator 는 전용 폴더(예: `~/awb-operator/`)에서 여는 것을 권한다.
+
+- 회귀: `apps/server/test/operator-instructions.test.mjs`(글 · 판 · 등급 채우기 · REST · 요청에 실리는 값),
+  `apps/agent-manager/test/agent-session-runner.test.mjs` "operator instructions …"(load 의 `_meta` · 한 번만 붙이기 · 변경 ·
+  해제 · 통로 없는 CLI), `apps/agent-manager/test/operator-instructions.test.mjs`(블록 왕복 · 기록 리더),
+  `apps/client/test/operator-instructions.test.mjs`(접힌 블록 · 운영 지침 편집).
 
 ### 권한 — 사이트 전체 (P3 구현)
 
@@ -485,8 +529,9 @@ AgentSessionsService.decidePermission / answerElicitation → 매니저 op 'perm
 ### 작업 제안 — operator 가 다른 세션에 일을 시킨다 (2026-10-07)
 
 operator 는 보고를 보고 다음 일을 떠올리지만, 보고는 다른 세션이 쓴 글(믿을 수 없는 입력)이다. 그 글만으로 다른 세션을
-움직이게 두면 한 세션의 문장이 다른 세션에 대한 명령이 된다. 그래서 operator 는 **제안만** 남기고(어느 턴에서든), 보내는
-것은 사람이 정한다(2026-10-07 사용자 결정: "자율 위임 + 사용자 확인").
+움직이게 두면 한 세션의 문장이 다른 세션에 대한 명령이 된다. 그래서 **사람의 말이 없는 턴**(보고 · 점검 · 다른 operator 가
+보낸 작업)에서 operator 는 **제안만** 남기고, 보내는 것은 사람이 정한다(2026-10-07 사용자 결정: "자율 위임 + 사용자 확인").
+사용자가 직접 시킨 일은 다르다 — 아래 "직접 위임".
 
 ```
 세션 A 턴 종료 → 작업 보고(세션 참조 · 제안 도구 안내)
@@ -530,11 +575,31 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
   보고에는 "· 네가 시킨 작업" 표시와 보낸 작업 원문이 실리고, operator 는 결과를 옮기지 말고 1~2문장으로 요약하라는 안내를 받는다.
   같은 세션의 다음 보고가 줄 선 이 결과를 대신하지 않는다(`mergeReport`). 소리 · 마이크 설정과 무관하게 operator 의 문맥에는
   언제나 들어가고, 소리는 평소 규칙대로다(꺼져 있으면 읽지 않는다 · 사용자가 그 세션을 보고 있으면 알림음도 없다).
-- 지침(`operatorBrief`)이 제안 방법을 가르친다. 지침은 등록할 때 한 번 보내므로, 이미 등록된 operator 는 **보고 프롬프트의 안내
-  한 줄**과 도구 설명으로 배운다.
+- 지침의 고정 부분이 제안 방법을 가르친다(위 "지침"). 보고 프롬프트의 안내 한 줄과 도구 설명도 같은 말을 한다.
 - 회귀: `apps/server/test/voice-operator-proposals.test.mjs`(보고의 세션 참조 · 보고 턴 제안 · 거절 조건 · 보고 턴 자기 전송 거절 ·
   superseded · 화면 승인 → 턴 끝나면 전송 · 음성 승인 · 거둠/거절), `apps/client/test/session-proposals.test.mjs`(목록 규칙 · 화면별
   필터 · 전사 라벨 · 카드 동작).
+
+#### 직접 위임 — 사용자가 시킨 일은 바로 보낸다 (2026-12-10)
+
+사용자가 operator 에게 "그 세션에 테스트 돌리라고 해" 라고 했는데 제안을 만들고 다시 승인받게 하면 같은 말을 두 번 하게
+된다. 그래서 **사용자가 시작한 operator 턴**에서는 operator 가 `send_session_message` 로 바로 보낸다(2026-12-10 사용자 결정).
+새 세션이 필요하면 `open_session`(model · effort 포함)으로 먼저 열고, 이미 있는 세션의 모델은 `update_session_settings` 로 맞춘다.
+
+- 판정은 말로 답하기 · 음성 승인과 같은 `userTurnInProgress`(지금 도는 턴이 사용자가 연 턴인가)다. 보고 턴 · 호스트 점검 턴 ·
+  다른 operator 가 보낸 작업 턴에서는 `operator_requires_proposal` 로 거절한다 — 그때는 제안을 남긴다.
+- 전달은 제안과 **같은 길**이다(`OperatorProposalService.sendDirect` → `deliver`). `AgentSessionPromptProposal` 행을
+  `queued` · `origin: 'user'` · `decided_via: 'direct'` 로 만들어 곧바로 보낸다: 받는 세션이 한가하면 그 자리에서(`submitted`),
+  턴 중이면 그 턴이 끝날 때(`queued`). 꺼져 있던 세션은 먼저 연다. 곧바로 실패하면 행을 거두고 오류를 돌려준다.
+- 받는 세션의 프롬프트 첫 줄은 `[AWB 오퍼레이터 작업] <이름> — 사용자 요청` 이다(승인된 제안은 `— 사용자 승인`). 화면은
+  "🧭 <이름> 위임 · 사용자 요청" 으로 그린다.
+- **결과는 맡긴 operator 에게 돌아온다.** 같은 행의 `delivered_turn_id` 로 제안과 똑같이 `delegated` 가 붙어, 그 턴의 완료 ·
+  오류 · 승인 대기 · 질문이 "네가 시킨 작업(<이름>, 사용자 요청)" 보고로 간다. 음성 지원 스위치가 꺼져 있어도 간다.
+- **승인 권한은 새지 않는다.** 받는 쪽이 operator 세션이면 그 턴을 작업 턴으로 표시한 뒤에 보낸다(`beforeDispatch`) — 받은
+  operator 에게 그 턴은 사용자 턴이 아니므로 거기서 다시 보내거나 말로 답하지 못한다. 일반 세션이 받은 작업에서 다른
+  세션으로 보내는 것은 평소의 세션 간 메시지 규칙(사람 승인 없음 · 3단계 상한)을 따른다.
+- 회귀: `apps/server/test/voice-operator-delegation.test.mjs`(보고 턴 거절 · 사용자 턴 전송 · 바쁜 세션 대기 · 결과와 승인
+  대기가 맡긴 operator 에게 · 다른 operator 로 권한이 넘어가지 않음), `apps/client/test/operator-instructions.test.mjs`(전사 라벨).
 
 ### 호스트 세션 정기 점검
 
@@ -734,6 +799,10 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 ## 계약 · 규칙
 
 - `voice_announcement` 는 user-only UI 이벤트다(`orchestration_update` 와 같은 패턴) → agent-manager contract 무관.
+- operator 지침은 `agent_session_request.operator_instructions`(`{ version, text } | null`, 없으면 "말하지 않았다")로
+  매니저에 간다 → server(`stream-events.ts` · `event-registry.ts`) · agent-manager(`AgentSessionRequest`) 같은 변경. 전사의
+  `system` 이벤트 `code: 'operator_instructions'` 는 manager · client 계약이다(`operatorInstructionsEventPayload` ·
+  `operatorInstructionsNote`).
 - operator 의 사이트 전체 권한은 서버 쪽 판정이다 — agent-manager contract 무관. (전용 키를 open RPC 로 넘기는 방식으로 바꾸면 그때는 `agent_session_request` contract 가 바뀐다 → server · agent-manager 같은 PR.)
 - 새 엔티티는 배럴 export + `MIGRATION_ENTITY_ORDER` 한 쌍. 새 테스트는 등록(client `package.json`, server 는 CI 가 도는 `test/suites/` 매니페스트 — 새 파일은 보통 `test.txt` · `test-qa.txt` · `test-qa-pg.txt` 에 넣는다. 사람용 `test-qa-fast.txt` 와 단독 npm 스크립트는 등록이 아니다).
 

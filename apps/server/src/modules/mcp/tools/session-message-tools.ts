@@ -44,8 +44,9 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'list_sessions',
-    'Find native CLI sessions (including ones started in a terminal) on connected Hosts, newest first: address (manager_id, cli, session_id), title, cwd, created_at, last_used_at, status, model, effort, mode, opened_in_awb. ' +
+    'Find native CLI sessions (including ones started in a terminal) on connected Hosts, newest first: address (manager_id, cli, session_id), title, cwd, created_at, last_used_at, status, model, effort, mode, context_tokens, opened_in_awb. ' +
     'Status is the live process state, or not_running/idle. model/effort/mode come from the running process or AWB launch settings; details=true also reads them from each session\'s native record. ' +
+    'context_tokens is the input size of the session\'s latest model call (tokens now in its context); omitted when unknown. ' +
     `send_session_message opens a listed session that is not running. Use get_session_info for one session. ${SESSION_TOOL_AUTH} Read-only.`,
     {
       manager_id: z.string().uuid().optional().describe('One Host; default: every connected Host.'),
@@ -64,7 +65,8 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'get_session_info',
-    'Describe one native CLI session: Host, CLI, title, cwd, created_at, last_used_at, status, model/effort/mode with their source ' +
+    'Describe one native CLI session: Host, CLI, title, cwd, created_at, last_used_at, status, ' +
+    'context_tokens (input size of its latest model call; omitted when unknown), model/effort/mode with their source ' +
     '(live process, native record of the last turn, or AWB launch setting), the raw native record (CLI version, git branch, sandbox), ' +
     `and AWB state (first opened in AWB, credential name, launch config). Does not read the transcript or take over the session. ${SESSION_TOOL_AUTH}`,
     {
@@ -77,7 +79,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'open_session',
-    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; model/effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators use proposals. ${SESSION_TOOL_AUTH}`,
+    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; model/effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators may open sessions too; what they may send is decided by send_session_message. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('Target Host UUID from list_session_hosts. Required for account apps; defaults to the calling Host for native callers.'),
       cli: z.string().trim().min(1).max(40).describe('Installed session CLI, e.g. codex or claude.'),
@@ -120,8 +122,11 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
     'Message an existing native session, preserving its context. Available to authorized account apps and AWB native senders. ' +
     'The target is any session on your account\'s connected Hosts (find it with list_sessions), including ones never opened in AWB: ' +
     'if it is not running, AWB opens it first (waits up to 30s; open failures and open_timeout are returned and nothing is sent). ' +
-    'Operators use propose_session_prompt instead. Busy recipients receive steering or a queued prompt. Includes your address for replies. ' +
-    'After submitted, use get_session_messages to read the reply. No human approval is granted. Self-messages and chains beyond 3 messages are blocked.',
+    'Busy recipients receive steering or a queued prompt. Includes your address for replies. ' +
+    'After submitted, use get_session_messages to read the reply. No human approval is granted. Self-messages and chains beyond 3 messages are blocked. ' +
+    'Operators: allowed only in a turn the user started (work the user asked you for) — it then goes out at once as your delegated task ' +
+    '(first line names you; a busy session gets it when its turn ends, status "queued"), and when that turn finishes, fails or waits for a decision ' +
+    'the result returns to you as a work report. In a work-report, host-check or delegated-task turn it is refused (operator_requires_proposal) — use propose_session_prompt there.',
     {
       session_id: z.string().trim().min(1).describe('Full native session ID, not an rt- key or MCP transport ID.'),
       content: z.string().min(1).max(SESSION_MESSAGE_MAX_CHARS).describe('Message text.'),

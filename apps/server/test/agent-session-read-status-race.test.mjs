@@ -11,8 +11,9 @@ function setup() {
   Object.assign(service, {
     live: new Map(), liveRevision: 0, awaiting: new Map(), mcpRefs: new Map(), hostNames: new Map([['host', 'Host']]),
     requireHost: () => ({ hostname: 'Host' }), managerName: async () => 'Host',
-    dataSource: { getRepository: () => ({ find: async () => [] }) },
-    logService: { info() {} },
+    // findOne: prompt 가 operator 목록(SystemSetting)을 읽는다 — 등록된 operator 가 없는 서버다.
+    dataSource: { getRepository: () => ({ find: async () => [], findOne: async () => null }) },
+    logService: { info() {}, warn() {} },
   });
   service.emitUpdate = (state) => service.snapshot(state);
   let resolveRpc;

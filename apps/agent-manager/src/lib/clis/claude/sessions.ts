@@ -1,4 +1,4 @@
-import { stripDirectWorkPolicy } from '../../ticket-creation-policy.js';
+import { operatorInstructionsEventPayload, type OperatorInstructionsBlock } from '../../operator-instructions.js';
 // Claude Code 세션 기록 스캐너 — `$CLAUDE_CONFIG_DIR/projects/<cwd>/<id>.jsonl`.
 
 import { readdir, stat } from 'node:fs/promises';
@@ -8,10 +8,14 @@ import {
   BoundedHistory,
   boundHistoryPayload,
   cleanTitle,
+  CONTEXT_SCAN_INFO_BYTES,
+  CONTEXT_SCAN_LIST_BYTES,
   HEAD_BYTES,
   type HistoryEvent,
   isRecord,
   isSyntheticPrompt,
+  splitManagerPromptPrefix,
+  latestContextTokens,
   latestRecordFields,
   parseLines,
   readChunk,
@@ -24,7 +28,7 @@ import {
   TOOL_TEXT_MAX,
   truncate,
 } from '../../agent-session-history.js';
-import { normalizeSessionUsage, addSessionUsage, usageEventPayload, type SessionUsage } from '../../session-usage.js';
+import { normalizeSessionUsage, addSessionUsage, sumTokens, usageEventPayload, type SessionUsage } from '../../session-usage.js';
 import type { CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionSummary } from '../cli-module.js';
 
 /**
@@ -46,6 +50,43 @@ export function claudeUsageFromMessage(message: Record<string, any> | null): Ses
     cacheWriteTokens: usage.cache_creation_input_tokens,
     reasoningTokens: details.thinking_tokens,
   });
+}
+
+/**
+ * `message.usage` → 그 API 호출이 **본** 컨텍스트 크기: input + cache_read + cache_creation(입력 쪽 전부).
+ * `input_tokens` 하나만 보면 캐시를 뺀 2 같은 수가 나온다. 출력은 넣지 않는다 — 세션의 "지금 컨텍스트"는
+ * 가장 최근 호출의 입력이다.
+ */
+export function claudeContextTokens(message: Record<string, any> | null): number | undefined {
+  const usage = message && isRecord(message.usage) ? message.usage : null;
+  return usage ? sumTokens(usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens) : undefined;
+}
+
+/**
+ * 기록의 줄 하나가 말해 주는 "지금 컨텍스트 크기" — 파일 끝에서부터 거꾸로 물어 처음 답하는 줄이 세션의 값이다
+ * (`latestContextTokens`). `undefined` = 이 줄은 아니다, `null` = 여기서 멈추되 크기는 모른다.
+ *
+ *  - main chain 의 assistant 레코드 **하나**(= API 호출 하나)의 입력 쪽. 턴의 호출들을 더하지 않는다 — tool 왕복
+ *    다섯 번을 더하면 같은 컨텍스트를 다섯 번 센다. usage 가 0 인 합성 답(`<synthetic>` — API 오류)은 건너뛴다.
+ *  - 서브에이전트(sidechain) 호출은 자기 컨텍스트라 세지 않는다.
+ *  - 압축 경계(`compact_boundary`) 뒤에 아직 답이 없으면 그 앞의 usage 는 압축 **전** 크기다. Claude Code 가 경계에
+ *    남긴 압축 뒤 추정치(`compactMetadata.postTokens`)를 쓰고, 그것도 없으면 모른다고 답한다.
+ */
+export function claudeContextTokensOfLine(line: string): number | null | undefined {
+  // 대부분의 줄(tool 결과·첨부 등)은 풀지 않고 넘긴다 — JSON 문자열 안의 따옴표는 `\"` 라 본문에는 걸리지 않는다.
+  if (!line.includes('"usage"') && !line.includes('"compact_boundary"')) return undefined;
+  let rec: unknown;
+  try {
+    rec = JSON.parse(line);
+  } catch {
+    return undefined; // 쓰는 중인 마지막 줄
+  }
+  if (!isRecord(rec) || rec.isSidechain) return undefined;
+  if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
+    return sumTokens(isRecord(rec.compactMetadata) ? rec.compactMetadata.postTokens : undefined) ?? null;
+  }
+  if (rec.type !== 'assistant') return undefined;
+  return claudeContextTokens(isRecord(rec.message) ? rec.message : null);
 }
 
 /**
@@ -118,7 +159,7 @@ async function claudeMeta(path: string, size: number): Promise<{ sessionId: stri
     if (rec.type === 'custom-title' && typeof rec.customTitle === 'string') customTitle = rec.customTitle;
     if (rec.type === 'summary' && typeof rec.summary === 'string' && !customTitle) customTitle = rec.summary;
     if (!firstPrompt && rec.type === 'user' && !rec.isSidechain && !rec.isMeta && !rec.isCompactSummary && isRecord(rec.message)) {
-      const text = stripDirectWorkPolicy(textOfBlocks(rec.message.content));
+      const text = splitManagerPromptPrefix(textOfBlocks(rec.message.content)).text;
       if (text && !isSyntheticPrompt(text)) firstPrompt = text;
     }
   };
@@ -230,6 +271,7 @@ export const claudeSessionStore: CliSessionStoreDriver = {
       if (out.length >= ctx.listLimit) break;
       const meta = await claudeMeta(file.path, file.size);
       if (!meta) continue;
+      const contextTokens = await latestContextTokens(file, CONTEXT_SCAN_LIST_BYTES, claudeContextTokensOfLine);
       out.push({
         cli: 'claude',
         session_id: meta.sessionId,
@@ -239,9 +281,22 @@ export const claudeSessionStore: CliSessionStoreDriver = {
         updated_at: new Date(file.mtimeMs).toISOString(),
         source: 'cli',
         size_bytes: file.size,
+        ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
       });
     }
     return out;
+  },
+
+  /** 기록 꼬리에서 가장 최근 API 호출의 입력 크기를 읽는다 — 목록보다 멀리(32MiB) 거슬러 간다. */
+  async readContextTokens(ctx, sessionId) {
+    const path = await findSessionFile(ctx, sessionId);
+    if (!path) return null;
+    try {
+      const st = await stat(path);
+      return await latestContextTokens({ path, size: st.size, mtimeMs: st.mtimeMs }, CONTEXT_SCAN_INFO_BYTES, claudeContextTokensOfLine) ?? null;
+    } catch {
+      return null;
+    }
   },
 
   async readSessionInfo(ctx, sessionId) {
@@ -345,8 +400,17 @@ export const claudeSessionStore: CliSessionStoreDriver = {
           flushUsage();
           turnId = typeof rec.uuid === 'string' ? rec.uuid : `${events.total}`;
         }
-        const content = typeof message.content === 'string' ? stripDirectWorkPolicy(message.content) : message.content;
+        // 매니저가 턴 앞에 붙인 operator 지침 블록은 사용자 말이 아니다 — 떼어서 system 이벤트로 남긴다.
+        const pushOperatorInstructions = (block: OperatorInstructionsBlock | null) => {
+          if (!block || meta) return;
+          flushUsage();
+          turnId = typeof rec.uuid === 'string' ? rec.uuid : `${events.total}`;
+          push('system', operatorInstructionsEventPayload(block), ts);
+        };
+        const whole = typeof message.content === 'string' ? splitManagerPromptPrefix(message.content) : null;
+        const content = whole ? whole.text : message.content;
         if (typeof content === 'string') {
+          pushOperatorInstructions(whole?.operatorInstructions ?? null);
           if (meta || isSyntheticPrompt(content)) continue;
           flushUsage(); // 이전 턴의 합계를 새 프롬프트 앞에 남긴다
           turnId = typeof rec.uuid === 'string' ? rec.uuid : `${events.total}`;
@@ -358,7 +422,8 @@ export const claudeSessionStore: CliSessionStoreDriver = {
         for (const block of content) {
           if (!isRecord(block)) continue;
           if (block.type === 'text' && typeof block.text === 'string') {
-            const text = stripDirectWorkPolicy(block.text);
+            const { text, operatorInstructions } = splitManagerPromptPrefix(block.text);
+            pushOperatorInstructions(operatorInstructions);
             if (meta || isSyntheticPrompt(text)) continue;
             flushUsage();
             turnId = typeof rec.uuid === 'string' ? rec.uuid : `${events.total}`;

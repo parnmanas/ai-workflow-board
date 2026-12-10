@@ -30,7 +30,11 @@ export interface SessionUsage {
   reasoning_tokens: number;
   /** input + cached_read + cache_write + output. CLI 가 주는 total 이 있으면 그것. */
   total_tokens: number;
-  /** 지금 컨텍스트 창을 얼마나 쓰고 있는가(codex 가 보고한다). 모르면 생략. */
+  /**
+   * 지금 컨텍스트 창을 얼마나 쓰고 있는가 — **가장 최근 API 호출 하나**의 입력 쪽(캐시 포함)이다. 세션 누적이 아니다
+   * (누적은 호출마다 같은 컨텍스트를 다시 세어 창 크기를 금방 넘는다). 전사의 usage 에는 codex 만 싣는다 — 세션
+   * 목록의 `context_tokens` 는 CLI 마다 기록에서 따로 읽는다(`readContextTokens`). 모르면 생략.
+   */
   context_tokens?: number;
   /** 모델의 컨텍스트 창 크기. 모르면 생략. */
   context_window?: number;
@@ -45,6 +49,11 @@ function n(value: unknown): number {
 function optional(value: unknown): number | undefined {
   const num = n(value);
   return num > 0 ? num : undefined;
+}
+
+/** 토큰 조각들의 합. 하나도 없으면(전부 0 이거나 수가 아니면) `undefined` — 0 은 "모른다"와 구분되지 않는다. */
+export function sumTokens(...values: unknown[]): number | undefined {
+  return optional(values.reduce<number>((sum, value) => sum + n(value), 0));
 }
 
 export interface SessionUsageParts {

@@ -2004,11 +2004,24 @@ test('info RPC reads one session\'s recorded settings without loading history or
     type: 'assistant', uuid: 'a2', sessionId: CLAUDE_ID, timestamp: '2026-09-17T00:00:02.000Z', version: '2.1.300',
     requestedModel: 'opus', effort: 'high', message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }] },
   }) + '\n');
+  // 기록에 usage 가 없으면 컨텍스트 크기는 모른다 — 칸을 싣지 않는다(0 이 아니다).
+  await runner.handle(request('info', { request_id: 'info-0', session_id: CLAUDE_ID }));
+  assert.equal('context_tokens' in server.rpc('info-0').result.session, false);
+  await appendFile(join(root, 'claude', 'projects', '-work', `${CLAUDE_ID}.jsonl`), JSON.stringify({
+    type: 'assistant', uuid: 'a3', sessionId: CLAUDE_ID, timestamp: '2026-09-17T00:00:03.000Z', version: '2.1.300',
+    requestedModel: 'opus', effort: 'high', message: {
+      role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 2, cache_read_input_tokens: 41000, cache_creation_input_tokens: 500, output_tokens: 7 },
+    },
+  }) + '\n');
   await runner.handle(request('info', { request_id: 'info-1', session_id: CLAUDE_ID }));
   const response = server.rpc('info-1');
   assert.equal(response.ok, true);
   assert.equal(response.result.session.session_id, CLAUDE_ID);
   assert.equal(response.result.session.title, 'existing prompt');
+  assert.equal(response.result.session.context_tokens, 41502, 'the input side of the latest model call, cache included');
+  await runner.handle(request('list', { request_id: 'list-context' }));
+  assert.equal(server.rpc('list-context').result.sessions[0].context_tokens, 41502, 'list carries the same value per session');
   assert.deepEqual([response.result.settings.model, response.result.settings.effort, response.result.settings.cli_version], ['claude-opus-5-5', 'high', '2.1.300']);
   assert.equal(response.result.live, null);
   assert.deepEqual(runner.liveStates(), []);
@@ -2048,4 +2061,113 @@ test('operator CLAUDE_CODE_EXECUTABLE in the manager env wins over the command e
   assert.equal(server.rpc('cmd-env-op-open').ok, true);
   const cap = JSON.parse(await readFile(captureFile, 'utf8'));
   assert.equal(cap.CLAUDE_CODE_EXECUTABLE, '/operator/pinned/claude', 'an operator pin is never overridden');
+});
+
+// ─── operator 지침(docs/voice-operator.md "지침") ───────────────────────────
+// 서버가 요청에 실어 보낸 `operator_instructions { version, text }` 를 세션을 띄울 때 시스템 지침으로 넣고,
+// 프로세스가 받은 판과 다르면 다음 새 턴 앞에 한 번 붙인다.
+
+const OPERATOR_V1 = { version: 'aaaaaaaaaaaa', text: '[AWB Operator 지침]\n너는 operator "Rolf" 이다.\n\n운영 지침\n위임 규칙 v1' };
+const OPERATOR_V2 = { version: 'bbbbbbbbbbbb', text: '[AWB Operator 지침]\n너는 operator "Rolf" 이다.\n\n운영 지침\n위임 규칙 v2' };
+
+/** 턴 하나를 돌리고 어댑터가 받은 프롬프트 블록을 돌려준다(픽스처는 permission 을 한 번 묻고 끝낸다). */
+async function operatorTurn({ runner, server }, captureFile, sid, turnId, text, extra = {}) {
+  const turn = runner.handle(request('prompt', { session_id: sid, turn_id: turnId, text, ...extra }));
+  await waitFor(() => server.events(sid).some((e) => e.turn_id === turnId && e.type === 'permission_request'), `${turnId} captured`);
+  const sent = JSON.parse(await readFile(captureFile, 'utf8'));
+  const permission = server.events(sid).find((e) => e.turn_id === turnId && e.type === 'permission_request');
+  await runner.handle(request('permission', { ...(extra.cli ? { cli: extra.cli } : {}), session_id: sid, permission_request_id: permission.payload.request_id, option_id: 'allow-once' }));
+  await turn;
+  const note = server.events(sid).find((e) => e.turn_id === turnId && e.type === 'system' && e.payload.code === 'operator_instructions') ?? null;
+  return { instruction: sent.prompt[0].text, user: sent.prompt.at(-1).text, note };
+}
+
+async function operatorHarness(t) {
+  const captureDir = await mkdtemp(join(tmpdir(), 'awb-operator-instructions-'));
+  t.after(() => rm(captureDir, { recursive: true, force: true }));
+  const promptFile = join(captureDir, 'prompt.json');
+  const sessionFile = join(captureDir, 'session.json');
+  const h = await harness(t, {}, { FAKE_ACP_PROMPT_CAPTURE_FILE: promptFile, FAKE_ACP_SESSION_CAPTURE_FILE: sessionFile });
+  return { ...h, promptFile, sessionFile };
+}
+
+test('operator instructions enter a claude session as its system prompt when it is loaded, and a changed version is prepended once', async (t) => {
+  const h = await operatorHarness(t);
+  await h.runner.handle(request('open', { request_id: 'op-open', session_id: CLAUDE_ID, cwd: h.cwd, operator_instructions: OPERATOR_V1 }));
+  assert.equal(h.server.rpc('op-open').ok, true, JSON.stringify(h.server.rpc('op-open')));
+  const loaded = JSON.parse(await readFile(h.sessionFile, 'utf8'));
+  assert.equal(loaded.sessionId, CLAUDE_ID, 'an operator is an existing session, so this is session/load');
+  assert.deepEqual(loaded._meta, { systemPrompt: { append: OPERATOR_V1.text } }, 'the full text rides the adapter\'s system prompt');
+
+  // 첫 턴: 전문은 시스템 지침에 있다 — 턴 앞에는 "이 판이 시스템 지침에 있다" 는 한 줄만 붙는다.
+  const first = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-1', '상태 알려 줘', { operator_instructions: OPERATOR_V1 });
+  assert.match(first.instruction, /\[AWB operator 지침 vaaaaaaaaaaaa · 시스템 지침 적용\]\n[^\n]*\n\[\/AWB operator 지침\]$/);
+  assert.ok(!first.instruction.includes('위임 규칙 v1'), 'the body is not repeated in the turn');
+  assert.match(first.instruction, /^AWB work policy:/, 'the per-turn work policy still leads');
+  assert.equal(first.user, '상태 알려 줘');
+  assert.deepEqual([first.note.payload.kind, first.note.payload.version], ['applied', 'aaaaaaaaaaaa']);
+
+  // 같은 판이면 다시 붙이지 않는다.
+  const second = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-2', '계속', { operator_instructions: OPERATOR_V1 });
+  assert.ok(!second.instruction.includes('[AWB operator 지침'));
+  assert.equal(second.note, null);
+
+  // 서버의 판이 달라졌다 — 다음 턴 앞에 "바뀌었다" 와 새 전문을 한 번.
+  const changed = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-3', '다음 일', { operator_instructions: OPERATOR_V2 });
+  assert.match(changed.instruction, /\[AWB operator 지침 vbbbbbbbbbbbb · 변경\]\noperator 지침이 바뀌었다/);
+  assert.ok(changed.instruction.includes('위임 규칙 v2'));
+  assert.ok(changed.instruction.trimEnd().endsWith('[/AWB operator 지침]'));
+  assert.deepEqual([changed.note.payload.kind, changed.note.payload.version], ['changed', 'bbbbbbbbbbbb']);
+  assert.ok(changed.note.payload.detail.includes('위임 규칙 v2'), 'the transcript note keeps what was attached');
+  const again = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-4', '또', { operator_instructions: OPERATOR_V2 });
+  assert.ok(!again.instruction.includes('[AWB operator 지침'), 'only once per version');
+
+  // 요청이 지침을 싣지 않으면(매니저가 스스로 만든 프롬프트 · 구버전 서버) 받은 판을 건드리지 않는다.
+  const silent = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-5', '말 없는 요청');
+  assert.ok(!silent.instruction.includes('[AWB operator 지침'));
+
+  // 등록이 풀렸다(null) — 한 번 알리고 끝.
+  const released = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-6', '이제 일반 세션', { operator_instructions: null });
+  assert.match(released.instruction, /\[AWB operator 지침 해제\]\n이 세션은 더 이상 AWB operator 가 아니다/);
+  assert.equal(released.note.payload.kind, 'released');
+  const after = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-7', '끝', { operator_instructions: null });
+  assert.ok(!after.instruction.includes('[AWB operator 지침'));
+});
+
+test('a session already running when it becomes an operator gets the full instructions at the start of its next turn', async (t) => {
+  const h = await operatorHarness(t);
+  await h.runner.handle(request('open', { request_id: 'plain-open', session_id: CLAUDE_ID, cwd: h.cwd, operator_instructions: null }));
+  assert.equal('_meta' in JSON.parse(await readFile(h.sessionFile, 'utf8')), false, 'an ordinary session gets no system prompt from AWB');
+  const before = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'pre-1', '평범한 일', { operator_instructions: null });
+  assert.ok(!before.instruction.includes('[AWB operator 지침'), 'nothing to release either — it never was an operator');
+
+  // slash command 는 감싸지 않는다 — 지침도 붙이지 않고, 받은 것으로 치지도 않는다.
+  const slash = h.runner.handle(request('prompt', { session_id: CLAUDE_ID, turn_id: 'pre-slash', text: '/status', operator_instructions: OPERATOR_V1 }));
+  await waitFor(() => h.server.events(CLAUDE_ID).some((e) => e.turn_id === 'pre-slash' && e.type === 'permission_request'), 'slash captured');
+  assert.deepEqual(JSON.parse(await readFile(h.promptFile, 'utf8')).prompt, [{ type: 'text', text: '/status' }]);
+  const asked = h.server.events(CLAUDE_ID).find((e) => e.turn_id === 'pre-slash' && e.type === 'permission_request');
+  await h.runner.handle(request('permission', { session_id: CLAUDE_ID, permission_request_id: asked.payload.request_id, option_id: 'allow-once' }));
+  await slash;
+
+  const registered = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'reg-1', '등록 알림', { operator_instructions: OPERATOR_V1 });
+  assert.match(registered.instruction, /\[AWB operator 지침 vaaaaaaaaaaaa\]\n이 세션은 AWB operator 로 등록돼 있다/);
+  assert.ok(registered.instruction.includes('위임 규칙 v1'), 'the live process had no system prompt, so the full text goes in the turn');
+  assert.equal(registered.note.payload.kind, 'initial');
+  const next = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'reg-2', '다음', { operator_instructions: OPERATOR_V1 });
+  assert.ok(!next.instruction.includes('[AWB operator 지침'));
+});
+
+test('a CLI without a system-prompt channel gets the full operator instructions at the start of the process\'s first turn', async (t) => {
+  const h = await operatorHarness(t);
+  await h.runner.handle({ ...request('open', { request_id: 'codex-op', session_id: null, cwd: h.cwd, operator_instructions: OPERATOR_V1 }), cli: 'codex' });
+  const opened = h.server.rpc('codex-op');
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  const sid = opened.result.session_id;
+  assert.equal('_meta' in JSON.parse(await readFile(h.sessionFile, 'utf8')), false, 'codex has no channel that reaches a resumed thread');
+  const first = await operatorTurn(h, h.promptFile, sid, 'codex-1', '상태', { cli: 'codex', operator_instructions: OPERATOR_V1 });
+  assert.match(first.instruction, /\[AWB operator 지침 vaaaaaaaaaaaa\]\n/);
+  assert.ok(first.instruction.includes('위임 규칙 v1'));
+  assert.equal(first.note.payload.kind, 'initial');
+  const second = await operatorTurn(h, h.promptFile, sid, 'codex-2', '계속', { cli: 'codex', operator_instructions: OPERATOR_V1 });
+  assert.ok(!second.instruction.includes('[AWB operator 지침'));
 });

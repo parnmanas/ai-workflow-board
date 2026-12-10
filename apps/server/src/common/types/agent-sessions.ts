@@ -206,6 +206,12 @@ export interface AgentSessionSummary {
   /** 'cli' = CLI 홈에서 발견, 'awb' = AWB 세션 화면에서 만든 것(매니저 로컬 인덱스). */
   source: 'cli' | 'awb';
   size_bytes?: number;
+  /**
+   * 지금 이 세션의 모델 컨텍스트가 담고 있는 토큰 수 — 가장 최근 모델 호출 하나의 입력 쪽(캐시 포함). 턴·세션 합계가
+   * 아니다. 매니저가 CLI 기록에서 읽어 `list` · `info` RPC 의 요약에 싣는다(agent-manager `SessionSummary.context_tokens`
+   * 와 공동 contract). 이 칸을 모르는 구버전 매니저나 값을 알 수 없는 세션은 싣지 않는다 — 0 으로 채우지 않는다.
+   */
+  context_tokens?: number;
   /** 매니저에 살아 있는 프로세스가 있을 때의 상태(list RPC 가 세션마다 실어 보낸다). 없으면 프로세스 없음. */
   live_status?: AgentSessionStatus | string;
 }

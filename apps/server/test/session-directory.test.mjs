@@ -57,21 +57,23 @@ test('MCP session directory finds remote native sessions by Host, folder and set
   const native = {
     [first.id]: {
       codex: [
-        { session_id: 'cx-repo-1', cwd: '/repo', title: 'Fix login throttle', created_at: ago(50), updated_at: ago(1), source: 'cli', live_status: 'busy', size_bytes: 1234 },
+        { session_id: 'cx-repo-1', cwd: '/repo', title: 'Fix login throttle', created_at: ago(50), updated_at: ago(1), source: 'cli', live_status: 'busy', size_bytes: 1234, context_tokens: 48213 },
         { session_id: 'cx-wt-2', cwd: '/repo/.awb/wt/abcd1234', title: 'Worktree task', created_at: ago(30), updated_at: ago(5), source: 'awb' },
-        { session_id: 'shared-id', cwd: '/other', title: 'Same id on first', created_at: ago(80), updated_at: ago(70), source: 'cli' },
+        { session_id: 'shared-id', cwd: '/other', title: 'Same id on first', created_at: ago(80), updated_at: ago(70), source: 'cli', context_tokens: 0 },
         { session_id: 'foreign-owned', cwd: '/repo', title: 'Opened by another account', created_at: ago(9), updated_at: ago(0.5), source: 'awb' },
       ],
       claude: [
-        { session_id: 'cl-repo-3', cwd: '/repo/', title: 'Claude review', created_at: ago(10), updated_at: ago(2), source: 'cli' },
+        { session_id: 'cl-repo-3', cwd: '/repo/', title: 'Claude review', created_at: ago(10), updated_at: ago(2), source: 'cli', context_tokens: 112812.4 },
       ],
     },
     [second.id]: {
       codex: [
-        { session_id: 'shared-id', cwd: 'E:\\Work\\Game', title: 'Same id on second', created_at: ago(20), updated_at: ago(3), source: 'cli' },
+        { session_id: 'shared-id', cwd: 'E:\\Work\\Game', title: 'Same id on second', created_at: ago(20), updated_at: ago(3), source: 'cli', context_tokens: 'many' },
       ],
     },
   };
+  // `info` 는 목록보다 기록을 멀리 읽는다 — 같은 세션에 더 새 값을 답할 수 있다.
+  const infoContextTokens = { 'cx-repo-1': 51777 };
   const records = {
     'cx-repo-1': { model: 'gpt-record', effort: 'max', mode: 'never', sandbox: 'danger-full-access', cli_version: '0.165.0', git_branch: 'main', client: 'codex_cli_rs', last_record_at: ago(1) },
     'cx-wt-2': { model: 'gpt-record-wt', last_record_at: ago(5) },
@@ -98,6 +100,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
       else if (!found) reply = { ok: false, code: 'not_found', error: 'Session not found on this Runtime Host.' };
       else {
         const { live_status: _ignored, ...session } = found;
+        if (infoContextTokens[found.session_id]) session.context_tokens = infoContextTokens[found.session_id];
         reply = { ok: true, result: { session, settings: records[found.session_id] ?? null, live: liveAdapters[found.session_id] ?? null } };
       }
     } else return;
@@ -184,6 +187,16 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.equal(launched.status, 'not_running');
     assert.deepEqual([launched.model, launched.effort, launched.mode], ['gpt-launch', 'high', 'agent'], 'AWB launch settings are read through the option categories');
     assert.equal(all.sessions.find((s) => s.session_id === 'cl-repo-3').is_you, true);
+    // context_tokens: the manager's list summary carries it, so it is returned without details.
+    const infoBefore = requests.filter((r) => r.op === 'info').length;
+    const sized = await client.callTool('list_sessions', {});
+    assert.equal(requests.filter((r) => r.op === 'info').length, infoBefore, 'no per-session record read is needed');
+    const contextOf = (result, sessionId, managerId = first.id) => result.sessions.find((s) => s.session_id === sessionId && s.manager_id === managerId);
+    assert.equal(contextOf(sized, 'cx-repo-1').context_tokens, 48213);
+    assert.equal(contextOf(sized, 'cl-repo-3').context_tokens, 112812, 'a whole number of tokens');
+    for (const unknown of [contextOf(sized, 'cx-wt-2'), contextOf(sized, 'shared-id'), contextOf(sized, 'shared-id', second.id)]) {
+      assert.equal('context_tokens' in unknown, false, 'a manager that sends nothing, 0 or a non-number yields no field — never 0');
+    }
 
     assert.deepEqual(ids(await client.callTool('list_sessions', { cwd: '/repo' })), ['first:cx-repo-1', 'first:cl-repo-3', 'first:cx-wt-2']);
     assert.deepEqual(ids(await client.callTool('list_sessions', { cwd: 'e:/work/game/' })), ['second:shared-id'], 'Windows folders ignore case and separators');
@@ -245,8 +258,11 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.equal(requests.filter((r) => r.op === 'info').length - before, 3);
     const busy = result.sessions.find((s) => s.session_id === 'cx-repo-1');
     assert.deepEqual([busy.model, busy.effort, busy.mode], ['gpt-live', 'max', 'agent']);
+    assert.equal(busy.context_tokens, 51777, 'the per-session record read is fresher than the list summary');
+    assert.equal(result.sessions.find((s) => s.session_id === 'cl-repo-3').context_tokens, 112812);
     const launched = result.sessions.find((s) => s.session_id === 'cx-wt-2');
     assert.deepEqual([launched.model, launched.effort], ['gpt-record-wt', 'high'], 'the record wins over launch values, field by field');
+    assert.equal('context_tokens' in launched, false);
   });
 
   await t.test('one failing Host does not hide the others', async () => {
@@ -269,6 +285,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.equal(info.status, 'busy');
     assert.equal(info.title, 'Fix login throttle');
     assert.equal(info.size_bytes, 1234);
+    assert.equal(info.context_tokens, 51777, 'the input size of the latest model call, from the info RPC');
     assert.deepEqual(info.settings.model, { value: 'gpt-live', label: 'GPT Live', source: 'live' });
     assert.deepEqual(info.settings.effort, { value: 'max', source: 'record' });
     assert.equal(info.record.sandbox, 'danger-full-access');
@@ -283,6 +300,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.equal(opened.awb.opened, true);
     assert.equal(opened.awb.launch_config.__permission_mode, 'agent');
     assert.ok(opened.awb.first_opened_at);
+    assert.equal('context_tokens' in opened, false, 'unknown context size is omitted, not reported as 0');
 
     assert.equal((await client.callTool('get_session_info', { session_id: 'cl-repo-3' })).is_you, true);
   });
@@ -310,6 +328,7 @@ test('MCP session directory finds remote native sessions by Host, folder and set
       const info = await client.callTool('get_session_info', { session_id: 'cl-repo-3' });
       assert.equal(info.title, 'Claude review');
       assert.equal(info.record, null);
+      assert.equal(info.context_tokens, 112812, 'the listing summary still carries the context size');
       assert.match(info.notes[0], /manager_outdated/);
     } finally {
       flags.outdatedInfo = false;

@@ -111,7 +111,8 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     `${WHO} Proposes a prompt for another Agent Session to work on next — e.g. after a work report says a session ` +
     'finished, propose the follow-up. You may call it in any turn, including the turn that answers an AWB work report, ' +
     'but it does NOT send anything: the user approves it first (the Send button on screen, or by telling you — then ' +
-    'call send_session_prompt_proposal in that turn). Approved prompts reach the session with a first line naming you ' +
+    'call send_session_prompt_proposal in that turn). For work the user asked you for directly, do not propose: in the ' +
+    'turn the user started, send it straight away with send_session_message. Approved prompts reach the session with a first line naming you ' +
     'and saying the user approved it; if the session is mid-turn, AWB sends it when that turn ends. Write the prompt ' +
     'exactly as the session should receive it, and tell the user in one sentence what you proposed and why. A newer ' +
     'proposal of yours for the same session replaces your older one that is still waiting. Operator sessions can ' +
@@ -156,7 +157,7 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
   server.tool(
     'withdraw_session_prompt_proposal',
     `${WHO} Withdraws one of your own proposals that has not been sent yet (waiting for approval, or approved and ` +
-    'waiting for the session to finish its turn).',
+    'waiting for the session to finish its turn) — also a send_session_message of yours still waiting for a busy session (its delegation_id).',
     { proposal_id: z.string().describe('The proposal id') },
     async ({ proposal_id }, extra) => {
       if (!operatorProposalService) return unavailable();
@@ -191,7 +192,7 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     `${WHO} Continues an Agent Session whose turn was cut off when its Runtime Host's agent-manager restarted (an update ` +
     'or restart_manager) — only the sessions an AWB work report listed as "interrupted", within 6 hours, once each. AWB ' +
     'sends a fixed resume prompt (you cannot choose the text) right away, without asking the user, because it continues ' +
-    'work the user had already started. For any new work use propose_session_prompt. Not for your own session — you are ' +
+    'work the user had already started. For any new work use propose_session_prompt (or send_session_message in a turn the user started). Not for your own session — you are ' +
     'already running again; carry on in your current turn.',
     {
       manager_id: z.string().describe('Runtime Host id of the interrupted session (as reported)'),
@@ -212,7 +213,8 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     'list_session_prompt_proposals',
     `${WHO} Lists your own proposals that are still open (pending = waiting for the user, queued = approved and ` +
     'waiting for the session to finish its turn) and those decided in the last two hours (sent, dismissed by the user, ' +
-    'withdrawn, replaced, failed). Proposals are created only by propose_session_prompt — this tool only reads them.',
+    'withdrawn, replaced, failed). Includes the work you sent straight away with send_session_message in a user-started ' +
+    'turn (decided_via "direct"). This tool only reads them.',
     {},
     async (_args, extra) => {
       if (!operatorProposalService) return unavailable();
