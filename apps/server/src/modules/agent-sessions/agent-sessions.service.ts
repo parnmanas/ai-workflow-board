@@ -885,17 +885,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       if (profile === undefined) throw new AgentSessionError(404, 'backend_profile_not_found');
       execution.runtime_profile = profile;
     }
-    if (execution.credential_id) {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(execution.credential_id)) throw new AgentSessionError(400, 'credential_invalid');
-      const cred = await this.credentials.findOne({ where: { id: execution.credential_id } });
-      if (!cred || (cred.account_id !== null && cred.account_id !== accountId)) throw new AgentSessionError(404, 'credential_not_found');
-      const prefix = SESSION_CLI_CREDENTIAL_PREFIX[cli];
-      if (!prefix) throw new AgentSessionError(409, 'credential_unsupported');
-      if (!cred.provider.startsWith(prefix)) throw new AgentSessionError(400, 'credential_provider_mismatch');
-    }
-    if (execution.runtime_profile?.credential_ref && execution.runtime_profile.credential_ref !== execution.credential_id) {
-      throw new AgentSessionError(409, 'backend_credential_mismatch', 'This backend requires a different credential. Select a matching credential and backend.');
-    }
+    await this.assertSessionCredential(accountId, cli, execution);
     if ('config_overrides' in input) {
       const patch = input.config_overrides;
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)
@@ -925,6 +915,21 @@ export class AgentSessionsService implements OnModuleDestroy {
       }
     }
     return { account_id: accountId, ...execution };
+  }
+
+  /** A login chosen for one session: visible to the account, made for this CLI, and the one its backend expects. */
+  private async assertSessionCredential(accountId: string, cli: string, execution: { credential_id: string | null; runtime_profile: CliRuntimeProfile | null }) {
+    if (execution.credential_id) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(execution.credential_id)) throw new AgentSessionError(400, 'credential_invalid');
+      const cred = await this.credentials.findOne({ where: { id: execution.credential_id } });
+      if (!cred || (cred.account_id !== null && cred.account_id !== accountId)) throw new AgentSessionError(404, 'credential_not_found');
+      const prefix = SESSION_CLI_CREDENTIAL_PREFIX[cli];
+      if (!prefix) throw new AgentSessionError(409, 'credential_unsupported');
+      if (!cred.provider.startsWith(prefix)) throw new AgentSessionError(400, 'credential_provider_mismatch');
+    }
+    if (execution.runtime_profile?.credential_ref && execution.runtime_profile.credential_ref !== execution.credential_id) {
+      throw new AgentSessionError(409, 'backend_credential_mismatch', 'This backend requires a different credential. Select a matching credential and backend.');
+    }
   }
 
   private mergeConfig(managerId: string, cli: string, current: Record<string, string | boolean>, patch: unknown) {
@@ -1639,7 +1644,8 @@ export class AgentSessionsService implements OnModuleDestroy {
     userId: string,
     managerId: string,
     cli: string,
-    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown } | { new_conversation_from: string; title?: string },
+    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown; settings_from?: string | null; credential_id?: unknown }
+      | { new_conversation_from: string; title?: string },
   ): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
     const sourceId = 'new_conversation_from' in input ? input.new_conversation_from : null;
@@ -1650,9 +1656,26 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (cwd.length > CWD_MAX) throw new AgentSessionError(400, 'cwd_too_long');
     if (!sessionId && !sourceId && !cwd) throw new AgentSessionError(400, 'cwd_required', 'A working directory is required for a new session.');
     const title = String(input.title ?? '').trim().slice(0, TITLE_MAX);
-    const execution = sourceId
-      ? { account_id: accountId, ...(await this.sessionSettingsExecution(accountId, managerId, cli, sourceId)).execution }
+    // "New session" inside a session starts from that session's launch settings (login, backend, model, permission,
+    // Git workflow) instead of the Host defaults; config_overrides and credential_id are the changes made in the form.
+    const settingsFrom = 'settings_from' in input && input.settings_from ? String(input.settings_from) : null;
+    if (settingsFrom) {
+      if (sessionId) throw new AgentSessionError(400, 'settings_from_new_session_only');
+      this.assertSessionId(settingsFrom);
+    }
+    const inherited = sourceId ?? settingsFrom;
+    const source = inherited ? await this.sessionSettingsExecution(accountId, managerId, cli, inherited) : null;
+    // A source never opened in AWB has no launch settings of its own: it gets what any new session gets.
+    const execution = source && (source.row || sourceId)
+      ? { account_id: accountId, ...source.execution }
       : await this.executionFor(accountId, managerId, cli, sessionId);
+    if ('credential_id' in input && input.credential_id !== undefined) {
+      if (!settingsFrom) throw new AgentSessionError(400, 'credential_id_requires_settings_from');
+      if (input.credential_id !== null && (typeof input.credential_id !== 'string' || !input.credential_id.trim())) throw new AgentSessionError(400, 'credential_invalid');
+      execution.credential_id = input.credential_id === null ? null : input.credential_id.trim();
+      execution.credential_override = true;
+      await this.assertSessionCredential(accountId, cli, execution);
+    }
     if (sourceId && !agentSessionAcceptsPrompt(this.live.get(liveKey(managerId, cli, sourceId))?.status)) {
       throw new AgentSessionError(409, 'session_busy', 'Finish or cancel the current turn before starting a new conversation.');
     }

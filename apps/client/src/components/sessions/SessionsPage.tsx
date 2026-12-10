@@ -36,7 +36,7 @@ import type { SessionPrompt, VoiceWakeBinding } from './SessionComposer';
 import SessionTranscript from './SessionTranscript';
 import SessionUsageLimits from './SessionUsageLimits';
 import { useSessionUsageRefresh } from './useSessionUsageRefresh';
-import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentSessions, type CwdGroup } from './sessionList.logic';
+import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentSessions, type CwdGroup, type NewSessionSource } from './sessionList.logic';
 import { KEEP_FRAME, keepsFrame } from '../../modes/registry';
 import { acpSessionClis, useCliCatalog } from '../../cli/catalog';
 import { useReadRepliesSetting, useSpeechState, useVoiceConfig } from '../../voice/useVoice';
@@ -424,7 +424,9 @@ function HostProjectsView({ accountId, managerId, host, onNew, onNewWithCwd }: {
  * Business 업무 상세(업무가 이어 쓰는 세션)가 같은 것을 쓴다. 세션 화면을 표면마다 따로 만들지 말 것.
  */
 export function SessionView({ accountId, managerId, cli, sessionId, host, onNew }: {
-  accountId: string; managerId: string; cli: string; sessionId: string; host: AgentSessionHost | null; onNew: () => void;
+  accountId: string; managerId: string; cli: string; sessionId: string; host: AgentSessionHost | null;
+  /** New session from this screen — same Host, CLI, folder and settings as this session. */
+  onNew: (source: NewSessionSource) => void;
 }) {
   useLocale();
   const navigate = useNavigate();
@@ -1174,7 +1176,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
                       onSelect={() => { closeMenu(); void restart(); }}
                     />
                     <SessionMenuItem icon="↻" label={translate('Reload transcript')} title={translate('Reload the transcript from the Runtime Host')} onSelect={() => { closeMenu(); void load(); }} />
-                    <SessionMenuItem icon="＋" label={translate('New session')} onSelect={() => { closeMenu(); onNew(); }} />
+                    <SessionMenuItem icon="＋" label={translate('New session')} title={translate('Start another session with this session\'s Host, folder and settings')}
+                      onSelect={() => { closeMenu(); onNew({ managerId, cli, sessionId, cwd, liveConfig: configOptions }); }} />
                     {ttsReady && (
                       <SessionMenuItem
                         icon={readReplies ? '🔊' : '🔈'}
@@ -1322,21 +1325,27 @@ export default function SessionsPage() {
   const { currentAccountId } = useAuth();
   const accountId = currentAccountId || '';
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { hosts, loading, error, reload } = useAgentSessionsNav(accountId ?? null);
   const [newOpen, setNewOpen] = useState(false);
   const [newInitialCwd, setNewInitialCwd] = useState<string | undefined>();
+  const [newSource, setNewSource] = useState<NewSessionSource | undefined>();
 
   useEffect(() => {
     if (searchParams.get('new') !== '1') return;
+    // Another surface's session screen (business task) passes the session to copy in the navigation state.
+    setNewInitialCwd(undefined);
+    setNewSource((location.state as { newSessionSource?: NewSessionSource } | null)?.newSessionSource);
     setNewOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, location.state]);
 
-  const openNew = useCallback(() => { setNewInitialCwd(undefined); setNewOpen(true); }, []);
-  const openNewWithCwd = useCallback((cwd: string) => { setNewInitialCwd(cwd); setNewOpen(true); }, []);
+  const openNew = useCallback(() => { setNewInitialCwd(undefined); setNewSource(undefined); setNewOpen(true); }, []);
+  const openNewWithCwd = useCallback((cwd: string) => { setNewInitialCwd(cwd); setNewSource(undefined); setNewOpen(true); }, []);
+  const openNewFromSession = useCallback((source: NewSessionSource) => { setNewInitialCwd(undefined); setNewSource(source); setNewOpen(true); }, []);
 
   if (!accountId) return null;
   const host = managerId ? hosts.find((h) => h.manager_id === managerId) ?? null : null;
@@ -1344,7 +1353,7 @@ export default function SessionsPage() {
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {managerId && cli && sessionId ? (
-        <SessionView key={`${managerId}/${cli}/${sessionId}`} accountId={accountId} managerId={managerId} cli={cli} sessionId={sessionId} host={host} onNew={openNew} />
+        <SessionView key={`${managerId}/${cli}/${sessionId}`} accountId={accountId} managerId={managerId} cli={cli} sessionId={sessionId} host={host} onNew={openNewFromSession} />
       ) : managerId ? (
         <HostProjectsView key={managerId} accountId={accountId} managerId={managerId} host={host} onNew={openNew} onNewWithCwd={openNewWithCwd} />
       ) : (
@@ -1357,6 +1366,7 @@ export default function SessionsPage() {
         initialManagerId={managerId}
         initialCli={cli}
         initialCwd={newInitialCwd}
+        source={newSource}
         onCreated={(liveSession) => {
           setNewOpen(false);
           navigate(sessionPath(``, liveSession.manager_id, liveSession.cli, liveSession.session_id));

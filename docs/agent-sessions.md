@@ -191,6 +191,17 @@ Git workflow는 기존 작업 디렉터리를 복원하는 계약상 재시작�
 삭제된 기본 credential이나 설정 조회 실패는 시작 전에 표시하고, 인증을 선택하거나 조회를
 다시 성공시키기 전까지 세션 생성을 막는다. 기존 세션의 인증 snapshot은 그 세션을 Restart할 때만 바뀐다.
 
+세션 화면 ⋯ 메뉴의 **New session**(비즈니스 업무의 세션 화면 포함)은 그 세션과 같은 Host·CLI·폴더·설정으로
+모달을 채운다. 폴더는 세션의 작업 폴더이고, 관리형 worktree(`<repo>/.awb/session-wt/<token>`) 안이면 원래
+저장소 폴더로 되돌린다. credential·권한·Git workflow는 그 세션의 실행 설정을 쓴다. 모델·effort는 지금 프로세스가 쓰는
+값을 쓴다. 바꿀 것이 없으면 **Start session**만 누르면 된다. 요청에는 `settings_from: <세션 id>`를 싣는다.
+그러면 서버는 Host 기본값 대신 그 세션의 `AgentSessionExecution`(credential·backend·`config_defaults`)에서 시작한다.
+폼에서 바꾼 값(`config_overrides`)은 그 위에 덮어쓴다. 그 세션이 AWB에서 열린 적이 없으면 Host 기본값으로 시작한다.
+여기서 고른 다른 credential은 `credential_id`로 새 세션에만 고정한다(`credential_override`). Host 기본 로그인은
+바꾸지 않는다. `credential_id`는 `settings_from`과 함께만 받는다. Host나 CLI를 바꾸면 보통의 새 세션처럼 연다.
+세션 목록·사이드바의 New session은 그대로 Host 기본값을 쓴다. 입력창의 `/new`는 확인 없이 바로 같은 설정의 빈 대화를 연다.
+대신 진행 중인 턴이 끝나야 하고, 관리형 worktree를 원래 세션과 함께 쓴다.
+
 ### 실행 옵션과 Git 작업 방식
 
 매니저 `CliModule.sessions.launchOptions`가 CLI별 옵션·설명을 선언하며 하트비트

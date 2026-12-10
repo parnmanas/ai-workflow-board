@@ -1936,6 +1936,7 @@
   "New project": "新しいプロジェクト",
   "New runs stop receiving it. Tickets that already started keep the version they pinned.": "新しい実行には配布されません。開始済みのチケットは固定されたバージョンを使い続けます。",
   "New session": "新しいセッション",
+  "Start another session with this session's Host, folder and settings": "このセッションと同じホスト、フォルダー、設定で新しいセッションを開始します",
   "New skill": "新しい技能",
   "New team": "新しいチーム",
   "New terminal": "新しいターミナル",

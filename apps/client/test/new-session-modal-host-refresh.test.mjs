@@ -423,3 +423,113 @@ test('launch options and descriptions are available on a fresh host; overrides d
   assert.equal(calls.put.length, 0);
   assert.deepEqual(calls.open[0].input.config_overrides, { __permission_mode: null, __git_workflow: 'worktree', __mode: null });
 });
+
+// ─── 세션 화면의 "New session" — 그 세션과 같은 Host·CLI·폴더·설정 ─────────────────────────────
+//
+// 증상(2026-12-10): 세션 안에서 New session 을 고르면 마지막으로 기억된 다른 폴더와 Host 기본 설정으로 열려,
+// 폴더와 설정을 다시 골라야 했다. 이제 폼은 그 세션의 값으로 채워지고, 서버는 그 세션의 실행 설정에서 시작한다.
+const SOURCE_SETTINGS = {
+  ...SETTINGS,
+  credential_id: CREDENTIAL.id, credential: CREDENTIAL, candidates: [CREDENTIAL, { ...CREDENTIAL, id: 'codex-other', name: 'Other account' }],
+  default_config: { __permission_mode: 'agent-full-access', __git_workflow: 'worktree', model: 'gpt-a', reasoning: 'high' },
+  known_config_options: [
+    ...SETTINGS.known_config_options,
+    { config_id: 'reasoning', category: 'thought_level', type: 'select', current_value: 'high', options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }] },
+  ],
+  launch_options: [
+    { config_id: '__permission_mode', name: 'Permissions', category: 'launch', type: 'select', current_value: '', options: [{ value: 'agent-full-access', name: 'Full access' }] },
+    { config_id: '__git_workflow', name: 'Git workflow', category: 'launch', type: 'select', current_value: 'main', options: [{ value: 'main', name: 'Main' }, { value: 'worktree', name: 'Worktree' }] },
+  ],
+};
+// The live adapter runs gpt-b / low: changed in the session after it was opened.
+const SOURCE = {
+  managerId: 'm-rolf', cli: 'codex', sessionId: 'sess-1', cwd: '/srv/app/.awb/session-wt/0f1e/apps/server',
+  liveConfig: [
+    { config_id: 'model', name: 'Model', category: 'model', type: 'select', current_value: 'gpt-b', options: [{ value: 'gpt-a', name: 'A' }, { value: 'gpt-b', name: 'B' }] },
+    { config_id: 'reasoning', name: 'Reasoning', category: 'thought_level', type: 'select', current_value: 'low', options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }] },
+  ],
+};
+
+function stubSourceSession(t) {
+  // Host defaults differ from the session on every axis, so a fallback to them would show.
+  const calls = stubSettingsApi(t, { settings: { ...SOURCE_SETTINGS, credential_id: null, credential: null, default_config: { model: 'gpt-a' } } });
+  const original = api.getHostSessionSettings;
+  calls.session = [];
+  api.getHostSessionSettings = async (managerId, cli, sessionId) => {
+    calls.session.push([managerId, cli, sessionId]);
+    return { ...SOURCE_SETTINGS, session_id: sessionId, revision: 'r1', launch_options: SOURCE_SETTINGS.launch_options.filter((o) => o.config_id !== '__git_workflow') };
+  };
+  api.getHostModels = async () => ({ models: { codex: ['gpt-a', 'gpt-b'] }, labels: {}, refreshed_at: new Date().toISOString(), effort_options: {
+    codex: [{ model: 'gpt-a', config_id: 'reasoning', options: [{ value: 'high', label: 'High' }] },
+      { model: 'gpt-b', config_id: 'reasoning', options: [{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }] }],
+  } });
+  t.after(() => { api.getHostSessionSettings = original; });
+  return calls;
+}
+
+test('New session inside a session opens on its Host, CLI, folder and settings and starts from that session', async (t) => {
+  const dom = setupDom();
+  const calls = stubSourceSession(t);
+  window.localStorage.setItem('awb.sessions.lastCwd.m-rolf.codex', '/somewhere/else');
+  let view;
+  t.after(() => { view?.unmount(); window.localStorage.clear(); dom.cleanup(); });
+  // The route names another host (the sidebar), the session wins.
+  view = mount(render({ hosts: fleet(), initialManagerId: 'm-ragnar', source: SOURCE }));
+  await flush();
+  assert.equal(hostSelect().value, 'm-rolf');
+  assert.equal(cliSelect().value, 'codex');
+  assert.equal(cwdInput().value, '/srv/app/apps/server', 'the repository folder, not the other session\'s worktree or the last remembered folder');
+  assert.deepEqual(calls.session, [['m-rolf', 'codex', 'sess-1']]);
+  assert.equal(credentialSelect().value, CREDENTIAL.id, 'the session\'s login');
+  assert.equal(document.querySelector('select[data-config-id="__permission_mode"]').value, 'agent-full-access');
+  assert.equal(document.querySelector('select[data-config-id="__git_workflow"]').value, 'worktree');
+  assert.equal(document.querySelector('select[data-config-id="model"]').value, 'gpt-b', 'the model the session runs now');
+  assert.equal(document.querySelector('select[aria-label="Effort"]').value, 'low');
+  click(startButton());
+  await flush();
+  assert.equal(calls.put.length, 0, 'Host defaults are left alone');
+  assert.equal(calls.open.length, 1);
+  const { managerId, cli, input } = calls.open[0];
+  assert.deepEqual([managerId, cli, input.cwd, input.settings_from], ['m-rolf', 'codex', '/srv/app/apps/server', 'sess-1']);
+  assert.equal('credential_id' in input, false, 'the session\'s own login is inherited, not re-sent');
+  assert.equal(input.config_overrides.model, 'gpt-b');
+  assert.equal(input.config_overrides.reasoning, 'low');
+  assert.equal(input.config_overrides.__permission_mode, 'agent-full-access');
+  assert.equal(input.config_overrides.__git_workflow, 'worktree');
+});
+
+test('a login picked for the copied session goes to that session only; another Host drops the copy', async (t) => {
+  const dom = setupDom();
+  const calls = stubSourceSession(t);
+  let view;
+  t.after(() => { view?.unmount(); dom.cleanup(); });
+  view = mount(render({ hosts: fleet(), source: SOURCE }));
+  await flush();
+  change(credentialSelect(), 'codex-other');
+  click(startButton());
+  await flush();
+  assert.equal(calls.put.length, 0, 'the Host default login is unchanged');
+  assert.equal(calls.open[0].input.credential_id, 'codex-other');
+  assert.equal(calls.open[0].input.settings_from, 'sess-1');
+
+  change(hostSelect(), 'm-ragnar');
+  await flush();
+  typeInto(cwdInput(), '/srv/other');
+  click(startButton());
+  await flush();
+  assert.equal(calls.open.at(-1).managerId, 'm-ragnar');
+  assert.equal(calls.open.at(-1).input.settings_from, undefined, 'a session on another Host starts from that Host\'s defaults');
+});
+
+test('session launch folder and inherited values', async () => {
+  const { sessionLaunchCwd, inheritedSessionValues } = await import('../src/components/sessions/sessionList.logic.ts');
+  assert.equal(sessionLaunchCwd('/srv/app'), '/srv/app');
+  assert.equal(sessionLaunchCwd('/srv/app/.awb/session-wt/abc'), '/srv/app');
+  assert.equal(sessionLaunchCwd('/srv/app/.awb/session-wt/abc/src'), '/srv/app/src');
+  assert.equal(sessionLaunchCwd('C:\\repo\\.awb\\session-wt\\abc\\src'), 'C:\\repo\\src');
+  const known = SOURCE_SETTINGS.known_config_options;
+  assert.deepEqual(inheritedSessionValues({ model: 'gpt-a', reasoning: 'high', __permission_mode: 'x' }, SOURCE.liveConfig, known),
+    { model: 'gpt-b', effort: 'low', config: { model: 'gpt-b', reasoning: 'low', __permission_mode: 'x' } });
+  assert.deepEqual(inheritedSessionValues({ model: 'gpt-a' }, [], known), { model: 'gpt-a', effort: null, config: { model: 'gpt-a' } },
+    'without a live process the stored launch settings are used');
+});

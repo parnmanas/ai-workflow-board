@@ -1,7 +1,7 @@
 /**
  * Agent Session 목록 순수 로직 — 사이드바/목록 페이지 공유. React 없이 node:test 로 구동.
  */
-import type { AgentSessionLiveSnapshot, AgentSessionSummary } from '../../types';
+import type { AgentSessionConfigOption, AgentSessionLiveSnapshot, AgentSessionSummary } from '../../types';
 
 export function sortSessionsByActivity(list: AgentSessionSummary[]): AgentSessionSummary[] {
   return [...list].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
@@ -9,6 +9,48 @@ export function sortSessionsByActivity(list: AgentSessionSummary[]): AgentSessio
 
 export function sessionPath(basePath: string, managerId: string, cli: string, sessionId: string): string {
   return `/sessions/${managerId}/${cli}/${encodeURIComponent(sessionId)}`;
+}
+
+/** The session a "New session" started from inside a session copies: same Host, CLI, folder and settings. */
+export interface NewSessionSource {
+  managerId: string;
+  cli: string;
+  sessionId: string;
+  cwd: string;
+  /** What the live adapter is running now (model, effort …) — newer than the stored launch settings. */
+  liveConfig: AgentSessionConfigOption[];
+}
+
+/**
+ * The folder a session was started in. A session on a worktree / PR workflow runs in the managed
+ * worktree `<repo>/.awb/session-wt/<token>`; the new session must start from the repository folder
+ * (its own workflow makes its own worktree), not inside the other session's worktree.
+ */
+export function sessionLaunchCwd(cwd: string): string {
+  const match = /^(.*?)([\\/])\.awb[\\/]session-wt[\\/][^\\/]+([\\/].*)?$/.exec(cwd);
+  if (!match) return cwd;
+  return `${match[1] || match[2]}${match[3] ?? ''}`;
+}
+
+/**
+ * Form values for a new session copied from another one: its stored launch settings, with the model
+ * and effort the live process actually runs (an in-session change is newer than what was stored).
+ */
+export function inheritedSessionValues(
+  saved: Record<string, string | boolean>,
+  live: AgentSessionConfigOption[],
+  known: AgentSessionConfigOption[],
+): { config: Record<string, string | boolean>; model: string | null; effort: string | null } {
+  const config = { ...saved };
+  const pick = (category: string): string | null => {
+    const option = live.find((o) => o.category === category && o.type === 'select') ?? known.find((o) => o.category === category);
+    if (!option) return null;
+    const current = live.find((o) => o.config_id === option.config_id)?.current_value;
+    if (typeof current === 'string' && current) config[option.config_id] = current;
+    const value = config[option.config_id];
+    return typeof value === 'string' && value ? value : null;
+  };
+  return { model: pick('model'), effort: pick('thought_level'), config };
 }
 
 /** 새 세션 cwd 기억 — 호스트×CLI 별 localStorage 키. */

@@ -1936,6 +1936,7 @@
   "New project": "새 프로젝트",
   "New runs stop receiving it. Tickets that already started keep the version they pinned.": "새 실행에는 전달하지 않습니다. 이미 시작한 티켓은 고정된 버전을 유지합니다.",
   "New session": "새 세션",
+  "Start another session with this session's Host, folder and settings": "이 세션과 같은 호스트, 폴더, 설정으로 새 세션을 시작합니다",
   "New skill": "새로운 기술",
   "New team": "새로운 팀",
   "New terminal": "새로운 터미널",

@@ -171,11 +171,41 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     assert.deepEqual(events.slice(-2).map(e => [e.op, e.session_id, e.config_value]), [
       ['set_config_option', opened.session_id, 'fast-model'], ['set_config_option', opened.session_id, 'low'],
     ]);
+    // A respawn (manager update, idle reclaim) reopens with the pinned launch settings, so the choice must be stored there.
+    const pinned = await ds.getRepository('AgentSessionExecution').findOneBy({ manager_id: first.id, cli: 'codex', session_id: opened.session_id });
+    assert.equal(JSON.parse(pinned.config_defaults).model, 'fast-model');
+    assert.equal(JSON.parse(pinned.config_defaults).reasoning_effort, 'low');
     const refused = await open({ cwd: '/settings-2', effort: 'ultra' });
     assert.equal(refused.isError, undefined, JSON.stringify(refused));
     assert.ok(refused.session_id, 'the session that did open is still reported');
     assert.equal(refused.settings_error.code, 'config_value_invalid');
     assert.equal((await sessions.getCliSettings(account.id, first.id, 'codex')).default_config.model, 'new-default');
+  });
+
+  await t.test('New session inside a session starts from that session\'s launch settings, not the Host defaults', async () => {
+    const pinnedOf = async (id) => JSON.parse((await ds.getRepository('AgentSessionExecution')
+      .findOneBy({ manager_id: first.id, cli: 'codex', session_id: id })).config_defaults);
+    const sourceConfig = await pinnedOf(source.session_id);
+    assert.equal(sourceConfig.model, 'fast-model');
+    const like = await sessions.openSession(account.id, owner.id, first.id, 'codex', { cwd: '/repo', settings_from: source.session_id });
+    assert.deepEqual(events.at(-1).config_defaults, sourceConfig, 'the open request carries the source session settings');
+    assert.deepEqual(await pinnedOf(like.session_id), sourceConfig);
+    // What the form changed is applied on top; the rest still comes from the source session.
+    const tweaked = await sessions.openSession(account.id, owner.id, first.id, 'codex', {
+      cwd: '/repo', settings_from: source.session_id, config_overrides: { reasoning_effort: 'low' }, credential_id: null,
+    });
+    assert.deepEqual(await pinnedOf(tweaked.session_id), { ...sourceConfig, reasoning_effort: 'low' });
+    const row = await ds.getRepository('AgentSessionExecution').findOneBy({ manager_id: first.id, cli: 'codex', session_id: tweaked.session_id });
+    assert.equal(row.credential_override, true, 'a login picked in the form stays with that session');
+    assert.equal((await sessions.getCliSettings(account.id, first.id, 'codex')).default_config.model, 'new-default', 'Host defaults are untouched');
+    const rejects = async (input, code) => assert.rejects(
+      sessions.openSession(account.id, owner.id, first.id, 'codex', { cwd: '/repo', ...input }), (e) => e.code === code);
+    await rejects({ credential_id: null }, 'credential_id_requires_settings_from');
+    await rejects({ settings_from: source.session_id, credential_id: 'not-a-uuid' }, 'credential_invalid');
+    await rejects({ settings_from: source.session_id, session_id: source.session_id }, 'settings_from_new_session_only');
+    await ds.getRepository('AgentSessionExecution').update({ manager_id: first.id, session_id: source.session_id }, { account_id: foreign.id });
+    await rejects({ settings_from: source.session_id }, 'account_access_denied');
+    await ds.getRepository('AgentSessionExecution').update({ manager_id: first.id, session_id: source.session_id }, { account_id: account.id });
   });
 
   await t.test('bad inputs, offline or unsupported Hosts and cross-account targets cannot dispatch', async () => {

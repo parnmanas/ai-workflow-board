@@ -1936,6 +1936,7 @@
   "New project": "新建项目",
   "New runs stop receiving it. Tickets that already started keep the version they pinned.": "新运行将不再接收此内容。已启动的工单继续使用其固定版本。",
   "New session": "新建会话",
+  "Start another session with this session's Host, folder and settings": "使用与此会话相同的主机、文件夹和设置启动新会话",
   "New skill": "新技能",
   "New team": "新团队",
   "New terminal": "新终端",

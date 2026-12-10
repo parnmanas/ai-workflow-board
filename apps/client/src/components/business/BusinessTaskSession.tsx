@@ -19,6 +19,7 @@ export function BusinessTaskSession({ accountId, session }: {
   const host = hosts.find(item => item.manager_id === session.manager_id) ?? null;
   return <section className="business-task-session" aria-label={t('세션')}>
     <SessionView key={`${session.manager_id}/${session.cli}/${session.session_id}`} accountId={accountId}
-      managerId={session.manager_id} cli={session.cli} sessionId={session.session_id} host={host} onNew={() => navigate('/sessions?new=1')} />
+      managerId={session.manager_id} cli={session.cli} sessionId={session.session_id} host={host}
+      onNew={(source) => navigate('/sessions?new=1', { state: { newSessionSource: source } })} />
   </section>;
 }
