@@ -278,7 +278,7 @@ test('without --force a live owner is always EAGENTLOCKED; a newer build gets th
   const newer = await contend(home, { version: '1.6.247', force: false });
   assert.match(newer.stdout, /^REJECTED:EAGENTLOCKED:/m, newer.stdout);
   if (SYSTEMCTL_AVAILABLE) {
-    assert.match(newer.stdout, /systemctl --user kill -s SIGUSR2 awb-agent-manager/, 'linux: 제자리 재적재 명령을 그대로 안내한다');
+    assert.match(newer.stdout, /systemctl --user kill --kill-whom=main -s SIGUSR2 awb-agent-manager/, 'linux: 제자리 재적재 명령을 그대로 안내한다');
   } else {
     assert.doesNotMatch(newer.stdout, /systemctl/, 'systemctl 이 없는 플랫폼에 그 명령을 안내하지 않는다');
     assert.match(newer.stdout, /restart_manager/, '대신 실제로 동작하는 경로를 남긴다');
@@ -316,7 +316,7 @@ test('AWB_AGENT_MANAGER_PLATFORM: 비-force 의 더 새 빌드 안내도 플랫�
   assert.match(linux.stdout, /^REJECTED:EAGENTLOCKED:/m, linux.stdout);
   assert.match(
     linux.stdout,
-    /systemctl --user kill -s SIGUSR2 awb-agent-manager/,
+    /systemctl --user kill --kill-whom=main -s SIGUSR2 awb-agent-manager/,
     'linux 명령은 글자 그대로 보존된다 — 이 변경은 문구를 갈라 넣을 뿐 바꾸지 않는다',
   );
 

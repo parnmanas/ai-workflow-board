@@ -76,7 +76,9 @@ test('restartHint: 플랫폼 축은 systemctl 실행 가능성(linux)이고 kind
   // linux — 두 모드가 서로 다른 systemctl 명령을 안내한다.
   assert.match(restartHint('linux'), /systemctl --user restart awb-agent-manager/, 'linux 기본(restart)은 서비스를 내렸다 올리는 명령이다');
   assert.match(restartHint('linux', 'restart'), /systemctl --user restart awb-agent-manager/, 'kind 를 명시해도 기본값과 같다');
-  assert.match(restartHint('linux', 'reload'), /systemctl --user kill -s SIGUSR2 awb-agent-manager/, 'linux reload 는 제자리 재적재라 명령이 다르다');
+  assert.match(restartHint('linux', 'reload'), /systemctl --user kill --kill-whom=main -s SIGUSR2 awb-agent-manager/, 'linux reload 는 제자리 재적재라 명령이 다르다');
+  // --kill-whom 이 빠지면 systemctl 은 유닛 cgroup 전체(세션의 claude·셸·빌드)에 신호를 보내 모두 죽인다.
+  assert.doesNotMatch(restartHint('linux', 'reload'), /systemctl --user kill -s/, 'reload 안내는 메인 프로세스에만 신호를 보낸다');
   assert.notEqual(restartHint('linux', 'restart'), restartHint('linux', 'reload'), 'linux 에서만 두 모드가 갈린다');
 
   // 비-linux — 실제로 동작하는 경로가 하나뿐이라 모드와 무관하게 같은 문장이고,

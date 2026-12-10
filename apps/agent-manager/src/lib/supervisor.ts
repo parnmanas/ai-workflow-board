@@ -81,11 +81,16 @@ export function effectivePlatform(env: NodeJS.ProcessEnv = process.env): NodeJS.
  *
  *  이 축은 agent-lockfile.ts 의 `supportsRestartSignal()` 과 **다른 축이다**: 여기는 systemctl 실행 가능성
  *  (linux), 저기는 SIGUSR2 존재 여부(win32 제외). darwin 은 SIGUSR2 는 있지만 systemctl 은
- *  없으므로 두 축이 실제로 갈린다. */
+ *  없으므로 두 축이 실제로 갈린다.
+ *
+ *  reload 명령에는 `--kill-whom=main` 이 반드시 붙는다. `systemctl kill` 은 기본값이 `all` 이라
+ *  유닛 cgroup 의 **모든 프로세스**(세션의 claude·ACP 어댑터·셸·빌드)에 같은 신호를 보낸다. Claude
+ *  Code 는 SIGUSR1/SIGUSR2 를 처리하지 않아 그대로 죽고, 매니저가 띄운 `npm` 자식도 맞아 업데이트가
+ *  "npm is not reachable" 로 건너뛰어진다(rolf 2026-12-10: SIGUSR1 한 번에 세션 넷과 빌드가 모두 죽었다). */
 export function restartHint(platform: NodeJS.Platform, kind: 'restart' | 'reload' = 'restart'): string {
   if (platform !== 'linux') return 'Restart it from the admin UI (or send the `restart_manager` command)';
   return kind === 'reload'
-    ? 'Reload it in place with `systemctl --user kill -s SIGUSR2 awb-agent-manager` (or the admin UI Restart)'
+    ? 'Reload it in place with `systemctl --user kill --kill-whom=main -s SIGUSR2 awb-agent-manager` (or the admin UI Restart)'
     : 'Use `systemctl --user restart awb-agent-manager` (or the admin UI Restart)';
 }
 

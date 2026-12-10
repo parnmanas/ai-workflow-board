@@ -256,6 +256,10 @@ Signals:
                   up on-disk config changes that are only read at startup
                   (e.g. service configuration), where self-update would no-op
                   because the package version hasn't changed.
+
+  Signal the manager process only (under systemd: kill --kill-whom=main).
+  Signalling every process in the service also hits the agent sessions
+  it runs, and they die from SIGUSR1/SIGUSR2.
 `);
 }
 

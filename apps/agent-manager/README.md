@@ -182,6 +182,8 @@ Signals on platforms that support them:
 | `SIGUSR1` | Request npm self-update, draining before restart. |
 | `SIGUSR2` | Restart in place without installing a package. |
 
+Send these to the manager process only. Under systemd that is `systemctl --user kill --kill-whom=main -s SIGUSR1 awb-agent-manager`: without `--kill-whom=main`, systemd signals every process in the unit, and the agent sessions, shells and builds the manager started die from SIGUSR1/SIGUSR2.
+
 The service retains runtime-local files for resume/recovery. These filesystem identities are separate from optional **Agent templates**, which only copy reusable preferences into new execution forms.
 
 ## Updates

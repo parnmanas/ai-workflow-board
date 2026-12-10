@@ -798,7 +798,7 @@ self-update 는 npm-global 설치 모드에서만 동작한다. 아래는 현재
 | 단계 | 동작 | 근거 |
 |---|---|---|
 | 감지 | `UpdateChecker` 가 5분마다 `npm view awb-agent-manager@<channel> version` 을 읽어 `update_available` 을 **광고만** 한다 | `self-update.ts` → `#tickNpmGlobal()` |
-| 개시 | **설치를 스스로 시작하지 않는다.** 외부 트리거(관리자 UI 의 `update_manager` 명령 또는 `SIGUSR1`)가 있어야 한다 | `agent-manager-commands.ts`, `main.ts` |
+| 개시 | **설치를 스스로 시작하지 않는다.** 외부 트리거(관리자 UI 의 `update_manager` 명령 또는 `SIGUSR1`)가 있어야 한다. 신호는 매니저 프로세스에만 보낸다 — systemd 에서는 `systemctl --user kill --kill-whom=main -s SIGUSR1 awb-agent-manager`. `--kill-whom=main` 이 없으면 유닛의 모든 프로세스가 신호를 받아 세션의 Claude Code·셸·빌드가 죽고, 매니저가 띄운 `npm` 도 맞아 "npm is not reachable" 로 업데이트가 건너뛰어진다(rolf 2026-12-10) | `agent-manager-commands.ts`, `main.ts`, `supervisor.ts` → `restartHint()` |
 | 공급망 검증 | 대상 버전의 SLSA provenance 를 확인하고 증명이 없으면 **설치를 거부한다**(fail-closed) | `self-update.ts` → `parseProvenanceView()` |
 | 진행 중 작업 | **기다리지 않는다.** 계획된 재시작(업데이트·재기동·`restart_manager`)은 떠나기 직전에 끊길 작업을 `restart-resume.json` 에 저장하고 바로 재시작한다. 새 프로세스가 SSE 에 붙으면 AWB 에 넘기고(`POST /api/agent-manager/restart-resume`) 지운다 — 아래 "재시작으로 끊긴 작업" | `self-update.ts` → `setPlannedRestartHook()`, `restart-resume.ts` |
 | 재기동 | Windows: 분리된 임시 헬퍼가 매니저 종료를 기다렸다가 `npm i -g` 후 재기동한다. 재기동은 **이 홈의 서비스**(예약 작업 · launchd 작업)가 있으면 그 서비스로(`schtasks /Run` · `launchctl kickstart`), 없을 때만 분리 자식(`--force`)으로 띄운다. systemd 는 exit 1 → `Restart=on-failure`. 아래 "한 장비의 여러 매니저" | `NPM_GLOBAL_UPDATER_SOURCE`, `reExecManager()`, `service-supervision.ts` |
