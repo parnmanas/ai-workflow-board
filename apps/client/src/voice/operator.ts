@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { VoiceOperator } from '../types';
+import { RetainedList } from '../utils/retainedList';
 
 /**
  * Operators — 사이트를 관리하는 에이전트들(docs/voice-operator.md "Operator").
@@ -12,38 +13,41 @@ import type { VoiceOperator } from '../types';
 
 export const OPERATORS_CHANGED_EVENT = 'awb:voice-operators-changed';
 
-let cache: Promise<VoiceOperator[]> | null = null;
+/**
+ * 탭 하나가 같이 쓰는 operator 목록. 불러오기에 실패하면 마지막으로 받은 목록을 유지하고 잠시 뒤 다시 묻는다 —
+ * 예전에는 실패를 빈 목록으로 캐시해서, 배포 재시작 중 한 번 실패하면 새로고침할 때까지 사이드바의 OPERATORS 가
+ * 통째로 사라졌다(2026-12-11).
+ */
+const operatorList = new RetainedList<VoiceOperator>(() => api.listVoiceOperators().then((r) => r.operators));
 
 export function loadVoiceOperators(force = false): Promise<VoiceOperator[]> {
-  if (!cache || force) cache = api.listVoiceOperators().then((r) => r.operators).catch(() => []);
-  return cache;
+  return operatorList.load(force);
 }
 
 /** 다른 단말·탭에서 바꾼 목록을 이 탭이 다시 보일 때 받아 온다 — 이 간격보다 자주는 묻지 않는다. */
 const REFRESH_ON_VISIBLE_MS = 30_000;
-let loadedAt = 0;
 
 export function useVoiceOperators(enabled = true): VoiceOperator[] {
-  const [operators, setOperators] = useState<VoiceOperator[]>([]);
+  const [operators, setOperators] = useState<VoiceOperator[]>(() => (enabled ? operatorList.current : []));
   useEffect(() => {
     if (!enabled) { setOperators([]); return; }
-    let alive = true;
-    // 캐시는 탭 하나에 하나다 — 바뀌었다는 알림(announceOperatorsChanged)이 캐시를 비우면 처음 묻는 훅만 받아 오고
-    // 나머지는 그 응답을 같이 쓴다.
-    const load = () => {
-      if (!cache) loadedAt = Date.now();
-      void loadVoiceOperators().then((list) => { if (alive) setOperators(list); });
-    };
+    // 목록은 탭 하나에 하나다 — 바뀌었다는 알림(announceOperatorsChanged)이 목록을 무효화하면 처음 묻는 훅만
+    // 받아 오고, 응답(재시도 포함)은 구독한 훅 모두에 간다.
+    setOperators(operatorList.current);
+    const unsubscribe = operatorList.subscribe(setOperators);
+    const load = () => { void operatorList.load(); };
     load();
     const onChanged = () => load();
     // 음성 지원은 이 목록으로 듣는다 — 다른 단말에서 등록한 이름도 새로고침 없이 알아듣게.
+    // 마지막 요청이 실패했으면 간격과 상관없이 다시 묻는다.
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && Date.now() - loadedAt > REFRESH_ON_VISIBLE_MS) announceOperatorsChanged();
+      if (document.visibilityState !== 'visible') return;
+      if (!operatorList.isFresh || Date.now() - operatorList.lastRequestAt > REFRESH_ON_VISIBLE_MS) announceOperatorsChanged();
     };
     window.addEventListener(OPERATORS_CHANGED_EVENT, onChanged);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
-      alive = false;
+      unsubscribe();
       window.removeEventListener(OPERATORS_CHANGED_EVENT, onChanged);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -52,7 +56,7 @@ export function useVoiceOperators(enabled = true): VoiceOperator[] {
 }
 
 export function announceOperatorsChanged(): void {
-  cache = null;
+  operatorList.invalidate();
   window.dispatchEvent(new Event(OPERATORS_CHANGED_EVENT));
 }
 

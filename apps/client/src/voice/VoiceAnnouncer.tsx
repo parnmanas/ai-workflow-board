@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../contexts/AuthContext';
-import { useBoardStreamEvent } from '../contexts/BoardStreamContext';
+import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import { useToast } from '../contexts/ToastContext';
 import type { VoiceAnnouncementEvent } from '../types';
@@ -34,6 +34,19 @@ export default function VoiceAnnouncer() {
   const navigate = useNavigate();
   const speech = useSpeechState();
   useVoiceOperators(!!config);
+
+  // 이 브라우저의 SSE 가 끊겼다 다시 붙으면(대개 서버 재시작) operator 목록을 다시 묻는다 — 끊긴 사이에 바뀌었을 수
+  // 있고, 재시작 중의 실패로 재시도가 멈췄을 수도 있다. 이 컴포넌트는 앱에 하나만 있으므로 여기서 한 번만 한다.
+  // 첫 연결(false→true)은 끊김이 아니다.
+  const { isConnected: streamConnected } = useBoardStream();
+  const streamStateRef = useRef({ was: false, ever: false });
+  useEffect(() => {
+    const st = streamStateRef.current;
+    const reconnected = streamConnected && !st.was && st.ever;
+    st.was = streamConnected;
+    if (streamConnected) st.ever = true;
+    if (reconnected) announceOperatorsChanged();
+  }, [streamConnected]);
 
   const latest = useRef({ ready: false, enabled: true, audio: true, listen: prefs.listenAfterWorkSound, sound: prefs.workSound, accountId: currentAccountId });
   latest.current = { ready: !!config?.tts.ready, enabled: prefs.voice, audio: prefs.audio, listen: prefs.listenAfterWorkSound, sound: prefs.workSound, accountId: currentAccountId };

@@ -67,21 +67,27 @@ export default function AppLayout() {
   const [sidebarRooms, setSidebarRooms] = useState<ChatRoomListItem[]>([]);
   const [sidebarRoomsLoading, setSidebarRoomsLoading] = useState(false);
 
+  const roomsAccountRef = useRef<string | null>(null);
+  roomsAccountRef.current = currentAccountId ?? null;
+
   const fetchSidebarRooms = useCallback(async (accountId: string) => {
     setSidebarRoomsLoading(true);
     try {
       const rooms = await api.listChatRooms(undefined, accountId);
+      // 계정을 바꾼 뒤 늦게 온 이전 계정의 응답은 버린다.
+      if (roomsAccountRef.current !== accountId) return;
       setSidebarRooms(rooms);
     } catch {
-      setSidebarRooms([]);
+      // 실패를 "방 없음" 으로 바꾸지 않는다 — 서버 재시작 중에는 마지막으로 받은 목록을 두고, 30초 폴링이 다시 묻는다.
     } finally {
       setSidebarRoomsLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    // 다른 계정의 방을 남겨 두지 않는다 — 첫 요청이 실패해도 이전 계정의 목록이 보이면 안 된다.
+    setSidebarRooms([]);
     if (!currentAccountId) {
-      setSidebarRooms([]);
       setSidebarRoomsLoading(false);
       return;
     }

@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useBoardStreamEvent } from '../contexts/BoardStreamContext';
 import type { OrchestrationCounts, OrchestrationMissionStatus, OrchestrationUpdateEvent } from '../types';
 import { MISSIONS_CHANGED_EVENT, TEAMS_CHANGED_EVENT } from '../components/workNavigation';
+import { isRetryableListError, listRetryDelayMs } from '../utils/retainedList';
 
 /**
  * 사이드바 WORK 섹션이 서브메뉴로 펼치는 Teams/Missions 목록 (티켓 03ca8b5b).
@@ -63,21 +64,50 @@ export function useWorkNavLists(accountId: string | null): WorkNavLists {
   // 요청 세대를 세어 늦게 도착한 이전 응답이 최신 목록을 덮어쓰지 않게 한다.
   const generationRef = useRef(0);
 
-  const fetchTeams = useCallback(async (accountId: string, generation: number) => {
+  // 실패를 "팀/미션 없음" 으로 바꾸지 않는다 — 서버 재시작 중 한 번 실패하면 서브메뉴가 빈 채로 남았다.
+  // 실패하면 마지막으로 받은 목록을 두고 잠시 뒤 다시 묻는다(src/utils/retainedList.ts 와 같은 간격).
+  const retryRef = useRef<Record<'teams' | 'missions', { timer: ReturnType<typeof setTimeout> | null; attempts: number }>>({
+    teams: { timer: null, attempts: 0 },
+    missions: { timer: null, attempts: 0 },
+  });
+  const cancelRetries = useCallback((resetAttempts: boolean) => {
+    for (const retry of Object.values(retryRef.current)) {
+      if (retry.timer !== null) clearTimeout(retry.timer);
+      retry.timer = null;
+      if (resetAttempts) retry.attempts = 0;
+    }
+  }, []);
+  const retryLater = useCallback((key: 'teams' | 'missions', err: unknown, again: () => void) => {
+    const retry = retryRef.current[key];
+    const delay = isRetryableListError(err) ? listRetryDelayMs(retry.attempts) : null;
+    if (delay === null) return;
+    retry.attempts += 1;
+    retry.timer = setTimeout(() => { retry.timer = null; again(); }, delay);
+  }, []);
+  const settle = useCallback((key: 'teams' | 'missions') => {
+    const retry = retryRef.current[key];
+    if (retry.timer !== null) clearTimeout(retry.timer);
+    retry.timer = null;
+  }, []);
+
+  const fetchTeams = useCallback(async (accountId: string, generation: number): Promise<void> => {
+    settle('teams');
     setTeamsLoading(true);
     try {
       const list = await api.listOrchestrationTeams(accountId);
       if (generationRef.current !== generation) return;
       setTeams(list.map((team) => ({ id: team.id, name: team.name })));
-    } catch {
+      retryRef.current.teams.attempts = 0;
+    } catch (err) {
       if (generationRef.current !== generation) return;
-      setTeams([]);
+      retryLater('teams', err, () => { if (generationRef.current === generation) void fetchTeams(accountId, generation); });
     } finally {
       if (generationRef.current === generation) setTeamsLoading(false);
     }
-  }, []);
+  }, [settle, retryLater]);
 
-  const fetchMissions = useCallback(async (accountId: string, generation: number) => {
+  const fetchMissions = useCallback(async (accountId: string, generation: number): Promise<void> => {
+    settle('missions');
     setMissionsLoading(true);
     try {
       const list = await api.listOrchestrationMissions(accountId, { limit: WORK_NAV_MISSION_LIMIT });
@@ -89,27 +119,32 @@ export function useWorkNavLists(accountId: string | null): WorkNavLists {
         account_id: mission.account_id,
         counts: attentionCounts(mission.counts),
       })));
-    } catch {
+      retryRef.current.missions.attempts = 0;
+    } catch (err) {
       if (generationRef.current !== generation) return;
-      setMissions([]);
+      retryLater('missions', err, () => { if (generationRef.current === generation) void fetchMissions(accountId, generation); });
     } finally {
       if (generationRef.current === generation) setMissionsLoading(false);
     }
-  }, []);
+  }, [settle, retryLater]);
 
   useEffect(() => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    cancelRetries(true);
+    // 다른 계정의 목록을 남겨 두지 않는다 — 첫 요청이 실패해도 이전 계정의 팀·미션이 보이면 안 된다.
+    setTeams([]);
+    setMissions([]);
     if (!accountId) {
-      setTeams([]);
-      setMissions([]);
       setTeamsLoading(false);
       setMissionsLoading(false);
       return;
     }
     void fetchTeams(accountId, generation);
     void fetchMissions(accountId, generation);
-  }, [accountId, fetchTeams, fetchMissions]);
+  }, [accountId, fetchTeams, fetchMissions, cancelRetries]);
+
+  useEffect(() => () => cancelRetries(true), [cancelRetries]);
 
   // 페이지에서 팀/미션을 만들거나 지우면 곧바로 서브메뉴에 반영한다.
   useEffect(() => {
