@@ -855,9 +855,14 @@ test('an agent proposes a one-time code key and only the owner’s approval save
   assert.equal((await agent('otp-proposals/' + fourth.body.id, desk.key)).body.status, 'expired');
   const fifth = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret } });
   await proposals.update({ id: fifth.body.id }, { expires_at: new Date(Date.now() - 1000) });
-  await app.get(PersonalVaultService).sweepOtpProposals();
+  // The sweep, the owner's screen and the agent's poll may all notice at once; it still expires once.
+  await Promise.all([
+    app.get(PersonalVaultService).sweepOtpProposals(), app.get(PersonalVaultService).sweepOtpProposals(),
+    call('/otp-proposals'), agent('otp-proposals/' + fifth.body.id, desk.key),
+  ]);
   for (const id of [fourth.body.id, fifth.body.id]) {
     assert.deepEqual([(await proposals.findOneByOrFail({ id })).status, (await proposals.findOneByOrFail({ id })).encrypted_data], ['expired', '']);
+    assert.equal(await ds.getRepository('PersonalVaultAccessLog').countBy({ request_id: id, action: 'otp_proposal_expired' }), 1);
   }
   assert.equal(events.filter(event => event.status === 'expired').length, 2);
 

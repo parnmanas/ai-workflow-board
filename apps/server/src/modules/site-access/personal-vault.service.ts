@@ -693,7 +693,12 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
   private async closeProposals(em: EntityManager, where: Partial<Pick<PersonalVaultOtpProposal, 'id' | 'account_id' | 'user_id' | 'login_id' | 'host_id' | 'key_id'>>,
     actor: 'owner' | 'agent' | 'system', detail: string | null, keepHosts?: readonly string[]) {
     const now = new Date();
-    const rows = (await em.find(PersonalVaultOtpProposal, { where: { ...where, status: 'pending' } }))
+    // The sweep, the owner's screen and the agent's poll can all find the same proposal at once.
+    // The row lock makes the later ones wait and then skip it, so it is ended, logged and announced once.
+    const rows = (await em.find(PersonalVaultOtpProposal, {
+      where: { ...where, status: 'pending' }, order: { id: 'ASC' },
+      ...(this.ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+    }))
       .filter(row => !keepHosts?.includes(row.host_id))
       .filter(row => actor !== 'system' || row.expires_at.getTime() <= now.getTime());
     if (!rows.length) return [];
