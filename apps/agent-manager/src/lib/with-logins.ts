@@ -31,6 +31,9 @@
  *   window gets up to 40 s to be closed by the owner, so Chrome saves the new
  *   cookies, before it is stopped.
  *
+ * `awb-agent-manager vault-propose-otp --login <id> --qr <image>` (vault-propose-otp.ts)
+ *   Hands the owner a one-time code key to approve; an agent never saves one.
+ *
  * Values and codes never reach this wrapper's own stderr or argv. Both fail
  * closed: when the server cannot be asked, nothing runs on stale values.
  */
@@ -74,9 +77,9 @@ export function vaultConfig(env: NodeJS.ProcessEnv, configPath?: string): AwbCon
   return loadConfig(configPath) ?? null;
 }
 
-class VaultRequestError extends Error {}
+export class VaultRequestError extends Error {}
 
-async function post(config: AwbConfig, path: string, body?: object): Promise<any> {
+export async function post(config: AwbConfig, path: string, body?: object): Promise<any> {
   let response: Response;
   try {
     response = await fetch(`${config.url.replace(/\/$/, '')}/api/agent-manager/vault/${path}`, {
@@ -103,7 +106,7 @@ export function describeCommand(args: readonly string[]): string {
   return [basename(args[0] || ''), script ? basename(script) : ''].filter(Boolean).join(' ').slice(0, 300);
 }
 
-function oneLine(value: unknown): string {
+export function oneLine(value: unknown): string {
   return String((value as any)?.message ?? value).replace(/[\r\n]+/g, ' ').slice(0, 300);
 }
 
@@ -380,6 +383,6 @@ export async function runBrowserProfile(argv: string[], options: VaultCommandOpt
   return 2;
 }
 
-function signalNumber(signal: NodeJS.Signals): number {
+export function signalNumber(signal: NodeJS.Signals): number {
   return ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1;
 }

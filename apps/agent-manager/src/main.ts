@@ -197,6 +197,11 @@ Usage:
   awb-agent-manager vault-handoff --login ID [--message TEXT] [--url URL] [--timeout MIN]
                                           ask the owner to finish a sign-in in the login's
                                           browser profile here; waits (run by CMD; logged)
+  awb-agent-manager vault-propose-otp --login ID (--qr IMAGE | --uri-file FILE | < link on stdin)
+                                          hand the owner a one-time code key to approve in
+                                          the password manager; prints a confirmation code,
+                                          never the key ([--issuer|--account|--index] picks one
+                                          account of an export, --list shows them, --wait waits)
   awb-agent-manager browser-profile list | path NAME | open NAME [--url URL]
                                           sign in to a login's browser profile by hand
   awb-agent-manager service install [..]  register as a background service (auto-detects host)
@@ -302,6 +307,11 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   // Personal vault logins are requested per use (and logged by the server);
   // agent processes do not receive them at spawn.
+  if (argv[0] === 'vault-propose-otp') {
+    const { runVaultProposeOtp } = await import('./lib/vault-propose-otp.js');
+    process.exitCode = await runVaultProposeOtp(argv.slice(1));
+    return;
+  }
   const vaultCommands = ['with-logins', 'vault-otp', 'vault-handoff', 'browser-profile'];
   if (vaultCommands.includes(argv[0])) {
     const vault = await import('./lib/with-logins.js');

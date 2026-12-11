@@ -78,6 +78,20 @@ export class PersonalVaultController {
     return this.vault.resolveHandoff(owner(user, id), checked(uuid, handoff), result === 'done' ? 'done' : 'cancelled');
   }
 
+  // One-time code keys that agents proposed. Approval exists only here, behind
+  // the owner's signed-in session: no agent key, MCP tool or message reaches it.
+  @Get('otp-proposals')
+  otpProposals(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
+    return this.vault.pendingOtpProposals(owner(user, id));
+  }
+
+  @Post('otp-proposals/:proposal/:outcome')
+  resolveOtpProposal(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string,
+    @Param('proposal') proposal: string, @Param('outcome') outcome: string) {
+    const result = checked(z.enum(['approve', 'decline']), outcome);
+    return this.vault.resolveOtpProposal(owner(user, id), checked(uuid, proposal), result === 'approve' ? 'approved' : 'declined');
+  }
+
   @Post('logins/:login/remove')
   remove(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
     return this.vault.remove(owner(user, id), checked(uuid, login), checked(revision, input).revision);

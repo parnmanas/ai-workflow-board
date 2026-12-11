@@ -672,3 +672,241 @@ test('linked sign-ins keep a browser profile, and an agent can ask its owner to 
   assert.ok(!entries.some(entry => entry.action === 'reveal' && entry.login_id === shopRow.id));
   assert.equal(entries.filter(entry => entry.action === 'open_browser').length, 2);
 });
+
+test('an agent proposes a one-time code key and only the owner’s approval saves it, once', async (t) => {
+  const { totpCode } = await import('../dist/modules/site-access/totp.js');
+  const { activityEvents } = await import('../dist/services/activity.service.js');
+  const { EVENT_TYPES } = await import('../dist/modules/events/event-registry.js');
+  const { VAULT_OTP_PROPOSAL_HOURLY_LIMIT, VAULT_OTP_PROPOSAL_PENDING_LIMIT } = await import('../dist/modules/site-access/personal-vault.service.js');
+  const { app, port, modules } = await bootApp({ port: 0 });
+  t.after(() => closeTestApp(app));
+  const ds = app.get(modules.getDataSourceToken()), auth = app.get(modules.AuthService), keys = app.get(ApiKeyService);
+  const previous = process.env.AGENT_DEV_MODE;
+  process.env.AGENT_DEV_MODE = 'false';
+  t.after(() => { process.env.AGENT_DEV_MODE = previous; });
+  const save = (entity, values) => ds.getRepository(entity).save(ds.getRepository(entity).create(values));
+  const personal = async name => {
+    const user = await save('User', { name, email: name + '@example.test', status: 'active', role: 'user' });
+    const account = await save('Account', { name, kind: 'personal', owner_user_id: user.id });
+    return { user, account, token: auth.createSession(user.id) };
+  };
+  const alice = await personal('proposal-owner'), bob = await personal('proposal-other');
+  const host = async (account, name) => {
+    const row = await save('RuntimeHost', { name, account_id: account.id, is_active: 1 });
+    const issue = async scope => (await keys.createApiKey({ name: 'runtime:Setup bot:rt-0123456789abcdef', host_id: row.id, account_id: account.id, scope })).raw_key;
+    return { host: row, key: await issue('full'), reader: await issue('read') };
+  };
+  const desk = await host(alice.account, 'proposal-desk'), other = await host(alice.account, 'proposal-other-host');
+  const foreign = await host(bob.account, 'proposal-foreign');
+  const base = 'http://127.0.0.1:' + port;
+  const call = async (path = '', data, token = alice.token, account = alice.account.id) => {
+    const res = await fetch(base + '/api/site-access/vault' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'X-Account-Id': account, 'Content-Type': 'application/json' },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const agent = async (path, key, data) => {
+    const res = await fetch(base + '/api/agent-manager/vault/' + path, { method: data === undefined ? 'GET' : 'POST',
+      headers: { 'X-Agent-Key': key, 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    assert.match(res.headers.get('cache-control') ?? 'no-store', /no-store/);
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const events = [];
+  const onProposal = event => events.push(event);
+  activityEvents.on('vault_otp_proposal', onProposal);
+  t.after(() => activityEvents.off('vault_otp_proposal', onProposal));
+
+  const oldSecret = base32('OLD-KEY-0123456789AB'), secret = base32('PROPOSED-KEY-0123456'), thirdSecret = base32('THIRD-KEY-0123456789');
+  const site = { id: randomUUID(), kind: 'website', origin: 'https://dash.example.test', username: 'ops@example.test', password: 'site-password' };
+  const keyed = { id: randomUUID(), kind: 'app', name: 'Keyed app', address: '', username: 'keyed', password: 'keyed-password', totp: { secret: oldSecret } };
+  const linked = { id: randomUUID(), kind: 'federated', origin: 'https://shop.example.test', provider: 'google', account: 'jane@gmail.example', profile: 'google-jane' };
+  assert.equal((await call('/logins', { entries: [site, keyed, linked] })).status, 201);
+  const row = async entry => (await call()).body.logins.find(login => login.kind === entry.kind);
+  for (const entry of [site, keyed, linked]) {
+    const saved = await row(entry);
+    assert.equal((await call('/logins/' + saved.id + '/host', { revision: saved.revision, hostIds: [desk.host.id] })).status, 201);
+  }
+  const siteRow = await row(site), keyedRow = await row(keyed), linkedRow = await row(linked);
+  const proposals = ds.getRepository('PersonalVaultOtpProposal');
+  const propose = (key, login, extra = {}) => agent('otp-proposals', key,
+    { login, totp: { secret }, issuer: 'Dash', account: 'ops@example.test', session_id: 'session-setup', cli: 'claude', ...extra });
+  const leaked = value => { const text = JSON.stringify(value); return [secret, oldSecret, thirdSecret, 'site-password'].some(part => text.includes(part)); };
+
+  // Only a write/full key of a host that has the login may propose; nothing is stored otherwise.
+  for (const [key, status, reason] of [[other.key, 403, 'not_granted'], [foreign.key, 403, 'not_granted'], [desk.reader, 403, undefined]]) {
+    const refused = await propose(key, siteRow.id);
+    assert.equal(refused.status, status);
+    assert.equal(refused.body.reason, reason);
+    assert.ok(!leaked(refused.body));
+  }
+  assert.equal((await propose(desk.key, randomUUID())).body.reason, 'not_granted');
+  // A linked sign-in has no one-time codes of its own.
+  assert.equal((await propose(desk.key, linkedRow.id)).body.reason, 'no_otp_field');
+  for (const body of [{ totp: { secret: 'not-base32!' } }, { totp: { secret, digits: 9 } }, { totp: undefined }, { unknown: true }, { login: 'nope' }]) {
+    const invalid = await propose(desk.key, siteRow.id, body);
+    assert.equal(invalid.status, 400);
+    assert.ok(!leaked(invalid.body));
+  }
+  assert.equal(await proposals.count(), 0);
+  assert.equal(events.length, 0);
+
+  // A proposal answers with what the agent tells the owner, never the key, and changes nothing.
+  const first = await propose(desk.key, siteRow.id);
+  assert.equal(first.status, 200);
+  assert.deepEqual(Object.keys(first.body).sort(),
+    ['account', 'algorithm', 'confirmation_code', 'digits', 'expires_at', 'id', 'issuer', 'login', 'period', 'replaces_existing', 'status']);
+  assert.match(first.body.confirmation_code, /^[A-HJKMNP-TV-Z]{4}-[A-HJKMNP-TV-Z]{4}$/);
+  assert.deepEqual([first.body.status, first.body.login, first.body.issuer, first.body.account, first.body.algorithm, first.body.digits, first.body.period, first.body.replaces_existing],
+    ['pending', siteRow.id, 'Dash', 'ops@example.test', 'SHA1', 6, 30, false]);
+  const ttl = Date.parse(first.body.expires_at) - Date.now();
+  assert.ok(ttl > 9 * 60_000 && ttl <= 10 * 60_000);
+  assert.ok(!leaked(first.body));
+  const stored = await proposals.findOneByOrFail({ id: first.body.id });
+  assert.ok(stored.encrypted_data.startsWith('enc:'));
+  assert.ok(!leaked(stored));
+  assert.equal((await row(site)).otp, false);
+  assert.equal((await row(site)).revision, siteRow.revision);
+  assert.deepEqual(events.at(-1), { user_id: alice.user.id, account_id: alice.account.id, proposal_id: first.body.id, login_id: siteRow.id,
+    status: 'pending', title: 'proposal-desk: https://dash.example.test', timestamp: events.at(-1).timestamp });
+  // Only the owner's own stream carries it.
+  const definition = EVENT_TYPES.find(entry => entry.eventType === 'vault_otp_proposal');
+  const envelope = definition.map(events.at(-1));
+  assert.equal(definition.filter(envelope, { type: 'user', userId: alice.user.id }), true);
+  assert.equal(definition.filter(envelope, { type: 'user', userId: bob.user.id }), false);
+  assert.equal(definition.filter(envelope, { type: 'agent', agentId: desk.host.id }), false);
+
+  // The owner sees the host, the label, the same confirmation code and the key's current code.
+  const codeNow = () => totpCode({ secret, digits: 6, period: 30, algorithm: 'SHA1' }).code;
+  const before = codeNow();
+  let pending = (await call('/otp-proposals')).body.proposals;
+  const after = codeNow();
+  assert.equal(pending.length, 1);
+  assert.deepEqual([pending[0].id, pending[0].login_id, pending[0].host, pending[0].agent, pending[0].session_id, pending[0].cli, pending[0].issuer, pending[0].account,
+    pending[0].algorithm, pending[0].digits, pending[0].period, pending[0].confirmation_code, pending[0].replaces_existing],
+  [first.body.id, siteRow.id, { id: desk.host.id, name: 'proposal-desk' }, 'Setup bot', 'session-setup', 'claude', 'Dash', 'ops@example.test',
+    'SHA1', 6, 30, first.body.confirmation_code, false]);
+  assert.ok([before, after].includes(pending[0].current_code));
+  assert.ok(Date.parse(pending[0].current_code_expires_at) > Date.now() - 1000);
+  assert.ok(!leaked(pending));
+  assert.deepEqual((await call('/otp-proposals', undefined, bob.token, bob.account.id)).body.proposals, []);
+  assert.equal((await call('/otp-proposals', undefined, bob.token, alice.account.id)).status, 403);
+
+  // No agent route approves, and a host key is not the owner.
+  assert.equal((await agent(`otp-proposals/${first.body.id}/approve`, desk.key, {})).status, 404);
+  for (const headers of [{ 'X-Agent-Key': desk.key }, { Authorization: 'Bearer ' + desk.key }]) {
+    const res = await fetch(`${base}/api/site-access/vault/otp-proposals/${first.body.id}/approve`, { method: 'POST',
+      headers: { ...headers, 'X-Account-Id': alice.account.id, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(res.status, 401);
+  }
+  assert.equal((await call(`/otp-proposals/${first.body.id}/approve`, {}, bob.token, bob.account.id)).status, 404);
+  assert.equal((await call(`/otp-proposals/${first.body.id}/accept`, {})).status, 400);
+  assert.equal((await agent('otp-proposals/' + first.body.id, other.key)).status, 404);
+  assert.equal((await agent('otp-proposals/' + first.body.id, desk.key)).body.status, 'pending');
+  assert.equal((await row(site)).otp, false);
+
+  // A newer proposal from the same host for the same login replaces the waiting one.
+  const second = await propose(desk.key, siteRow.id);
+  assert.equal(second.status, 200);
+  assert.notEqual(second.body.confirmation_code, first.body.confirmation_code);
+  assert.equal((await agent('otp-proposals/' + first.body.id, desk.key)).body.status, 'cancelled');
+  assert.equal((await proposals.findOneByOrFail({ id: first.body.id })).encrypted_data, '');
+  assert.deepEqual((await call(`/otp-proposals/${first.body.id}/approve`, {})).body, { id: first.body.id, status: 'cancelled', changed: false });
+  pending = (await call('/otp-proposals')).body.proposals;
+  assert.deepEqual(pending.map(entry => entry.id), [second.body.id]);
+
+  // Approval saves the key through the owner's edit: hosts stay, agents get codes from it.
+  const approved = await call(`/otp-proposals/${second.body.id}/approve`, {});
+  assert.deepEqual(approved.body, { id: second.body.id, status: 'approved', changed: true });
+  const siteNow = await row(site);
+  assert.equal(siteNow.otp, true);
+  assert.notEqual(siteNow.revision, siteRow.revision);
+  assert.deepEqual(siteNow.hostIds, [desk.host.id]);
+  assert.deepEqual((await call('/logins/' + siteRow.id + '/reveal', { revision: siteNow.revision })).body,
+    { password: 'site-password', totp: { secret, digits: 6, period: 30, algorithm: 'SHA1' } });
+  const issue = await agent('logins', desk.key, { logins: [siteRow.id] });
+  assert.equal(issue.status, 200);
+  const otpBefore = codeNow();
+  const otp = await agent('otp', desk.key, { token: issue.body.token, login: siteRow.id });
+  assert.ok([otpBefore, codeNow()].includes(otp.body.code));
+  // Used once: a second answer changes nothing, and the key is gone from the proposal.
+  assert.deepEqual((await call(`/otp-proposals/${second.body.id}/approve`, {})).body, { id: second.body.id, status: 'approved', changed: false });
+  assert.deepEqual((await call(`/otp-proposals/${second.body.id}/decline`, {})).body, { id: second.body.id, status: 'approved', changed: false });
+  assert.equal((await agent('otp-proposals/' + second.body.id, desk.key)).body.status, 'approved');
+  assert.deepEqual((await agent(`otp-proposals/${second.body.id}/cancel`, desk.key, {})).body, { id: second.body.id, status: 'approved' });
+  assert.equal((await proposals.findOneByOrFail({ id: second.body.id })).encrypted_data, '');
+  assert.deepEqual((await call('/otp-proposals')).body.proposals, []);
+  assert.equal((await row(site)).revision, siteNow.revision);
+
+  // Declined: the login keeps the key it had, and the owner was told it would be replaced.
+  const third = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret, digits: 8, period: 60, algorithm: 'SHA256' } });
+  assert.equal(third.body.replaces_existing, true);
+  assert.equal((await call('/otp-proposals')).body.proposals[0].replaces_existing, true);
+  assert.deepEqual((await call(`/otp-proposals/${third.body.id}/decline`, {})).body, { id: third.body.id, status: 'declined', changed: true });
+  assert.deepEqual((await call(`/otp-proposals/${third.body.id}/approve`, {})).body, { id: third.body.id, status: 'declined', changed: false });
+  assert.equal((await proposals.findOneByOrFail({ id: third.body.id })).encrypted_data, '');
+  const keyedNow = await row(keyed);
+  assert.equal(keyedNow.revision, keyedRow.revision);
+  assert.equal((await call('/logins/' + keyedRow.id + '/reveal', { revision: keyedNow.revision })).body.totp.secret, oldSecret);
+
+  // Expired: approving does nothing, the key is discarded, and the sweep finds one nobody looked at.
+  const fourth = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret } });
+  await proposals.update({ id: fourth.body.id }, { expires_at: new Date(Date.now() - 1000) });
+  assert.deepEqual((await call(`/otp-proposals/${fourth.body.id}/approve`, {})).body, { id: fourth.body.id, status: 'expired', changed: false });
+  assert.equal((await agent('otp-proposals/' + fourth.body.id, desk.key)).body.status, 'expired');
+  const fifth = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret } });
+  await proposals.update({ id: fifth.body.id }, { expires_at: new Date(Date.now() - 1000) });
+  await app.get(PersonalVaultService).sweepOtpProposals();
+  for (const id of [fourth.body.id, fifth.body.id]) {
+    assert.deepEqual([(await proposals.findOneByOrFail({ id })).status, (await proposals.findOneByOrFail({ id })).encrypted_data], ['expired', '']);
+  }
+  assert.equal(events.filter(event => event.status === 'expired').length, 2);
+
+  // The agent withdraws; and a host that loses the login loses its waiting proposal.
+  const sixth = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret } });
+  assert.deepEqual((await agent(`otp-proposals/${sixth.body.id}/cancel`, desk.key, {})).body, { id: sixth.body.id, status: 'cancelled' });
+  const seventh = await propose(desk.key, keyedRow.id, { totp: { secret: thirdSecret } });
+  assert.equal((await call('/logins/' + keyedRow.id + '/host', { revision: keyedNow.revision, hostIds: [other.host.id] })).status, 201);
+  assert.equal((await agent('otp-proposals/' + seventh.body.id, desk.key)).body.status, 'cancelled');
+  assert.deepEqual((await call(`/otp-proposals/${seventh.body.id}/approve`, {})).body, { id: seventh.body.id, status: 'cancelled', changed: false });
+  assert.equal((await propose(desk.key, keyedRow.id)).body.reason, 'not_granted');
+  // Removing a login ends a proposal for it.
+  const eighth = await propose(other.key, keyedRow.id, { totp: { secret: thirdSecret } });
+  assert.equal(eighth.status, 200);
+  const keyedLast = await row(keyed);
+  assert.equal((await call('/logins/' + keyedRow.id + '/remove', { revision: keyedLast.revision })).status, 201);
+  assert.equal((await agent('otp-proposals/' + eighth.body.id, other.key)).body.status, 'cancelled');
+  assert.equal(await proposals.countBy({ status: 'pending' }), 0);
+  assert.equal((await call('/logins/' + siteRow.id + '/reveal', { revision: siteNow.revision })).body.totp.secret, secret);
+
+  // Every step is in the owner's log, and no key is.
+  const entries = (await call('/logs')).body.entries;
+  assert.ok(!leaked(entries));
+  assert.ok(!leaked(await ds.getRepository('PersonalVaultAccessLog').find()));
+  const actions = entries.map(entry => `${entry.actor}:${entry.action}${entry.detail ? ':' + entry.detail : ''}`);
+  for (const action of ['agent:otp_proposal', 'agent:otp_proposal_cancelled:replaced', 'owner:otp_proposal_approved', 'owner:otp_proposal_declined',
+    'system:otp_proposal_expired', 'agent:otp_proposal_cancelled:agent', 'owner:otp_proposal_cancelled:not_granted', 'owner:otp_proposal_cancelled:login_removed',
+    'agent:denied:not_granted', 'agent:denied:no_otp_field']) {
+    assert.ok(actions.includes(action), action);
+  }
+  assert.equal(actions.filter(action => action === 'system:otp_proposal_expired').length, 2);
+  const proposed = entries.find(entry => entry.action === 'otp_proposal' && entry.request_id === second.body.id);
+  assert.deepEqual([proposed.host, proposed.agent, proposed.session_id, proposed.cli, proposed.login_id, proposed.fields],
+    [{ id: desk.host.id, name: 'proposal-desk' }, 'Setup bot', 'session-setup', 'claude', siteRow.id, ['otp']]);
+  // The edit names where the key came from, and that the hosts stayed.
+  const edit = entries.find(entry => entry.action === 'edit' && entry.login_id === siteRow.id);
+  assert.deepEqual([edit.actor, edit.fields, edit.detail, edit.host, edit.agent, edit.request_id, edit.session_id],
+    ['owner', ['otp'], 'hosts_kept', { id: desk.host.id, name: 'proposal-desk' }, 'Setup bot', second.body.id, 'session-setup']);
+  assert.equal(entries.filter(entry => entry.action === 'edit').length, 1);
+  assert.ok(entries.some(entry => entry.action === 'denied' && entry.fields.includes('otp_proposal')));
+
+  // One host cannot flood the owner: past the hourly limit it is refused, with nothing stored.
+  const made = await ds.getRepository('PersonalVaultAccessLog').countBy({ action: 'otp_proposal', host_id: desk.host.id });
+  assert.ok(made < VAULT_OTP_PROPOSAL_HOURLY_LIMIT && VAULT_OTP_PROPOSAL_PENDING_LIMIT > 0);
+  for (let count = made; count < VAULT_OTP_PROPOSAL_HOURLY_LIMIT; count += 1) assert.equal((await propose(desk.key, siteRow.id)).status, 200);
+  const flooded = await propose(desk.key, siteRow.id);
+  assert.deepEqual([flooded.status, flooded.body.reason], [403, 'too_many_requests']);
+  assert.equal(await proposals.countBy({ status: 'pending' }), 1);
+  // Older proposals no longer count once an hour has passed.
+  await ds.getRepository('PersonalVaultAccessLog').update({ action: 'otp_proposal', host_id: desk.host.id }, { created_at: new Date(Date.now() - 3_700_000) });
+  assert.equal((await propose(desk.key, siteRow.id)).status, 200);
+});

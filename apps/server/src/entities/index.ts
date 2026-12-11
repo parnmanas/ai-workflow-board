@@ -29,6 +29,7 @@ export { PersonalVaultLogin } from './PersonalVaultLogin';
 export { PersonalVaultLoginHost } from './PersonalVaultLoginHost';
 export { PersonalVaultAccessLog } from './PersonalVaultAccessLog';
 export { PersonalVaultHandoff } from './PersonalVaultHandoff';
+export { PersonalVaultOtpProposal } from './PersonalVaultOtpProposal';
 export { UserDevice } from './UserDevice';
 export { TicketReadState } from './TicketReadState';
 export { TicketAttachment } from './TicketAttachment';

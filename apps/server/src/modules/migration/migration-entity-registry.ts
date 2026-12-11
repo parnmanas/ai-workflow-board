@@ -92,6 +92,7 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   // (주의: 이 배열 본문 안의 주석에 따옴표로 감싼 엔티티명을 쓰지 말 것 —
   // completeness 테스트가 본문의 모든 따옴표 문자열을 등록명으로 파싱한다.)
   'RuntimeHost', 'PersonalVaultLogin', 'PersonalVaultLoginHost', 'PersonalVaultAccessLog', 'PersonalVaultHandoff',
+  'PersonalVaultOtpProposal',
   // (연성) Project·RuntimeHost 의존 — 호스트별 main clone 폴더.
   'ProjectHostFolder',
   'AgentTemplate',

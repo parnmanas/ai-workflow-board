@@ -1,15 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, type OnModuleDestroy, type OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { z } from 'zod';
 import { flushSqljs } from '../../db';
-import { Account, ApiKey, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultLogin, PersonalVaultLoginHost, RuntimeHost, User } from '../../entities';
+import { Account, ApiKey, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultOtpProposal, RuntimeHost, User } from '../../entities';
 import { activityEvents } from '../../services/activity.service';
 import { decryptStrict, encrypt, isEncrypted } from '../../services/encryption.service';
 import { AgentManagerCommandService } from '../agent-manager/agent-manager-command.service';
 import { withPersonalAccount, type VaultOwner } from './personal-account-transaction';
-import { totpCode, totpInput } from './totp';
+import { totpCode, totpInput, type TotpConfig } from './totp';
 
 const cleanText = (max: number) => z.string().trim().max(max).regex(/^[^\u0000-\u001f\u007f]*$/);
 const httpsOrigin = z.string().max(2048).refine(value => {
@@ -74,6 +74,13 @@ const LOG_PAGE_LIMIT = 200;
 export const VAULT_HANDOFF_DEFAULT_SECONDS = 600;
 export const VAULT_HANDOFF_MAX_SECONDS = 1800;
 const VAULT_HANDOFF_PENDING_LIMIT = 20;
+// How long the owner has to approve a one-time code key an agent proposed.
+export const VAULT_OTP_PROPOSAL_TTL_MS = 10 * 60_000;
+// Proposals waiting in one account, and proposals one Runtime Host may make in an hour.
+export const VAULT_OTP_PROPOSAL_PENDING_LIMIT = 10;
+export const VAULT_OTP_PROPOSAL_HOURLY_LIMIT = 12;
+// Letters only, so the confirmation code is never mistaken for a one-time code.
+const CONFIRMATION_LETTERS = 'ABCDEFGHJKMNPQRSTVWXYZ';
 const OPEN_BROWSER_ACK_MS = 10_000;
 
 // PROFILE_DIR is filled in by the manager on the host; the server never knows the path.
@@ -134,16 +141,42 @@ function runtimeLabel(name: string | null | undefined): string | null {
 type HandoffStatus = 'pending' | 'done' | 'cancelled' | 'expired';
 interface HandoffEvent { user_id: string; account_id: string; handoff_id: string; login_id: string; status: HandoffStatus; title?: string; body?: string }
 
+type ProposalStatus = 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired';
+interface ProposalEvent { user_id: string; account_id: string; proposal_id: string; login_id: string; status: ProposalStatus; title?: string }
+const proposalData = z.object({ totp: totpInput, issuer: z.string(), account: z.string(), code: z.string() }).strict();
+type ProposalData = z.infer<typeof proposalData>;
+/** What the agent that proposes a key says about it and itself. */
+export interface VaultOtpProposalInput { loginId: string; totp: TotpConfig; issuer?: string | null; account?: string | null; sessionId?: string | null; cli?: string | null }
+
+function readProposal(row: PersonalVaultOtpProposal): ProposalData {
+  if (!isEncrypted(row.encrypted_data)) throw new Error('Invalid stored proposal');
+  return proposalData.parse(JSON.parse(decryptStrict(row.encrypted_data)));
+}
+
+function confirmationCode(): string {
+  const letters = Array.from({ length: 8 }, () => CONFIRMATION_LETTERS[randomInt(CONFIRMATION_LETTERS.length)]).join('');
+  return letters.slice(0, 4) + '-' + letters.slice(4);
+}
+
 /** A grant check that failed, by reason; or the issue it found. */
 type GrantCheck = { denied: string; issued: PersonalVaultAccessLog | null } | { issued: PersonalVaultAccessLog; row: PersonalVaultLogin; login: Login };
 
 @Injectable()
-export class PersonalVaultService {
+export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
+  private proposalSweep: NodeJS.Timeout | null = null;
+
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     // Only the owner's "open sign-in window" needs it; the MCP tool lists logins without it.
     @Optional() private readonly commands?: AgentManagerCommandService,
   ) {}
+
+  // Proposals that ran out while the server was down are discarded soon after start.
+  onModuleInit() {
+    this.proposalSweep = setTimeout(() => { void this.sweepOtpProposals(); }, 5_000);
+    this.proposalSweep.unref();
+  }
+  onModuleDestroy() { if (this.proposalSweep) clearTimeout(this.proposalSweep); this.proposalSweep = null; }
 
   list(owner: VaultOwner) {
     return withPersonalAccount(this.ds, owner, async em => {
@@ -201,35 +234,50 @@ export class PersonalVaultService {
     });
   }
 
-  update(owner: VaultOwner, id: string, revision: string, login: Login) {
-    return withPersonalAccount(this.ds, owner, async em => {
+  /**
+   * Saves a changed login; the owner's edit form and an approved proposal both
+   * end here. Editing keeps the hosts the owner allowed: only setHosts changes
+   * them. The one exception is a login no process can receive any more; its
+   * grants are cleared and the edit record says why. `source` names the Runtime
+   * Host whose proposal the owner approved.
+   */
+  private async applyEdit(em: EntityManager, owner: VaultOwner, row: PersonalVaultLogin, before: Login, next: Login,
+    source: Partial<LogRow> = {}, events: ProposalEvent[] = []) {
+    if (JSON.stringify(next) === JSON.stringify(before)) return { changed: false, cleared: false };
+    const hosts = await em.countBy(PersonalVaultLoginHost, { login_id: row.id });
+    const cleared = hosts > 0 && !usableInEnvironment(next);
+    if (cleared) {
+      await em.delete(PersonalVaultLoginHost, { login_id: row.id });
+      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted'));
+    }
+    await em.update(PersonalVaultLogin, row.id, {
+      encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
+    });
+    await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'edit', {
+      ...source, fields: changedFields(before, next),
+      detail: cleared ? VAULT_EDIT_HOSTS_CLEARED : hosts ? VAULT_EDIT_HOSTS_KEPT : null,
+    }));
+    return { changed: true, cleared };
+  }
+
+  async update(owner: VaultOwner, id: string, revision: string, login: Login) {
+    const events: ProposalEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
-      const next = { ...login, id: row.source_id };
-      const before = readLogin(row);
-      if (JSON.stringify(next) === JSON.stringify(before)) return { saved: true };
-      // Editing keeps the hosts the owner allowed: only setHosts changes them.
-      // The one exception is a login no process can receive any more; its
-      // grants are cleared and the edit record says why.
-      const hosts = await em.countBy(PersonalVaultLoginHost, { login_id: row.id });
-      const cleared = hosts > 0 && !usableInEnvironment(next);
-      if (cleared) await em.delete(PersonalVaultLoginHost, { login_id: row.id });
-      await em.update(PersonalVaultLogin, row.id, {
-        encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
-      });
-      await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'edit', {
-        fields: changedFields(before, next),
-        detail: cleared ? VAULT_EDIT_HOSTS_CLEARED : hosts ? VAULT_EDIT_HOSTS_KEPT : null,
-      }));
+      const { cleared } = await this.applyEdit(em, owner, row, readLogin(row), { ...login, id: row.source_id }, {}, events);
       return cleared ? { saved: true, hostsCleared: 'not_usable_in_env' as const } : { saved: true };
     });
+    this.emitProposals(events);
+    return result;
   }
 
   // Replaces the whole set of Runtime Hosts whose agents may request this login.
   // An empty set means owner only.
-  setHosts(owner: VaultOwner, id: string, revision: string, hostIds: readonly string[]) {
+  async setHosts(owner: VaultOwner, id: string, revision: string, hostIds: readonly string[]) {
     const wanted = [...new Set(hostIds)];
     if (wanted.length > VAULT_LOGIN_HOST_LIMIT) throw new BadRequestException('vault_host_limit');
-    return withPersonalAccount(this.ds, owner, async em => {
+    const events: ProposalEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       if (wanted.length && !usableInEnvironment(readLogin(row))) throw new BadRequestException('vault_login_not_usable_in_env');
       if (wanted.length && await em.countBy(RuntimeHost, { id: In(wanted), account_id: owner.accountId, is_active: 1 }) !== wanted.length) {
@@ -241,18 +289,26 @@ export class PersonalVaultService {
       }
       await em.update(PersonalVaultLogin, row.id, { agent_host_id: null, revision: randomUUID() });
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'access', { detail: wanted.sort().join(',') }));
+      // A host that lost the login can no longer have a key approved for it.
+      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted', wanted));
       return { saved: true };
     });
+    this.emitProposals(events);
+    return result;
   }
 
-  remove(owner: VaultOwner, id: string, revision: string) {
-    return withPersonalAccount(this.ds, owner, async em => {
+  async remove(owner: VaultOwner, id: string, revision: string) {
+    const events: ProposalEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
+      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'login_removed'));
       await em.delete(PersonalVaultLoginHost, { login_id: row.id });
       await em.delete(PersonalVaultLogin, row.id);
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'remove'));
       return { removed: true };
     });
+    this.emitProposals(events);
+    return result;
   }
 
   /** Newest first. Labels come from the live login rows; a removed login has none. */
@@ -317,7 +373,9 @@ export class PersonalVaultService {
         ...(login.kind === 'federated' ? { provider: login.provider, provider_login: provider } : {}),
         ...(login.profile ? { profile: login.profile, handoff_command: `awb-agent-manager vault-handoff --login ${row.id} --message <what the owner should do>` } : {}),
         run: `awb-agent-manager with-logins --login ${row.id}${provider ? ` --login ${provider}` : ''} -- <command>`,
-        ...(totp ? { otp_command: `awb-agent-manager vault-otp --login ${row.id}` } : {}) };
+        ...(totp ? { otp_command: `awb-agent-manager vault-otp --login ${row.id}` } : {}),
+        // The agent never saves a key itself: this hands one to the owner to approve.
+        ...(login.kind !== 'federated' ? { otp_propose_command: `awb-agent-manager vault-propose-otp --login ${row.id} --qr <image file>` } : {}) };
     });
   }
 
@@ -609,5 +667,231 @@ export class PersonalVaultService {
     const outcome = await commands.waitForOutcome(command_id, OPEN_BROWSER_ACK_MS);
     if (!outcome) return { status: 'sent', command_id };
     return { status: outcome.status === 'ok' ? 'opened' : 'failed', detail: outcome.detail, command_id };
+  }
+
+  // ───────── One-time code key proposals ─────────
+  // An agent cannot edit a login. It can hand the owner a key to approve: the
+  // proposal waits, encrypted, and nothing about the login changes until the
+  // owner approves it on the password manager screen (there is no agent or MCP
+  // route for that). Approved once, declined, withdrawn or expired, its key is
+  // discarded.
+
+  private emitProposals(events: ProposalEvent[]) {
+    const timestamp = new Date().toISOString();
+    for (const event of events) activityEvents.emit('vault_otp_proposal', { ...event, timestamp });
+  }
+
+  private proposalEvent(row: PersonalVaultOtpProposal, status: ProposalStatus): ProposalEvent {
+    return { user_id: row.user_id, account_id: row.account_id, proposal_id: row.id, login_id: row.login_id, status };
+  }
+
+  private proposalContext(row: PersonalVaultOtpProposal): Partial<LogRow> {
+    return { host_id: row.host_id, key_id: row.key_id, session_id: row.session_id, cli: row.cli, request_id: row.id };
+  }
+
+  /** Ends pending proposals and discards their keys. `keepHosts` spares the hosts that still have the login. */
+  private async closeProposals(em: EntityManager, where: Partial<Pick<PersonalVaultOtpProposal, 'id' | 'account_id' | 'user_id' | 'login_id' | 'host_id' | 'key_id'>>,
+    actor: 'owner' | 'agent' | 'system', detail: string | null, keepHosts?: readonly string[]) {
+    const now = new Date();
+    const rows = (await em.find(PersonalVaultOtpProposal, { where: { ...where, status: 'pending' } }))
+      .filter(row => !keepHosts?.includes(row.host_id))
+      .filter(row => actor !== 'system' || row.expires_at.getTime() <= now.getTime());
+    if (!rows.length) return [];
+    const status: ProposalStatus = actor === 'system' ? 'expired' : 'cancelled';
+    await em.update(PersonalVaultOtpProposal, { id: In(rows.map(row => row.id)), status: 'pending' }, { status, resolved_at: now, encrypted_data: '' });
+    await em.insert(PersonalVaultAccessLog, rows.map(row => ({
+      account_id: row.account_id, user_id: actor === 'agent' ? null : row.user_id, login_id: row.login_id, actor,
+      action: actor === 'system' ? 'otp_proposal_expired' : 'otp_proposal_cancelled', fields: 'otp', detail, ...this.proposalContext(row),
+    })));
+    return rows.map(row => this.proposalEvent(row, status));
+  }
+
+  /** Closes pending proposals whose time ran out; returns their events. */
+  private expireProposals(em: EntityManager, where: Partial<Pick<PersonalVaultOtpProposal, 'id' | 'account_id' | 'user_id'>>) {
+    return this.closeProposals(em, where, 'system', null);
+  }
+
+  /** Discards expired proposals now, and comes back when the next one runs out. */
+  async sweepOtpProposals() {
+    if (this.proposalSweep) clearTimeout(this.proposalSweep);
+    this.proposalSweep = null;
+    try {
+      const events: ProposalEvent[] = [];
+      const next = await this.ds.transaction(async em => {
+        events.push(...await this.expireProposals(em, {}));
+        const [soonest] = await em.find(PersonalVaultOtpProposal, { where: { status: 'pending' }, order: { expires_at: 'ASC' }, take: 1 });
+        return soonest?.expires_at ?? null;
+      });
+      if (events.length) { await this.persist(); this.emitProposals(events); }
+      if (next) {
+        this.proposalSweep = setTimeout(() => { void this.sweepOtpProposals(); }, Math.max(1000, next.getTime() - Date.now() + 1000));
+        this.proposalSweep.unref();
+      }
+    } catch { /* the database is closing or not ready; the next vault read expires them */ }
+  }
+
+  /**
+   * An agent on a Runtime Host that may use `loginId` proposes a one-time code
+   * key for it. The key is stored encrypted and never returned. The answer is
+   * what the agent tells the owner: the request and a confirmation code that
+   * the owner's screen shows too. A newer proposal from the same host for the
+   * same login replaces the one still waiting.
+   */
+  async proposeOtp(caller: VaultCaller, input: VaultOtpProposalInput) {
+    const context: VaultRequestContext = { sessionId: input.sessionId, cli: input.cli };
+    const events: ProposalEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      events.push(...await this.expireProposals(em, { account_id: caller.accountId }));
+      const refuse = async (detail: string) => {
+        await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, input.loginId, 'denied', { fields: 'otp_proposal', detail }));
+        return { denied: detail };
+      };
+      const [row] = await this.grantedQuery(em, caller, [input.loginId]);
+      if (!row) return refuse('not_granted');
+      const login = readLogin(row);
+      // A linked sign-in keeps no password or one-time codes of its own.
+      if (login.kind === 'federated') return refuse('no_otp_field');
+      const recent = await em.find(PersonalVaultAccessLog, {
+        where: { account_id: caller.accountId, host_id: caller.hostId, action: 'otp_proposal' },
+        order: { created_at: 'DESC' }, take: VAULT_OTP_PROPOSAL_HOURLY_LIMIT, select: ['id', 'created_at'],
+      });
+      if (recent.length >= VAULT_OTP_PROPOSAL_HOURLY_LIMIT && recent[recent.length - 1].created_at.getTime() > Date.now() - 3_600_000) {
+        return refuse('too_many_requests');
+      }
+      events.push(...await this.closeProposals(em, { account_id: caller.accountId, login_id: input.loginId, host_id: caller.hostId }, 'agent', 'replaced'));
+      if (await em.countBy(PersonalVaultOtpProposal, { account_id: caller.accountId, status: 'pending' }) >= VAULT_OTP_PROPOSAL_PENDING_LIMIT) {
+        return refuse('too_many_pending');
+      }
+      const data: ProposalData = { totp: input.totp, issuer: oneLine(input.issuer, 200) ?? '', account: oneLine(input.account, 320) ?? '', code: confirmationCode() };
+      const proposal = await em.save(PersonalVaultOtpProposal, em.create(PersonalVaultOtpProposal, {
+        account_id: caller.accountId, user_id: row.user_id, login_id: row.id, host_id: caller.hostId, key_id: caller.keyId,
+        session_id: oneLine(input.sessionId, 200), cli: oneLine(input.cli, 64), encrypted_data: encrypt(JSON.stringify(data)),
+        status: 'pending', expires_at: new Date(Date.now() + VAULT_OTP_PROPOSAL_TTL_MS), resolved_at: null,
+      }));
+      await em.insert(PersonalVaultAccessLog, this.agentLog(caller, context, row.id, 'otp_proposal', { fields: 'otp', request_id: proposal.id }));
+      const host = await em.findOne(RuntimeHost, { where: { id: caller.hostId }, select: ['id', 'name'] });
+      events.push({ ...this.proposalEvent(proposal, 'pending'), title: `${host?.name ?? 'Runtime Host'}: ${label(login)}` });
+      return {
+        id: proposal.id, status: proposal.status, confirmation_code: data.code, expires_at: proposal.expires_at.toISOString(),
+        login: row.id, issuer: data.issuer, account: data.account,
+        algorithm: data.totp.algorithm, digits: data.totp.digits, period: data.totp.period, replaces_existing: !!login.totp,
+      };
+    });
+    await this.persist();
+    this.emitProposals(events);
+    if (!('denied' in result)) void this.sweepOtpProposals();
+    return result;
+  }
+
+  private async callerProposal(em: EntityManager, caller: VaultCaller, id: string) {
+    const row = await em.findOne(PersonalVaultOtpProposal, { where: { id, account_id: caller.accountId, host_id: caller.hostId, key_id: caller.keyId } });
+    if (!row) throw new NotFoundException('vault_otp_proposal_missing');
+    return row;
+  }
+
+  /** What became of a proposal this host key made. */
+  async otpProposalStatus(caller: VaultCaller, id: string) {
+    const events: ProposalEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      await this.callerProposal(em, caller, id);
+      events.push(...await this.expireProposals(em, { id }));
+      const row = await this.callerProposal(em, caller, id);
+      return { id: row.id, status: row.status, expires_at: row.expires_at.toISOString(), resolved_at: row.resolved_at?.toISOString() ?? null };
+    });
+    if (events.length) { await this.persist(); this.emitProposals(events); }
+    return result;
+  }
+
+  /** The agent takes its proposal back. */
+  async withdrawOtpProposal(caller: VaultCaller, id: string) {
+    const events: ProposalEvent[] = [];
+    const result = await this.ds.transaction(async em => {
+      const row = await this.callerProposal(em, caller, id);
+      events.push(...await this.closeProposals(em, { id: row.id, account_id: caller.accountId, host_id: caller.hostId, key_id: caller.keyId }, 'agent', 'agent'));
+      return { id: row.id, status: events.length ? 'cancelled' : row.status };
+    });
+    await this.persist();
+    this.emitProposals(events);
+    return result;
+  }
+
+  /**
+   * The owner's waiting proposals, oldest first, each with the confirmation code
+   * its agent printed and the code its key produces now, to compare with the
+   * owner's own authenticator. The key itself is not sent.
+   */
+  async pendingOtpProposals(owner: VaultOwner) {
+    const events: ProposalEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
+      events.push(...await this.expireProposals(em, ownerWhere(owner)));
+      const rows = await em.find(PersonalVaultOtpProposal, { where: { ...ownerWhere(owner), status: 'pending' }, order: { created_at: 'ASC' } });
+      // `now` lets the screen count a code's remaining seconds on the server's clock.
+      if (!rows.length) return { proposals: [], now: new Date() };
+      const hosts = await em.find(RuntimeHost, { where: { id: In([...new Set(rows.map(row => row.host_id))]), account_id: owner.accountId }, select: ['id', 'name'] });
+      const keys = await em.find(ApiKey, { where: { id: In([...new Set(rows.map(row => row.key_id))]), account_id: owner.accountId }, select: ['id', 'name'] });
+      const logins = await em.find(PersonalVaultLogin, { where: { ...ownerWhere(owner), id: In([...new Set(rows.map(row => row.login_id))]) } });
+      const hostName = new Map(hosts.map(host => [host.id, host.name]));
+      const keyLabel = new Map(keys.map(key => [key.id, runtimeLabel(key.name)]));
+      const hasOtp = new Map(logins.map(row => { const login = readLogin(row); return [row.id, login.kind !== 'federated' && !!login.totp] as const; }));
+      return { proposals: rows.flatMap(row => {
+        // One unreadable row (a changed encryption key) must not hide the others; it expires on its own.
+        let data: ProposalData;
+        try { data = readProposal(row); } catch { return []; }
+        const current = totpCode(data.totp);
+        return [{
+          id: row.id, login_id: row.login_id, host: { id: row.host_id, name: hostName.get(row.host_id) ?? null },
+          agent: keyLabel.get(row.key_id) ?? null, session_id: row.session_id, cli: row.cli,
+          issuer: data.issuer, account: data.account, algorithm: data.totp.algorithm, digits: data.totp.digits, period: data.totp.period,
+          confirmation_code: data.code, current_code: current.code, current_code_expires_at: current.expiresAt,
+          replaces_existing: hasOtp.get(row.login_id) ?? false, created_at: row.created_at, expires_at: row.expires_at,
+        }];
+      }), now: new Date() };
+    }, false);
+    // The list is a read; an expiry it found is still written and announced.
+    if (events.length) { await this.persist(); this.emitProposals(events); }
+    return result;
+  }
+
+  /**
+   * The owner approves a proposal, which saves its key on the login through the
+   * same path as the owner's own edit, or declines it. Either way it is used up.
+   */
+  async resolveOtpProposal(owner: VaultOwner, id: string, outcome: 'approved' | 'declined') {
+    const events: ProposalEvent[] = [];
+    const result = await withPersonalAccount(this.ds, owner, async em => {
+      events.push(...await this.expireProposals(em, { ...ownerWhere(owner), id }));
+      const row = await em.findOne(PersonalVaultOtpProposal, { where: { ...ownerWhere(owner), id },
+        ...(this.ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_write' as const } } : {}) });
+      if (!row) throw new NotFoundException('vault_otp_proposal_missing');
+      // Already over (approved in another tab, withdrawn, expired): report it.
+      // Site-access errors reach the browser without detail, so this is not one.
+      if (row.status !== 'pending') return { id: row.id, status: row.status, changed: false };
+      const close = (status: ProposalStatus) =>
+        em.update(PersonalVaultOtpProposal, { id: row.id, status: 'pending' }, { status, resolved_at: new Date(), encrypted_data: '' });
+      if (outcome === 'declined') {
+        await close('declined');
+        await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.login_id, 'otp_proposal_declined', { fields: 'otp', ...this.proposalContext(row) }));
+        events.push(this.proposalEvent(row, 'declined'));
+        return { id: row.id, status: 'declined', changed: true };
+      }
+      // The proposing host must still have the login when the owner approves.
+      const login = await em.findOneBy(PersonalVaultLogin, { ...ownerWhere(owner), id: row.login_id });
+      const before = login ? readLogin(login) : null;
+      const granted = !!login && await em.countBy(PersonalVaultLoginHost, { login_id: login.id, account_id: owner.accountId, host_id: row.host_id }) > 0
+        && await em.countBy(RuntimeHost, { id: row.host_id, account_id: owner.accountId, is_active: 1 }) > 0;
+      if (!login || !before || before.kind === 'federated' || !granted) {
+        events.push(...await this.closeProposals(em, { id: row.id }, 'owner', login ? 'not_granted' : 'login_removed'));
+        return { id: row.id, status: 'cancelled', changed: false };
+      }
+      const { totp } = readProposal(row);
+      await close('approved');
+      const source = this.proposalContext(row);
+      const { changed } = await this.applyEdit(em, owner, login, before, { ...before, totp }, source, events);
+      await em.insert(PersonalVaultAccessLog, ownerLog(owner, login.id, 'otp_proposal_approved', { fields: 'otp', ...source, detail: changed ? null : 'unchanged' }));
+      events.push(this.proposalEvent(row, 'approved'));
+      return { id: row.id, status: 'approved', changed: true };
+    });
+    this.emitProposals(events);
+    return result;
   }
 }

@@ -2,11 +2,13 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { getActiveAccountId } from '../api';
 import { useAuth } from '../contexts/AuthContext';
 import { useBoardStreamEvent } from '../contexts/BoardStreamContext';
+import { unwrapStreamEvent } from '../contexts/NotificationContext';
 import { t } from '../i18n/core';
 import { getApiBase, SERVER_URL_CHANGED_EVENT, SERVER_URL_KEY } from '../serverConfig';
 import { Button } from './common/Button';
 import { kindLabel, LoginForm, providerLabel } from './VaultLoginForm';
 import { VaultActivity, type VaultActivityEntry } from './VaultActivity';
+import { VaultOtpProposals, type VaultOtpProposal } from './VaultOtpProposals';
 import { vaultLoginLabel, type VaultAccountEntry, type VaultEntry, type VaultFederatedEntry, type VaultScope, type VaultTotp, type VaultWebsiteEntry } from './personalVaultLogin';
 import { hasLegacyVault, legacyVaultBackup, readLegacyLogins } from './legacyVaultImport';
 import { triggerBlobDownload } from './chat/utils/attachments';
@@ -44,6 +46,9 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const [activity, setActivity] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [handoffs, setHandoffs] = useState<Handoff[]>([]);
+  // One-time code keys agents proposed, and how far the server's clock is ahead of this device's.
+  const [proposals, setProposals] = useState<{ rows: VaultOtpProposal[]; skew: number }>({ rows: [], skew: 0 });
+  const loadingProposals = useRef(false);
   // The login whose sign-in window the owner is about to open, and on which host.
   const [opening, setOpening] = useState<SavedLogin | null>(null);
   const [problem, setProblem] = useState('');
@@ -86,12 +91,31 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     setHandoffs(Array.isArray(next?.handoffs) ? next.handoffs : []);
   }, [request]);
   useBoardStreamEvent('vault_handoff', () => { void loadHandoffs().catch(() => undefined); });
+  const loadProposals = useCallback(async () => {
+    if (loadingProposals.current) return;
+    loadingProposals.current = true;
+    try {
+      // A server without proposals answers 404; there is nothing to show then.
+      const next = await request<{ proposals: VaultOtpProposal[]; now?: string }>('/otp-proposals').catch(error => {
+        if (error instanceof VaultResponseError && error.status === 404) return { proposals: [] as VaultOtpProposal[], now: undefined };
+        throw error;
+      });
+      const serverNow = next?.now ? new Date(next.now).getTime() : NaN;
+      setProposals({ rows: Array.isArray(next?.proposals) ? next.proposals : [], skew: Number.isFinite(serverNow) ? serverNow - Date.now() : 0 });
+    } finally { loadingProposals.current = false; }
+  }, [request]);
+  const reloadProposals = useCallback(() => { void loadProposals().catch(() => undefined); }, [loadProposals]);
+  // An approval in another tab changes the login too.
+  useBoardStreamEvent('vault_otp_proposal', (frame: any) => {
+    reloadProposals();
+    if (unwrapStreamEvent(frame)?.status === 'approved') void refresh().catch(() => undefined);
+  });
   useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
     running.current = false;
     setChanged(false); setBusy(false); setView(null); setEditor(null); setAccess(null); setRemove(null); setActivity(undefined);
-    setHandoffs([]); setOpening(null);
+    setHandoffs([]); setOpening(null); setProposals({ rows: [], skew: 0 }); loadingProposals.current = false;
     setProblem(''); setNotice('');
     const clearSecret = () => { setEditor(null); if (phrase.current) phrase.current.value = ''; };
     const invalidate = () => { controller.abort(); clearSecret(); setChanged(true); setView(null); };
@@ -105,6 +129,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     document.addEventListener('visibilitychange', hidden);
     void refresh().catch(() => { if (!controller.signal.aborted) setProblem(t('Could not load the AWB vault.')); });
     void loadHandoffs().catch(() => undefined);
+    void loadProposals().catch(() => undefined);
     return () => {
       controller.abort();
       window.removeEventListener('storage', storage);
@@ -112,7 +137,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
       window.removeEventListener('pagehide', clearSecret);
       document.removeEventListener('visibilitychange', hidden);
     };
-  }, [refresh, loadHandoffs]);
+  }, [refresh, loadHandoffs, loadProposals]);
 
   async function act(operation: () => Promise<void>) {
     const signal = lifetime.current?.signal;
@@ -160,6 +185,13 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     if (!result.changed) setNotice(t('That request already ended.'));
     await loadHandoffs();
   }
+  async function resolveProposal(proposal: VaultOtpProposal, outcome: 'approve' | 'decline') {
+    const result = await request<{ changed: boolean; status: string }>('/otp-proposals/' + proposal.id + '/' + outcome, {});
+    if (!result.changed) setNotice(t('That request already ended.'));
+    else if (result.status === 'approved') setNotice(t('Saved the one-time code key on {login}. Its agent access is unchanged.', { login: labels.get(proposal.login_id) ?? t('Removed login') }));
+    await loadProposals();
+    if (result.status === 'approved') await refresh();
+  }
   async function save(entry: VaultEntry) {
     let cleared = false;
     if (editor?.mode === 'edit') {
@@ -198,7 +230,10 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     <div className="personal-vault-bar">
       <h2 id="account-vault-heading">{t('AWB account vault')}</h2>
       {view && !editor && <div className="personal-vault-actions">
-        <Button type="button" variant="secondary" disabled={active} onClick={() => void act(refresh)}>{t('Refresh')}</Button>
+        <Button type="button" variant="secondary" disabled={active} onClick={() => void act(async () => {
+          // Also what agents are waiting for, in case the live stream missed it.
+          await refresh(); await Promise.all([loadHandoffs(), loadProposals()]);
+        })}>{t('Refresh')}</Button>
         <Button type="button" variant="secondary" aria-pressed={activity === ''} onClick={() => setActivity(activity === '' ? undefined : '')}>{t('Login activity')}</Button>
         <Button type="button" disabled={active} onClick={() => { setEditor({ mode: 'new', id: crypto.randomUUID() }); setNotice(''); }}>{t('Add login')}</Button>
       </div>}
@@ -222,6 +257,8 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
             </div>
           </li>)}</ul>
         </section>}
+        <VaultOtpProposals proposals={proposals.rows} labels={labels} skew={proposals.skew} disabled={active} onStale={reloadProposals}
+          onApprove={proposal => void act(() => resolveProposal(proposal, 'approve'))} onDecline={proposal => void act(() => resolveProposal(proposal, 'decline'))} />
         {activity === '' && <VaultActivity load={loadActivity} labels={labels} onClose={() => setActivity(undefined)} />}
         {!view.logins.length && !editor && <p>{t('Choose Add login to save a website, VPN, application or company directory account and its password, or a site you sign in to with Google or another account.')}</p>}
         {view.logins.length > 0 && <ul className="personal-vault-list">{view.logins.map(row => <li key={row.id}>

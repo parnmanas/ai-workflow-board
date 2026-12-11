@@ -59,6 +59,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message = 'Site access request failed';
       stack = '';
       url = '/api/site-access';
+    } else if (/^\/api\/agent-manager\/vault(?:[/?]|$)/i.test(originalUrl) && !(exception instanceof HttpException)) {
+      // Host keys send proposed one-time code keys here. The controller's own refusals are fixed
+      // words and stay; a parser or DB error may quote what was submitted, so it does not.
+      message = 'Vault request failed';
+      stack = '';
     } else if (/^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl)) {
       url = originalUrl.split('?')[0];
     }

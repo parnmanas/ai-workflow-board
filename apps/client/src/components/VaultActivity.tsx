@@ -22,6 +22,15 @@ const REFUSALS: Record<string, () => string> = {
   grant_expired: () => t('the login program’s permission expired'),
   no_otp: () => t('no one-time codes are set'),
   too_many_pending: () => t('too many sign-in requests are waiting'),
+  no_otp_field: () => t('a linked sign-in keeps no one-time codes'),
+  too_many_requests: () => t('too many proposals from this host in the last hour'),
+};
+// Why a one-time code key proposal ended without the owner's answer.
+const PROPOSAL_ENDINGS: Record<string, () => string> = {
+  replaced: () => t('A newer proposal replaced this one-time code key proposal'),
+  agent: () => t('The agent withdrew its one-time code key proposal'),
+  not_granted: () => t('A one-time code key proposal ended because its host lost this login'),
+  login_removed: () => t('A one-time code key proposal ended because the login was removed'),
 };
 
 function fieldList(fields: string[]) {
@@ -32,9 +41,22 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
   switch (entry.action) {
     case 'issue': return t('Issued {fields} to an agent', { fields: fieldList(entry.fields) });
     case 'otp': return t('Issued a one-time code to an agent');
-    case 'denied': return entry.fields.includes('handoff')
-      ? t('Refused an agent’s sign-in help request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) })
-      : t('Refused an agent request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+    case 'denied': {
+      if (entry.fields.includes('otp_proposal')) {
+        return t('Refused an agent’s one-time code key proposal: {reason}', { reason: entry.detail === 'too_many_pending'
+          ? t('too many proposals are waiting') : REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+      }
+      return entry.fields.includes('handoff')
+        ? t('Refused an agent’s sign-in help request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) })
+        : t('Refused an agent request: {reason}', { reason: REFUSALS[entry.detail ?? '']?.() ?? (entry.detail || t('unknown reason')) });
+    }
+    case 'otp_proposal': return t('An agent proposed a one-time code key for you to approve');
+    case 'otp_proposal_approved': return entry.detail === 'unchanged'
+      ? t('You approved a proposed one-time code key; it was already the saved key')
+      : t('You approved the one-time code key an agent on {host} proposed', { host: entry.host?.name ?? t('Unavailable host') });
+    case 'otp_proposal_declined': return t('You declined the one-time code key an agent on {host} proposed', { host: entry.host?.name ?? t('Unavailable host') });
+    case 'otp_proposal_expired': return t('Nobody approved the proposed one-time code key in time; it was discarded');
+    case 'otp_proposal_cancelled': return PROPOSAL_ENDINGS[entry.detail ?? '']?.() ?? t('A one-time code key proposal ended');
     case 'handoff': return entry.detail ? t('An agent asked you to finish the sign-in: {message}', { message: entry.detail }) : t('An agent asked you to finish the sign-in');
     case 'handoff_done': return t('You finished the sign-in an agent asked for');
     case 'handoff_cancelled':
@@ -45,7 +67,9 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
     case 'reveal': return t('You opened this login');
     case 'create': return t('You saved this login');
     case 'edit': {
-      const changed = entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');
+      let changed = entry.fields.length ? t('You changed {fields}', { fields: fieldList(entry.fields) }) : t('You edited this login');
+      // An approved proposal is saved as the owner's edit and names the host it came from.
+      if (entry.request_id && entry.host) changed += ' · ' + t('from a key an agent on {host} proposed', { host: entry.host.name ?? t('Unavailable host') });
       if (entry.detail === 'hosts_kept') return changed + ' · ' + t('agent access kept');
       if (entry.detail === 'hosts_cleared:not_usable_in_env') return changed + ' · ' + t('agent access removed because the login cannot be passed to a program');
       return changed;

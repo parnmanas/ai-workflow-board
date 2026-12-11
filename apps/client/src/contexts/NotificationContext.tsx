@@ -512,6 +512,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     announce({ source: 'admin', title: translate('Sign-in help requested') + (event.title ? ` — ${event.title}` : ''), body: event.body || '',
       tag: `vault-handoff:${event.handoff_id}`, navigateTo: '/settings/password-manager' });
   });
+  // An agent proposed a one-time code key (password manager). The notification only leads to the
+  // screen: approving happens there, after the owner compares the codes it shows.
+  useBoardStreamEvent('vault_otp_proposal', (frame: any) => {
+    const event = unwrapStreamEvent(frame);
+    if (!user || event?.status !== 'pending' || !event.proposal_id) return;
+    announce({ source: 'admin', title: translate('One-time code key to approve') + (event.title ? ` — ${event.title}` : ''),
+      body: translate('Open the password manager to compare the codes and approve or decline.'),
+      tag: `vault-otp-proposal:${event.proposal_id}`, navigateTo: '/settings/password-manager' });
+  });
   useBoardStreamEvent('user_mention', (rawFrame: any) => {
     if (!user) return;
     const raw = unwrapStreamEvent(rawFrame);

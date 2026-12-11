@@ -58,6 +58,7 @@ export type StreamEventType =
   | 'agent_session_proposal' // Voice: operator 의 작업 제안이 생기거나 바뀌었다 — UI 전용, 승인할 사용자만
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed — owner only.
+  | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed — owner only.
   | 'marketing_update';      // Marketing: 캠페인이나 그 하위 객체(채널·게시물·지출 …)가 바뀌었다 — UI 전용, 계정 스코프
 
 export interface StreamEventScope {
@@ -1265,6 +1266,17 @@ export interface VaultHandoffPayload {
   /** Set when a request opens: host and login label, and the program's message. */
   title?: string;
   body?: string;
+}
+
+/** A one-time code key proposal opened or closed. Only the login owner's user SSE connection receives it; it never carries the key. */
+export interface VaultOtpProposalPayload {
+  account_id: string;
+  proposal_id: string;
+  login_id: string;
+  /** pending | approved | declined | cancelled | expired */
+  status: string;
+  /** Set when a proposal opens: host and login label. */
+  title?: string;
 }
 
 /** Private mail metadata; only the current account owner's user SSE connection may receive this. */

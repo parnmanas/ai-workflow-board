@@ -58,6 +58,7 @@ type StreamNamedEventType =
   | 'agent_session_proposal' // Voice — operator 의 작업 제안이 생기거나 정해졌다(승인할 사용자만)
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed (owner only).
+  | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed (owner only).
   | 'marketing_update';      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
 
 interface BoardStreamContextValue {
@@ -293,6 +294,10 @@ export function BoardStreamProvider({ children }: ProviderProps) {
       // Password manager: an agent waits for its owner to finish a sign-in (docs/site-access-security.md).
       eventSource.addEventListener('vault_handoff', (event: MessageEvent) => {
         dispatch('vault_handoff', event.data);
+      });
+      // Password manager: an agent proposed a one-time code key; only the owner's approval there saves it.
+      eventSource.addEventListener('vault_otp_proposal', (event: MessageEvent) => {
+        dispatch('vault_otp_proposal', event.data);
       });
       eventSource.addEventListener('marketing_update', (event: MessageEvent) => {
         dispatch('marketing_update', event.data);

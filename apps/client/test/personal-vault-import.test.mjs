@@ -108,3 +108,25 @@ test('login activity says whether an edit kept the agent access', async () => {
   // Owner-only logins and records from before this change say nothing about hosts.
   assert.equal(edit({}), 'You changed password');
 });
+
+test('login activity names each step of a one-time code key an agent proposed', async () => {
+  const { describeVaultActivity } = await import('../src/components/VaultActivity.tsx');
+  const host = { id: 'h', name: 'rolf' };
+  const entry = (action, extra = {}) => describeVaultActivity({ id: '1', at: '', actor: 'agent', action, fields: ['otp'], login_id: null, request_id: 'p',
+    host, agent: null, session_id: null, cli: null, command: null, detail: null, ...extra });
+  assert.equal(entry('otp_proposal'), 'An agent proposed a one-time code key for you to approve');
+  assert.equal(entry('otp_proposal_approved', { actor: 'owner' }), 'You approved the one-time code key an agent on rolf proposed');
+  assert.equal(entry('otp_proposal_approved', { actor: 'owner', detail: 'unchanged' }), 'You approved a proposed one-time code key; it was already the saved key');
+  assert.equal(entry('otp_proposal_declined', { actor: 'owner' }), 'You declined the one-time code key an agent on rolf proposed');
+  assert.equal(entry('otp_proposal_expired', { actor: 'system' }), 'Nobody approved the proposed one-time code key in time; it was discarded');
+  assert.equal(entry('otp_proposal_cancelled', { detail: 'replaced' }), 'A newer proposal replaced this one-time code key proposal');
+  assert.equal(entry('otp_proposal_cancelled', { detail: 'agent' }), 'The agent withdrew its one-time code key proposal');
+  assert.equal(entry('otp_proposal_cancelled', { actor: 'owner', detail: 'not_granted' }), 'A one-time code key proposal ended because its host lost this login');
+  assert.equal(entry('otp_proposal_cancelled', { actor: 'owner', detail: 'login_removed' }), 'A one-time code key proposal ended because the login was removed');
+  // The edit an approval makes says where the key came from, and that the hosts stayed.
+  assert.equal(entry('edit', { actor: 'owner', detail: 'hosts_kept' }), 'You changed one-time code · from a key an agent on rolf proposed · agent access kept');
+  assert.equal(entry('edit', { actor: 'owner', detail: 'hosts_kept', host: null, request_id: null }), 'You changed one-time code · agent access kept');
+  assert.equal(entry('denied', { fields: ['otp_proposal'], detail: 'not_granted' }), 'Refused an agent’s one-time code key proposal: this host is not allowed');
+  assert.equal(entry('denied', { fields: ['otp_proposal'], detail: 'too_many_requests' }), 'Refused an agent’s one-time code key proposal: too many proposals from this host in the last hour');
+  assert.equal(entry('denied', { fields: ['otp_proposal'], detail: 'too_many_pending' }), 'Refused an agent’s one-time code key proposal: too many proposals are waiting');
+});
