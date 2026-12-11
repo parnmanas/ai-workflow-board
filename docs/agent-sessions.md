@@ -893,6 +893,12 @@ opencode 가 `promptCapabilities.image` 를 광고하는(1.18.34 실측) 네이�
 
 1. 화면(`SessionComposer`)이 파일·붙여넣기를 받아 썸네일로 보여 준다(png/jpeg/gif/webp/bmp/avif,
    SVG 제외, 장당 8MB·최대 5장 — 서버가 최종 판정). 텍스트 없이 그림만 보내도 턴이 열린다.
+   📷(**Take a photo**)는 카메라로 찍은 사진을 같은 경로로 붙인다. 미리보기 → 셔터 → 다시 찍기/사용 순서이고,
+   긴 변 2048px 이하 JPEG 로 줄여 8MB 안에 맞춘다. 카메라 창은 비밀번호 관리자의 QR 스캔과 같은
+   `components/camera/CameraCapture` 다 — 기본은 후면 카메라, 여러 대면 전환 버튼, 닫거나 다 쓰면 트랙을 멈춘다.
+   권한 거부·카메라 없음·HTTPS 가 아닌 주소(LAN `http://` 등 — 브라우저가 카메라를 아예 막는다)는 이유를 보여 주고
+   이미지 선택(휴대폰은 `capture` 입력으로 카메라 앱)으로 안내한다. Android 앱의 WebView 는 카메라 권한을 주지 않아
+   이 대안 경로를 쓴다.
 2. `POST …/sessions/:sessionId/prompt { text, images: [{ base64, mime_type }] }` —
    서버는 검증만 하고 저장하지 않은 채 매니저로 흘려보낸다. 이 경로의 JSON 본문 상한은
    장당 8MiB·5장의 base64 확장(약 53.4MiB) + 최대 텍스트의 JSON 이스케이프 + 메타데이터 여유분으로

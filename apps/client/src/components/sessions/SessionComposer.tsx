@@ -12,6 +12,7 @@ import { useMobileInput } from '../../hooks/useMobileInput';
 import type { SessionWorkspaceTarget } from '../../api';
 import { Button } from '../common';
 import SessionWorkspaceFiles from './SessionWorkspaceFiles';
+import { CameraCapture } from '../camera/CameraCapture';
 import { loadSessionDraft, pruneSessionDrafts, saveSessionDraft } from './sessionDraft';
 
 /**
@@ -150,6 +151,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
     };
   }, [draftKey]);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [images, setImages] = useState<SessionPromptImage[]>([]);
   // 보내기 전에 첨부한 그림을 크게 확인한다(대화 속 첨부와 같은 라이트박스).
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -406,6 +408,9 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         setFilesOpen(false);
         requestAnimationFrame(() => ref.current?.focus());
       }} />}
+      {cameraOpen && <CameraCapture mode="photo" title={translate('Take a photo')} maxBytes={MAX_IMAGE_BYTES}
+        onClose={() => setCameraOpen(false)}
+        onPhoto={file => { setCameraOpen(false); void addFiles([file]); requestAnimationFrame(() => ref.current?.focus()); }} />}
       {hint && (
         <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, marginBottom: 6 }}>{hint}</div>
       )}
@@ -553,6 +558,22 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
           }}
         >
           📎
+        </button>
+        <button
+          type="button"
+          onClick={() => setCameraOpen(true)}
+          disabled={locked || images.length >= MAX_IMAGES_PER_PROMPT}
+          title={translate('Take a photo with the camera and attach it')}
+          aria-label={translate('Take a photo')}
+          aria-haspopup="dialog"
+          style={{
+            height: 40, minWidth: 40, padding: '0 10px', borderRadius: tokens.radii.lg,
+            border: `1px solid ${tokens.colors.border}`, background: tokens.colors.surface,
+            color: locked ? tokens.colors.textMuted : tokens.colors.textSecondary,
+            fontSize: 16, cursor: locked ? 'not-allowed' : 'pointer',
+          }}
+        >
+          📷
         </button>
         <Button type="button" variant="secondary" disabled={locked} aria-label={translate('Workspace files')}
           title={translate('Workspace files')} aria-haspopup="dialog" onClick={() => setFilesOpen(true)} style={{ height: 40 }}>

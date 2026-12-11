@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../i18n/core';
 import { Button } from './common/Button';
+import { CameraCapture } from './camera/CameraCapture';
+import { decodeQrImage } from './camera/qrDecode';
+import { OtpQrError, otpKeyUri, parseOtpQr, type OtpQrAccount, type OtpQrProblem } from './otpQr';
 import {
   generateVaultPassword, normalizeVaultAccountText, normalizeVaultOrigin, parseVaultTotp, suggestVaultProfile, VAULT_ACCOUNT_KINDS,
   VAULT_PROFILE_NAME, VAULT_PROVIDERS, vaultTotpCode, type VaultEntry, type VaultProvider, type VaultTotp,
@@ -28,6 +31,18 @@ export function providerLabel(provider: VaultProvider): string {
     default: return t('Other');
   }
 }
+export function otpQrProblemText(problem: OtpQrProblem): string {
+  switch (problem) {
+    case 'not_otp': return t('This QR code is not an authenticator setup code. Scan the code the site shows when you turn on an authenticator app.');
+    case 'hotp': return t('This code is counter-based (HOTP). The password manager keeps only time-based (TOTP) codes.');
+    case 'unsupported': return t('This code uses settings the password manager cannot keep: SHA-1, SHA-256 or SHA-512, 6–8 digits, a 15–300 second period and a key of at least 16 characters.');
+    default: return t('This authenticator QR code is damaged or incomplete. Scan it again, or enter the setup key instead.');
+  }
+}
+export function otpAccountLabel(account: Pick<OtpQrAccount, 'issuer' | 'account'>): string {
+  return [account.issuer, account.account].filter(Boolean).join(' · ') || t('Unnamed account');
+}
+
 const PROFILE_HINT = () => t('Use up to 63 lowercase letters, digits and hyphens for the browser profile, starting with a letter or digit.');
 
 export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }: {
@@ -75,6 +90,43 @@ export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }
     const timer = window.setInterval(tick, 1000);
     return () => { live = false; window.clearInterval(timer); };
   }, [totp]);
+  // QR codes: scanned with the camera or read from a screenshot, never uploaded.
+  const [scanning, setScanning] = useState(false);
+  const [qrNotice, setQrNotice] = useState<{ text: string; problem: boolean } | null>(null);
+  const [qrChoices, setQrChoices] = useState<OtpQrAccount[] | null>(null);
+  const [qrChoice, setQrChoice] = useState(0);
+  const qrImage = useRef<HTMLInputElement>(null);
+  function applyQrAccount(account: OtpQrAccount) {
+    if (!account.totp) return;
+    const link = otpKeyUri(account, account.totp);
+    if (totpField.current) totpField.current.value = link;
+    readTotp(link);
+    if (account.account && username.current && !username.current.value) username.current.value = account.account;
+    setQrChoices(null);
+    setQrNotice({ text: t('Read one-time codes for {name}. Check that the current code below matches before saving.', { name: otpAccountLabel(account) }), problem: false });
+  }
+  /** A message to keep scanning, or null once the QR code was used. */
+  function takeQrText(text: string): string | null {
+    let accounts: OtpQrAccount[];
+    try { accounts = parseOtpQr(text); }
+    catch (error) { return otpQrProblemText(error instanceof OtpQrError ? error.problem : 'invalid'); }
+    const usable = accounts.filter(account => account.totp);
+    if (!usable.length) return otpQrProblemText(accounts[0].problem ?? 'invalid');
+    if (accounts.length === 1) { applyQrAccount(accounts[0]); return null; }
+    setQrChoices(accounts);
+    setQrChoice(accounts.indexOf(usable[0]));
+    setQrNotice(null);
+    return null;
+  }
+  async function readQrImage(file: File | null | undefined) {
+    if (!file) return;
+    setQrNotice(null);
+    try {
+      const text = await decodeQrImage(file);
+      const problem = text ? takeQrText(text) : t('No QR code was found in that image. Crop closer to the code and try again.');
+      if (problem) setQrNotice({ text: problem, problem: true });
+    } catch { setQrNotice({ text: t('That image could not be read. Try a PNG or JPEG.'), problem: true }); }
+  }
   function readTotp(text: string) {
     if (!text.trim()) { setTyped(null); setTypedInvalid(false); return; }
     try { setTyped(parseVaultTotp(text)); setTypedInvalid(false); }
@@ -177,7 +229,35 @@ export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }
           {kept && !typed && <p>{t('One-time codes are set for this login.')}</p>}
           <label>{kept ? t('Replace setup key (optional)') : t('Setup key or otpauth:// link (optional)')}
             <input ref={totpField} type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" maxLength={2048}
-              onInput={event => readTotp(event.currentTarget.value)} /></label>
+              onInput={event => { setQrNotice(null); readTotp(event.currentTarget.value); }}
+              onPaste={event => {
+                const image = [...event.clipboardData.items].find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+                if (!image) return;
+                event.preventDefault();
+                void readQrImage(image);
+              }} /></label>
+          <div className="personal-vault-actions">
+            <Button type="button" variant="secondary" onClick={() => { setQrNotice(null); setQrChoices(null); setScanning(true); }}>{t('Scan QR code')}</Button>
+            <Button type="button" variant="secondary" onClick={() => qrImage.current?.click()}>{t('Read QR image')}</Button>
+            <input ref={qrImage} type="file" accept="image/*" hidden aria-label={t('Read QR image')}
+              onChange={event => { void readQrImage(event.target.files?.[0]); event.target.value = ''; }} />
+          </div>
+          {qrChoices && <div className="personal-vault-otp-choices" role="group" aria-label={t('Accounts in this QR code')}>
+            <p>{t('This QR code holds {count} accounts. Choose the one for this login.', { count: qrChoices.length })}</p>
+            {qrChoices.map((account, index) => <label key={index} className="personal-vault-otp-choice">
+              <input type="radio" name="otp-qr-account" checked={qrChoice === index} disabled={!account.totp} onChange={() => setQrChoice(index)} />
+              <span>{otpAccountLabel(account)}{account.problem && <small> — {account.problem === 'hotp' ? t('counter-based (HOTP), not supported') : t('settings not supported')}</small>}</span>
+            </label>)}
+            <div className="personal-vault-actions">
+              <Button type="button" disabled={!qrChoices[qrChoice]?.totp} onClick={() => applyQrAccount(qrChoices[qrChoice])}>{t('Use this account')}</Button>
+              <Button type="button" variant="secondary" onClick={() => setQrChoices(null)}>{t('Cancel')}</Button>
+            </div>
+          </div>}
+          {qrNotice && <p role={qrNotice.problem ? 'alert' : 'status'}>{qrNotice.text}</p>}
+          {scanning && <CameraCapture mode="scan" title={t('Scan QR code')}
+            hint={t('Point the camera at the QR code the site shows for an authenticator app, or at a Google Authenticator export code. It is read on this device and not uploaded.')}
+            onClose={() => setScanning(false)}
+            onScan={text => { const problem = takeQrText(text); if (problem === null) setScanning(false); return problem; }} />}
           <p>{t('Use the setup key a site shows when you turn on an authenticator app, often under “Can’t scan the QR code?”. Agents receive only the current code, and every code is recorded in Login activity.')}</p>
           {typedInvalid && <p role="alert">{t('Enter a setup key of at least 16 letters A–Z and digits 2–7, or an otpauth://totp/ link.')}</p>}
           {totp && preview && <p>{t('Current code {code}, {seconds}s left. Check that it matches your authenticator app or the site before saving.', {

@@ -53,6 +53,11 @@
 .personal-vault-import summary { cursor: pointer; }
 
 .personal-vault-form .personal-vault-otp { gap: 8px; }
+.personal-vault-otp-choices { display: grid; gap: 6px; padding: 10px; border: 1px solid #2e2e2e; border-radius: 8px; }
+.personal-vault-otp-choices p { margin: 0; }
+.personal-vault-form label.personal-vault-otp-choice { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.personal-vault-form .personal-vault-otp-choice input { width: auto; flex: none; margin: 0; padding: 0; accent-color: #818cf8; }
+.personal-vault-otp-choice small { color: #94a3b8; }
 .personal-vault-activity { margin-top: 12px; padding: 12px; border: 1px solid #2e2e2e; border-radius: 8px; }
 .personal-vault-activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .personal-vault-activity-list li { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #1a1a1a; overflow-wrap: anywhere; }
