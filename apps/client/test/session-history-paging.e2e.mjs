@@ -101,7 +101,11 @@ for (const width of [1280, 390]) {
       sent.push(route.request().postDataJSON());
       await route.fulfill({ json: { turn_id: 'fixture-turn', live } });
     });
-    const open = page.getByRole('button', { name: 'Workspace files' });
+    // Workspace files sits in the composer's + menu.
+    const open = { click: async () => {
+      await page.getByRole('button', { name: 'Add to prompt' }).click();
+      await page.getByRole('menuitem', { name: 'Workspace files' }).click();
+    } };
     const dialog = page.getByRole('dialog', { name: 'Workspace files' });
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
     await prompt.fill('Compare these files');
@@ -147,7 +151,8 @@ test('session workspace files recover after a host error and accept empty files'
     expect(route.request().postDataJSON()).toEqual({ path: '', name: 'empty.txt', base64: '' });
     await route.fulfill({ json: { path: 'empty.txt', size: 0 } });
   });
-  await page.getByRole('button', { name: '작업 폴더 파일' }).click();
+  await page.getByRole('button', { name: '프롬프트에 추가' }).click();
+  await page.getByRole('menuitem', { name: '작업 폴더 파일' }).click();
   const dialog = page.getByRole('dialog', { name: '작업 폴더 파일' });
   const upload = dialog.getByRole('button', { name: '기기에서 업로드' });
   await expect(dialog.getByRole('alert')).toContainText('매니저를 업데이트');

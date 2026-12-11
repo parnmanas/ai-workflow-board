@@ -3759,7 +3759,7 @@
   "{{user.name}}": "{{user.name}}",
   "·": "·",
   "· Run": "· Run",
-  "· Shift+Enter for a new line · 📎 or paste images to attach": "· Shift+Enter for a new line · 📎 or paste images to attach",
+  "· Shift+Enter for a new line · + or paste images to attach": "· Shift+Enter for a new line · + or paste images to attach",
   "· TSDR ↗": "· TSDR ↗",
   "· USD · 실제 계약·결제 가격 확인": "· USD · Verify actual contract and payment prices",
   "· USD 단일 계좌": "· Single USD account",
@@ -8121,5 +8121,6 @@
   "Use this account": "Use this account",
   "Point the camera at the QR code the site shows for an authenticator app, or at a Google Authenticator export code. It is read on this device and not uploaded.": "Point the camera at the QR code the site shows for an authenticator app, or at a Google Authenticator export code. It is read on this device and not uploaded.",
   "Take a photo": "Take a photo",
-  "Take a photo with the camera and attach it": "Take a photo with the camera and attach it"
+  "Take a photo with the camera and attach it": "Take a photo with the camera and attach it",
+  "Add to prompt": "Add to prompt"
 }

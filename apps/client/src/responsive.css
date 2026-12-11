@@ -2,6 +2,8 @@
 .awb-session-composer { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; padding-bottom: max(12px, env(safe-area-inset-bottom)) !important; }
 .awb-composer-row { display: flex; gap: 8px; align-items: flex-end; }
 .awb-composer-row > button { flex-shrink: 0; }
+.awb-composer-add-item:not(:disabled):hover, .awb-composer-add-item:focus-visible { background: color-mix(in srgb, var(--awb-text-primary) 8%, transparent) !important; outline: none; }
+.awb-composer-add-item:focus-visible { box-shadow: inset 0 0 0 2px var(--awb-accent); }
 .awb-composer-actions { display: flex; gap: 8px; margin-left: auto; flex-shrink: 0; }
 .awb-composer-actions > button { min-height: 44px; }
 .awb-main { position: relative; }

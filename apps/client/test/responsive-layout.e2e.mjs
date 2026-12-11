@@ -457,6 +457,21 @@ for (const size of [{ width: 320, height: 568 }, { width: 360, height: 740 }, { 
       await cancel.click();
       await expect.poll(() => f.cancellations.length).toBe(1);
     } else await expect(cancel).toBeDisabled();
+    // Attach, camera, workspace files and commands share one + menu left of the prompt; the menu stays on screen.
+    const add = page.getByRole('button', { name: 'Add to prompt', exact: true });
+    await add.click();
+    const menu = page.getByRole('menu', { name: 'Add to prompt' });
+    await expect(menu.getByRole('menuitem')).toHaveText(['📎Attach images', '📷Take a photo', '📁Workspace files', '/Slash commands']);
+    const menuBox = await menu.boundingBox();
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.y).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(size.width);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(size.height);
+    await expectFits(page);
+    if ([390, 1440].includes(size.width)) await page.screenshot({ path: testInfo.outputPath('composer-menu.png') });
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(add).toBeFocused();
     await input.fill('/');
     await expect(page.getByRole('listbox', { name: 'Slash commands' })).toBeVisible();
     await expectFits(page);

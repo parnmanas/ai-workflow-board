@@ -7,7 +7,7 @@ import { ui, uiPattern } from './helpers/i18n.mjs';
 // 실행: node --import tsx --test apps/client/test/session-interactive-ui.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupDom, mount, click, keydown, typeInto, React, act } from './helpers/jsdom.mjs';
+import { setupDom, mount, click, keydown, typeInto, run, React, act } from './helpers/jsdom.mjs';
 import SessionComposer from '../src/components/sessions/SessionComposer.tsx';
 import { MentionTextarea } from '../src/components/common/MentionTextarea.tsx';
 import SessionTranscript from '../src/components/sessions/SessionTranscript.tsx';
@@ -21,6 +21,10 @@ import { SessionView } from '../src/components/sessions/SessionsPage.tsx';
 import { api } from '../src/api.ts';
 
 const h = React.createElement;
+// The composer keeps attach / camera / workspace files / slash commands behind one "+" menu.
+const addMenu = () => document.querySelector('button[aria-label="Add to prompt"]');
+const menuItem = (label) => [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find((b) => b.textContent.includes(label));
+function openAddMenu() { if (addMenu().getAttribute('aria-expanded') !== 'true') click(addMenu()); }
 
 for (const timing of ['ready history', 'choose after turn end', 'choose before turn end']) {
   test(`session page keeps an unanswered async question usable: ${timing}`, async (t) => {
@@ -333,8 +337,9 @@ test('composer: attach button takes images; text-empty image-only prompt still s
   try {
     const sent = [];
     const view = mount(h(SessionComposer, { disabled: false, busy: false, placeholder: 'Prompt…', commands: [], onSend: (p) => { sent.push(p); }, onCancel() {} }));
-    const attachBtn = document.querySelector('button[aria-label="Attach images"]');
-    assert.ok(attachBtn, 'paperclip button exists');
+    openAddMenu();
+    assert.ok(menuItem('Attach images'), 'the + menu offers image attachments');
+    keydown('Escape', { target: document.activeElement });
     const input = document.querySelector('input[aria-label="Attach images"]');
     assert.ok(input);
     assert.match(input.getAttribute('accept') || '', /image\/png/);
@@ -611,22 +616,68 @@ test('transcript: 토큰 줄 끝에 응답을 받은 시각이 붙는다', () =>
   }
 });
 
+test('composer: one + menu holds attach, camera, workspace files and slash commands', async () => {
+  const dom = setupDom();
+  try {
+    const props = { disabled: false, busy: false, placeholder: 'Prompt…', commands: [{ name: 'review', description: 'Review' }], onSend() {}, onCancel() {} };
+    const view = mount(h(SessionComposer, props));
+    const row = document.querySelector('.awb-composer-row');
+    const leftOfInput = [];
+    for (const node of row.children) { if (node.tagName === 'TEXTAREA') break; if (node.tagName === 'BUTTON') leftOfInput.push(node); }
+    assert.deepEqual(leftOfInput.map((b) => b.getAttribute('aria-label')), ['Add to prompt'], 'only the + sits left of the prompt (no voice here)');
+    const trigger = addMenu();
+    assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+
+    click(trigger);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((b) => b.textContent);
+    assert.deepEqual(items, ['📎Attach images', '📷Take a photo', '📁Workspace files', '/Slash commands']);
+    // Keyboard: focus starts on the first item, arrows move and wrap.
+    assert.equal(document.activeElement, menuItem('Attach images'));
+    keydown('ArrowDown', { target: document.activeElement });
+    assert.equal(document.activeElement, menuItem('Take a photo'));
+    keydown('ArrowUp', { target: document.activeElement });
+    keydown('ArrowUp', { target: document.activeElement });
+    assert.equal(document.activeElement, menuItem('Slash commands'));
+    // Esc closes and returns focus to the trigger.
+    keydown('Escape', { target: document.activeElement });
+    assert.equal(document.querySelector('[role="menu"]'), null);
+    assert.equal(document.activeElement, trigger);
+    // A press outside closes it too.
+    click(trigger);
+    run(() => document.body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })));
+    assert.equal(document.querySelector('[role="menu"]'), null);
+
+    // No slash commands: no slash item. Locked: the trigger is disabled.
+    view.rerender(h(SessionComposer, { ...props, commands: [] }));
+    click(addMenu());
+    assert.equal(menuItem('Slash commands'), undefined);
+    keydown('Escape', { target: document.activeElement });
+    view.rerender(h(SessionComposer, { ...props, disabled: true }));
+    assert.equal(addMenu().disabled, true);
+    view.unmount();
+  } finally { dom.cleanup(); }
+});
+
 test('composer: command browser exposes all CLI commands and never replaces a draft', async () => {
   const dom = setupDom();
   try {
     const many = Array.from({ length: 25 }, (_, i) => ({ name: `skill-${String(i).padStart(2, '0')}`, description: `Skill ${i}` }));
     const view = mount(h(SessionComposer, { disabled: false, busy: false, placeholder: 'Prompt…', commands: many, onSend() {}, onCancel() {} }));
     const textarea = document.querySelector('textarea[aria-label="Prompt"]');
-    const browse = document.querySelector('button[aria-label="Browse slash commands"]');
-    click(browse);
+    openAddMenu();
+    click(menuItem('Slash commands'));
     assert.equal(textarea.value, '/');
+    assert.equal(document.querySelector('[role="menu"]'), null, 'choosing an item closes the menu');
     assert.equal(document.querySelectorAll('[role="option"]').length, 25, 'commands past the old 12-item cap are selectable');
     for (let i = 0; i < 24; i++) keydown('ArrowDown', { target: textarea });
     keydown('Tab', { target: textarea });
     assert.equal(textarea.value, '/skill-24');
     typeInto(textarea, 'keep this draft');
-    assert.equal(browse.disabled, true);
-    click(browse);
+    openAddMenu();
+    assert.equal(menuItem('Slash commands').disabled, true);
+    click(menuItem('Slash commands'));
     assert.equal(textarea.value, 'keep this draft');
     view.unmount();
   } finally { dom.cleanup(); }

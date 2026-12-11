@@ -10,9 +10,9 @@ import { WAKE_IDLE_SLEEP_MS } from '../../voice/wake.logic';
 import MediaLightbox from '../common/MediaLightbox';
 import { useMobileInput } from '../../hooks/useMobileInput';
 import type { SessionWorkspaceTarget } from '../../api';
-import { Button } from '../common';
 import SessionWorkspaceFiles from './SessionWorkspaceFiles';
 import { CameraCapture } from '../camera/CameraCapture';
+import { ComposerAddMenu } from '../common/ComposerAddMenu';
 import { loadSessionDraft, pruneSessionDrafts, saveSessionDraft } from './sessionDraft';
 
 /**
@@ -523,18 +523,6 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         </ul>
       )}
       <div className="awb-composer-row">
-        {!!commands?.length && (
-          <button
-            type="button"
-            aria-label={translate('Browse slash commands')}
-            title={translate('Browse this CLI\'s commands (or type /). Terminal-only commands may be unavailable here.')}
-            disabled={locked || (!!text.trim() && !slash.active)}
-            onClick={() => { setText('/'); setDismissedFor(null); ref.current?.focus(); }}
-            style={{ height: 40, minWidth: 40, borderRadius: tokens.radii.lg, border: `1px solid ${tokens.colors.border}`, background: tokens.colors.surface, color: tokens.colors.textSecondary }}
-          >
-            /
-          </button>
-        )}
         <input
           ref={fileRef}
           type="file"
@@ -544,41 +532,22 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
           aria-label={translate('Attach images')}
           onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }}
         />
-        <button
-          type="button"
-          onClick={() => fileRef.current?.click()}
+        <ComposerAddMenu
+          label={translate('Add to prompt')}
           disabled={locked}
-          title={translate('이미지 첨부 (png/jpeg/gif/webp/bmp/avif, 장당 8MB, 최대 5장)')}
-          aria-label={translate('Attach images')}
-          style={{
-            height: 40, minWidth: 40, padding: '0 10px', borderRadius: tokens.radii.lg,
-            border: `1px solid ${tokens.colors.border}`, background: tokens.colors.surface,
-            color: locked ? tokens.colors.textMuted : tokens.colors.textSecondary,
-            fontSize: 16, cursor: locked ? 'not-allowed' : 'pointer',
-          }}
-        >
-          📎
-        </button>
-        <button
-          type="button"
-          onClick={() => setCameraOpen(true)}
-          disabled={locked || images.length >= MAX_IMAGES_PER_PROMPT}
-          title={translate('Take a photo with the camera and attach it')}
-          aria-label={translate('Take a photo')}
-          aria-haspopup="dialog"
-          style={{
-            height: 40, minWidth: 40, padding: '0 10px', borderRadius: tokens.radii.lg,
-            border: `1px solid ${tokens.colors.border}`, background: tokens.colors.surface,
-            color: locked ? tokens.colors.textMuted : tokens.colors.textSecondary,
-            fontSize: 16, cursor: locked ? 'not-allowed' : 'pointer',
-          }}
-        >
-          📷
-        </button>
-        <Button type="button" variant="secondary" disabled={locked} aria-label={translate('Workspace files')}
-          title={translate('Workspace files')} aria-haspopup="dialog" onClick={() => setFilesOpen(true)} style={{ height: 40 }}>
-          {translate('Files')}
-        </Button>
+          badge={images.length}
+          items={[
+            { id: 'images', icon: '📎', label: translate('Attach images'), disabled: locked,
+              title: translate('이미지 첨부 (png/jpeg/gif/webp/bmp/avif, 장당 8MB, 최대 5장)'), onSelect: () => fileRef.current?.click() },
+            { id: 'camera', icon: '📷', label: translate('Take a photo'), disabled: locked || images.length >= MAX_IMAGES_PER_PROMPT,
+              title: translate('Take a photo with the camera and attach it'), onSelect: () => setCameraOpen(true) },
+            { id: 'files', icon: '📁', label: translate('Workspace files'), disabled: locked, onSelect: () => setFilesOpen(true) },
+            ...(commands?.length ? [{ id: 'commands', icon: '/', label: translate('Slash commands'),
+              title: translate('Browse this CLI\'s commands (or type /). Terminal-only commands may be unavailable here.'),
+              disabled: locked || (!!text.trim() && !slash.active),
+              onSelect: () => { setText('/'); setDismissedFor(null); ref.current?.focus(); } }] : []),
+          ]}
+        />
         {showMic && (
           <button
             type="button"
@@ -678,7 +647,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         </div>
       </div>
       <div className="awb-composer-help" style={{ marginTop: 5, fontSize: 10.5, color: tokens.colors.textMuted }}>
-        {mobileInput ? translate('Enter for a new line · Tap Send to send') : <>{busy ? translate('Enter sends into the running turn — the agent reads it mid-task') : translate('Enter to send')} {translate('· Shift+Enter for a new line · 📎 or paste images to attach')}</>}{showMic ? translate(' · 🎙 conversation mode: just talk, pause to send') : ''}{commands && commands.length ? translate(' · type / for {0} commands', { 0: commands.length }) : translate(' · slash commands go straight to the CLI')}
+        {mobileInput ? translate('Enter for a new line · Tap Send to send') : <>{busy ? translate('Enter sends into the running turn — the agent reads it mid-task') : translate('Enter to send')} {translate('· Shift+Enter for a new line · + or paste images to attach')}</>}{showMic ? translate(' · 🎙 conversation mode: just talk, pause to send') : ''}{commands && commands.length ? translate(' · type / for {0} commands', { 0: commands.length }) : translate(' · slash commands go straight to the CLI')}
       </div>
     </div>
   );

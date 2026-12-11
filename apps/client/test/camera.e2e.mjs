@@ -180,7 +180,10 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 860 });
     const { sent } = await fixture(page);
     await page.goto(`/sessions/${host.manager_id}/codex/${live.session_id}`);
-    await page.getByRole('button', { name: 'Take a photo' }).click();
+    await page.getByRole('button', { name: 'Add to prompt' }).click();
+    await expect(page.getByRole('menu', { name: 'Add to prompt' })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: test.info().outputPath(`composer-menu-${width}.png`) });
+    await page.getByRole('menuitem', { name: 'Take a photo' }).click();
     const dialog = page.getByRole('dialog', { name: 'Take a photo' });
     const shutter = dialog.getByRole('button', { name: 'Take photo' });
     await expect(shutter).toBeEnabled({ timeout: 20_000 });

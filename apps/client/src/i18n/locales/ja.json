@@ -3759,7 +3759,7 @@
   "{{user.name}}": "{{user.name}}",
   "·": "·",
   "· Run": "· 走る",
-  "· Shift+Enter for a new line · 📎 or paste images to attach": "· Shift+Enter で改行 · 📎 または貼り付けで画像を添付",
+  "· Shift+Enter for a new line · + or paste images to attach": "· Shift+Enter で改行 · + または貼り付けで画像を添付",
   "· TSDR ↗": "· TSDR ↗",
   "· USD · 실제 계약·결제 가격 확인": "· ドル · 実際の契約価格と支払いを確認する",
   "· USD 단일 계좌": "· 単一のドル口座",
@@ -8121,5 +8121,6 @@
   "Use this account": "このアカウントを使う",
   "Point the camera at the QR code the site shows for an authenticator app, or at a Google Authenticator export code. It is read on this device and not uploaded.": "サイトが認証アプリ用に表示する QR コード、または Google Authenticator のエクスポートコードにカメラを向けてください。このデバイス内で読み取り、アップロードしません。",
   "Take a photo": "写真を撮る",
-  "Take a photo with the camera and attach it": "カメラで写真を撮って添付"
+  "Take a photo with the camera and attach it": "カメラで写真を撮って添付",
+  "Add to prompt": "プロンプトに追加"
 }

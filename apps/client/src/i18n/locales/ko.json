@@ -3759,7 +3759,7 @@
   "{{user.name}}": "{{user.name}}",
   "·": "·",
   "· Run": "· 실행",
-  "· Shift+Enter for a new line · 📎 or paste images to attach": "· Shift+Enter 줄바꿈 · 📎 또는 이미지 붙여넣기로 첨부",
+  "· Shift+Enter for a new line · + or paste images to attach": "· Shift+Enter 줄바꿈 · + 또는 이미지 붙여넣기로 첨부",
   "· TSDR ↗": "· TSDR",
   "· USD · 실제 계약·결제 가격 확인": "· USD · 실제 계약·결제 가격 확인",
   "· USD 단일 계좌": "· USD 단일 계좌",
@@ -8121,5 +8121,6 @@
   "Use this account": "이 계정 사용",
   "Point the camera at the QR code the site shows for an authenticator app, or at a Google Authenticator export code. It is read on this device and not uploaded.": "사이트가 인증 앱용으로 보여 주는 QR 코드나 Google Authenticator 내보내기 코드에 카메라를 비추세요. 이 기기 안에서만 읽고 업로드하지 않습니다.",
   "Take a photo": "사진 촬영",
-  "Take a photo with the camera and attach it": "카메라로 사진을 찍어 첨부"
+  "Take a photo with the camera and attach it": "카메라로 사진을 찍어 첨부",
+  "Add to prompt": "프롬프트에 추가"
 }
