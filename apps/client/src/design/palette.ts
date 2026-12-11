@@ -61,12 +61,12 @@ export interface BaseColors {
 
 export const PALETTES: Record<ThemeName, BaseColors> = {
   dark: {
-    surface: '#0f172a',
-    surfaceCard: '#1e293b',
-    surfaceHover: '#283548',
-    surfaceSubtle: '#1a2535',
-    border: '#334155',
-    borderStrong: '#475569',
+    surface: '#0a0a0a',
+    surfaceCard: '#1a1a1a',
+    surfaceHover: '#262626',
+    surfaceSubtle: '#141414',
+    border: '#2e2e2e',
+    borderStrong: '#4a4a4a',
     textPrimary: '#f1f5f9',
     textStrong: '#e2e8f0',
     textSecondary: '#a3b1c4',

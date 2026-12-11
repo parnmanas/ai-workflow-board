@@ -130,10 +130,10 @@ export default function TerminalView({ managerId, terminalId, onTerminalChange }
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         scrollback: 5000,
         theme: {
-          background: '#0b0e14',
+          background: '#0a0a0a',
           foreground: '#d5dae3',
           cursor: '#9fb4ff',
-          selectionBackground: '#2f3a55',
+          selectionBackground: '#3a3a3a',
         },
       });
       const fit = new FitAddon();
@@ -230,7 +230,7 @@ export default function TerminalView({ managerId, terminalId, onTerminalChange }
       <div
         ref={hostRef}
         data-testid="terminal-surface"
-        style={{ flex: 1, minHeight: 0, background: '#0b0e14', padding: 8, overflow: 'hidden' }}
+        style={{ flex: 1, minHeight: 0, background: '#0a0a0a', padding: 8, overflow: 'hidden' }}
       />
       {loading && (
         <div style={{ padding: '4px 12px', fontSize: 11.5, color: tokens.colors.textMuted }}>{translate('Attaching…')}</div>

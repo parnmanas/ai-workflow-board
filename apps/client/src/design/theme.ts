@@ -33,7 +33,7 @@ function apply(): void {
   const theme = resolveTheme(preference, prefersDark);
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0f172a' : '#f5f7fa');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#f5f7fa');
   for (const listener of listeners) listener();
 }
 

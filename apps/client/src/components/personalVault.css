@@ -11,9 +11,9 @@
   font-size: 14px;
 }
 .personal-vault-card {
-  border: 1px solid #334155;
+  border: 1px solid #2e2e2e;
   border-radius: 10px;
-  background: #1e293b;
+  background: #1a1a1a;
   padding: clamp(14px, 2vw, 22px);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -37,8 +37,8 @@
 .personal-vault-form label { display: grid; gap: 5px; }
 .personal-vault-form input, .personal-vault-form select {
   width: 100%; min-width: 0; box-sizing: border-box; font: inherit;
-  padding: 8px 10px; border: 1px solid #475569; border-radius: 5px;
-  color: #f1f5f9; background: #0f172a;
+  padding: 8px 10px; border: 1px solid #4a4a4a; border-radius: 5px;
+  color: #f1f5f9; background: #0a0a0a;
 }
 .personal-vault-form input:focus-visible, .personal-vault-form select:focus-visible { outline: 2px solid #818cf8; }
 .personal-vault-form .personal-vault-hosts { gap: 8px; }
@@ -46,15 +46,15 @@
 .personal-vault-form label.personal-vault-host { display: flex; align-items: center; gap: 8px; }
 .personal-vault-form .personal-vault-host input { width: auto; flex: none; margin: 0; padding: 0; accent-color: #818cf8; }
 .personal-vault-list { padding: 0; margin: 12px 0 0; list-style: none; }
-.personal-vault-list li { padding: 10px 0; border-top: 1px solid #334155; }
+.personal-vault-list li { padding: 10px 0; border-top: 1px solid #2e2e2e; }
 .personal-vault-list .personal-vault-actions { margin-block: 3px; }
 
 .personal-vault-import { margin-top: 1.25rem; }
 .personal-vault-import summary { cursor: pointer; }
 
 .personal-vault-form .personal-vault-otp { gap: 8px; }
-.personal-vault-activity { margin-top: 12px; padding: 12px; border: 1px solid #334155; border-radius: 8px; }
+.personal-vault-activity { margin-top: 12px; padding: 12px; border: 1px solid #2e2e2e; border-radius: 8px; }
 .personal-vault-activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.personal-vault-activity-list li { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #1e293b; overflow-wrap: anywhere; }
+.personal-vault-activity-list li { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #1a1a1a; overflow-wrap: anywhere; }
 .personal-vault-activity-list li[data-action="denied"] > span:first-of-type { color: #fca5a5; }
 .personal-vault-activity-list time, .personal-vault-activity-who { color: #94a3b8; font-size: 12px; }
