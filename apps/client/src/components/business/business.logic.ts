@@ -1,6 +1,6 @@
 import { getLocaleTag } from '../../i18n/core';
 import { t as translate } from '../../i18n/core';
-import type { BusinessStage, BusinessTask, BusinessTaskStatus } from '../../business.types';
+import type { BusinessCompany, BusinessProfileField, BusinessStage, BusinessTask, BusinessTaskStatus } from '../../business.types';
 
 export const STAGES: Array<{ id: BusinessStage; label: string; eyebrow: string; color: string; description: string }> = [
   { id: 'formation', get label() { return translate('회사 설립'); }, get eyebrow() { return translate('FOUNDATION'); }, color: 'var(--awb-cat-1)', get description() { return translate('설립 계획부터 서명, EIN까지'); } },
@@ -32,3 +32,14 @@ export function dateTime(value: string | null): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(getLocaleTag(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
+export const PROFILE_FIELDS: Array<{ key: BusinessProfileField; label: string }> = [
+  { key: 'entity_type', get label() { return translate('회사 형태'); } },
+  { key: 'country', get label() { return translate('국가'); } },
+  { key: 'jurisdiction', get label() { return translate('관할 지역'); } },
+  { key: 'description', get label() { return translate('사업 소개'); } },
+];
+/** Profile details the owner has not entered. Read from the company itself so a stale profile summary cannot hide one. */
+export function missingProfileFields(company: BusinessCompany): BusinessProfileField[] {
+  return PROFILE_FIELDS.map(f => f.key).filter(key => !String(company[key] ?? '').trim());
+}
+export function isOperating(company: BusinessCompany | null | undefined): boolean { return company?.origin === 'operating'; }

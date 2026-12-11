@@ -124,6 +124,15 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
   const detail = () => call('get_business_company', companyArgs, read);
   const companyRevision = async () => (await detail()).company.revision;
   const privateCompany = await call('create_business_company', { name: 'Foreign LLC' }, foreign);
+  await t.test('an operating company registers over MCP with the formation stage not applicable and missing details reported', async () => {
+    const running = await call('create_business_company', { name: 'Running over MCP', origin: 'operating' });
+    const state = await call('get_business_company', { company_id: running.id }, read);
+    assert.deepEqual(state.profile, { origin: 'operating', formation_stage: 'not_applicable', missing_fields: ['entity_type', 'country', 'jurisdiction', 'description'] });
+    assert.equal(state.tasks.some(task => task.stage === 'formation'), false);
+    await denied('start_business_work', { company_id: running.id, request_id: randomUUID(), content: 'Form the company' }, full, /task_id/);
+    await denied('update_business_company', { company_id: running.id, revision: state.company.revision, changes: { origin: 'formation' } });
+    await call('delete_business_company', { company_id: running.id, revision: state.company.revision, confirm: true });
+  });
   await t.test('task journal is available to agents with scoped access and preserves revised results', async () => {
     const task = (await detail()).tasks[0];
     const args = { ...companyArgs, task_id: task.id };

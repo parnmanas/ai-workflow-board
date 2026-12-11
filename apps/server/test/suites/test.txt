@@ -55,6 +55,7 @@ test/business-mail-workflow.test.mjs
 test/business-mail.test.mjs
 test/business-mcp-connectors.test.mjs
 test/business-mcp.test.mjs
+test/business-operating-company.test.mjs
 test/business-self-service.test.mjs
 test/business-session-run.test.mjs
 test/business-trademark-integrations.test.mjs

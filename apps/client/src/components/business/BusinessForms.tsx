@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/react';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
-import type { BusinessCompany, BusinessCompanyInput, BusinessConnection, BusinessConnector, BusinessTask, BusinessTaskInput, BusinessStage } from '../../business.types';
+import type { BusinessCompany, BusinessCompanyInput, BusinessCompanyOrigin, BusinessConnection, BusinessConnector, BusinessTask, BusinessTaskInput, BusinessStage } from '../../business.types';
 import type { MarketingCampaign } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -14,37 +14,67 @@ import { BusinessIcon } from './BusinessIcon';
 function FormError({ error }: { error: string }) {
   useLocale(); return error ? <div role="alert" className="business-error">{error}</div> : null; }
 
-export function CompanyForm({ company, isOpen = true, onClose, onSaved, onDelete }: { company?: BusinessCompany; isOpen?: boolean; onClose(): void; onSaved(id: string): Promise<void>; onDelete?(): void }) {
+/** Adding a company starts with how it enters AWB: founding a new company, or registering one that already operates. */
+export function CompanyForm({ company, initialOrigin, isOpen = true, onClose, onSaved, onDelete }: { company?: BusinessCompany; initialOrigin?: BusinessCompanyOrigin; isOpen?: boolean; onClose(): void; onSaved(id: string, origin: BusinessCompanyOrigin): Promise<void>; onDelete?(): void }) {
   useLocale();
   const { hasPermission, currentAccountId } = useAuth();
   const canViewMarketing = hasPermission('marketing.manage') || hasPermission('marketing.approve_spend');
-  const [input, setInput] = useState<BusinessCompanyInput>({ name: company?.name || '', entity_type: company?.entity_type || 'LLC', country: company?.country || 'US', jurisdiction: company?.jurisdiction || '', description: company?.description || '', campaign_ids: company?.campaign_ids || [] });
+  const [origin, setOrigin] = useState<BusinessCompanyOrigin | null>(company ? company.origin || 'formation' : initialOrigin || null);
+  const [input, setInput] = useState<BusinessCompanyInput>({ name: company?.name || '', entity_type: company ? company.entity_type : 'LLC', country: company ? company.country : 'US', jurisdiction: company?.jurisdiction || '', description: company?.description || '', campaign_ids: company?.campaign_ids || [] });
   const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const registering = !company && origin === 'operating';
+  const choosing = !company && !origin;
+  // An operating company may leave its profile empty; the edit form shows "not entered" instead of a default.
+  const allowsBlank = origin === 'operating' || company?.entity_type === '' || company?.country === '';
   useEffect(() => {
     let active = true;
-    if (canViewMarketing) void api.listMarketingCampaigns().then(rows => { if (active) setCampaigns(rows.filter(c => c.account_id === (company?.account_id || currentAccountId))); }).catch(() => { if (active) setError(translate('캠페인 목록을 불러오지 못했습니다. 기존 연결은 유지됩니다.')); });
+    if (canViewMarketing && !choosing && !registering) void api.listMarketingCampaigns().then(rows => { if (active) setCampaigns(rows.filter(c => c.account_id === (company?.account_id || currentAccountId))); }).catch(() => { if (active) setError(translate('캠페인 목록을 불러오지 못했습니다. 기존 연결은 유지됩니다.')); });
     return () => { active = false; };
-  }, [canViewMarketing, company?.account_id, currentAccountId]);
+  }, [canViewMarketing, company?.account_id, currentAccountId, choosing, registering]);
   const save = async () => {
     setBusy(true); setError('');
     try {
       const { campaign_ids, ...base } = input;
       const row = company
         ? await api.updateBusinessCompany(company.id, { ...base, ...(canViewMarketing ? { campaign_ids } : {}), revision: company.revision })
-        : await api.createBusinessCompany(input);
-      await onSaved(row.id);
+        : registering
+          ? await api.createBusinessCompany({ origin: 'operating', name: input.name })
+          : await api.createBusinessCompany(input);
+      await onSaved(row.id, company ? company.origin || 'formation' : registering ? 'operating' : 'formation');
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  return <Modal isOpen={isOpen} onClose={() => { if (!busy) onClose(); }} title={company ? translate('회사 정보 · 캠페인 연결') : translate('새 비즈니스 시작')} maxWidth={600}
-    footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>{translate('취소')}</Button><Button disabled={!input.name.trim()} loading={busy} onClick={() => void save()}>{company ? translate('저장') : translate('워크플로 만들기')}</Button></>}>
-    <div className="business-form">
-      {!company && <div className="business-form-intro"><BusinessIcon name="formation" size={30} /><p>{translate('AWB에 관리할 회사를 등록하고 6개 영역의 운영 워크플로를 만듭니다. 이미 설립한 회사도 추가할 수 있습니다.')}<br /><strong>{translate('커넥터에서 가격·기능을 비교하고 MCP로 연결하는 doola · Northwest 또는 외부 설립 서비스를 선택하세요.')}</strong></p></div>}
-      <Input label={translate('회사 이름')} aria-label={translate('회사 이름')} value={input.name} maxLength={120} placeholder={translate('예: Acme Labs LLC')} onChange={e => setInput({ ...input, name: e.target.value })} />
+  const title = company ? translate('회사 정보 · 캠페인 연결') : choosing ? translate('회사 추가') : registering ? translate('운영 중인 회사 등록') : translate('새 회사 설립');
+  const back = !company && !choosing && <Button variant="ghost" disabled={busy} onClick={() => { setOrigin(null); setError(''); }}>{translate('← 다른 방식 선택')}</Button>;
+  const footer = choosing
+    ? <Button variant="secondary" onClick={onClose}>{translate('취소')}</Button>
+    : <>{back}<Button variant="secondary" disabled={busy} onClick={onClose}>{translate('취소')}</Button><Button disabled={!input.name.trim()} loading={busy} onClick={() => void save()}>{company ? translate('저장') : registering ? translate('등록하고 운영 열기') : translate('워크플로 만들기')}</Button></>;
+  const nameField = <Input label={translate('회사 이름')} aria-label={translate('회사 이름')} value={input.name} maxLength={120} placeholder={translate('예: Acme Labs LLC')} onChange={e => setInput({ ...input, name: e.target.value })} />;
+  return <Modal isOpen={isOpen} onClose={() => { if (!busy) onClose(); }} title={title} maxWidth={600} footer={footer}>
+    {choosing ? <div className="business-form">
+      <p className="business-muted">{translate('회사를 AWB에 어떻게 추가할지 선택하세요.')}</p>
+      <div className="business-origin-choices" role="group" aria-label={translate('회사 추가 방식')}>
+        <button type="button" className="business-origin-choice" onClick={() => setOrigin('formation')}>
+          <BusinessIcon name="formation" size={26} /><strong>{translate('새 회사 설립')}</strong>
+          <span>{translate('설립 계획부터 신청·서명·EIN까지 설립 단계를 거쳐 운영을 준비합니다.')}</span>
+        </button>
+        <button type="button" className="business-origin-choice" onClick={() => setOrigin('operating')}>
+          <BusinessIcon name="workflow" size={26} /><strong>{translate('이미 운영 중인 회사 등록')}</strong>
+          <span>{translate('설립 단계를 건너뛰고 회사 이름만으로 바로 운영 화면을 엽니다. 사업자 정보는 나중에 입력합니다.')}</span>
+        </button>
+      </div>
+    </div> : registering ? <div className="business-form">
+      <div className="business-form-intro"><BusinessIcon name="workflow" size={30} /><p>{translate('이미 운영 중인 회사를 등록합니다. 설립 단계는 해당 없음으로 표시하고 상표·계좌·결제·회계·고객지원·마케팅 업무를 바로 만듭니다.')}</p></div>
+      {nameField}
+      <p className="business-guide-note">{translate('회사 형태·국가·관할 지역·사업 소개는 미입력으로 저장됩니다. 운영 화면의 회사 정보에서 언제든 입력할 수 있습니다.')}</p>
+      <FormError error={error} />
+    </div> : <div className="business-form">
+      {!company && <div className="business-form-intro"><BusinessIcon name="formation" size={30} /><p>{translate('AWB에 관리할 회사를 등록하고 설립부터 성장까지 7개 영역의 운영 워크플로를 만듭니다.')}<br /><strong>{translate('커넥터에서 가격·기능을 비교하고 MCP로 연결하는 doola · Northwest 또는 외부 설립 서비스를 선택하세요.')}</strong></p></div>}
+      {nameField}
       <div className="business-form-grid">
-        <Select label={translate('회사 형태')} aria-label={translate('회사 형태')} value={input.entity_type} options={[{ value: 'LLC', label: translate('LLC') }, { value: 'CCorp', label: 'C-Corp' }, { value: 'other', label: translate('기타 / 미정') }]} onChange={e => setInput({ ...input, entity_type: e.target.value as BusinessCompanyInput['entity_type'] })} />
-        <Input label={translate('설립 국가 (2자리)')} aria-label={translate('설립 국가')} maxLength={2} value={input.country} onChange={e => setInput({ ...input, country: e.target.value.toUpperCase() })} />
+        <Select label={translate('회사 형태')} aria-label={translate('회사 형태')} value={input.entity_type} options={[...(allowsBlank ? [{ value: '', label: translate('미입력') }] : []), { value: 'LLC', label: translate('LLC') }, { value: 'CCorp', label: 'C-Corp' }, { value: 'other', label: translate('기타 / 미정') }]} onChange={e => setInput({ ...input, entity_type: e.target.value as BusinessCompanyInput['entity_type'] })} />
+        <Input label={translate('설립 국가 (2자리)')} aria-label={translate('설립 국가')} maxLength={2} value={input.country} placeholder={allowsBlank ? translate('미입력') : undefined} onChange={e => setInput({ ...input, country: e.target.value.toUpperCase() })} />
       </div>
       <Input label={translate('설립 주 / 관할 지역')} aria-label={translate('설립 주')} value={input.jurisdiction} maxLength={80} placeholder={translate('예: Delaware · 아직 미정이면 비워 두세요')} onChange={e => setInput({ ...input, jurisdiction: e.target.value })} />
       <Textarea label={translate('사업 소개')} aria-label={translate('사업 소개')} value={input.description} rows={2} maxLength={2000} placeholder={translate('어떤 제품과 서비스를 운영하나요?')} onChange={e => setInput({ ...input, description: e.target.value })} />
@@ -53,7 +83,7 @@ export function CompanyForm({ company, isOpen = true, onClose, onSaved, onDelete
       </fieldset>}
       {onDelete && <div className="business-delete"><Button variant="danger" disabled={busy} onClick={onDelete}>{translate('Delete company')}</Button></div>}
       <FormError error={error} />
-    </div>
+    </div>}
   </Modal>;
 }
 

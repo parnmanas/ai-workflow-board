@@ -209,6 +209,28 @@
 .business-welcome-center { position: absolute; top: 62px; left: calc(50% - 40px); display: grid; place-items: center; height: 80px; width: 80px; background: linear-gradient(140deg, color-mix(in srgb, var(--awb-accent) 20.0%, transparent), color-mix(in srgb, var(--awb-accent) 5.1%, transparent)); color: var(--awb-accent-text); border: 1px solid color-mix(in srgb, var(--awb-accent-text) 33.3%, transparent); border-radius: 22px; box-shadow: 0 0 0 25px color-mix(in srgb, var(--awb-accent) 2.0%, transparent), 0 0 0 50px color-mix(in srgb, var(--awb-accent) 1.2%, transparent); }
 .business-orbit { display: grid; place-items: center; position: absolute; border: 1px solid color-mix(in srgb, var(--awb-border-strong) 50.2%, transparent); border-radius: 13px; width: 45px; height: 45px; background: var(--awb-surface-subtle); transform: rotate(-8deg); }
 .orbit-0 { left: 18px; top: 72px; }.orbit-1 { left: 69px; top: 4px; transform: rotate(8deg); }.orbit-2 { right: 59px; top: 12px; }.orbit-3 { right: 8px; top: 88px; transform: rotate(8deg); }.orbit-4 { left: 52px; bottom: 0; }
+/* Two ways to add a company: found a new one or register one that already operates. */
+.business-welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 100%; }
+.business-welcome-actions > * { min-height: 44px; }
+.business-origin-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.business-origin-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-height: 44px; padding: 18px; text-align: left; font: inherit; color: var(--awb-text); border: 1px solid color-mix(in srgb, var(--awb-border-strong) 60%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--awb-surface) 60%, transparent); cursor: pointer; }
+.business-origin-choice > svg { color: var(--awb-accent-text); }
+.business-origin-choice strong { font-size: 15px; }
+.business-origin-choice span { font-size: 12px; line-height: 1.6; color: var(--awb-text-secondary); }
+.business-origin-choice:hover, .business-origin-choice:focus-visible { border-color: var(--awb-accent-text); background: color-mix(in srgb, var(--awb-accent) 8%, transparent); }
+.business-origin-pill { color: var(--awb-accent-text); }
+.business-stage-card.not-applicable { opacity: .62; }
+.business-not-applicable { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 20px; color: var(--awb-text-secondary); }
+.business-not-applicable > svg { flex-shrink: 0; color: var(--awb-text-muted); }
+.business-not-applicable h3 { font-size: 15px; margin-bottom: 6px; color: var(--awb-text); }
+.business-not-applicable p { font-size: 13px; line-height: 1.7; }
+.business-profile-panel { margin-bottom: 20px; }
+.business-hero + .business-profile-panel { margin-top: 18px; }
+.business-profile-panel dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 20px; margin: 12px 0 0; }
+.business-profile-panel dl > div { min-width: 0; }
+.business-profile-panel dt { font-size: 11px; color: var(--awb-text-muted); margin-bottom: 4px; }
+.business-profile-panel dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.business-profile-panel dd.is-missing { color: var(--awb-text-muted); font-style: italic; }
 .business-welcome-stages { display: flex; justify-content: center; flex-wrap: wrap; gap: 22px; margin-top: 45px; color: var(--awb-text-muted); font-size: 11px; }
 .business-welcome-stages span { display: flex; align-items: center; gap: 6px; }
 .business-form { display: flex; flex-direction: column; gap: 18px; }

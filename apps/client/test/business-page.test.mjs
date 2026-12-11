@@ -85,7 +85,7 @@ test('company deletion confirms the selected name, opens the next company and cl
   click(button(dialog(), 'Delete company')); await flush();
   assert.deepEqual(calls.filter(([name]) => name === 'deleteBusinessCompany').at(-1), ['deleteBusinessCompany', second.id, 7]);
   assert.equal(sessionStorage.getItem('business.company.u1'), null);
-  assert.ok(button(container, '첫 회사 등록하기'));
+  assert.ok(button(container, '새 회사 설립'));
   assert.equal(container.querySelectorAll('.business-hero').length, 0);
 });
 
@@ -116,7 +116,7 @@ test('a company already deleted in another tab is cleared from the overview', as
   click(container.querySelector('.awb-session-menu-trigger'));
   click(button(container, 'Delete company'));
   click(button(container.querySelector('[role="dialog"]'), 'Delete company')); await flush(); await flush();
-  assert.ok(button(container, '첫 회사 등록하기'));
+  assert.ok(button(container, '새 회사 설립'));
   assert.equal(sessionStorage.getItem('business.company.u1'), null);
 });
 
@@ -137,9 +137,9 @@ test('empty state creates a persistent workflow and opens the new company withou
     createBusinessCompany: async input => { saved = input; created = true; return { ...company, name: input.name }; },
     getBusinessCompany: async () => detail({ company: { ...company, name: saved.name } }),
   } });
-  assert.match(container.textContent, uiPattern("첫 회사 등록하기"));
+  assert.match(container.textContent, uiPattern("새 회사 설립"));
   assert.equal(container.querySelectorAll('[role="progressbar"]').length, 0);
-  click(button(container, ui("첫 회사 등록하기")));
+  click(button(container, ui("새 회사 설립")));
   typeInto(field(container, ui("회사 이름")), 'New Company LLC');
   click(button(container, ui("워크플로 만들기")));
   await flush(); await flush(); await flush();
@@ -624,4 +624,92 @@ test('entering a previously delegated work item without a session asks the serve
   assert.deepEqual(ensures.map(call => call.slice(1)), [['company-1', 'task-1']]);
   assert.equal(Boolean(container.querySelector('.business-task-session')), false);
   assert.ok(container.querySelector('.business-task-workspace'));
+});
+
+test('adding a company offers founding or registering an operating company; registering sends only the name and opens operations', async t => {
+  const operating = { ...company, id: 'company-op', name: 'Running Co', origin: 'operating', entity_type: '', country: '', jurisdiction: '', description: '' };
+  let created = null;
+  const opTasks = [task({ id: 'op-1', company_id: 'company-op', title: '상표 범위 정리', stage: 'trademark' }), task({ id: 'op-2', company_id: 'company-op', title: '사업자 계좌 신청', stage: 'banking', position: 1 })];
+  const { container, calls } = await render(t, { entry: '/business?company=company-1', stubs: {
+    listBusinessCompanies: async () => created ? [{ ...company }, { ...operating }] : [{ ...company }],
+    createBusinessCompany: async input => { created = input; return { ...operating }; },
+    getBusinessCompany: async id => id === 'company-op' ? detail({ company: { ...operating }, tasks: opTasks }) : detail(),
+  } });
+  click(button(container, '회사 추가'));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  assert.ok(button(dialog(), '새 회사 설립'));
+  click(button(dialog(), '이미 운영 중인 회사 등록'));
+  // Only the name is asked for; the founding profile fields and their LLC/US defaults are not shown.
+  assert.equal(Boolean(dialog().querySelector(`[aria-label="${ui('회사 형태')}"]`)), false, 'no entity type field');
+  assert.equal(Boolean(dialog().querySelector(`[aria-label="${ui('설립 국가')}"]`)), false, 'no country field');
+  assert.equal(button(dialog(), '등록하고 운영 열기').disabled, true);
+  typeInto(field(dialog(), '회사 이름'), 'Running Co');
+  click(button(dialog(), '등록하고 운영 열기'));
+  await flush(); await flush(); await flush();
+  assert.deepEqual(created, { origin: 'operating', name: 'Running Co' });
+  assert.equal(Boolean(document.querySelector('[role="dialog"]')), false, 'the form closed');
+  // Operations open on the first running stage, formation reads "not applicable", unfilled details read "not entered".
+  assert.match(container.textContent, uiPattern('운영 워크플로'));
+  assert.ok(calls.some(([name, id]) => name === 'getBusinessCompany' && id === 'company-op'));
+  assert.equal(container.querySelector('.business-stage-tabs [aria-pressed="true"]').textContent.includes(ui('상표 · 브랜드 보호')), true);
+  const profile = container.querySelector('.business-profile-panel');
+  assert.ok(profile, 'company details panel is shown');
+  assert.equal(profile.querySelectorAll('dd.is-missing').length, 4);
+  assert.match(profile.textContent, uiPattern('미입력'));
+  click([...container.querySelectorAll('.business-stage-tabs button')].find(b => b.textContent.includes(ui('회사 설립'))));
+  await flush();
+  assert.match(container.textContent, uiPattern('설립 단계 해당 없음'));
+  assert.equal(Boolean(container.querySelector('.business-guide-steps')), false, 'no formation procedure is offered');
+});
+
+test('the founding choice keeps the full formation form and stays on the founding workflow', async t => {
+  let created = null;
+  const { container } = await render(t, { entry: '/business?company=company-1', stubs: {
+    createBusinessCompany: async input => { created = input; return { ...company, id: 'company-new', name: input.name }; },
+  } });
+  click(button(container, '회사 추가'));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  click(button(dialog(), '새 회사 설립'));
+  assert.equal(field(dialog(), '회사 형태').value, 'LLC');
+  assert.equal(field(dialog(), '설립 국가').value, 'US');
+  // The founding form has no "not entered" option; that only exists for operating companies.
+  assert.equal([...field(dialog(), '회사 형태').options].some(o => o.value === ''), false);
+  click(button(dialog(), '← 다른 방식 선택'));
+  assert.ok(button(dialog(), '이미 운영 중인 회사 등록'));
+  click(button(dialog(), '새 회사 설립'));
+  typeInto(field(dialog(), '회사 이름'), 'Founding LLC');
+  click(button(dialog(), '워크플로 만들기'));
+  await flush(); await flush();
+  assert.equal(created.name, 'Founding LLC');
+  assert.equal(Object.hasOwn(created, 'origin'), false, 'the founding request is unchanged');
+  assert.equal(created.entity_type, 'LLC');
+  assert.equal(created.country, 'US');
+});
+
+test('an operating company overview offers operations instead of formation work', async t => {
+  const operating = { ...company, origin: 'operating', entity_type: '', country: '', jurisdiction: '' };
+  const { container } = await render(t, { entry: '/business?company=company-1', stubs: {
+    listBusinessCompanies: async () => [{ ...operating }],
+    getBusinessCompany: async () => detail({ company: { ...operating }, tasks: [task({ stage: 'banking', title: '사업자 계좌 신청' })] }),
+  } });
+  assert.match(container.textContent, uiPattern('운영 중인 회사'));
+  assert.match(container.textContent, uiPattern('사업자 정보 미입력'));
+  assert.ok(button(container, '운영 화면 열기'));
+  assert.equal([...container.querySelectorAll('button')].some(b => b.textContent.includes(ui('회사 설립 맡기기'))), false);
+  const formationCard = container.querySelector('.business-stage-card.not-applicable');
+  assert.ok(formationCard);
+  assert.match(formationCard.textContent, uiPattern('해당 없음'));
+});
+
+test('the add-company form opened before the company list loads stays open with what was typed', async t => {
+  let release;
+  const listed = new Promise(resolve => { release = resolve; });
+  const { container } = await render(t, { stubs: { listBusinessCompanies: async () => { await listed; return [{ ...company }]; } } });
+  click(button(container, '회사 추가'));
+  click(button(document.querySelector('[role="dialog"]'), '이미 운영 중인 회사 등록'));
+  typeInto(field(document.querySelector('[role="dialog"]'), '회사 이름'), 'Typed Before Load');
+  release(); await flush(); await flush(); await flush();
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog, 'the form is still open after the list loaded');
+  assert.equal(field(dialog, '회사 이름').value, 'Typed Before Load');
 });

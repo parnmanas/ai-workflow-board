@@ -4,7 +4,10 @@ export type BusinessTaskStatus = 'todo' | 'in_progress' | 'waiting' | 'done';
 export interface BusinessCompany {
   agent_runtime?: RuntimeSpecDraft | null; formation_task_id?: string | null;
   self_service?: Record<string, { answers: Record<string, boolean>; version: string; confirmed_at: string; actor_id: string }>;
-  id: string; account_id: string; name: string; entity_type: 'LLC' | 'CCorp' | 'other'; country: string;
+  /** 'operating' was registered as an already running company: the formation stage does not apply. Older rows may omit it. */
+  origin?: BusinessCompanyOrigin; profile?: BusinessCompanyProfile;
+  /** '' means not entered yet. */
+  id: string; account_id: string; name: string; entity_type: 'LLC' | 'CCorp' | 'other' | ''; country: string;
   service_choices: Partial<Record<BusinessStage, { provider: string; plan: string }>>;
   jurisdiction: string; description: string; campaign_ids: string[]; revision: number;
   created_at: string; updated_at: string; task_count?: number; done_count?: number;
@@ -56,13 +59,19 @@ export interface BusinessConnection {
   config: Record<string, string>; status: 'configured' | 'syncing' | 'connected' | 'error';
   snapshot: BusinessSnapshot | null; last_error: string; synced_at: string | null; attempted_at: string | null; revision: number;
 }
+export type BusinessCompanyOrigin = 'formation' | 'operating';
+export type BusinessProfileField = 'entity_type' | 'country' | 'jurisdiction' | 'description';
+export interface BusinessCompanyProfile { origin: BusinessCompanyOrigin; formation_stage: 'tracked' | 'not_applicable'; missing_fields: BusinessProfileField[] }
 export interface BusinessDetail {
+  profile?: BusinessCompanyProfile;
   formation_work?: BusinessTaskRun | null;
   company: BusinessCompany; tasks: BusinessTask[]; connections: BusinessConnection[];
   campaigns: Array<{ id: string; name: string; status: string; goal: string; cycle_count: number; next_cycle_at: string | null }>;
   events: Array<{ id: string; message: string; kind: string; created_at: string }>;
 }
 export type BusinessCompanyInput = Pick<BusinessCompany, 'name' | 'entity_type' | 'country' | 'jurisdiction' | 'description' | 'campaign_ids'>;
+/** Registering an operating company sends only what the owner entered; the server keeps the rest empty. */
+export type BusinessCompanyCreate = (BusinessCompanyInput & { origin?: 'formation' }) | { origin: 'operating'; name: string };
 export type BusinessTaskInput = Partial<Pick<BusinessTask, 'title' | 'stage' | 'status' | 'description' | 'notes' | 'owner' | 'due_on' | 'depends_on' | 'ticket_id'>>;
 
 export interface SelfServiceAssessment {

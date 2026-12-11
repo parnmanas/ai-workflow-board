@@ -33,14 +33,29 @@ import { TicketService, type TicketActor } from '../tickets/ticket.service';
 import { parseTicketStatus } from '../../common/ticket-status';
 import { assessSelfService, isSelfProvider, SELF_SERVICE_VERSION, selfAnswersSchema } from './business-self-service';
 
+// An empty entity_type or country means "not entered yet" — an operating company registers with only its name.
 export const companySchema = z.object({
   name: z.string().trim().min(1).max(120),
-  entity_type: z.enum(['LLC', 'CCorp', 'other']),
-  country: z.string().regex(/^[A-Z]{2}$/),
+  entity_type: z.enum(['LLC', 'CCorp', 'other', '']),
+  country: z.string().regex(/^(?:[A-Z]{2})?$/),
   jurisdiction: z.string().trim().max(80),
   description: z.string().trim().max(2000),
   campaign_ids: z.array(z.string().uuid()).max(50),
 });
+export const companyOrigin = z.enum(['formation', 'operating']);
+/** Profile fields an owner fills in later. Empty values are reported as missing instead of defaulted. */
+export const COMPANY_PROFILE_FIELDS = ['entity_type', 'country', 'jurisdiction', 'description'] as const;
+export function companyProfile(company: Pick<BusinessCompany, 'origin' | typeof COMPANY_PROFILE_FIELDS[number]>) {
+  const operating = company.origin === 'operating';
+  return {
+    origin: operating ? 'operating' as const : 'formation' as const,
+    // An operating company skipped founding: the stage is not applicable, never recorded as done.
+    formation_stage: operating ? 'not_applicable' as const : 'tracked' as const,
+    missing_fields: COMPANY_PROFILE_FIELDS.filter(key => !String(company[key] ?? '').trim()),
+  };
+}
+export function isOperatingCompany(company: Pick<BusinessCompany, 'origin'>) { return company.origin === 'operating'; }
+export const FORMATION_NOT_APPLICABLE = '운영 중인 회사로 등록되어 회사 설립 단계는 해당 없습니다.';
 const dueDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => {
   const date = new Date(v);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === v;
@@ -111,7 +126,7 @@ export class BusinessService {
     const companies = await this.ds.getRepository(BusinessCompany).find({ where: { account_id: In(accountIds) }, order: { created_at: 'ASC' } });
     if (!companies.length) return [];
     const tasks = await this.ds.getRepository(BusinessTask).find({ where: { account_id: In(accountIds), company_id: In(companies.map(c => c.id)) } });
-    return companies.map(c => ({ ...c, task_count: tasks.filter(t => t.company_id === c.id).length, done_count: tasks.filter(t => t.company_id === c.id && t.status === 'done').length }));
+    return companies.map(c => ({ ...c, profile: companyProfile(c), task_count: tasks.filter(t => t.company_id === c.id).length, done_count: tasks.filter(t => t.company_id === c.id && t.status === 'done').length }));
   }
 
   async detail(id: string, accountId: string, canViewMarketing = false) {
@@ -127,7 +142,7 @@ export class BusinessService {
     ]);
     const ids = tasks.map(t => t.ticket_id).filter((v): v is string => !!v);
     const tickets = ids.length ? await this.ds.getRepository(Ticket).find({ where: { id: In(ids), account_id: accountId }, select: ['id', 'title', 'status'] }) : [];
-    return { company, formation_work: formationWork, tasks: tasks.map(task => ({ ...task,
+    return { company, profile: companyProfile(company), formation_work: formationWork, tasks: tasks.map(task => ({ ...task,
       blocked_by: task.depends_on.filter(id => tasks.find(t => t.id === id)?.status !== 'done'),
       ticket: tickets.find(t => t.id === task.ticket_id) || null,
     })), connections, events, campaigns };
@@ -143,16 +158,24 @@ export class BusinessService {
 
   async create(accountId: string, body: unknown, actor: string, canViewMarketing: boolean) {
     if (!accountId) throw new BadRequestException('소유 계정을 확인하지 못했습니다.');
-    const input = parse(companySchema, { entity_type: 'LLC', country: 'US', jurisdiction: '', description: '', campaign_ids: [], ...(body && typeof body === 'object' ? body : {}) });
+    const { origin: rawOrigin, ...rest } = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const origin = parse(companyOrigin, rawOrigin ?? 'formation');
+    const operating = origin === 'operating';
+    // A founding company starts from the usual LLC/US defaults. An operating company keeps unknown facts empty.
+    const input = parse(companySchema, { entity_type: operating ? '' : 'LLC', country: operating ? '' : 'US', jurisdiction: '', description: '', campaign_ids: [], ...rest });
     return this.ds.transaction(async manager => {
       await this.checkCampaigns(input.campaign_ids, accountId, canViewMarketing, manager);
-      const company = await manager.getRepository(BusinessCompany).save({ ...input, account_id: accountId });
-      const ids = new Map(BUSINESS_TEMPLATE.map(t => [t.key, randomUUID()]));
-      await manager.getRepository(BusinessTask).save(BUSINESS_TEMPLATE.map((t, position) => ({
+      const company = await manager.getRepository(BusinessCompany).save({ ...input, origin, account_id: accountId });
+      // Operating companies get no formation checklist and their later stages do not wait on founding tasks.
+      const template = operating ? BUSINESS_TEMPLATE.filter(t => t.stage !== 'formation') : BUSINESS_TEMPLATE;
+      const ids = new Map(template.map(t => [t.key, randomUUID()]));
+      await manager.getRepository(BusinessTask).save(template.map((t, position) => ({
         id: ids.get(t.key), account_id: accountId, company_id: company.id, title: t.title, stage: t.stage, description: t.description,
-        status: 'todo' as const, depends_on: t.requires.map(key => ids.get(key)!), due_on: null, owner: '', notes: '', ticket_id: null, position,
+        status: 'todo' as const, depends_on: t.requires.filter(key => ids.has(key)).map(key => ids.get(key)!), due_on: null, owner: '', notes: '', ticket_id: null, position,
       })));
-      await this.event(manager, company, actor, 'company', `${company.name}의 운영 워크플로를 만들었습니다.`);
+      await this.event(manager, company, actor, 'company', operating
+        ? `${company.name}을(를) 운영 중인 회사로 등록했습니다. 설립 단계는 해당 없음으로 두었습니다.`
+        : `${company.name}의 운영 워크플로를 만들었습니다.`);
       return company;
     });
   }
@@ -221,6 +244,7 @@ export class BusinessService {
     if (descriptor.stage !== stage || !descriptor.offering?.pricing.plans.some(p => p.id === input.plan)) throw new BadRequestException('영역과 서비스 플랜을 확인하세요.');
     return this.ds.transaction(async manager => {
       const company = await this.claim(manager, id, accountId, input.revision);
+      if (stage === 'formation' && isOperatingCompany(company)) throw new BadRequestException(FORMATION_NOT_APPLICABLE);
       if (isSelfProvider(input.provider)) {
         const assessment = assessSelfService(company, input.provider, input.plan, input.self_service_answers || {});
         if (!assessment.eligible) throw new BadRequestException(['직접 처리 조건을 확인하세요.', ...assessment.blockers, ...assessment.unanswered.map(key => `미응답: ${key}`)].join(' '));
@@ -238,7 +262,8 @@ export class BusinessService {
     const saved = company.self_service?.[provider];
     const assessment = assessSelfService(company, provider, plan, answers ?? saved?.answers ?? {});
     const stale = answers === undefined && saved?.version !== SELF_SERVICE_VERSION;
-    return { ...assessment, eligible: assessment.eligible && !stale, stale, company_revision: company.revision, confirmed_at: saved?.confirmed_at || null };
+    if (isOperatingCompany(company) && businessConnector(provider).descriptor.stage === 'formation') assessment.blockers.unshift(FORMATION_NOT_APPLICABLE);
+    return { ...assessment, eligible: assessment.eligible && !stale && !assessment.blockers.length, stale, company_revision: company.revision, confirmed_at: saved?.confirmed_at || null };
   }
 
   async saveTask(id: string, accountId: string, taskId: string | null, body: any, actor: string) {

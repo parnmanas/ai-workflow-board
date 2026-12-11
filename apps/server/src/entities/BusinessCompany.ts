@@ -11,6 +11,11 @@ export class BusinessCompany {
   @Column({ type: 'varchar', default: 'US' }) country: string;
   @Column({ type: 'varchar', default: '' }) jurisdiction: string;
   @Column({ type: 'text', default: '' }) description: string;
+  /**
+   * How the company entered AWB. 'formation' (every row before this column) tracks founding from the start;
+   * 'operating' was registered as already running, so the formation stage does not apply. Never rewritten.
+   */
+  @Column({ type: 'varchar', default: 'formation' }) origin: 'formation' | 'operating';
   @Column({ type: 'simple-json' }) campaign_ids: string[];
   @Column({ type: 'simple-json', default: '{}' }) service_choices: Record<string, { provider: string; plan: string }>;
   @Column({ type: 'simple-json', default: '{}' }) self_service: Record<string, { answers: Record<string, boolean>; version: string; confirmed_at: string; actor_id: string }>;

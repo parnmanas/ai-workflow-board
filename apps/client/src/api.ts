@@ -7,7 +7,7 @@ import type { AgentSessionProcessSettings, AgentSessionRestartSettings, ChatAgen
 import type { SelfServiceAssessment, Cashbook, CashEntry, CashEntryInput, CashPeriod } from './business.types';
 import type { BusinessTrademark, TrademarkInput, TrademarkList, TrademarkMail, TrademarkMailKind, TrademarkMailPayload, TrademarkMailReview } from './business.types';
 import type { TrademarkIntegrationsView, TrademarkIntegrationInput, TrademarkIntegration, TrademarkIntegrationAction } from './business.types';
-import type { BusinessMcpConnection, BusinessStage, BusinessCompany, BusinessCompanyInput, BusinessConnection, BusinessConnector, BusinessDetail, BusinessTask, BusinessTaskInput, BusinessTaskJournal, BusinessTaskEntry, BusinessTaskEntryInput, BusinessRunInput, BusinessTaskRun } from './business.types';
+import type { BusinessMcpConnection, BusinessStage, BusinessCompany, BusinessCompanyCreate, BusinessCompanyInput, BusinessConnection, BusinessConnector, BusinessDetail, BusinessTask, BusinessTaskInput, BusinessTaskJournal, BusinessTaskEntry, BusinessTaskEntryInput, BusinessRunInput, BusinessTaskRun } from './business.types';
 import type { CliDescriptor } from './cli/catalog';
 import type { HostModelsView } from './cli/hostModels';
 import type {
@@ -2835,7 +2835,7 @@ export const api = {
   trademarkMailDelivery: (companyId: string, id: string, mailId: string) => request<TrademarkMail>(trademarkPath(companyId, id, 'mail', mailId, 'delivery'), { method: 'POST' }),
   reconcileTrademarkMail: (companyId: string, id: string, mail: TrademarkMail, provider_message_id: string) => request<TrademarkMail>(trademarkPath(companyId, id, 'mail', mail.id, 'reconcile'), { method: 'POST', body: JSON.stringify({ ...mailApproval(mail), provider_message_id }) }),
   getBusinessCompany: (id: string) => request<BusinessDetail>(`/business/companies/${encodeURIComponent(id)}`),
-  createBusinessCompany: (input: BusinessCompanyInput) => request<BusinessCompany>('/business/companies', { method: 'POST', body: JSON.stringify(input) }),
+  createBusinessCompany: (input: BusinessCompanyCreate) => request<BusinessCompany>('/business/companies', { method: 'POST', body: JSON.stringify(input) }),
   updateBusinessCompany: (id: string, input: Partial<BusinessCompanyInput> & { revision: number }) => request<BusinessCompany>(`/business/companies/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteBusinessCompany: (id: string, revision: number) => request<{ success: boolean }>(`/business/companies/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ revision }) }),
   chooseBusinessService: (id: string, stage: BusinessStage, input: { provider: string; plan: string; revision: number; self_service_answers?: Record<string, boolean> }) => request<BusinessCompany>(`/business/companies/${encodeURIComponent(id)}/services/${stage}`, { method: 'POST', body: JSON.stringify(input) }),

@@ -133,11 +133,11 @@ for (const [locale, size] of [['en', sizes[4]], ['ko', sizes[0]], ['ja', sizes[2
     expect(deletions).toEqual([]);
     await openConfirm();
     await dialog.getByRole('button', { name: remove, exact: true }).click();
-    await expect(page.getByRole('button', { name: ui('첫 회사 등록하기') })).toBeVisible();
+    await expect(page.getByRole('button', { name: ui('새 회사 설립') })).toBeVisible();
     expect(deletions).toEqual([{ revision: company.revision }]);
     expect(new URL(page.url()).searchParams.has('company')).toBe(false);
     await page.reload();
-    await expect(page.getByRole('button', { name: ui('첫 회사 등록하기') })).toBeVisible();
+    await expect(page.getByRole('button', { name: ui('새 회사 설립') })).toBeVisible();
   });
 }
 for (const [locale, size] of ['en', 'ko', 'ja', 'zh-CN'].flatMap(locale => (locale === 'en' ? sizes : [sizes[0], sizes[2], sizes[5]]).map(size => [locale, size]))) {
