@@ -7,7 +7,7 @@ import { ui, uiPattern } from './helpers/i18n.mjs';
 // 실행: node --import tsx --test apps/client/test/session-interactive-ui.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupDom, mount, click, keydown, typeInto, run, React, act } from './helpers/jsdom.mjs';
+import { setupDom, mount, click, keydown, typeInto, run, React, act, assertFocused } from './helpers/jsdom.mjs';
 import SessionComposer from '../src/components/sessions/SessionComposer.tsx';
 import { MentionTextarea } from '../src/components/common/MentionTextarea.tsx';
 import SessionTranscript from '../src/components/sessions/SessionTranscript.tsx';
@@ -634,20 +634,20 @@ test('composer: one + menu holds attach, camera, workspace files and slash comma
     const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((b) => b.textContent);
     assert.deepEqual(items, ['📎Attach images', '📷Take a photo', '📁Workspace files', '/Slash commands']);
     // Keyboard: focus starts on the first item, arrows move and wrap.
-    assert.equal(document.activeElement, menuItem('Attach images'));
+    assertFocused(menuItem('Attach images'), 'focus starts on the first item');
     keydown('ArrowDown', { target: document.activeElement });
-    assert.equal(document.activeElement, menuItem('Take a photo'));
+    assertFocused(menuItem('Take a photo'), 'ArrowDown moves to the next item');
     keydown('ArrowUp', { target: document.activeElement });
     keydown('ArrowUp', { target: document.activeElement });
-    assert.equal(document.activeElement, menuItem('Slash commands'));
+    assertFocused(menuItem('Slash commands'), 'ArrowUp wraps to the last item');
     // Esc closes and returns focus to the trigger.
     keydown('Escape', { target: document.activeElement });
-    assert.equal(document.querySelector('[role="menu"]'), null);
-    assert.equal(document.activeElement, trigger);
+    assert.equal(Boolean(document.querySelector('[role="menu"]')), false, 'Escape closes the menu');
+    assertFocused(trigger, 'Escape returns focus to the trigger');
     // A press outside closes it too.
     click(trigger);
     run(() => document.body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })));
-    assert.equal(document.querySelector('[role="menu"]'), null);
+    assert.equal(Boolean(document.querySelector('[role="menu"]')), false, 'a press outside closes the menu');
 
     // No slash commands: no slash item. Locked: the trigger is disabled.
     view.rerender(h(SessionComposer, { ...props, commands: [] }));
@@ -669,7 +669,7 @@ test('composer: command browser exposes all CLI commands and never replaces a dr
     openAddMenu();
     click(menuItem('Slash commands'));
     assert.equal(textarea.value, '/');
-    assert.equal(document.querySelector('[role="menu"]'), null, 'choosing an item closes the menu');
+    assert.equal(Boolean(document.querySelector('[role="menu"]')), false, 'choosing an item closes the menu');
     assert.equal(document.querySelectorAll('[role="option"]').length, 25, 'commands past the old 12-item cap are selectable');
     for (let i = 0; i < 24; i++) keydown('ArrowDown', { target: textarea });
     keydown('Tab', { target: textarea });
