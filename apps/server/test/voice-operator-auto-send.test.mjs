@@ -13,6 +13,9 @@
 //   6. 받는 세션이 턴 중이면 기다렸다 보내고, 깊이는 행에 남아 그때 실린다.
 //   7. 다른 operator 가 보낸 작업으로 도는 턴도 같은 규칙이다 — 받은 operator 의 모드가 가르고, 답 전하기는 여전히 안 된다.
 //   8. 모드를 판단하는 순수 규칙: CLI 별 값 · 모르면 아님 · 두 값이 다르면 아님.
+//   9. 서버가 모드를 모를 때(다시 뜬 뒤 — 목록 · 하트비트에는 모드가 없다): 보고 안내는 "보내 보고 거절되면 제안" 이고,
+//      AWB 가 매니저에게 모드를 묻는다(`info`). 답이 오면 보고 턴의 전송이 그대로 나간다. 프로세스가 없다는 답은
+//      모르는 채로 둔다.
 //
 // 실행: node --test --test-force-exit test/voice-operator-auto-send.test.mjs (dist 필요)
 
@@ -23,7 +26,7 @@ import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from '
 import { McpClient } from './helpers/mcp-client.mjs';
 import { openSseStream } from './helpers/sse-listener.mjs';
 import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
-import { unattendedSessionMode } from '../dist/modules/voice/operator-autonomy.js';
+import { sessionAutonomy, unattendedSessionMode } from '../dist/modules/voice/operator-autonomy.js';
 import { OPERATOR_TASK_PREFIX, composeOperatorTaskPrompt, operatorTaskSource } from '../dist/modules/voice/operator-proposal.js';
 import { composeReportPrompt } from '../dist/modules/voice/operator-report.js';
 
@@ -73,6 +76,18 @@ test('the permission mode decides: only a session that never asks counts as unat
   // 두 값이 서로 다르면 아니다(모드가 바뀌는 중이거나 한쪽이 낡았다).
   assert.equal(unattendedSessionMode('claude', { current_mode: 'bypassPermissions', config_options: [mode('default')] }), null);
   assert.equal(unattendedSessionMode('claude', { current_mode: 'default', config_options: [mode('bypassPermissions')] }), null);
+
+  // 모르는 것과 묻는 모드인 것은 다르다 — 모를 때만 매니저에게 물어 본다.
+  assert.equal(sessionAutonomy('claude', { current_mode: 'bypassPermissions', config_options: [] }), 'unattended');
+  assert.equal(sessionAutonomy('claude', { current_mode: 'default', config_options: [] }), 'attended');
+  assert.equal(sessionAutonomy('claude', { current_mode: 'bypassPermissions', config_options: [mode('default')] }), 'attended');
+  for (const unknown of [null, undefined, { current_mode: null, config_options: [] }, { current_mode: '', config_options: [{ category: 'model', current_value: 'opus' }] }]) {
+    assert.equal(sessionAutonomy('claude', unknown), 'unknown');
+    assert.equal(sessionAutonomy('codex', unknown), 'unknown');
+  }
+  // 묻지 않는 모드가 없는 CLI 는 물어 볼 것도 없다.
+  assert.equal(sessionAutonomy('opencode', null), 'attended');
+  assert.equal(sessionAutonomy('nope', { current_mode: 'bypassPermissions', config_options: [] }), 'attended');
 });
 
 test('the first line and the report say how the task was sent', () => {
@@ -96,6 +111,12 @@ test('the first line and the report say how the task was sent', () => {
     assert.ok(!sending.includes(lang === 'ko' ? '사용자가 승인해야 전달됩니다' : 'only after the user approves'));
     // 되돌리기 어려운 일은 그 모드에서도 제안으로 남긴다.
     assert.match(sending, lang === 'ko' ? /되돌리기 어려운 일은 보내지 말고 propose_session_prompt 로 제안만/ : /hard to undo.*propose_session_prompt/);
+    // 모드를 모르면 보내 보게 한다 — 거절되면 제안. 되돌리기 어려운 일은 처음부터 제안이다.
+    const trying = composeReportPrompt([report], lang, { autoSend: 'unknown' });
+    assert.match(trying, lang === 'ko' ? /먼저 send_session_message 로 보내 보세요/ : /try send_session_message first/);
+    assert.match(trying, /operator_requires_proposal/);
+    assert.match(trying, lang === 'ko' ? /되돌리기 어려운 일은 보내지 말고 처음부터 propose_session_prompt 로 제안만/ : /hard to undo.*propose it from the start/);
+    assert.ok(!trying.includes(lang === 'ko' ? '바로 보내세요' : 'send it now'), 'an unknown mode is not announced as a no-approval mode');
   }
   const mine = composeReportPrompt([{ ...report, delegated: { proposal_id: 'p1', operator_id: 'o1', operator_name: 'Rolf', task: '테스트 돌려 줘', auto: true } }], 'ko');
   assert.ok(mine.includes('네가 시킨 작업(Rolf, 자동 전송): "테스트 돌려 줘"'), mine);
@@ -325,4 +346,135 @@ test('an operator whose session never asks for permission sends follow-up work f
   assert.equal((await row(relayed.delegation_id)).origin, 'task');
   // 그 턴에서도 답 전하기는 안 된다 — 받은 작업은 사용자의 승인을 싣고 오지 않는다.
   assert.equal((await friday.callTool('answer_session_permission', { ...other2, request_id: 'perm-y', option_id: 'allow' })).error?.code, 'not_user_turn');
+});
+
+test('when AWB does not know the operator\'s mode it asks the Runtime Host instead of settling for a proposal', async (t) => {
+  // 서버는 라이브 모드를 메모리에만 둔다. 다시 뜬 뒤에는 매니저가 모드를 밀어 보낸 적이 없고(프로세스는 그대로 돈다),
+  // 목록 · 하트비트에는 상태만 실린다 — 여기 operator 가 그 상태다: 한 번도 모드를 보고하지 않았다.
+  const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });
+  t.after(async () => { await closeTestApp(app); });
+  const { getDataSourceToken, AuthService, activityEvents } = modules;
+  const base = `http://localhost:${port}`;
+  const sessions = app.get(AgentSessionsService);
+
+  const ws = await createAccount(app, getDataSourceToken, 'voice-auto-send-unknown');
+  const admin = await createUser(app, getDataSourceToken, { name: 'admin', role: 'admin' });
+  const userHeaders = { Authorization: `Bearer ${app.get(AuthService).createSession(admin.id)}`, 'X-Account-Id': ws.id, 'Content-Type': 'application/json' };
+  const host = await createAgent(app, getDataSourceToken, ws.id, { name: 'rolf', type: 'manager' });
+  const hostKey = runtimeHostKeyForAgent(host.id);
+  const managerHeaders = { 'X-Agent-Key': hostKey, 'Content-Type': 'application/json' };
+  const heartbeat = await call(`${base}/api/agent/instance-heartbeat`, {
+    method: 'POST', headers: managerHeaders,
+    body: JSON.stringify({
+      instance_id: 'inst-rolf', agent_id: host.id, host_id: host.id, mode: 'manager', hostname: 'rolf', plugin_version: 'test',
+      cli: 'claude', cli_adapters: ['claude', 'codex'], acp_session_clis: ['claude', 'codex'], pid: 4242, started_at: new Date().toISOString(),
+    }),
+  });
+  assert.ok(heartbeat.status < 300, heartbeat.text);
+  const hostStream = await openSseStream(port, hostKey);
+  t.after(() => hostStream.close());
+
+  const requests = [];
+  const onRequest = (payload) => requests.push(payload);
+  activityEvents.on('agent_session_request', onRequest);
+  t.after(() => activityEvents.removeListener('agent_session_request', onRequest));
+  const relay = (cli, sessionId, events, state) => call(`${base}/api/agent/sessions/${host.id}/${cli}/${sessionId}/events`, {
+    method: 'POST', headers: managerHeaders, body: JSON.stringify({ manager_id: host.id, events, ...(state ? { state } : {}) }),
+  });
+  const prompt = (cli, sessionId, text) => call(`${base}/api/agent-sessions/hosts/${host.id}/${cli}/sessions/${sessionId}/prompt`, {
+    method: 'POST', headers: userHeaders, body: JSON.stringify({ text }),
+  });
+  const start = (cli, sessionId, turnId) => relay(cli, sessionId, [{ type: 'turn', payload: { phase: 'started' }, turn_id: turnId }], { status: 'busy', reason: 'turn_started' });
+  const finish = (cli, sessionId, turnId, text = '끝났어요.') => relay(cli, sessionId, [
+    { type: 'text', payload: { text }, turn_id: turnId },
+    { type: 'turn', payload: { phase: 'finished', stop_reason: 'end_turn' }, turn_id: turnId },
+  ], { status: 'ready', reason: 'turn_finished' });
+  const promptsTo = (sessionId) => requests.filter((r) => r.op === 'prompt' && r.session_id === sessionId);
+  const modeQuestions = (sessionId) => requests.filter((r) => r.op === 'info' && r.session_id === sessionId);
+  /** 매니저가 `info` 에 답한다 — `live` 는 살아 있는 프로세스의 상태(없으면 null). */
+  const answerInfo = (request, live) => call(`${base}/api/agent/sessions/rpc/${request.request_id}`, {
+    method: 'POST', headers: managerHeaders, body: JSON.stringify({ manager_id: host.id, ok: true, result: { session: null, settings: null, live } }),
+  });
+  const seen = new Set();
+  const nextReport = async (label) => {
+    const report = await waitFor(() => promptsTo('op-1').find((r) => !seen.has(r.turn_id)), label, 8000);
+    seen.add(report.turn_id);
+    await start('claude', 'op-1', report.turn_id);
+    await new Promise((r) => setTimeout(r, 60));
+    return report;
+  };
+  const userWork = async (ask, answer) => {
+    const work = await prompt('codex', 'sess-work', ask);
+    assert.equal(work.status, 202, work.text);
+    await start('codex', 'sess-work', work.body.turn_id);
+    await finish('codex', 'sess-work', work.body.turn_id, answer);
+  };
+
+  // 프로세스가 없는 세션 — 매니저가 "없다" 고 답하면 모르는 채로 남는다(상태를 지어내지 않는다).
+  const absent = sessions.learnLiveMode(ws.id, admin.id, host.id, 'claude', 'op-none', 2000);
+  const absentAsk = await waitFor(() => modeQuestions('op-none')[0], 'AWB asks the host about a session it knows nothing of');
+  assert.equal((await answerInfo(absentAsk, null)).status < 300, true);
+  await absent;
+  assert.equal(sessions.liveSnapshot(host.id, 'claude', 'op-none'), null);
+  await sessions.learnLiveMode(ws.id, admin.id, host.id, 'claude', 'op-none', 2000);
+  assert.equal(modeQuestions('op-none').length, 1, 'it does not keep asking about a session that is not running');
+
+  const registered = await call(`${base}/api/voice/operators`, {
+    method: 'POST', headers: userHeaders, body: JSON.stringify({ name: 'Jarvis', manager_id: host.id, cli: 'claude', session_id: 'op-1', title: 'Jarvis' }),
+  });
+  assert.equal(registered.status, 201, registered.text);
+  const jarvis = new McpClient({
+    baseUrl: base, apiKey: hostKey, clientInfo: { name: 'claude-agent-acp', version: 'test' },
+    extraHeaders: { 'X-AWB-Client-Type': 'agent-session', 'X-AWB-Session-Id': 'op-1' },
+  });
+  const hello = await prompt('claude', 'op-1', '안녕');
+  assert.equal(hello.status, 202, hello.text);
+  seen.add(hello.body.turn_id);
+  await start('claude', 'op-1', hello.body.turn_id);
+  await finish('claude', 'op-1', hello.body.turn_id, '안녕하세요.');
+  assert.equal(sessions.liveSnapshot(host.id, 'claude', 'op-1').current_mode, null, 'the server has a live state without a mode, as after a restart');
+  assert.equal(modeQuestions('op-1').length, 0, 'a user turn needs no mode');
+
+  // 보고가 온다 — 모드를 모르므로 "보내 보고 거절되면 제안" 이라고 안내하고, 매니저에게 모드를 묻는다. 보고는 기다리지 않는다.
+  await userWork('빌드 고쳐 줘', '빌드를 고쳤어요.');
+  const report = await nextReport('the report while the mode is unknown');
+  assert.match(report.text, /먼저 send_session_message 로 보내 보세요/);
+  assert.match(report.text, /operator_requires_proposal 로 거절되니 그때 propose_session_prompt 로 제안하세요/);
+  const ask = await waitFor(() => modeQuestions('op-1')[0], 'AWB asks the host for the operator\'s mode');
+  assert.equal(ask.account_id, ws.id);
+
+  // operator 가 보낸다 — 답을 기다리는 사이에 매니저가 모드를 알려 오면 그대로 나간다.
+  const target = { manager_id: host.id, cli: 'codex', session_id: 'sess-work' };
+  const sending = jarvis.callTool('send_session_message', { ...target, content: '테스트 돌려 줘' });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(promptsTo('sess-work').length, 1, 'nothing goes out before the mode is known');
+  const answeredInfo = await answerInfo(ask, {
+    status: 'busy', current_mode: 'bypassPermissions', available_modes: [{ id: 'default', name: 'Default' }, { id: 'bypassPermissions', name: 'Bypass' }], config_options: [],
+  });
+  assert.ok(answeredInfo.status < 300, answeredInfo.text);
+  const sent = await sending;
+  assert.equal(sent.isError, undefined, JSON.stringify(sent));
+  assert.deepEqual([sent.status, sent.via, sent.chain_depth], ['submitted', 'auto', 1]);
+  assert.equal(promptsTo('sess-work').at(-1).text, `${OPERATOR_TASK_PREFIX} Jarvis — 자동 전송\n테스트 돌려 줘`);
+  assert.equal(sessions.liveSnapshot(host.id, 'claude', 'op-1').current_mode, 'bypassPermissions');
+  await finish('claude', 'op-1', report.turn_id, '테스트를 돌리라고 보냈어요.');
+
+  // 이제 아는 모드다 — 다음 보고는 "바로 보내세요" 이고 다시 묻지 않는다.
+  await start('codex', 'sess-work', sent.turn_id);
+  await finish('codex', 'sess-work', sent.turn_id, '테스트가 통과했어요.');
+  const known = await nextReport('the report once the mode is known');
+  assert.match(known.text, /send_session_message 로 바로 보내세요/);
+  assert.equal(modeQuestions('op-1').length, 1, 'a known mode is not asked for again');
+  await finish('claude', 'op-1', known.turn_id, '통과했어요.');
+
+  // 매니저가 밀어 보낸 값이 물어서 얻은 값보다 새롭다 — 모드가 바뀌면 그 값을 따른다.
+  const changed = await call(`${base}/api/agent/sessions/${host.id}/claude/op-1`, {
+    method: 'PATCH', headers: managerHeaders, body: JSON.stringify({ manager_id: host.id, current_mode: 'default' }),
+  });
+  assert.ok(changed.status < 300, changed.text);
+  await userWork('린트도 고쳐 줘', '린트를 고쳤어요.');
+  const asking = await nextReport('the report after the mode changed');
+  assert.match(asking.text, /propose_session_prompt 로 제안하세요 — 사용자가 승인해야 전달됩니다/);
+  assert.equal((await jarvis.callTool('send_session_message', { ...target, content: '커밋해 줘' })).error?.code, 'operator_requires_proposal');
+  assert.equal(modeQuestions('op-1').length, 1);
 });

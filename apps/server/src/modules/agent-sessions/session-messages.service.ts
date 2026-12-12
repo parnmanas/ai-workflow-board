@@ -18,6 +18,8 @@ import { resolveSessionCaller } from './session-caller';
 
 export const SESSION_MESSAGE_MAX_CHARS = 20_000;
 const CHAIN_DEPTH_CAP = 3;
+/** operator 의 권한 모드를 모를 때 매니저의 답을 기다리는 상한 — 넘으면 모르는 채로 제안으로 돌아간다. */
+const OPERATOR_MODE_WAIT_MS = 3_000;
 /**
  * 받는 세션이 돌고 있지 않으면 먼저 연다 — 그 열기를 이만큼만 기다린다. Codex 의 MCP 도구 기본 제한(60초) 안에
  * 답하려는 값이다. 넘으면 메시지를 보내지 않고 알린다(여는 일은 계속되므로 다시 보내면 곧 닿는다).
@@ -172,6 +174,11 @@ export class SessionMessagesService {
     // 모드는 매니저가 보고한 라이브 값만 보고, 모르면 제안으로 돌아간다. 답 전하기(권한 요청 · 질문)는 이 문과
     // 무관하게 언제나 사용자 턴에서만이다(OperatorDecisionService).
     const sourceOperator = source ? operators.find(op => sameSession(op, source!)) : undefined;
+    // 서버는 라이브 모드를 메모리에만 둔다 — 다시 뜬 뒤에는 모른다. 모르면 매니저에게 물어 잠깐 기다린다(답이 없으면
+    // 모르는 채로 제안으로 돌아간다). 기다린 뒤에 턴의 종류를 다시 본다.
+    if (sourceOperator && !this.reports.userTurnInProgress(sourceOperator.id)) {
+      await this.reports.learnMode(sourceOperator, userId, OPERATOR_MODE_WAIT_MS);
+    }
     const autoSend = !!sourceOperator && !this.reports.userTurnInProgress(sourceOperator.id);
     if (sourceOperator && autoSend && !this.reports.unattendedMode(sourceOperator)) {
       throw new AgentSessionError(403, 'operator_requires_proposal',

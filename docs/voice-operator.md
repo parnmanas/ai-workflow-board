@@ -629,6 +629,14 @@ operator 가 보고를 보고 "그 세션에 이어서 이걸 시키자" 고 할
   설정(`config_defaults.__permission_mode`)은 보지 않는다 — "띄울 때 걸 값" 이라, 사용자가 세션 화면에서 모드를 바꾸면
   프로세스의 실제 모드와 달라진다. **모르면 제안으로 돌아간다**: 라이브 상태가 없거나, 모드를 보고받지 못했거나, 두 값이
   서로 다르거나, 그런 모드가 없는 CLI(opencode · hermes)면 `operator_requires_proposal`.
+- **서버가 모드를 모르면 매니저에게 묻는다.** 서버는 라이브 모드를 메모리에만 두고, 매니저는 프로세스를 띄우거나 모드가
+  바뀔 때만 모드를 밀어 보낸다 — 세션 목록과 하트비트에는 상태만 실린다. 그래서 서버가 다시 뜬 뒤(배포마다 그렇다)에는
+  누가 operator 세션 화면을 열기 전까지 모드를 모른다. 그대로 두면 묻지 않는 모드의 operator 가 배포 때마다 제안으로
+  돌아간다. 모를 때(`sessionAutonomy` 가 `unknown`) `AgentSessionsService.learnLiveMode` 가 매니저의 `info` RPC 로 살아 있는
+  프로세스의 상태를 물어 채운다. 같은 출처(매니저가 보고한 라이브 값)를 당겨 오는 것뿐이다. 이미 밀려온 값은 덮지 않고,
+  같은 세션은 60초에 한 번만 묻고, 연결이 없는 호스트에는 묻지 않는다. 묻는 때는 둘이다: 보고를 보낼 때(기다리지 않고
+  묻기만 한다)와 operator 가 사용자의 말이 없는 턴에서 `send_session_message` 를 부를 때(물은 때부터 3초까지 답을
+  기다린다). 답이 없거나 프로세스가 없다는 답이면 모르는 채로 남고, 그 전송은 `operator_requires_proposal` 이다.
 - **기록**: 직접 위임과 같은 행(`AgentSessionPromptProposal`)이고 `decided_via: 'auto'` · `decided_by: null`(사람이 정하지
   않았다) · `origin`(`report` · `host_check` · `task` · `unknown`) · `chain_depth` 가 남는다. operator 의
   `list_session_prompt_proposals` 는 자동 전송을 24시간 동안 보여 준다(그 밖의 결정은 2시간) — 사용자가 나중에 "스스로 뭘
@@ -654,10 +662,12 @@ operator 가 보고를 보고 "그 세션에 이어서 이걸 시키자" 고 할
 - **지침과 안내가 같이 바뀌었다.** 지침이 "보고 턴에서는 제안만" 이라고 하는 동안에는 operator 가 서버가 허락해도 계속
   제안을 썼다. 지침은 판이 바뀌므로 떠 있는 operator 도 다음 새 턴 앞에 새 전문을 받는다(위 "지침"의 3). 보고 프롬프트의
   안내 한 줄은 보낼 때 그 operator 의 모드를 보고 고른다(`composeReportPrompt(…, { autoSend })`): 묻지 않는 모드면
-  "send_session_message 로 바로 보내세요", 아니면(모르는 경우 포함) "propose_session_prompt 로 제안하세요".
+  "send_session_message 로 바로 보내세요", 묻는 모드면 "propose_session_prompt 로 제안하세요", 모르면 "먼저
+  send_session_message 로 보내 보고, operator_requires_proposal 로 거절되면 제안하세요"(보낼 때 AWB 가 매니저에게 물어 가른다).
 - 회귀: `apps/server/test/voice-operator-auto-send.test.mjs`(모드 규칙 · 권한을 묻는 모드의 거절 · 보고 턴 전송과 기록 ·
   답 전하기는 여전히 거절 · 결과 보고 · 3번 상한과 그 뒤의 제안 · 사용자 턴이 고리를 푼다 · 바쁜 세션 대기 · 다른 operator 가
-  보낸 작업 턴), `apps/server/test/operator-instructions.test.mjs`(지침의 두 항목이 섞이지 않는다),
+  보낸 작업 턴 · 모드를 모를 때의 안내와 매니저에게 묻기), `apps/server/test/operator-instructions.test.mjs`(지침의 두 항목이
+  섞이지 않는다),
   `apps/client/test/operator-instructions.test.mjs`(전사 라벨).
 
 ### 호스트 세션 정기 점검

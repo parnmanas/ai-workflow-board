@@ -5,7 +5,7 @@ import { HOST_CHECK_TURN_PREFIX } from '../../common/types/agent-sessions';
 import { LogService } from '../../services/log.service';
 import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { announcementLanguage } from './announcement-text';
-import { unattendedSessionMode } from './operator-autonomy';
+import { hasUnattendedModes, sessionAutonomy, unattendedSessionMode, type SessionAutonomy } from './operator-autonomy';
 import { cachedOperators, touchOperatorConversation, type OperatorEntry } from './operator-config';
 import {
   MAX_REPORTS_PER_PROMPT,
@@ -32,7 +32,7 @@ const SWEEP_MS = 30_000;
 /** 대신 보내는 프롬프트 — 테스트가 가짜를 끼운다. */
 export type OperatorPrompter = Pick<AgentSessionsService, 'promptOnBehalf'>;
 /** 세션의 라이브 상태를 읽는 부분 — 테스트의 가짜 prompter 에는 없을 수 있다(그때는 "모른다"). */
-type SessionStateReader = Partial<Pick<AgentSessionsService, 'liveSnapshot' | 'messageChainDepth'>>;
+type SessionStateReader = Partial<Pick<AgentSessionsService, 'liveSnapshot' | 'messageChainDepth' | 'learnLiveMode'>>;
 /** 지금 도는 operator 턴의 종류(`AgentSessionPromptProposal.origin` 과 같은 값). */
 export type OperatorTurnKind = 'user' | 'report' | 'host_check' | 'task' | 'unknown';
 
@@ -195,6 +195,25 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     return unattendedSessionMode(operator.cli, this.#sessions.liveSnapshot?.(operator.manager_id, operator.cli, operator.session_id));
   }
 
+  /** 이 operator 세션이 지금 어떻게 도는가 — 묻지 않는 모드 · 묻는 모드 · 모름(매니저가 모드를 보고한 적이 없다). */
+  autonomy(operator: Pick<OperatorEntry, 'manager_id' | 'cli' | 'session_id'>): SessionAutonomy {
+    return sessionAutonomy(operator.cli, this.#sessions.liveSnapshot?.(operator.manager_id, operator.cli, operator.session_id));
+  }
+
+  /**
+   * 권한 모드를 모르면 매니저에게 물어 본다(`AgentSessionsService.learnLiveMode`). 서버는 라이브 모드를 메모리에만
+   * 두므로 다시 뜬 뒤에는 모른다 — 묻지 않으면 묻지 않는 모드의 operator 가 배포 때마다 제안으로 돌아간다.
+   * `waitMs` 만큼만 답을 기다리고(0 이면 묻기만 한다), 그때까지 모르면 모르는 대로 둔다. 던지지 않는다.
+   */
+  async learnMode(operator: OperatorEntry, userId: string, waitMs = 0): Promise<void> {
+    if (!this.#sessions.learnLiveMode || !hasUnattendedModes(operator.cli) || this.autonomy(operator) !== 'unknown') return;
+    try {
+      await this.#sessions.learnLiveMode(await this.accountFor(operator), userId, operator.manager_id, operator.cli, operator.session_id, waitMs);
+    } catch (err: any) {
+      this.logService.debug('Voice', `operator "${operator.name}" permission mode not learned: ${err?.message ?? err}`);
+    }
+  }
+
   /** 이 세션의 지금(방금 끝난) 턴이 사람의 말 없이 몇 번 이어진 전송 끝에 열렸나 — 0 이면 사람이 시작했다. */
   sessionChainDepth(session: { manager_id: string; cli: string; session_id: string }): number {
     return this.#sessions.messageChainDepth?.(session.manager_id, session.cli, session.session_id) ?? 0;
@@ -255,8 +274,12 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
       const userId = queue[0].user_id;
       const batch = queue.filter((r) => r.user_id === userId).slice(0, MAX_REPORTS_PER_PROMPT);
       const lang = announcementLanguage((await loadVoiceConfig(this.dataSource)).stt.languages);
-      // 안내 한 줄은 operator 의 권한 모드를 따른다 — 묻지 않는 모드면 "바로 보내라", 아니면(모르는 경우 포함) "제안하라".
-      const text = composeReportPrompt(batch, lang, { autoSend: !!this.unattendedMode(operator) });
+      // 안내 한 줄은 operator 의 권한 모드를 따른다 — 묻지 않는 모드면 "바로 보내라", 묻는 모드면 "제안하라", 모르면
+      // "보내 보고 거절되면 제안하라". 모를 때는 여기서 매니저에게 물어 두기만 한다(보고를 늦추지 않는다) — operator 가
+      // 보낼 때쯤에는 답이 와 있다.
+      void this.learnMode(operator, userId);
+      const autonomy = this.autonomy(operator);
+      const text = composeReportPrompt(batch, lang, { autoSend: autonomy === 'unknown' ? 'unknown' : autonomy === 'unattended' });
       // 보고하는 턴들이 사람의 말 없이 이어진 전송 끝에 열린 것이면 그 깊이를 보고 턴이 물려받는다 — 이 턴에서 operator 가
       // 다시 보내면 한 칸 더 깊어지고, 상한(3)에서 멈춘다. 그래야 "보고 → 자동 전송 → 보고 → …" 가 끝없이 돌지 않는다.
       const chainDepth = Math.max(0, ...batch.map((r) => r.chain_depth ?? 0));

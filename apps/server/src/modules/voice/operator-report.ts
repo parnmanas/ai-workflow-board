@@ -166,8 +166,12 @@ const DETAIL_LABEL: Record<AnnouncementLanguage, Record<SessionReportKind, strin
 export function composeReportPrompt(
   reports: readonly SessionReport[],
   lang: AnnouncementLanguage,
-  /** `autoSend` — 받는 operator 세션이 묻지 않는 권한 모드로 돈다: 이어서 시킬 일을 제안하지 않고 바로 보낸다. */
-  options: { autoSend?: boolean } = {},
+  /**
+   * `autoSend` — 받는 operator 세션의 권한 모드. `true`: 묻지 않는 모드로 돈다 — 이어서 시킬 일을 제안하지 않고 바로
+   * 보낸다. `false`(기본): 묻는 모드다 — 제안한다. `'unknown'`: AWB 가 모드를 모른다(서버가 방금 다시 떴다) — 보내 보고,
+   * 거절되면 제안한다(보낼 때 AWB 가 매니저에게 모드를 물어 가른다).
+   */
+  options: { autoSend?: boolean | 'unknown' } = {},
 ): string {
   const lines: string[] = [];
   const spoken = reports.filter((r) => !r.viewed);
@@ -187,9 +191,13 @@ export function composeReportPrompt(
       + (decisions ? ' When asked for details, explain what needs a decision and the numbered choices. Do not approve or answer anything in this report. If the user gives only a number before hearing the choices, explain them and confirm first. Pass an explicit user choice on in that user turn with the tool under "Answer with" (AWB refuses it in this report turn).' : ''));
   }
   // 이어서 시킬 일(docs/voice-operator.md "작업 제안" · "자동 전송") — operator 가 묻지 않는 권한 모드로 돌면 바로 보내고,
-  // 아니면 제안만 한다(보내는 것은 사용자다). 되돌리기 어려운 일은 어느 쪽이든 제안으로 남긴다. 승인·질문에 답하는 것은
-  // 이 줄과 무관하다 — 언제나 사용자가 고른 턴에서만 한다.
-  if (options.autoSend) {
+  // 아니면 제안만 한다(보내는 것은 사용자다). 모드를 모르면 보내 보게 한다 — 보낼 때 AWB 가 가른다. 되돌리기 어려운 일은
+  // 어느 쪽이든 제안으로 남긴다. 승인·질문에 답하는 것은 이 줄과 무관하다 — 언제나 사용자가 고른 턴에서만 한다.
+  if (options.autoSend === 'unknown') {
+    lines[0] += lang === 'ko'
+      ? ' 어떤 세션에 이어서 시킬 일이 있으면 먼저 send_session_message 로 보내 보세요 — 이 세션이 권한을 묻지 않는 모드로 돌고 있으면 사용자 승인 없이 전달되고("자동 전송"으로 기록됩니다), 아니면 operator_requires_proposal 로 거절되니 그때 propose_session_prompt 로 제안하세요(사용자가 승인해야 전달됩니다). 요약에 무엇을 어느 세션에 보냈거나 제안했는지 한 문장으로 알리세요. 다만 지우기·머지·배포·재시작·권한이나 키 변경처럼 되돌리기 어려운 일은 보내지 말고 처음부터 propose_session_prompt 로 제안만 남기세요(운영 지침이 정한 예외는 따릅니다). 다른 장비의 세션에도 보내거나 제안할 수 있습니다(보고에 적힌 manager_id를 그대로 쓰세요).'
+      : ' To have a session do follow-up work, try send_session_message first — if this session runs in a no-approval permission mode it goes out without waiting for the user (recorded as an automatic send); otherwise it is refused with operator_requires_proposal, and you then propose it with propose_session_prompt (sent only after the user approves). Say in one sentence what you sent or proposed and where. Do not send work that is hard to undo (deleting, merging, deploying, restarting, changing permissions or keys): propose it from the start (follow any exception in your operating guidance). Sessions on other hosts are fine targets too (use their manager_id as reported).';
+  } else if (options.autoSend) {
     lines[0] += lang === 'ko'
       ? ' 어떤 세션에 이어서 시킬 일이 있으면 send_session_message 로 바로 보내세요 — 이 세션은 권한을 묻지 않는 모드로 돌고 있어 사용자 승인 없이 전달되고("자동 전송"으로 기록됩니다), 결과는 작업 보고로 돌아옵니다. 요약에 무엇을 어느 세션에 보냈는지 한 문장으로 알리세요. 다만 지우기·머지·배포·재시작·권한이나 키 변경처럼 되돌리기 어려운 일은 보내지 말고 propose_session_prompt 로 제안만 남기세요(운영 지침이 정한 예외는 따릅니다). 다른 장비의 세션에도 보낼 수 있습니다(보고에 적힌 manager_id를 그대로 쓰세요).'
       : ' To have a session do follow-up work, send it now with send_session_message — this session runs in a no-approval permission mode, so it goes out without waiting for the user (recorded as an automatic send) and the result returns as a work report. Say in one sentence what you sent and where. Do not send work that is hard to undo (deleting, merging, deploying, restarting, changing permissions or keys): leave a proposal with propose_session_prompt instead, unless your operating guidance makes an exception. Sessions on other hosts are fine targets too (use their manager_id as reported).';

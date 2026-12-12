@@ -311,6 +311,8 @@ const CONFIG_ID_MAX = 128;
 const ELICITATION_CONTENT_MAX_CHARS = 64_000;
 /** prompt 가 `starting` 을 찍은 뒤 매니저가 open 을 끝내기까지 걸릴 수 있는 시간 — 그동안은 list 가 "없다" 고 해도 믿지 않는다. */
 const STARTING_GRACE_MS = RPC_TIMEOUT_MS.open;
+/** 라이브 모드를 매니저에게 다시 묻기까지의 간격 — 답이 없거나 프로세스가 없다고 답한 세션을 계속 묻지 않는다. */
+const LIVE_MODE_PROBE_COOLDOWN_MS = 60_000;
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -476,6 +478,8 @@ export class AgentSessionsService implements OnModuleDestroy {
   private readonly mcpRefs = new Map<string, Map<string, string>>();
   /** 세션 → 사용자의 답을 기다리는 요청들(`PendingSessionInteraction`). */
   private readonly awaiting = new Map<string, Map<string, PendingSessionInteraction>>();
+  /** 세션 → 라이브 모드를 매니저에게 물은 때와, 아직 답을 기다리는 물음(`learnLiveMode`). */
+  private readonly modeProbes = new Map<string, { at: number; pending?: Promise<void> }>();
 
   /**
    * 매니저 프로세스가 사라지면(재시작·self-update·하트비트 TTL) 그 장비의 세션 프로세스도
@@ -2385,6 +2389,60 @@ export class AgentSessionsService implements OnModuleDestroy {
   liveSnapshot(managerId: string, cli: string, sessionId: string): AgentSessionLiveSnapshot | null {
     const state = this.live.get(liveKey(managerId, cli, sessionId));
     return state ? this.snapshot(state) : null;
+  }
+
+  /**
+   * 이 세션의 **라이브 권한 모드를 서버가 모르면** 매니저에게 물어 채운다(`info` — 프로세스가 살아 있으면 그 상태를
+   * 싣는다). 모드는 프로세스가 뜨거나 모드가 바뀔 때만 밀려오고 목록 · 하트비트에는 상태만 실리므로, 서버가 다시 뜬
+   * 뒤에는 누가 그 세션 화면을 열기 전까지 모르는 채로 남는다 — 그러면 묻지 않는 권한 모드의 operator 가 배포 때마다
+   * 제안으로 돌아간다(docs/voice-operator.md "자동 전송").
+   *
+   * 이미 아는 값(매니저가 밀어 보낸 값)은 덮지 않는다 — 그쪽이 더 새롭다. 실패 · 답 없음 · 프로세스 없음은 조용히
+   * "모른다" 로 남긴다(호출자는 모르는 모드를 묻는 모드로 다룬다). 같은 세션은 60초에 한 번만 묻고, 겹친 호출은 같은
+   * 물음을 기다린다. `waitMs` 는 물음을 시작한 때부터 이 호출이 기다릴 상한이다 — 0 이면 묻기만 하고 돌아온다.
+   */
+  async learnLiveMode(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, waitMs = 0): Promise<void> {
+    const key = liveKey(managerId, cli, sessionId);
+    const known = (state: LiveState | undefined) => !!state && (!!state.current_mode || state.config_options.some((o) => o.category === 'mode'));
+    if (known(this.live.get(key))) return;
+    let probe = this.modeProbes.get(key);
+    if (!probe?.pending) {
+      if (probe && Date.now() - probe.at < LIVE_MODE_PROBE_COOLDOWN_MS) return;
+      // 스트림이 없는 매니저는 답할 수 없다 — 붙은 뒤의 호출이 다시 묻게 물은 것으로 치지 않는다.
+      if (!accountId || !this.connectivity.isReachable(managerId)) return;
+      const started: { at: number; pending?: Promise<void> } = { at: Date.now() };
+      started.pending = (async () => {
+        try {
+          const rec = this.requireHost(accountId, managerId, cli);
+          const result = await this.rpc<{ live?: unknown }>(managerId, cli, 'info', { account_id: accountId, session_id: sessionId }, userId);
+          const reported = result?.live && typeof result.live === 'object' ? (result.live as ManagerStatePatch) : null;
+          if (!reported) return; // 프로세스가 없다 — 뜰 때 매니저가 모드를 알린다
+          const state = this.live.get(key) ?? await this.seedState(rec, managerId, cli, sessionId, {
+            cwd: typeof reported.cwd === 'string' ? reported.cwd : '',
+            title: typeof reported.title === 'string' ? reported.title : '',
+            status: typeof reported.status === 'string' && STATUS_SET.has(reported.status) ? reported.status : 'idle',
+            driver_user_id: null,
+          }, reported);
+          if (known(state)) return; // 기다리는 사이에 매니저가 알렸다
+          this.applyPatch(state, {
+            ...(reported.current_mode !== undefined ? { current_mode: reported.current_mode } : {}),
+            ...(Array.isArray(reported.available_modes) ? { available_modes: reported.available_modes } : {}),
+            ...(Array.isArray(reported.config_options) ? { config_options: reported.config_options } : {}),
+          });
+        } catch (err: any) {
+          this.logService.debug('AgentSession', `live mode of ${cli}/${sessionId.slice(0, 8)} not learned: ${err?.message ?? err}`);
+        } finally {
+          started.pending = undefined;
+        }
+      })();
+      this.modeProbes.set(key, started);
+      probe = started;
+    }
+    const left = probe.at + waitMs - Date.now();
+    if (!probe.pending || left <= 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([probe.pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, left); })]);
+    if (timer) clearTimeout(timer);
   }
 
   messageChainDepth(managerId: string, cli: string, sessionId: string): number {

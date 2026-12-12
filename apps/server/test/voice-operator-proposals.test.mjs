@@ -109,7 +109,8 @@ test('an operator proposes work for a session; it reaches the session only after
   // 1. 보고에 세션 참조와 제안 안내가 실린다.
   const report = await waitFor(() => requests.find((r) => r.op === 'prompt' && r.session_id === 'op-1'), 'report prompt to the operator');
   assert.ok(report.text.includes(`세션: manager_id="${host.id}", cli="codex", session_id="sess-work"`), report.text);
-  assert.match(report.text, /propose_session_prompt 로 제안하세요 — 사용자가 승인해야 전달됩니다/);
+  // 이 operator 는 권한 모드를 보고한 적이 없다 — 안내는 "보내 보고 거절되면 제안" 이다(voice-operator-auto-send.test.mjs).
+  assert.match(report.text, /operator_requires_proposal 로 거절되니 그때 propose_session_prompt 로 제안하세요\(사용자가 승인해야 전달됩니다\)/);
 
   // 2. 보고 턴 — 제안은 남는다. 아무것도 보내지 않는다.
   await relay('claude', 'op-1', [{ type: 'turn', payload: { phase: 'started' }, turn_id: report.turn_id }], { status: 'busy', reason: 'turn_started' });
