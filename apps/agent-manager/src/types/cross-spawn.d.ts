@@ -5,7 +5,10 @@
 // `shell: true` 는 인자를 escape 없이 이어붙여(DEP0190) codex 의 inline-TOML `-c`
 // attribution 인자를 망가뜨린다.
 declare module 'cross-spawn' {
-  import type { ChildProcess, SpawnOptions } from 'node:child_process';
+  import type { ChildProcess, SpawnOptions, SpawnSyncOptions, SpawnSyncReturns } from 'node:child_process';
   function spawn(command: string, args?: readonly string[], options?: SpawnOptions): ChildProcess;
+  namespace spawn {
+    function sync(command: string, args?: readonly string[], options?: SpawnSyncOptions): SpawnSyncReturns<string | Buffer>;
+  }
   export = spawn;
 }

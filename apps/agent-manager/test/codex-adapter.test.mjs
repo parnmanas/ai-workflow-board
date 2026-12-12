@@ -38,7 +38,14 @@ test('Codex declares native MCP without claiming persistent-session support', ()
   assert.equal(adapter.has(ADAPTER_CAPABILITIES.PERSISTENT_SESSION), false);
 });
 
-test('listModels returns the visible account-aware Codex model cache', async () => {
+// Without app-server (here: no codex binary) listModels falls back to the cache.
+// codex-model-list.test.mjs covers app-server model/list itself.
+function withoutAppServer(adapter) {
+  adapter.resolveBin = () => join(tmpdir(), 'awb-no-codex-binary');
+  return adapter;
+}
+
+test('listModels falls back to the visible account-aware Codex model cache', async () => {
   const home = await freshDir();
   process.env.CODEX_HOME = home;
   await fsp.writeFile(join(home, 'models_cache.json'), JSON.stringify({
@@ -50,7 +57,7 @@ test('listModels returns the visible account-aware Codex model cache', async () 
     ],
   }));
 
-  assert.deepEqual(await new CodexCliAdapter().listModels(), [
+  assert.deepEqual(await withoutAppServer(new CodexCliAdapter()).listModels(), [
     'gpt-5.6-sol',
     'gpt-5.6-terra',
   ]);
@@ -59,7 +66,7 @@ test('listModels returns the visible account-aware Codex model cache', async () 
 test('listModels degrades to free-text mode when Codex has no cache yet', async () => {
   const home = await freshDir();
   process.env.CODEX_HOME = home;
-  assert.deepEqual(await new CodexCliAdapter().listModels(), []);
+  assert.deepEqual(await withoutAppServer(new CodexCliAdapter()).listModels(), []);
 });
 
 test('buildOneshotSpawn adds ticket attribution as a self-contained TOML config override (ticket 702d0ebe)', async () => {

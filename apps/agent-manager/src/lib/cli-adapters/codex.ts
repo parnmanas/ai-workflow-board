@@ -12,6 +12,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { resolveCliBin } from '../cli-resolver.js';
+import { AGENT_MANAGER_HOME } from '../constants.js';
+import { log } from '../logging.js';
+import { codexAppServerModels, newestCodexModelCache } from './codex-models.js';
 import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
 import {
   ROTATING_LOGIN_FILE,
@@ -550,26 +553,19 @@ export class CodexCliAdapter extends CliAdapter {
   }
 
   /**
-   * Codex has no public `codex models` CLI command, but its official app-server
-   * protocol exposes `model/list` and persists the account-aware result in
-   * `$CODEX_HOME/models_cache.json`. Read that CLI-owned cache so the manager
-   * can report exactly the same visible model ids as Codex's own picker,
-   * without hardcoding a catalog or starting an interactive session at boot.
+   * The models Codex's own picker offers for the operator's login: the official
+   * app-server `model/list`, which uses the installed client. If app-server cannot
+   * answer, fall back to the newest `models_cache.json` of that same Codex
+   * account. See codex-models.ts for why the operator's own cache alone went stale.
    */
   async listModels(): Promise<string[]> {
-    const codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex');
-    try {
-      const raw = await fsp.readFile(join(codexHome, 'models_cache.json'), 'utf8');
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed?.models)) return [];
-      const models: string[] = parsed.models
-        .filter((entry: any) => entry?.visibility !== 'hide')
-        .map((entry: any) => String(entry?.slug || entry?.model || '').trim())
-        .filter((model: string) => !!model);
-      return [...new Set<string>(models)];
-    } catch {
-      return [];
-    }
+    const mainHome = process.env.CODEX_HOME ?? join(homedir(), '.codex');
+    let bin = 'codex';
+    try { bin = this.resolveBin(); } catch { /* fall through to the literal name */ }
+    const live = await codexAppServerModels(bin, { ...process.env, CODEX_HOME: mainHome }, homedir());
+    if (live.models?.length) return live.models;
+    if (live.error && live.error !== 'ENOENT') log(`codex model/list failed (${live.error}); using the newest models_cache.json`);
+    return newestCodexModelCache(mainHome, join(AGENT_MANAGER_HOME, 'session-homes', 'codex'));
   }
 
   configDirEnv(): string {

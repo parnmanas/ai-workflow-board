@@ -12,6 +12,8 @@ import { oneshotCapabilities } from '../shared-capabilities.js';
 import { codexLogin } from './login.js';
 import { codexSessionStore } from './sessions.js';
 import { resolveAcpAdapter } from '../bundled-acp.js';
+import { codexCoreOverride } from './core-path.js';
+import { log } from '../../logging.js';
 
 export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME?.trim() || join(homedir(), '.codex');
@@ -101,6 +103,15 @@ export const codexModule = defineCliModule({
       // codex-acp: 매니저 프로세스에는 브라우저가 없다 — ChatGPT 브라우저 로그인 auth
       // method 를 숨겨 어댑터가 장비의 codex 로그인(auth.json)이나 API 키만 쓰게 한다.
       if (env.NO_BROWSER === undefined) env.NO_BROWSER = '1';
+      // Run the installed codex when it is newer than codex-acp's bundled core: OpenAI
+      // lists new models (gpt-6.3-astra) only to newer clients. See core-path.ts.
+      if (!env.CODEX_PATH) {
+        const core = codexCoreOverride();
+        if (core) {
+          env.CODEX_PATH = core;
+          log(`[codex-acp] using the installed codex ${core}: newer than the adapter's bundled core`);
+        }
+      }
       // codex-acp otherwise discards ACP MCP entries already present in config.toml.
       // The shared credential home contains an `awb` entry for managed runtimes;
       // each native session must override it with its own X-AWB-Session-Id headers.

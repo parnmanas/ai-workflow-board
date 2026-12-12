@@ -340,6 +340,16 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
   - **어댑터는 두 패키지 모두 `@agentclientprotocol/*`** — zed-industries 의 codex-acp 는 2026-07 에 archive 됐고 옛 Codex
     코어(rust-v0.137)라 새 모델을 "requires a newer version of Codex" 로 거부한다. `@agentclientprotocol/codex-acp` 는
     설치된 codex CLI 와 같은 세대의 `@openai/codex` 를 번들한다.
+  - **codex 코어는 설치된 codex 가 더 새면 그것을 쓴다.** OpenAI 는 새 모델을 새 클라이언트에만 내려준다. 2026-12-12에는
+    codex-acp 2.14.0의 번들 코어가 `@openai/codex ^0.176.0`(npm 에선 0.176.x)이었다. 그래서 같은 계정이어도 `model/list` 에
+    `gpt-6.3-astra` 가 없었고, 설치된 codex 0.177.1 에는 있었다. 세션의 모델 선택지가 모든 화면의 목록이 되므로
+    (`HostModelsService`) 모든 호스트에서 astra 가 보이지 않았다. 지금은 매니저가 세션을 띄울 때
+    설치된 codex(`codex --version`)가 실행할 codex-acp 의 번들 `@openai/codex` 보다 새면 `CODEX_PATH` 로 그것을 넘긴다
+    (`clis/codex/core-path.ts`). 같거나 오래됐거나 버전을 못 읽으면 번들 코어를 그대로 쓰고, 매니저 환경에 `CODEX_PATH` 가 있으면 그 값이 우선한다.
+    매니저 로그의 `[codex-acp] using the installed codex …` 줄이 교체를 알린다.
+  - 하트비트의 codex 모델 열거(`listModels`)도 같은 이유로 운영자 홈의 `models_cache.json` 만 읽지 않는다. 설치된 codex 의
+    app-server `model/list` 를 먼저 묻는다. 실패하면 같은 계정(`identity`)의 캐시 중 가장 최근 것을 쓰며, 운영자 홈과
+    `session-homes/codex/*` 가 후보다(`cli-adapters/codex-models.ts`). 다른 계정의 캐시는 섞지 않는다.
   env 는 매니저 프로세스 그대로(운영자 CLI 홈), AWB MCP 서버는 매니저 키로 주입. codex 에는 `NO_BROWSER=1` 을 더해
   브라우저 로그인 auth method 를 숨긴다. `session/new`/`load` 가 auth required(-32000) 로 거부되면 환경에 API 키가 있을 때
   api-key 계열 ACP `authenticate` 를 한 번 시도하고, 아니면 "장비에서 `<cli> login` 하거나 credential 을 묶으라" 는 오류를 낸다.
