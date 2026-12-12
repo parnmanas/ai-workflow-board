@@ -521,6 +521,9 @@ AgentSessionsService.decidePermission / answerElicitation → 매니저 op 'perm
   4. 요청이 아직 미결이고(`request_gone`) 고른 선택지·값이 그 요청의 것이다(`option_unknown` · `choice_unknown` ·
      `field_missing`) — 자유 형식으로 승인을 만들어 내지 못한다.
   전할 때마다 operator · 사용자 · operator 턴 · 요청 · 고른 것을 `Voice` 로그에 남긴다.
+  이 조건은 operator 세션의 권한 모드와 **무관하다** — 묻지 않는 모드로 도는 operator 가 작업 지시는 보고 턴에서 바로
+  보내도(아래 "자동 전송"), 다른 세션의 권한 요청 · 질문에 답하는 것과 제안을 말로 승인받아 보내는 것은 여전히 사용자
+  턴에서만이다. 권한 요청은 그 세션의 사용자가 정하라고 올라온 것이라, 대신 정할 근거가 operator 의 모드에서 나오지 않는다.
 - **짧은 숫자는 잘못 들린다** — 실측으로 가짜 마이크의 "1번." 을 ragnar ASR 이 "일반." 으로 적었다("이번만" ↔ "2번만"도
   같은 소리). 그래서 지침이 "답이 숫자 하나뿐이거나 선택지 이름과 정확히 맞지 않으면 전하기 전에 한 번 확인하고 '네' 를
   들은 뒤 전한다" 를 가르친다. 선택지 이름("이번만 허용해")으로 답하면 바로 전한다.
@@ -578,9 +581,6 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
 - 화면: 새 제안은 어느 화면에서든 토스트(누르면 그 세션으로), 세션 화면 위에 제안 카드(글 원문 · Send · Dismiss, 대기 중이면
   Cancel, 실패면 Retry). operator 세션 화면에도 그 operator 가 낸 제안이 대상과 함께 보인다.
 - **시킨 작업의 결과는 시킨 operator 에게 돌아간다** — 보낸 턴(`delivered_turn_id`)이 끝나면(실패 · 그 턴의 승인/질문 대기도)
-  이 조건은 operator 세션의 권한 모드와 **무관하다** — 묻지 않는 모드로 도는 operator 가 작업 지시는 보고 턴에서 바로
-  보내도(아래 "자동 전송"), 다른 세션의 권한 요청 · 질문에 답하는 것과 제안을 말로 승인받아 보내는 것은 여전히 사용자
-  턴에서만이다. 권한 요청은 그 세션의 사용자가 정하라고 올라온 것이라, 대신 정할 근거가 operator 의 모드에서 나오지 않는다.
   그 보고에 `delegated` 를 달아 같은 호스트 · 최근 대화 순서보다 먼저 **제안한 operator** 에게 보낸다(닿지 못하면 평소 순서로).
   보고에는 "· 네가 시킨 작업" 표시와 보낸 작업 원문이 실리고, operator 는 결과를 옮기지 말고 1~2문장으로 요약하라는 안내를 받는다.
   같은 세션의 다음 보고가 줄 선 이 결과를 대신하지 않는다(`mergeReport`). 소리 · 마이크 설정과 무관하게 operator 의 문맥에는
@@ -611,6 +611,54 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
   세션으로 보내는 것은 평소의 세션 간 메시지 규칙(사람 승인 없음 · 3단계 상한)을 따른다.
 - 회귀: `apps/server/test/voice-operator-delegation.test.mjs`(보고 턴 거절 · 사용자 턴 전송 · 바쁜 세션 대기 · 결과와 승인
   대기가 맡긴 operator 에게 · 다른 operator 로 권한이 넘어가지 않음), `apps/client/test/operator-instructions.test.mjs`(전사 라벨).
+
+#### 자동 전송 — 묻지 않는 권한 모드의 operator 는 사용자의 말이 없는 턴에서도 바로 보낸다 (2026-12-12)
+
+operator 가 보고를 보고 "그 세션에 이어서 이걸 시키자" 고 할 때마다 제안 카드의 Send 를 눌러 달라고 하면, 사용자는 일을
+맡겨 놓고도 계속 화면 앞에 있어야 한다. 그런데 사람에게 묻지 않는 권한 모드(claude `bypassPermissions`, codex
+`agent-full-access`)로 도는 operator 세션은 이미 확인 없이 명령을 실행하고 파일을 고친다 — 그 세션이 다른 세션에 일을
+보낼 때만 Send 를 기다리게 하는 것은 막는 것이 없는 확인이다. 그래서 그 모드의 operator 는 **사용자의 말이 없는 턴에서도**
+`send_session_message` 로 바로 보낸다(2026-12-12 사용자 결정: "bypass permission 이면 그냥 보내야지").
+
+- **적용되는 턴**: 작업 보고 턴 · 호스트 점검 턴 · 연결 앱(ChatGPT 등)이나 다른 세션 · 다른 operator 가 보낸 메시지로 도는
+  턴 · AWB 가 종류를 모르는 턴(서버가 턴 도중에 다시 떴다). 사용자가 시작한 턴은 그대로 직접 위임이다.
+- **판단 근거는 operator 세션의 라이브 권한 모드 하나다**(`voice/operator-autonomy.ts` `unattendedSessionMode`,
+  `OperatorReportService.unattendedMode`). 매니저가 보고한 어댑터의 mode(`current_mode`)와 category `mode` 설정값을 보고,
+  CLI 마다 "묻지 않는" 값은 서버 CLI 카탈로그의 `sessions.unattended_modes` 에 둔다(매니저 실행 옵션 `__permission_mode` 의
+  `--dangerously-…` 선택지와 같아야 한다 — `apps/agent-manager/test/cli-catalog-contract.test.mjs` 가 강제한다). 저장된 실행
+  설정(`config_defaults.__permission_mode`)은 보지 않는다 — "띄울 때 걸 값" 이라, 사용자가 세션 화면에서 모드를 바꾸면
+  프로세스의 실제 모드와 달라진다. **모르면 제안으로 돌아간다**: 라이브 상태가 없거나, 모드를 보고받지 못했거나, 두 값이
+  서로 다르거나, 그런 모드가 없는 CLI(opencode · hermes)면 `operator_requires_proposal`.
+- **기록**: 직접 위임과 같은 행(`AgentSessionPromptProposal`)이고 `decided_via: 'auto'` · `decided_by: null`(사람이 정하지
+  않았다) · `origin`(`report` · `host_check` · `task` · `unknown`) · `chain_depth` 가 남는다. operator 의
+  `list_session_prompt_proposals` 는 자동 전송을 24시간 동안 보여 준다(그 밖의 결정은 2시간) — 사용자가 나중에 "스스로 뭘
+  보냈어?" 를 물을 수 있게. 도구 응답에도 `via: 'auto'` 와 `chain_depth` 가 실린다.
+- **받는 세션**: 프롬프트 첫 줄이 `[AWB 오퍼레이터 작업] <이름> — 자동 전송` 이다. 화면은 "🧭 <이름> 자동 전송 · 사용자 승인
+  없음" 으로 그린다 — 받는 세션도 사용자도 그 글을 사람이 시키거나 보지 않았다는 것을 안다. 배달은 제안과 같은 길이라
+  대상이 턴 중이면 그 턴이 끝날 때 가고(`queued`, 화면에 대기 카드와 Cancel), 결과는 "네가 시킨 작업(<이름>, 자동 전송)"
+  보고로 보낸 operator 에게 돌아온다.
+- **3번까지만 이어진다.** 사람의 말 없이 이어진 전송의 깊이를 센다(`CHAIN_DEPTH_CAP = 3`, 세션 간 메시지와 같은 상한 ·
+  같은 `messageChainDepth`). 자동 전송은 보낸 operator 턴의 깊이 + 1 을 행(`chain_depth`)에 남겨 받는 턴에 싣고, 그 턴의
+  보고는 그 깊이를 실어(`SessionReport.chain_depth`) operator 의 보고 턴이 물려받는다. 그래서 "보고 → 자동 전송 → 보고 →
+  자동 전송 …" 은 세 번째 전송 뒤의 보고 턴에서 `message_chain_limit` 로 멈춘다 — 그때도 제안은 남길 수 있다. 사용자가
+  operator 나 그 세션에 말을 걸면 깊이는 0 으로 돌아간다. 사용자가 승인한 제안과 직접 위임은 사람이 정한 것이라 0 에서
+  시작한다. 깊이는 메모리의 세션 상태에 있으므로 서버가 다시 뜨면 0 으로 돌아가되, 줄 서 있는 전송은 행의 값으로 간다.
+- **그대로인 것**: 자기 자신에게 보내기 금지(`self_message`) · 다른 사람이 모는 세션 금지(`session_driver_mismatch` ·
+  `not_this_user`) · 대상 호스트 연결 확인. **답 전하기는 바뀌지 않았다** — `answer_session_permission` ·
+  `answer_session_question` · `send_session_prompt_proposal` 은 묻지 않는 모드에서도 사용자가 시작한 턴에서만이다(위
+  "말로 답하기").
+- **되돌리기 어려운 일은 서버가 가르지 않는다 — 지침이 가른다.** 프롬프트 글에서 "지우기 · 머지 · 배포 · 재시작 · 권한이나 키
+  변경" 을 서버가 알아볼 방법은 없다. 지침의 고정 부분("다른 세션에 일 시키기")과 보고 안내, 도구 설명이 같은 말을 한다:
+  그런 일은 권한 모드와 상관없이 사용자의 말이 없는 턴에서 바로 보내지 말고 `propose_session_prompt` 로 제안한다(운영
+  지침의 예외 — 완료 기본값이 deploy 인 프로젝트의 배포 — 는 따른다).
+- **지침과 안내가 같이 바뀌었다.** 지침이 "보고 턴에서는 제안만" 이라고 하는 동안에는 operator 가 서버가 허락해도 계속
+  제안을 썼다. 지침은 판이 바뀌므로 떠 있는 operator 도 다음 새 턴 앞에 새 전문을 받는다(위 "지침"의 3). 보고 프롬프트의
+  안내 한 줄은 보낼 때 그 operator 의 모드를 보고 고른다(`composeReportPrompt(…, { autoSend })`): 묻지 않는 모드면
+  "send_session_message 로 바로 보내세요", 아니면(모르는 경우 포함) "propose_session_prompt 로 제안하세요".
+- 회귀: `apps/server/test/voice-operator-auto-send.test.mjs`(모드 규칙 · 권한을 묻는 모드의 거절 · 보고 턴 전송과 기록 ·
+  답 전하기는 여전히 거절 · 결과 보고 · 3번 상한과 그 뒤의 제안 · 사용자 턴이 고리를 푼다 · 바쁜 세션 대기 · 다른 operator 가
+  보낸 작업 턴), `apps/server/test/operator-instructions.test.mjs`(지침의 두 항목이 섞이지 않는다),
+  `apps/client/test/operator-instructions.test.mjs`(전사 라벨).
 
 ### 호스트 세션 정기 점검
 
@@ -666,54 +714,6 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 | 이벤트 | 조건 | 대상 | 예 |
 |---|---|---|---|
 | 세션 턴 종료·오류·승인/질문 대기 | 언제나 operator 에게 보고. 소리는 사용자가 그 세션을 보고 있지 않을 때만 | driver | **operator 의 요약**(위 "작업 보고"). operator 가 없으면: "롤프 클로드 세션 '배포 스크립트' 작업이 끝났어요."(턴 30초 이상) · "… 세션에서 확인이 필요해요." · "… 세션이 오류로 멈췄어요." |
-#### 자동 전송 — 묻지 않는 권한 모드의 operator 는 사용자의 말이 없는 턴에서도 바로 보낸다 (2026-12-12)
-
-operator 가 보고를 보고 "그 세션에 이어서 이걸 시키자" 고 할 때마다 제안 카드의 Send 를 눌러 달라고 하면, 사용자는 일을
-맡겨 놓고도 계속 화면 앞에 있어야 한다. 그런데 사람에게 묻지 않는 권한 모드(claude `bypassPermissions`, codex
-`agent-full-access`)로 도는 operator 세션은 이미 확인 없이 명령을 실행하고 파일을 고친다 — 그 세션이 다른 세션에 일을
-보낼 때만 Send 를 기다리게 하는 것은 막는 것이 없는 확인이다. 그래서 그 모드의 operator 는 **사용자의 말이 없는 턴에서도**
-`send_session_message` 로 바로 보낸다(2026-12-12 사용자 결정: "bypass permission 이면 그냥 보내야지").
-
-- **적용되는 턴**: 작업 보고 턴 · 호스트 점검 턴 · 연결 앱(ChatGPT 등)이나 다른 세션 · 다른 operator 가 보낸 메시지로 도는
-  턴 · AWB 가 종류를 모르는 턴(서버가 턴 도중에 다시 떴다). 사용자가 시작한 턴은 그대로 직접 위임이다.
-- **판단 근거는 operator 세션의 라이브 권한 모드 하나다**(`voice/operator-autonomy.ts` `unattendedSessionMode`,
-  `OperatorReportService.unattendedMode`). 매니저가 보고한 어댑터의 mode(`current_mode`)와 category `mode` 설정값을 보고,
-  CLI 마다 "묻지 않는" 값은 서버 CLI 카탈로그의 `sessions.unattended_modes` 에 둔다(매니저 실행 옵션 `__permission_mode` 의
-  `--dangerously-…` 선택지와 같아야 한다 — `apps/agent-manager/test/cli-catalog-contract.test.mjs` 가 강제한다). 저장된 실행
-  설정(`config_defaults.__permission_mode`)은 보지 않는다 — "띄울 때 걸 값" 이라, 사용자가 세션 화면에서 모드를 바꾸면
-  프로세스의 실제 모드와 달라진다. **모르면 제안으로 돌아간다**: 라이브 상태가 없거나, 모드를 보고받지 못했거나, 두 값이
-  서로 다르거나, 그런 모드가 없는 CLI(opencode · hermes)면 `operator_requires_proposal`.
-- **기록**: 직접 위임과 같은 행(`AgentSessionPromptProposal`)이고 `decided_via: 'auto'` · `decided_by: null`(사람이 정하지
-  않았다) · `origin`(`report` · `host_check` · `task` · `unknown`) · `chain_depth` 가 남는다. operator 의
-  `list_session_prompt_proposals` 는 자동 전송을 24시간 동안 보여 준다(그 밖의 결정은 2시간) — 사용자가 나중에 "스스로 뭘
-  보냈어?" 를 물을 수 있게. 도구 응답에도 `via: 'auto'` 와 `chain_depth` 가 실린다.
-- **받는 세션**: 프롬프트 첫 줄이 `[AWB 오퍼레이터 작업] <이름> — 자동 전송` 이다. 화면은 "🧭 <이름> 자동 전송 · 사용자 승인
-  없음" 으로 그린다 — 받는 세션도 사용자도 그 글을 사람이 시키거나 보지 않았다는 것을 안다. 배달은 제안과 같은 길이라
-  대상이 턴 중이면 그 턴이 끝날 때 가고(`queued`, 화면에 대기 카드와 Cancel), 결과는 "네가 시킨 작업(<이름>, 자동 전송)"
-  보고로 보낸 operator 에게 돌아온다.
-- **3번까지만 이어진다.** 사람의 말 없이 이어진 전송의 깊이를 센다(`CHAIN_DEPTH_CAP = 3`, 세션 간 메시지와 같은 상한 ·
-  같은 `messageChainDepth`). 자동 전송은 보낸 operator 턴의 깊이 + 1 을 행(`chain_depth`)에 남겨 받는 턴에 싣고, 그 턴의
-  보고는 그 깊이를 실어(`SessionReport.chain_depth`) operator 의 보고 턴이 물려받는다. 그래서 "보고 → 자동 전송 → 보고 →
-  자동 전송 …" 은 세 번째 전송 뒤의 보고 턴에서 `message_chain_limit` 로 멈춘다 — 그때도 제안은 남길 수 있다. 사용자가
-  operator 나 그 세션에 말을 걸면 깊이는 0 으로 돌아간다. 사용자가 승인한 제안과 직접 위임은 사람이 정한 것이라 0 에서
-  시작한다. 깊이는 메모리의 세션 상태에 있으므로 서버가 다시 뜨면 0 으로 돌아가되, 줄 서 있는 전송은 행의 값으로 간다.
-- **그대로인 것**: 자기 자신에게 보내기 금지(`self_message`) · 다른 사람이 모는 세션 금지(`session_driver_mismatch` ·
-  `not_this_user`) · 대상 호스트 연결 확인. **답 전하기는 바뀌지 않았다** — `answer_session_permission` ·
-  `answer_session_question` · `send_session_prompt_proposal` 은 묻지 않는 모드에서도 사용자가 시작한 턴에서만이다(위
-  "말로 답하기").
-- **되돌리기 어려운 일은 서버가 가르지 않는다 — 지침이 가른다.** 프롬프트 글에서 "지우기 · 머지 · 배포 · 재시작 · 권한이나 키
-  변경" 을 서버가 알아볼 방법은 없다. 지침의 고정 부분("다른 세션에 일 시키기")과 보고 안내, 도구 설명이 같은 말을 한다:
-  그런 일은 권한 모드와 상관없이 사용자의 말이 없는 턴에서 바로 보내지 말고 `propose_session_prompt` 로 제안한다(운영
-  지침의 예외 — 완료 기본값이 deploy 인 프로젝트의 배포 — 는 따른다).
-- **지침과 안내가 같이 바뀌었다.** 지침이 "보고 턴에서는 제안만" 이라고 하는 동안에는 operator 가 서버가 허락해도 계속
-  제안을 썼다. 지침은 판이 바뀌므로 떠 있는 operator 도 다음 새 턴 앞에 새 전문을 받는다(위 "지침"의 3). 보고 프롬프트의
-  안내 한 줄은 보낼 때 그 operator 의 모드를 보고 고른다(`composeReportPrompt(…, { autoSend })`): 묻지 않는 모드면
-  "send_session_message 로 바로 보내세요", 아니면(모르는 경우 포함) "propose_session_prompt 로 제안하세요".
-- 회귀: `apps/server/test/voice-operator-auto-send.test.mjs`(모드 규칙 · 권한을 묻는 모드의 거절 · 보고 턴 전송과 기록 ·
-  답 전하기는 여전히 거절 · 결과 보고 · 3번 상한과 그 뒤의 제안 · 사용자 턴이 고리를 푼다 · 바쁜 세션 대기 · 다른 operator 가
-  보낸 작업 턴), `apps/server/test/operator-instructions.test.mjs`(지침의 두 항목이 섞이지 않는다),
-  `apps/client/test/operator-instructions.test.mjs`(전사 라벨).
-
 | operator 세션 턴 종료 | 그 operator 화면을 보고 있지 않음 | driver | operator 의 답(`operator_reply`) |
 | `orchestration_update` status `completed` / `failed` / `cancelled` | — | 미션 `created_by` | "미션 '…'이 끝났어요. 12개 중 12개 성공." |
 | 미션 사용자 확인 대기 | — | 기존 confirm-notify 수신자 | "미션 '…'에서 확인이 필요해요." |
