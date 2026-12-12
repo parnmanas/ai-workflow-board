@@ -78,6 +78,7 @@ jobs:
           VERSION_NAME: ${{ steps.plan.outputs.version_name }}
         run: ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease -PawbRequireSigning=true -PawbVersionCode="$VERSION_CODE" -PawbVersionName="$VERSION_NAME"
       - name: Verify signature and publish complete release
+        id: publish
         if: steps.plan.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,3 +87,13 @@ jobs:
       - name: Remove temporary signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/awb-release.jks" "$RUNNER_TEMP/awb-storepass" "$RUNNER_TEMP/awb-keypass"
+      - name: Preserve verified APK and manifest on failure
+        if: failure() && steps.publish.outputs.verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-build-${{ steps.plan.outputs.version_code }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/android-release/awb-android.apk
+            ${{ runner.temp }}/android-release/awb-android-release.json
+          if-no-files-found: error
+          retention-days: 14

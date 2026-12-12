@@ -220,10 +220,15 @@ GitHub 예약 실행은 지연될 수 있다. Actions → **Publish Android APK*
 - 변경이 있으면 웹/네이티브 계약 테스트, Android 단위 테스트와 린트를 통과한 **서명된 release APK**만 게시한다.
   `versionName`은 소스 기본값에 `+versionCode`를 붙인다. 버전을 저장소에 다시 커밋하지 않는다.
 - 기존 설치본과 같은 인증서·패키지인지, APK 안의 버전이 계획과 맞는지 검사한다. 키가 없거나 다르면 실패한다.
-- `android-build-<versionCode>` 초안에 `awb-android.apk`와 `awb-android-release.json`을 올린 뒤 크기·SHA-256을 확인하고
-  공개/Latest로 바꾼다. AWB 설정·자료실의 기존 다운로드 버튼은 이 릴리스를 자동으로 가리키므로 서버 기능 추가가 필요 없다.
-- 동시에 두 번 게시하지 않도록 workflow concurrency로 직렬화한다. 업로드 실패는 초안으로 남아 같은 커밋 재실행 시
-  같은 버전으로 재시도한다. 게시 성공 뒤에는 동일 앱 내용의 재빌드를 건너뛴다. API 오류를 "기존 릴리스 없음"으로 처리하지 않는다.
+- GitHub의 [태그별 REST 조회](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name)는 공개 릴리스만 찾는다.
+  초안 생성 응답이나 릴리스 목록에서 `android-build-<versionCode>`의 숫자 ID를 얻어 업로드와 공개에 계속 사용한다.
+  같은 커밋의 최신 초안은 검증된 파일을 재사용하고 빠진 파일만 올린다. 내용이 다른 파일은 덮어쓰지 않는다.
+- 공개 직전에 초안 ID, 태그와 대상 커밋, 소스 지문, 버전, 인증서, 두 파일의 크기·SHA-256을 다시 확인한다.
+  이미 더 높은 버전이 공개됐거나 같은 이름의 Git 태그가 다른 커밋을 가리키면 중단한다.
+  ID로 공개한 뒤 같은 ID가 정식 릴리스와 `releases/latest` 양쪽에 나타나고 Git 태그가 빌드 커밋을 가리켜야 성공이다.
+- 동시 실행은 workflow concurrency로 직렬화한다. 네트워크 오류나 5xx가 발생하면 상태를 다시 확인한다.
+  초안 생성 응답이 유실되면 목록에서 찾으며, 업로드와 공개는 초안 상태를 확인한 뒤에만 제한적으로 재시도한다.
+  공개가 확인되면 Latest 반영을 기다린다. 403·404는 즉시 실패한다. 게시 성공 뒤에는 같은 입력의 재빌드를 건너뛴다.
   예전 수동 릴리스에는 메타데이터가 없으므로 해당 태그의 Android 파일과 Gradle 버전을 기준으로 시작한다.
 
 GitHub 저장소 설정에 기존 설치본의 키를 등록한다(새 키를 만들면 덮어 설치할 수 없다):
@@ -235,8 +240,24 @@ GitHub 저장소 설정에 기존 설치본의 키를 등록한다(새 키를 �
 | Secret | `AWB_ANDROID_KEY_PASSWORD` | `awb` alias의 키 암호 |
 | Variable | `AWB_ANDROID_CERT_SHA256` | 기존 배포 APK 서명 인증서의 SHA-256 |
 
-키와 암호는 runner 임시 파일(0600)로만 복원하고 종료 시 삭제한다. 실패는 Actions 실행 기록에 남고, 다운로드는 마지막
-성공 릴리스를 유지한다. 키 교체·버전 충돌을 해결한 뒤 수동 실행으로 재시도할 수 있다. `main` 이외의 ref에서는 게시하지 않는다.
+키와 암호는 runner 임시 파일(0600)로만 복원하고 종료 시 삭제한다. 서명·패키지·버전 검증 뒤 게시 작업이 실패하면
+Actions가 `awb-android.apk`와 `awb-android-release.json` 두 파일만 14일간 보존한다. `main` 이외의 ref에서는 게시하지 않는다.
+
+### 업로드 완료 후 게시 실패 복구
+
+1. 실패한 실행의 계획에서 커밋 SHA와 버전을 확인한다. `gh api --paginate repos/{owner}/{repo}/releases`에서
+   해당 릴리스 ID와 공개 상태를 확인한다. 공개됐다면 같은 ID인지, Latest와 다운로드가 반영됐는지 확인한다.
+   더 높은 버전이 공개된 경우 예전 릴리스를 Latest로 지정하지 않는다.
+2. 두 파일 모두 있는 초안이면 해당 실행의 artifact를 별도 폴더에 푼다. artifact가 없으면 초안의 각 자산을
+   `gh api -H 'Accept: application/octet-stream' repos/{owner}/{repo}/releases/assets/<자산 ID>`로 내려받는다.
+   파일이 모자라면 일반 배포 워크플로를 다시 실행한다.
+3. 최신 `main`에서 Android build-tools 36.0.0, `ANDROID_HOME`, 저장소 변수의 `AWB_ANDROID_CERT_SHA256`을 준비하고
+   아래 명령을 실행한다. 원래 커밋의 지문과 버전을 다시 계산하고 APK 서명과 원격 파일을 대조한다.
+   검증에 성공하면 지정한 초안을 **즉시 공개**한다. 새 초안 생성이나 파일 교체는 하지 않는다.
+
+```sh
+node scripts/android-release.mjs recover <두-파일이-있는-폴더> <릴리스-ID> <실행-로그의-40자리-커밋-SHA>
+```
 
 변경 판정·버전·서명 검증 회귀: `node --test scripts/test/android-release.test.mjs`.
 
