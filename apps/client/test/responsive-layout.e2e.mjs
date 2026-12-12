@@ -561,9 +561,13 @@ test('mobile header keeps Mode/Model/Effort visible, folds the rest into the men
     await page.setViewportSize(size);
     await expect(input).toHaveValue('회전해도 작성 중인 내용은 유지합니다');
     await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeVisible();
-    await expectFits(page);
-    const box = await input.boundingBox();
-    expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+    // The shell changes between its phone and desktop layouts from a media-query listener after the
+    // resize; measure again until that change has rendered.
+    await expect(async () => {
+      await expectFits(page);
+      const box = await input.boundingBox();
+      expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+    }).toPass({ timeout: 5_000 });
   }
   await page.getByRole('button', { name: 'Open navigation' }).click();
   await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();

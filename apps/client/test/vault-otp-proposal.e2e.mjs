@@ -165,10 +165,12 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
     await expect(card.getByRole('note')).toHaveCount(0);
 
     // The whole page stays in order at both widths: nothing runs off the side, no control overlaps another.
+    // The app shell switches to its phone layout from a media-query listener after the resize, so the
+    // measurement repeats until that switch has rendered (CI measured the desktop shell at 390 px).
     for (const [name, width, height] of [['desktop-1280', 1280, 900], ['phone-390', 390, 844]]) {
       await page.setViewportSize({ width, height });
       await expect(card).toBeVisible();
-      const layout = await page.evaluate(() => {
+      await expect.poll(() => page.evaluate(() => {
         const overflow = [...document.querySelectorAll('.personal-vault-card *')].filter(node => {
           const box = node.getBoundingClientRect();
           return box.width > 0 && (box.right > window.innerWidth + 1 || box.left < -1);
@@ -184,8 +186,7 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
         const aligned = rows.every(row => [...row.children].slice(0, columns.length).every((cell, i) => Math.abs(cell.getBoundingClientRect().left - columns[i]) <= 1));
         const labelled = [...document.querySelectorAll('.personal-vault-field dt')].every(label => label.getBoundingClientRect().width > 1);
         return { overflow, overlapping, sideways: document.documentElement.scrollWidth > window.innerWidth + 1, rows: rows.length, table, aligned, labelled };
-      });
-      expect(layout, name).toEqual({ overflow: 0, overlapping: false, sideways: false, rows: 4, table: width > 1000, aligned: true, labelled: width < 1000 });
+      }), { message: name }).toEqual({ overflow: 0, overlapping: false, sideways: false, rows: 4, table: width > 1000, aligned: true, labelled: width < 1000 });
       if (shots) {
         // The page scrolls inside the app shell, so a tall window shows all of it.
         await page.setViewportSize({ width, height: 2200 });
