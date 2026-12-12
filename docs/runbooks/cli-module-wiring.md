@@ -36,7 +36,10 @@
 
 `CLI_CATALOG` 배열에 `CliDescriptor` 하나를 추가한다. 매니저 모듈과 같은 사실을 적는다
 (transport, credential provider 의 id/fields/required, login harvest provider, sessions.acp,
-effort keys). 모듈 로드 시 `validateCliCatalog()` 가 접두어·필드 불변식을 검사한다.
+effort keys). `sessions.unattended_modes` 에는 매니저 실행 옵션 `__permission_mode` 가운데 사람에게 묻지 않는
+선택지(`--dangerously-…`)의 값을 적는다 — 그런 모드가 없으면 빈 목록. operator 세션이 이 모드로 돌면 사용자의 말이
+없는 턴에서도 작업 지시를 바로 보낸다(`docs/voice-operator.md` "자동 전송"). 모듈 로드 시 `validateCliCatalog()` 가
+접두어·필드 불변식을 검사한다.
 
 그 외 서버 파일은 건드리지 않는다 — zod 스키마, provider 표, 세션/로그인 표가 전부 파생이다.
 `test/cli-catalog.test.mjs` 의 고정 집합(`CLI_TYPES` 목록 등)을 갱신한다.

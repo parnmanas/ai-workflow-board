@@ -5,6 +5,7 @@ import { HOST_CHECK_TURN_PREFIX } from '../../common/types/agent-sessions';
 import { LogService } from '../../services/log.service';
 import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { announcementLanguage } from './announcement-text';
+import { unattendedSessionMode } from './operator-autonomy';
 import { cachedOperators, touchOperatorConversation, type OperatorEntry } from './operator-config';
 import {
   MAX_REPORTS_PER_PROMPT,
@@ -30,6 +31,10 @@ const SWEEP_MS = 30_000;
 
 /** 대신 보내는 프롬프트 — 테스트가 가짜를 끼운다. */
 export type OperatorPrompter = Pick<AgentSessionsService, 'promptOnBehalf'>;
+/** 세션의 라이브 상태를 읽는 부분 — 테스트의 가짜 prompter 에는 없을 수 있다(그때는 "모른다"). */
+type SessionStateReader = Partial<Pick<AgentSessionsService, 'liveSnapshot' | 'messageChainDepth'>>;
+/** 지금 도는 operator 턴의 종류(`AgentSessionPromptProposal.origin` 과 같은 값). */
+export type OperatorTurnKind = 'user' | 'report' | 'host_check' | 'task' | 'unknown';
 
 interface QueuedReport extends SessionReport {
   /** 이미 닿지 못한 operator 들 — 다시 돌려보내지 않는다. */
@@ -82,6 +87,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
   #timer: NodeJS.Timeout | null = null;
   /** 테스트가 가짜를 끼운다. */
   prompter: OperatorPrompter;
+  #sessions: SessionStateReader;
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -89,6 +95,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     private readonly logService: LogService,
   ) {
     this.prompter = sessions;
+    this.#sessions = sessions;
   }
 
   onModuleInit(): void {
@@ -167,6 +174,32 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     return turnId && !this.#reportTurns.has(turnId) && !this.isOperatorTaskTurn(turnId) ? turnId : null;
   }
 
+  /**
+   * 지금 도는 operator 턴의 종류 — 사용자가 시작한 턴인지, 아니면 무엇이 연 턴인지. 보낸 작업의 기록(`origin`)에 남긴다.
+   * 턴을 모르면(서버가 턴 도중에 다시 떴다) 'unknown'.
+   */
+  turnKind(operatorId: string): OperatorTurnKind {
+    const turnId = this.#currentTurn.get(operatorId);
+    if (!turnId) return 'unknown';
+    if (this.#reportTurns.has(turnId)) return 'report';
+    if (turnId.startsWith(HOST_CHECK_TURN_PREFIX)) return 'host_check';
+    return this.#operatorTaskTurns.has(turnId) ? 'task' : 'user';
+  }
+
+  /**
+   * 이 operator 세션이 **지금** 사람에게 묻지 않는 권한 모드로 돌고 있으면 그 mode id, 아니면 null
+   * (`operator-autonomy.ts` — 매니저가 보고한 라이브 값만 보고, 모르면 null). 사용자의 말이 없는 턴에서 작업 지시를
+   * 바로 보낼 수 있는지가 이것으로 갈린다. 답 전하기(권한 요청 · 질문)에는 쓰지 않는다 — 그쪽은 언제나 사용자 턴이다.
+   */
+  unattendedMode(operator: Pick<OperatorEntry, 'manager_id' | 'cli' | 'session_id'>): string | null {
+    return unattendedSessionMode(operator.cli, this.#sessions.liveSnapshot?.(operator.manager_id, operator.cli, operator.session_id));
+  }
+
+  /** 이 세션의 지금(방금 끝난) 턴이 사람의 말 없이 몇 번 이어진 전송 끝에 열렸나 — 0 이면 사람이 시작했다. */
+  sessionChainDepth(session: { manager_id: string; cli: string; session_id: string }): number {
+    return this.#sessions.messageChainDepth?.(session.manager_id, session.cli, session.session_id) ?? 0;
+  }
+
   /** 지금 operator 가 AWB 의 보고 턴을 돌고 있으면 그 보고를 받는 사용자(작업 제안을 승인할 사람). */
   reportTurnUser(operatorId: string): string | null {
     const turnId = this.#currentTurn.get(operatorId);
@@ -222,11 +255,16 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
       const userId = queue[0].user_id;
       const batch = queue.filter((r) => r.user_id === userId).slice(0, MAX_REPORTS_PER_PROMPT);
       const lang = announcementLanguage((await loadVoiceConfig(this.dataSource)).stt.languages);
-      const text = composeReportPrompt(batch, lang);
+      // 안내 한 줄은 operator 의 권한 모드를 따른다 — 묻지 않는 모드면 "바로 보내라", 아니면(모르는 경우 포함) "제안하라".
+      const text = composeReportPrompt(batch, lang, { autoSend: !!this.unattendedMode(operator) });
+      // 보고하는 턴들이 사람의 말 없이 이어진 전송 끝에 열린 것이면 그 깊이를 보고 턴이 물려받는다 — 이 턴에서 operator 가
+      // 다시 보내면 한 칸 더 깊어지고, 상한(3)에서 멈춘다. 그래야 "보고 → 자동 전송 → 보고 → …" 가 끝없이 돌지 않는다.
+      const chainDepth = Math.max(0, ...batch.map((r) => r.chain_depth ?? 0));
       const taken = () => this.#queues.set(operatorId, (this.#queues.get(operatorId) ?? []).filter((r) => !batch.includes(r)));
       try {
         const { turn_id } = await this.prompter.promptOnBehalf(
           await this.accountFor(operator), userId, operator.manager_id, operator.cli, operator.session_id, text,
+          ...(chainDepth ? [{ messageChainDepth: chainDepth }] : []),
         );
         taken();
         this.#reportTurns.add(turn_id);

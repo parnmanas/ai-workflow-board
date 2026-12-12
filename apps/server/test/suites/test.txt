@@ -330,6 +330,7 @@ test/voice-gateway.test.mjs
 test/voice-http.test.mjs
 test/voice-live-session.test.mjs
 test/voice-operator-answers.test.mjs
+test/voice-operator-auto-send.test.mjs
 test/voice-operator-delegation.test.mjs
 test/voice-operator-host-check.test.mjs
 test/voice-operator-proposals.test.mjs

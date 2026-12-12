@@ -8108,6 +8108,7 @@
   "Restore the default guidance": "既定の運用指示に戻す",
   "Could not load the operating guidance": "運用指示を読み込めませんでした",
   "delegated this · the user asked for it — not written by me": "委任 · ユーザーの依頼 — 自分の発言ではありません",
+  "sent this on its own · no user approval — not written by me": "自動送信 · ユーザー承認なし — 自分の発言ではありません",
   "Operator instructions withdrawn — this session is no longer an operator": "operator 指示を解除 — このセッションはもう operator ではありません",
   "Operator instructions v{0} — in the system prompt since the session started": "operator 指示 v{0} — セッション起動時にシステム指示として入りました",
   "Operator instructions changed — v{0} was added to this turn": "operator 指示が変更されました — v{0} をこのターンの先頭に付けました",

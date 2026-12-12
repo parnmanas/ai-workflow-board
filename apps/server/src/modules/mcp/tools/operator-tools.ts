@@ -12,11 +12,13 @@
  * 누가 부를 수 있나 — 등록된 operator 세션의 연결만, 그리고 답을 전하는 두 도구는 **사용자가 시작한 턴** 안에서만
  * (AWB 가 보낸 보고 턴에서는 거절한다). 조건과 이유는 `voice/operator-decision.service.ts`.
  *
- * 작업 제안(docs/voice-operator.md "작업 제안") — operator 는 다른 세션에 일을 직접 시키지 못하고 제안만 한다:
+ * 작업 제안(docs/voice-operator.md "작업 제안") — operator 가 사용자의 말이 없는 턴에서 다른 세션에 시킬 일을 남긴다.
+ * 바로 보내는 길(`send_session_message` — 사용자가 시작한 턴의 직접 위임, 묻지 않는 권한 모드의 자동 전송)은
+ * `session-message-tools.ts` 에 있고, 그 길을 쓸 수 없거나 되돌리기 어려운 일일 때 제안을 쓴다:
  *   - propose_session_prompt:          대상 세션에 보낼 프롬프트를 제안한다(어느 턴에서든). 사용자가 승인해야 간다.
  *   - send_session_prompt_proposal:    사용자가 말로 승인한 제안을 보낸다 — 사용자가 시작한 턴에서만.
- *   - withdraw_session_prompt_proposal: 자기 제안을 거둔다.
- *   - list_session_prompt_proposals:   자기 제안의 상태(승인 대기 · 보낼 차례 · 보냄 · 거절 …).
+ *   - withdraw_session_prompt_proposal: 자기 제안(· 아직 나가지 않은 위임)을 거둔다.
+ *   - list_session_prompt_proposals:   자기 제안과 보낸 위임의 상태(승인 대기 · 보낼 차례 · 보냄 · 거절 …)와 어떻게 보냈는지(decided_via).
  * 조건과 이유는 `voice/operator-proposal.service.ts`.
  *
  * 재시작으로 끊긴 작업(docs/voice-operator.md "재시작으로 끊긴 작업") — 제안의 유일한 예외:
@@ -112,7 +114,10 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     'finished, propose the follow-up. You may call it in any turn, including the turn that answers an AWB work report, ' +
     'but it does NOT send anything: the user approves it first (the Send button on screen, or by telling you — then ' +
     'call send_session_prompt_proposal in that turn). For work the user asked you for directly, do not propose: in the ' +
-    'turn the user started, send it straight away with send_session_message. Approved prompts reach the session with a first line naming you ' +
+    'turn the user started, send it straight away with send_session_message. If your own session runs in a no-approval ' +
+    'permission mode (Claude bypassPermissions, Codex agent-full-access), send_session_message also works in turns the user ' +
+    'did not start — propose there only for work that is hard to undo (deleting, merging, deploying, restarting, changing ' +
+    'permissions or keys) or after message_chain_limit. Approved prompts reach the session with a first line naming you ' +
     'and saying the user approved it; if the session is mid-turn, AWB sends it when that turn ends. Write the prompt ' +
     'exactly as the session should receive it, and tell the user in one sentence what you proposed and why. A newer ' +
     'proposal of yours for the same session replaces your older one that is still waiting. Operator sessions can ' +
@@ -192,7 +197,7 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     `${WHO} Continues an Agent Session whose turn was cut off when its Runtime Host's agent-manager restarted (an update ` +
     'or restart_manager) — only the sessions an AWB work report listed as "interrupted", within 6 hours, once each. AWB ' +
     'sends a fixed resume prompt (you cannot choose the text) right away, without asking the user, because it continues ' +
-    'work the user had already started. For any new work use propose_session_prompt (or send_session_message in a turn the user started). Not for your own session — you are ' +
+    'work the user had already started. For any new work use send_session_message or propose_session_prompt (see their rules). Not for your own session — you are ' +
     'already running again; carry on in your current turn.',
     {
       manager_id: z.string().describe('Runtime Host id of the interrupted session (as reported)'),
@@ -213,8 +218,10 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
     'list_session_prompt_proposals',
     `${WHO} Lists your own proposals that are still open (pending = waiting for the user, queued = approved and ` +
     'waiting for the session to finish its turn) and those decided in the last two hours (sent, dismissed by the user, ' +
-    'withdrawn, replaced, failed). Includes the work you sent straight away with send_session_message in a user-started ' +
-    'turn (decided_via "direct"). This tool only reads them.',
+    'withdrawn, replaced, failed). Includes the work you sent straight away with send_session_message: decided_via ' +
+    '"direct" = the user asked for it in that turn, "auto" = you sent it on your own in a turn the user did not start ' +
+    '(no-approval permission mode; these stay listed for 24 hours so the user can review what went out without them). ' +
+    'This tool only reads them.',
     {},
     async (_args, extra) => {
       if (!operatorProposalService) return unavailable();

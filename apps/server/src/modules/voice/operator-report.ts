@@ -47,6 +47,8 @@ export interface ReportedDelegation {
   task: string;
   /** 사용자가 시킨 일을 operator 가 바로 보낸 것(send_session_message) — 아니면 제안을 사용자가 승인한 것. */
   direct?: boolean;
+  /** 사용자의 말이 없는 턴에서 operator 가 스스로 보낸 것(자동 전송, 묻지 않는 권한 모드). */
+  auto?: boolean;
 }
 
 /** 턴 안에서 정해진 것 — 권한 요청의 선택 · 질문의 답(누가 정했는지 포함). 끝난 턴의 보고에 실린다. */
@@ -76,6 +78,11 @@ export interface SessionReport {
    * 제안한 operator 에게 간다(같은 호스트·최근 대화 순서보다 먼저). 소리 설정과 무관하게 보고한다.
    */
   delegated?: ReportedDelegation;
+  /**
+   * 이 턴이 사람의 말 없이 이어진 전송(세션 간 메시지 · operator 의 자동 전송) 끝에 열렸다면 그 깊이. 보고 턴이 이 값을
+   * 물려받아, 그 턴에서 operator 가 다시 보내는 것까지 같은 고리로 센다(상한 3). 사람이 시작한 턴은 0(없음).
+   */
+  chain_depth?: number;
   /** 소식을 들을 사람 — 그 세션의 driver. */
   user_id: string;
   session: ReportedSession;
@@ -156,7 +163,12 @@ const DETAIL_LABEL: Record<AnnouncementLanguage, Record<SessionReportKind, strin
  * operator 에게 보내는 보고 프롬프트. 첫 줄의 지시는 지침(`operator-instructions.ts`)과 같은 말을 되풀이한다 — 긴
  * operator 세션에서 지침이 요약돼 흐려져도 보고 하나하나가 무엇을 해야 하는지 스스로 말하게.
  */
-export function composeReportPrompt(reports: readonly SessionReport[], lang: AnnouncementLanguage): string {
+export function composeReportPrompt(
+  reports: readonly SessionReport[],
+  lang: AnnouncementLanguage,
+  /** `autoSend` — 받는 operator 세션이 묻지 않는 권한 모드로 돈다: 이어서 시킬 일을 제안하지 않고 바로 보낸다. */
+  options: { autoSend?: boolean } = {},
+): string {
   const lines: string[] = [];
   const spoken = reports.filter((r) => !r.viewed);
   const decisions = spoken.some((r) => r.request);
@@ -174,10 +186,18 @@ export function composeReportPrompt(reports: readonly SessionReport[], lang: Ann
       + (spoken.length < reports.length ? ' Leave out the ones marked "viewed" — the user already sees them on screen (just take note).' : '')
       + (decisions ? ' When asked for details, explain what needs a decision and the numbered choices. Do not approve or answer anything in this report. If the user gives only a number before hearing the choices, explain them and confirm first. Pass an explicit user choice on in that user turn with the tool under "Answer with" (AWB refuses it in this report turn).' : ''));
   }
-  // 작업 제안(docs/voice-operator.md "작업 제안") — 보고를 보고 다음 일을 떠올리면 제안만 한다. 보내는 것은 사용자다.
-  lines[0] += lang === 'ko'
-    ? ' 어떤 세션에 이어서 시킬 일이 있으면 propose_session_prompt 로 제안하세요 — 사용자가 승인해야 전달됩니다. 다른 장비의 세션에도 제안할 수 있습니다(보고에 적힌 manager_id를 그대로 쓰세요).'
-    : ' To have a session do follow-up work, propose it with propose_session_prompt — it is sent only after the user approves. Sessions on other hosts are fine targets too (use their manager_id as reported).';
+  // 이어서 시킬 일(docs/voice-operator.md "작업 제안" · "자동 전송") — operator 가 묻지 않는 권한 모드로 돌면 바로 보내고,
+  // 아니면 제안만 한다(보내는 것은 사용자다). 되돌리기 어려운 일은 어느 쪽이든 제안으로 남긴다. 승인·질문에 답하는 것은
+  // 이 줄과 무관하다 — 언제나 사용자가 고른 턴에서만 한다.
+  if (options.autoSend) {
+    lines[0] += lang === 'ko'
+      ? ' 어떤 세션에 이어서 시킬 일이 있으면 send_session_message 로 바로 보내세요 — 이 세션은 권한을 묻지 않는 모드로 돌고 있어 사용자 승인 없이 전달되고("자동 전송"으로 기록됩니다), 결과는 작업 보고로 돌아옵니다. 요약에 무엇을 어느 세션에 보냈는지 한 문장으로 알리세요. 다만 지우기·머지·배포·재시작·권한이나 키 변경처럼 되돌리기 어려운 일은 보내지 말고 propose_session_prompt 로 제안만 남기세요(운영 지침이 정한 예외는 따릅니다). 다른 장비의 세션에도 보낼 수 있습니다(보고에 적힌 manager_id를 그대로 쓰세요).'
+      : ' To have a session do follow-up work, send it now with send_session_message — this session runs in a no-approval permission mode, so it goes out without waiting for the user (recorded as an automatic send) and the result returns as a work report. Say in one sentence what you sent and where. Do not send work that is hard to undo (deleting, merging, deploying, restarting, changing permissions or keys): leave a proposal with propose_session_prompt instead, unless your operating guidance makes an exception. Sessions on other hosts are fine targets too (use their manager_id as reported).';
+  } else {
+    lines[0] += lang === 'ko'
+      ? ' 어떤 세션에 이어서 시킬 일이 있으면 propose_session_prompt 로 제안하세요 — 사용자가 승인해야 전달됩니다. 다른 장비의 세션에도 제안할 수 있습니다(보고에 적힌 manager_id를 그대로 쓰세요).'
+      : ' To have a session do follow-up work, propose it with propose_session_prompt — it is sent only after the user approves. Sessions on other hosts are fine targets too (use their manager_id as reported).';
+  }
   if (reports.some((r) => r.kind === 'interrupted')) {
     // 재시작으로 끊긴 세션 — 제안이 아니라 재개 도구로 바로 잇는다(사용자가 시작했던 일이고, 보내는 글은 AWB 가 정한다).
     lines[0] += lang === 'ko'
@@ -190,8 +210,8 @@ export function composeReportPrompt(reports: readonly SessionReport[], lang: Ann
   }
   if (reports.some((r) => r.delegated)) {
     lines[0] += lang === 'ko'
-      ? ' "네가 시킨 작업" 표시가 붙은 건은 네가 다른 세션에 보낸 작업(사용자가 시켜서 바로 보냈거나, 제안을 사용자가 승인한 것)의 결과입니다 — 결과를 그대로 옮기지 말고 무엇이 됐는지 1~2문장으로 요약하세요.'
-      : ' Items marked "your task" are results of work you sent to another session (the user asked for it, or approved your proposal) — do not copy the result; summarise what happened in one or two sentences.';
+      ? ' "네가 시킨 작업" 표시가 붙은 건은 네가 다른 세션에 보낸 작업(사용자가 시켜서 바로 보냈거나, 제안을 사용자가 승인했거나, 네가 스스로 보낸 것)의 결과입니다 — 결과를 그대로 옮기지 말고 무엇이 됐는지 1~2문장으로 요약하세요.'
+      : ' Items marked "your task" are results of work you sent to another session (the user asked for it, approved your proposal, or you sent it on your own) — do not copy the result; summarise what happened in one or two sentences.';
   }
   // 소리로 읽히는 것은 답의 첫 문단뿐이다(speakable.ts toSpokenSummary) — 이미 등록된 operator 도 여기서 배운다.
   lines[0] += lang === 'ko'
@@ -206,7 +226,8 @@ export function composeReportPrompt(reports: readonly SessionReport[], lang: Ann
     lines.push(`${i + 1}. ${KIND_LABEL[lang][r.kind]} — ${s.manager_name} / ${s.cli_label}${title}${r.kind === 'finished' ? minutes(r.duration_ms, lang) : ''}${viewed}`);
     if (s.cwd) lines.push(`   ${lang === 'ko' ? '작업 폴더' : 'Folder'}: ${s.cwd}`);
     if (r.delegated) {
-      const how = r.delegated.direct ? (lang === 'ko' ? '사용자 요청' : 'user-requested') : (lang === 'ko' ? '사용자 승인' : 'user-approved');
+      const how = r.delegated.auto ? (lang === 'ko' ? '자동 전송' : 'sent automatically')
+        : r.delegated.direct ? (lang === 'ko' ? '사용자 요청' : 'user-requested') : (lang === 'ko' ? '사용자 승인' : 'user-approved');
       lines.push(`   ${lang === 'ko' ? `네가 시킨 작업(${r.delegated.operator_name}, ${how})` : `Your task (${r.delegated.operator_name}, ${how})`}: "${clip(r.delegated.task, 300, lang)}"`);
     }
     // 승인·질문은 답 전하기 줄이 같은 값을 싣는다. 그 밖의 보고에도 제안할 때 쓸 세션 참조를 단다.

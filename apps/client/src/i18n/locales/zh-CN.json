@@ -8108,6 +8108,7 @@
   "Restore the default guidance": "恢复默认运营指令",
   "Could not load the operating guidance": "无法加载运营指令",
   "delegated this · the user asked for it — not written by me": "委派 · 用户要求 — 非本人编写",
+  "sent this on its own · no user approval — not written by me": "自动发送 · 未经用户批准 — 非本人编写",
   "Operator instructions withdrawn — this session is no longer an operator": "operator 指令已撤销 — 此会话不再是 operator",
   "Operator instructions v{0} — in the system prompt since the session started": "operator 指令 v{0} — 会话启动时已写入系统提示",
   "Operator instructions changed — v{0} was added to this turn": "operator 指令已更改 — v{0} 已加在本轮开头",

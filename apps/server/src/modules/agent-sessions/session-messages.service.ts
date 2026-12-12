@@ -165,13 +165,19 @@ export class SessionMessagesService {
     if (source && sameSession(source, target)) throw new AgentSessionError(400, 'self_message', 'The target is your own session.');
 
     const operators = await cachedOperators(this.dataSource);
-    // operator 는 **사용자가 시작한 턴**에서만 바로 보낸다 — 사용자가 직접 시킨 일이다(docs/voice-operator.md
-    // "작업 제안"). 작업 보고 · 점검 · 다른 세션이 시킨 작업 턴에는 믿을 수 없는 글이 섞여 있으므로 제안만 남긴다.
+    // operator 가 승인 없이 보내는 길은 둘이다(docs/voice-operator.md "작업 제안"). 사용자가 시작한 턴이면 사용자가 직접
+    // 시킨 일이다(직접 위임). 사용자의 말이 없는 턴(작업 보고 · 점검 · 연결 앱이나 다른 세션이 보낸 메시지)에는 믿을 수
+    // 없는 글이 섞여 있으므로 원래 제안만 남기지만, 그 operator 세션이 **사람에게 묻지 않는 권한 모드**로 돌고 있으면
+    // 바로 보낸다(자동 전송) — 그 세션은 이미 확인 없이 명령을 실행하므로 Send 만 기다리게 해서 막는 것이 없다.
+    // 모드는 매니저가 보고한 라이브 값만 보고, 모르면 제안으로 돌아간다. 답 전하기(권한 요청 · 질문)는 이 문과
+    // 무관하게 언제나 사용자 턴에서만이다(OperatorDecisionService).
     const sourceOperator = source ? operators.find(op => sameSession(op, source!)) : undefined;
-    if (sourceOperator && !this.reports.userTurnInProgress(sourceOperator.id)) {
+    const autoSend = !!sourceOperator && !this.reports.userTurnInProgress(sourceOperator.id);
+    if (sourceOperator && autoSend && !this.reports.unattendedMode(sourceOperator)) {
       throw new AgentSessionError(403, 'operator_requires_proposal',
-        'An operator sends work straight to a session only in a turn the user started. This turn is an AWB work report, a host check or a task from another session '
-        + '(or AWB lost track of it) — use propose_session_prompt and let the user approve.');
+        'An operator sends work straight to a session in a turn the user started, or in any turn while its own session runs in a no-approval permission mode '
+        + '(Claude bypassPermissions, Codex agent-full-access). This turn is an AWB work report, a host check or a message from an app or another session '
+        + '(or AWB lost track of it), and AWB does not see this session in such a mode — use propose_session_prompt and let the user approve.');
     }
     for (const ref of source ? [source, target] : [target]) {
       const live = this.sessions.liveSnapshot(ref.manager_id, ref.cli, ref.session_id);
@@ -181,25 +187,39 @@ export class SessionMessagesService {
       throw new AgentSessionError(409, 'host_unreachable', 'The target Runtime Host has no live delivery connection. Retry after it reconnects.');
     }
     const depth = source ? this.sessions.messageChainDepth(source.manager_id, source.cli, source.session_id) + 1 : 1;
-    if (depth > CHAIN_DEPTH_CAP) throw new AgentSessionError(409, 'message_chain_limit', 'The automatic session message chain reached its limit (3). Wait for new user input.');
+    if (depth > CHAIN_DEPTH_CAP) {
+      throw new AgentSessionError(409, 'message_chain_limit', 'The automatic session message chain reached its limit (3). Wait for new user input.'
+        + (sourceOperator ? ' To queue this for the user instead, use propose_session_prompt.' : ''));
+    }
     const opened = await this.ensureOpen(accountId, userId, target);
     const targetOperator = operators.find(op => sameSession(op, target));
     const from = source ? address(source) : { app: caller.agentName, user_id: userId };
     const to = address(target);
     if (sourceOperator) {
       // 승인된 제안과 같은 배달 경로 — 대상이 턴 중이면 끝날 때 보내고, 결과는 맡긴 operator 에게 작업 보고로 돌아온다.
+      // 자동 전송은 사람의 말 없이 이어진 깊이(위에서 상한을 본 `depth`)를 행에 남겨 받는 턴까지 가져간다.
       try {
-        const sent = await this.proposals.sendDirect(sourceOperator, userId, { ...to, text: content, account_id: accountId });
-        this.logService.info('AgentSession', 'Operator delegation submitted', { from, to, status: sent.status, turn_id: sent.delivered_turn_id, opened });
+        const sent = await this.proposals.sendDirect(sourceOperator, userId, {
+          ...to, text: content, account_id: accountId, ...(autoSend ? { auto: { chain_depth: depth } } : {}),
+        });
+        const via = autoSend ? 'auto' : 'direct';
+        this.logService.info('AgentSession', 'Operator delegation submitted', {
+          from, to, via, status: sent.status, turn_id: sent.delivered_turn_id, opened, ...(autoSend ? { chain_depth: depth } : {}),
+        });
+        const returns = 'When that turn finishes, fails or waits for a decision, AWB reports it back to you as a work report.';
+        const queued = 'The session is in a turn — AWB sends this as soon as that turn ends, then reports the result back to you as a work report. Withdraw it with withdraw_session_prompt_proposal(delegation_id).';
         return {
           status: sent.status === 'sent' ? 'submitted' : sent.status,
           from, to,
           ...(sent.delivered_turn_id ? { turn_id: sent.delivered_turn_id } : {}),
           delegation_id: sent.id,
+          via,
+          ...(autoSend ? { chain_depth: depth } : {}),
           ...(opened ? { opened: true } : {}),
-          note: sent.status === 'sent'
-            ? 'Sent as your delegated task. When that turn finishes, fails or waits for a decision, AWB reports it back to you as a work report.'
-            : 'The session is in a turn — AWB sends this as soon as that turn ends, then reports the result back to you as a work report. Withdraw it with withdraw_session_prompt_proposal(delegation_id).',
+          note: autoSend
+            ? `Sent on your own without user approval — your session runs in a no-approval permission mode, and this is recorded as an automatic send (${depth} of ${CHAIN_DEPTH_CAP} in a row without user input). `
+              + (sent.status === 'sent' ? returns : queued)
+            : sent.status === 'sent' ? `Sent as your delegated task. ${returns}` : queued,
         };
       } catch (err) {
         if (err instanceof OperatorProposalError) throw new AgentSessionError(err.status, err.code, err.message);

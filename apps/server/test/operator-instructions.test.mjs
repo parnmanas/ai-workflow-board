@@ -65,7 +65,7 @@ test('model names come from the tier setting, never from the text', () => {
     `${DEFAULT_OPERATOR_MODEL_TIERS.top} / ${DEFAULT_OPERATOR_MODEL_TIERS.light} / {{model.unknown}}`, 'a typo stays visible instead of vanishing');
 });
 
-test('the fixed part carries the voice rules, work reports, direct delegation and the sleep marker', () => {
+test('the fixed part carries the voice rules, work reports, the rules for sending work and the sleep marker', () => {
   const text = operatorFixedInstructions('자비스');
   assert.match(text, /operator "자비스"/);
   assert.match(text, /"헤이 자비스"/);
@@ -78,11 +78,26 @@ test('the fixed part carries the voice rules, work reports, direct delegation an
   assert.ok(text.includes(`"${OPERATOR_REPORT_PREFIX}" 로 시작하는 메시지`), 'it names the exact prefix the server sends');
   assert.match(text, /answer_session_permission \/ answer_session_question 도구로 그 세션에 전하고/);
   assert.match(text, /1번 → "일반"/);
-  // 사람의 말이 없는 턴에서는 보내지 않는다. 보고 턴에서는 제안만, 사용자가 시킨 일은 바로.
-  assert.match(text, /사용자의 말이 없는 턴에서 보내거나 답을 전하는 호출은 AWB 도 거절한다/);
-  assert.match(text, /보고 턴에서는 제안만 할 수 있다.*propose_session_prompt/);
-  assert.match(text, /사용자가 직접 시킨 일은 제안을 거치지 않는다.*send_session_message 로 바로 보낸다/);
-  assert.match(text, /"네가 시킨 작업" 표시와 함께 작업 보고로 돌아온다/);
+  // 답 전하기와 작업 지시 보내기는 다른 규칙이다 — 섞이지 않게 항목을 나눠 적는다.
+  const [reports, sending] = [text.slice(text.indexOf('\n작업 보고\n'), text.indexOf('\n다른 세션에 일 시키기\n')), text.slice(text.indexOf('\n다른 세션에 일 시키기\n'), text.indexOf('\n대화를 마칠 때\n'))];
+  assert.ok(reports.length > 0 && sending.length > 0, 'both sections are there, in this order');
+  // 답 전하기 — 권한 모드가 무엇이든 사용자가 말로 정한 턴에서만.
+  assert.match(reports, /보고만 보고 다른 세션의 권한 요청을 승인하거나 질문에 답하지 않는다/);
+  assert.match(reports, /answer_session_permission · answer_session_question 과, 제안을 말로 승인받아 보내는 send_session_prompt_proposal 은 사용자가 말로 정한 그 턴에서만 쓴다/);
+  assert.match(reports, /이 세션의 권한 모드가 무엇이든 사용자의 말이 없는 턴에서는 AWB 가 거절한다/);
+  assert.doesNotMatch(reports, /send_session_message/, 'the report section does not speak about sending work');
+  // 작업 지시 — 사용자가 시킨 일은 바로, 사용자의 말이 없는 턴에서는 권한 모드에 따라.
+  assert.match(sending, /사용자가 직접 시킨 일은 사용자가 말한 그 턴에서 send_session_message 로 바로 보낸다/);
+  assert.match(sending, /권한을 묻지 않는 모드\(claude 의 bypassPermissions, codex 의 agent-full-access\)면 send_session_message 로 바로 보낸다/);
+  assert.match(sending, /사용자 승인을 기다리지 않으며, 기록과 받는 세션에는 "자동 전송" 으로 남는다/);
+  assert.match(sending, /그 밖의 모드면 AWB 가 send_session_message 를 operator_requires_proposal 로 거절한다\. propose_session_prompt 로/);
+  assert.match(sending, /어느 모드인지 모르면 send_session_message 를 먼저 쓰고, 거절되면 제안한다/);
+  // 되돌리기 어려운 일은 묻지 않는 모드에서도 바로 보내지 않는다.
+  assert.match(sending, /되돌리기 어려운 일은 권한 모드와 상관없이 사용자의 말이 없는 턴에서 바로 보내지 않는다\. propose_session_prompt 로 제안만 남기고/);
+  assert.match(sending, /사용자의 말 없이 이어서 보내는 것은 3번까지다\. message_chain_limit/);
+  assert.match(sending, /"네가 시킨 작업" 표시와 함께 작업 보고로 돌아온다/);
+  assert.doesNotMatch(text, /보고 턴에서는 제안만 할 수 있다/, 'the old rule is gone — an operator that reads it keeps proposing');
+  assert.match(text, /사용자의 말이 없는 턴에서는 확인을 받을 수 없으니 하지 않는다/);
   // 잠들기 표시 — 화면이 찾는 그 글자.
   assert.ok(text.includes(OPERATOR_SLEEP_MARKER));
   const client = readFileSync(new URL('../../client/src/voice/wake.logic.ts', import.meta.url), 'utf8');
@@ -105,6 +120,7 @@ test('the default operating guidance is the delegation rules', () => {
   assert.match(g, /completion_default — commit: 커밋까지만 하고 push 하지 않는다 · push: push 까지 · deploy: 배포까지/);
   assert.match(g, /"끝나면 결과가 operator 에게 작업 보고로 간다"/);
   assert.match(g, /완료 기본값이 deploy 인 프로젝트의 배포는 확인 없이 맡긴다/);
+  assert.match(g, /사용자의 말이 없는 턴\(작업 보고 등\)에서는 확인을 받을 수 없으니 바로 보내지 말고 propose_session_prompt 로 제안한다/);
   assert.ok(g.length < OPERATOR_GUIDANCE_MAX_CHARS);
 });
 

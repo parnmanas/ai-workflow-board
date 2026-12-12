@@ -2,7 +2,8 @@
 //
 // 사용자가 operator 에게 시킨 일은 제안을 거치지 않는다: 사용자가 말한 그 턴에서 operator 가 send_session_message 로
 // 바로 보낸다. 실제 앱과 가짜 Runtime Host 로 고정한다:
-//   1. 보고 턴(사람의 말이 없는 턴)에서는 여전히 보낼 수 없다 — operator_requires_proposal.
+//   1. 보고 턴(사람의 말이 없는 턴)에서는 여전히 보낼 수 없다 — operator_requires_proposal. (operator 세션이 사람에게
+//      묻지 않는 권한 모드로 돌 때의 예외는 voice-operator-auto-send.test.mjs — 여기 operator 는 모드를 보고한 적이 없다.)
 //   2. 사용자 턴에서는 바로 간다. 받는 세션의 프롬프트 첫 줄이 "<operator> — 사용자 요청" 이다.
 //   3. 받는 세션이 턴 중이면 그 턴이 끝날 때까지 기다렸다가(queued) 보낸다.
 //   4. 맡긴 턴이 끝나면 그 결과가 맡긴 operator 에게 "네가 시킨 작업(…, 사용자 요청)" 보고로 돌아온다.

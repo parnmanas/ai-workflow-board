@@ -32,7 +32,7 @@ import { OperatorReportService, type OperatorSummary } from './operator-report.s
 import { SPOKEN_SUMMARY_CHARS, toSpokenSummary } from './speakable';
 import { VoicePresenceService } from './voice-presence.service';
 import { VoiceSupportService } from './voice-support.service';
-import { PROPOSAL_VIA_DIRECT } from './operator-proposal';
+import { operatorTaskSource } from './operator-proposal';
 
 /**
  * 작업 알림(docs/voice-operator.md) — 작업 보고는 알림음, 사용자 대화 답변은 TTS.
@@ -101,6 +101,15 @@ function reportedRequest(pending: { type: string; payload: any }): ReportedReque
     return { kind: 'question', id: p.elicitation_id, title: String(p.message || '').trim(), options: [], fields: questionFields(p.schema) };
   }
   return undefined;
+}
+
+/**
+ * 보고에 실을 깊이 — 세션의 라이브 값과 보낸 작업의 행에 남은 값 중 큰 쪽(서버가 다시 뜨면 라이브 값은 0 으로 돌아간다).
+ * 사람이 시작한 턴(0)이면 싣지 않는다.
+ */
+function chainOf(live: number, recorded = 0): { chain_depth?: number } {
+  const depth = Math.max(live || 0, recorded || 0);
+  return depth > 0 ? { chain_depth: depth } : {};
 }
 
 const findOperator = (operators: readonly OperatorEntry[], s: { manager_id: string; cli: string; session_id: string }) =>
@@ -209,6 +218,9 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     const key = sessionKey(session.manager_id, session.cli, session.session_id);
     const reason = String(e.reason || '');
     const now = Date.now();
+    // 이 턴이 사람의 말 없이 이어진 전송 끝에 열렸다면 그 깊이 — 보고가 물려받는다. 기다림(await) 전에 읽는다: 턴이 끝나면
+    // 줄 서 있던 다음 프롬프트가 곧 나가고, 그 뒤에 읽으면 방금 끝난 턴이 아니라 새 턴의 깊이가 된다.
+    const liveChainDepth = this.reports.sessionChainDepth(session);
 
     if (reason === 'turn_started' || reason === 'prompt') {
       if (!this.#turnStartedAt.has(key)) this.#turnStartedAt.set(key, now);
@@ -241,12 +253,13 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
         // 들려주지 않고, 시킨 쪽(A)의 문맥에만 결과가 들어간다.
         if (await this.reports.handleOperatorUpdate(operator, reason, finished)) return;
         if (reason === 'turn_finished' || reason === 'turn_failed') {
-          const delegated = turnId ? await this.delegationFor(session, turnId) : undefined;
-          if (delegated) {
+          const sentTask = turnId ? await this.delegationFor(session, turnId) : undefined;
+          if (sentTask) {
+            const extra = { ...(viewing() ? { viewed: true } : {}), delegated: sentTask.delegated, ...chainOf(liveChainDepth, sentTask.chainDepth) };
             if (reason === 'turn_failed') {
-              await this.reports.submit({ ...this.toReport('failed', userId, session, session.last_error || '', null, now), ...(viewing() ? { viewed: true } : {}), delegated });
+              await this.reports.submit({ ...this.toReport('failed', userId, session, session.last_error || '', null, now), ...extra });
             } else if (finished && finished.stopReason !== 'cancelled' && finished.answer) {
-              await this.reports.submit({ ...this.toReport('finished', userId, session, finished.answer, null, now), ...(viewing() ? { viewed: true } : {}), delegated });
+              await this.reports.submit({ ...this.toReport('finished', userId, session, finished.answer, null, now), ...extra });
             }
             return;
           }
@@ -304,13 +317,15 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     // 보고 있어도 알림음을 낸다. 선택지 설명과 음성 답변은 사용자가 자세한 내용을 요청한 뒤 시작한다.
     const decisionAwaited = kind === 'needs_permission' || kind === 'needs_input';
     // operator 가 시킨 작업의 턴이면 그 결과(또는 그 턴의 승인·질문)는 시킨 operator 에게 간다.
-    const delegated = turnId ? await this.delegationFor(session, turnId) : undefined;
+    const sentTask = turnId ? await this.delegationFor(session, turnId) : undefined;
+    const delegated = sentTask?.delegated;
     const report: SessionReport = {
       ...this.toReport(kind, userId, session, detail, durationMs, now),
       ...(request ? { request } : {}),
       ...(decisions.length ? { decisions } : {}),
       ...(!decisionAwaited && viewing() ? { viewed: true } : {}),
       ...(delegated ? { delegated } : {}),
+      ...chainOf(liveChainDepth, sentTask?.chainDepth),
     };
     // 음성 지원 스위치가 그 사용자의 모든 단말에서 꺼져 있으면 세션 완료·오류를 operator 를 통해 전하지 않는다
     // (직접 알림으로 돌리지도 않는다 — 결과를 전하는 기능 자체를 끈 것이다). 예외 둘: operator 가 시킨 작업의 결과는
@@ -332,16 +347,23 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * 이 턴이 operator 가 보낸 작업이었나(docs/voice-operator.md "작업 제안") — 제안을 사용자가 승인한 것이든, 사용자가
-   * 시킨 일을 operator 가 바로 보낸 것이든 같은 행(`delivered_turn_id`)으로 남는다. 그 결과는 보낸 operator 에게 간다.
+   * 시킨 일을 operator 가 바로 보낸 것이든, operator 가 스스로 보낸 것(자동 전송)이든 같은 행(`delivered_turn_id`)으로
+   * 남는다. 그 결과는 보낸 operator 에게 간다. `chainDepth` 는 그 행에 남은 자동 전송의 깊이다.
    */
-  private async delegationFor(session: any, turnId: string): Promise<ReportedDelegation | undefined> {
+  private async delegationFor(session: any, turnId: string): Promise<{ delegated: ReportedDelegation; chainDepth: number } | undefined> {
     try {
       const row: any = await this.dataSource.getRepository('AgentSessionPromptProposal').findOne({
         where: { manager_id: session.manager_id, cli: session.cli, session_id: session.session_id, delivered_turn_id: turnId },
       });
-      return row
-        ? { proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text, ...(row.decided_via === PROPOSAL_VIA_DIRECT ? { direct: true } : {}) }
-        : undefined;
+      if (!row) return undefined;
+      const source = operatorTaskSource(row.decided_via);
+      return {
+        delegated: {
+          proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text,
+          ...(source === 'direct' ? { direct: true } : source === 'auto' ? { auto: true } : {}),
+        },
+        chainDepth: Number(row.chain_depth) || 0,
+      };
     } catch (err: any) {
       this.logService.debug('Voice', `delegated-task lookup failed: ${err?.message ?? err}`);
       return undefined;

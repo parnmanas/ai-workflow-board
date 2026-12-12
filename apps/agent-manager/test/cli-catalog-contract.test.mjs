@@ -69,6 +69,13 @@ test('매니저 CLI 모듈과 서버 CLI 카탈로그가 같은 사실을 선언
     // 5. sessions: acp / backend profile
     assert.equal(d.sessions.acp, !!m.sessions, `${m.id} sessions.acp`);
     assert.equal(d.sessions.backend_profile, !!m.sessions?.supportsBackendProfile, `${m.id} backend_profile`);
+    // 5b. 사람에게 묻지 않는 권한 모드 — 서버는 세션이 이 모드로 도는지로 "확인 없이 행동해도 되는 세션인가" 를
+    //     판단한다(operator 가 사용자의 말이 없는 턴에서 작업 지시를 바로 보내는 조건). 그 값은 매니저 실행 옵션
+    //     `__permission_mode` 가운데 CLI 의 `--dangerously-…` 플래그에 해당하는 선택지와 같아야 한다: 매니저가 값을
+    //     바꾸면 서버가 그 모드를 못 알아보고(늘 제안으로 돈다), 그런 선택지를 더하면 서버가 모르는 채 남는다.
+    const permission = m.sessions?.launchOptions?.find((o) => o.config_id === '__permission_mode');
+    const neverAsks = (permission?.options ?? []).filter((o) => o.name.startsWith('--dangerously-')).map((o) => o.value);
+    assert.deepEqual([...d.sessions.unattended_modes], neverAsks, `${m.id} sessions.unattended_modes`);
     // 6. effort slice
     if (m.effort) {
       assert.ok(d.effort, `${m.id}: 서버 effort 가 null`);

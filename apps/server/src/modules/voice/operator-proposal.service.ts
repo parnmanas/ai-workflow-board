@@ -16,8 +16,10 @@ import {
   PROPOSAL_OPEN_STATUSES,
   PROPOSAL_REASON_MAX_CHARS,
   PROPOSAL_TEXT_MAX_CHARS,
+  PROPOSAL_VIA_AUTO,
   PROPOSAL_VIA_DIRECT,
   composeOperatorTaskPrompt,
+  operatorTaskSource,
   proposalView,
   type SessionProposalView,
 } from './operator-proposal';
@@ -35,6 +37,8 @@ const SWEEP_MS = 30_000;
 const FAILED_VISIBLE_MS = 24 * 60 * 60_000;
 /** operator 가 결과를 확인할 수 있는 최근 결정. */
 const RECENT_DECIDED_MS = 2 * 60 * 60_000;
+/** 자동 전송은 사람이 보지 않고 나간 것이라 더 오래 목록에 둔다 — 사용자가 나중에 "스스로 뭘 보냈어?" 를 물을 수 있게. */
+const AUTO_SENT_VISIBLE_MS = 24 * 60 * 60_000;
 
 const targetKey = (r: { manager_id: string; cli: string; session_id: string }) => `${r.manager_id}\0${r.cli}\0${r.session_id}`;
 
@@ -48,6 +52,9 @@ const targetKey = (r: { manager_id: string; cli: string; session_id: string }) =
  *   - 화면: 로그인한 사용자가 제안 카드의 Send 를 누른다(REST).
  *   - 음성: 사용자가 operator 에게 "보내" 라고 말한 턴 — 말로 답하기와 같은 문(등록된 operator 연결 · 사용자가
  *     시작한 턴 · 같은 사용자, OperatorDecisionService)을 지난다.
+ * 승인 없이 바로 가는 길은 둘이다(`sendDirect`): 사용자가 시작한 턴에서 사용자가 시킨 일(직접 위임), 그리고 operator
+ * 세션이 사람에게 묻지 않는 권한 모드로 돌 때 사용자의 말이 없는 턴에서 operator 가 스스로 보내는 일(자동 전송 —
+ * 그 세션은 이미 확인 없이 행동하므로 Send 만 기다리게 하는 것은 막는 것이 없다, 2026-12-12 사용자 결정).
  * 대상이 턴 중이면 승인된 채 기다렸다가(queued) 그 턴이 끝나면 보낸다. 대상이 operator 세션이어도 된다 —
  * 그때 열린 턴은 작업 턴으로 표시돼 그 operator 의 "사용자 턴" 으로 세어지지 않으므로, 승인된 글로 승인 권한을
  * 얻는 길은 생기지 않는다. 답은 `delegated` 로 시킨 operator 에게 돌아간다.
@@ -165,10 +172,14 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 직접 위임 — 사용자가 operator 에게 직접 시킨 일을 승인 없이 바로 보낸다(MCP `send_session_message`,
-   * 2026-12-10 사용자 결정). **사용자가 시작한 operator 턴에서만**: 보고 턴 · 점검 턴 · 다른 operator 가 시킨 작업
-   * 턴에서는 믿을 수 없는 글이 섞여 있으므로 제안만 남길 수 있다(호출자 `SessionMessagesService` 가 이미 그 문을
-   * 확인하고 부른다 — 여기서 한 번 더 본다).
+   * 승인 없이 바로 보낸다(MCP `send_session_message`). 길은 둘이고, 호출자 `SessionMessagesService` 가 이미 그 문을
+   * 확인하고 부른다 — 여기서 한 번 더 본다.
+   *   - **직접 위임**(`auto` 없음, 2026-12-10 사용자 결정): 사용자가 operator 에게 직접 시킨 일. **사용자가 시작한
+   *     operator 턴에서만**.
+   *   - **자동 전송**(`auto`, 2026-12-12 사용자 결정): 사용자의 말이 없는 턴(작업 보고 · 점검 · 연결 앱이나 다른 세션이
+   *     보낸 메시지)에서 operator 가 스스로 보낸다. **그 operator 세션이 지금 사람에게 묻지 않는 권한 모드로 돌 때만**
+   *     (`OperatorReportService.unattendedMode`). 사람이 정한 것이 아니므로 `decided_by` 는 비우고 `decided_via: 'auto'`
+   *     로 남긴다. `chain_depth` 는 사람의 말 없이 이어진 전송의 깊이로, 받는 턴에 그대로 실린다(상한은 호출자가 본다).
    *
    * 승인된 제안과 **같은 배달 경로**를 탄다: 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 보낸다(`queued`).
    * 그래서 배달 규칙이 그대로다 — 받는 세션이 operator 면 그 턴은 작업 턴으로 표시돼 승인 권한이 새지 않고, 보낸
@@ -177,9 +188,15 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
   async sendDirect(
     operator: OperatorEntry,
     userId: string,
-    input: { manager_id: string; cli: string; session_id: string; text: string; account_id: string },
+    input: { manager_id: string; cli: string; session_id: string; text: string; account_id: string; auto?: { chain_depth: number } },
   ): Promise<SessionProposalView> {
-    const turnId = this.decisions.requireUserTurn(operator);
+    const turnId = input.auto ? null : this.decisions.requireUserTurn(operator);
+    const autoMode = input.auto ? this.reports.unattendedMode(operator) : null;
+    if (input.auto && !autoMode) {
+      throw new OperatorProposalError(403, 'operator_requires_proposal',
+        'This turn was not started by the user and AWB does not see your session in a no-approval permission mode — use propose_session_prompt and let the user approve.');
+    }
+    const via = input.auto ? PROPOSAL_VIA_AUTO : PROPOSAL_VIA_DIRECT;
     const text = typeof input.text === 'string' ? input.text.trim() : '';
     if (!text) throw new OperatorProposalError(400, 'text_required', 'Write the prompt you want the session to receive.');
     const { manager_id: managerId, cli, session_id: sessionId } = input;
@@ -190,12 +207,14 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
     }
     const execution = await this.dataSource.getRepository(AgentSessionExecution).findOne({ where: { manager_id: managerId, cli, session_id: sessionId } });
     const now = new Date();
+    const origin = input.auto ? this.reports.turnKind(operator.id) : 'user';
+    const chainDepth = input.auto ? Math.max(1, Math.trunc(input.auto.chain_depth) || 1) : 0;
     const row = await this.repo.save(this.repo.create({
       account_id: execution?.account_id || input.account_id || operator.account_id || '',
       user_id: userId,
       operator_id: operator.id,
       operator_name: operator.name,
-      origin: 'user',
+      origin,
       manager_id: managerId,
       cli,
       session_id: sessionId,
@@ -203,12 +222,16 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
       text,
       reason: '',
       status: 'queued',
-      decided_by: userId,
-      decided_via: PROPOSAL_VIA_DIRECT,
+      decided_by: input.auto ? null : userId, // 자동 전송은 사람이 정한 것이 아니다
+      decided_via: via,
       decided_at: now,
+      chain_depth: chainDepth,
     }));
-    this.logService.info('Voice', `operator "${operator.name}" sent work straight to a session in a user-started turn`, {
-      proposal_id: row.id, operator_id: operator.id, user_id: userId, operator_turn_id: turnId,
+    this.logService.info('Voice', input.auto
+      ? `operator "${operator.name}" sent work to a session on its own — no user turn, its session runs in a no-approval permission mode`
+      : `operator "${operator.name}" sent work straight to a session in a user-started turn`, {
+      proposal_id: row.id, operator_id: operator.id, user_id: userId,
+      ...(input.auto ? { via, origin, operator_mode: autoMode, chain_depth: chainDepth } : { operator_turn_id: turnId }),
       manager_id: managerId, cli, session_id: sessionId, chars: text.length,
     });
     this.#queuedTargets.add(targetKey(row));
@@ -216,7 +239,7 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
     if (delivered.status === 'failed') {
       // 바로 보내려다 실패했다 — 사유를 operator 에게 돌려주고 행은 거둔다. 실패로 남기면 화면의 Retry 와
       // operator 의 재시도가 같은 일을 두 번 보낼 수 있다.
-      await this.repo.update({ id: row.id, status: 'failed' }, { status: 'withdrawn', decided_via: PROPOSAL_VIA_DIRECT });
+      await this.repo.update({ id: row.id, status: 'failed' }, { status: 'withdrawn', decided_via: via });
       const closed = await this.repo.findOne({ where: { id: row.id } });
       if (closed) await this.emit(closed, 'withdrawn');
       throw new OperatorProposalError(502, 'delivery_failed', delivered.error || 'The session did not take the prompt.');
@@ -252,7 +275,7 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
     const rows = await this.repo.find({ where: { operator_id: operator.id }, order: { created_at: 'DESC' }, take: 50 });
     const now = Date.now();
     const visible = rows.filter((r) => (PROPOSAL_OPEN_STATUSES as readonly string[]).includes(r.status)
-      || (r.decided_at && now - new Date(r.decided_at).getTime() < RECENT_DECIDED_MS));
+      || (r.decided_at && now - new Date(r.decided_at).getTime() < (r.decided_via === PROPOSAL_VIA_AUTO ? AUTO_SENT_VISIBLE_MS : RECENT_DECIDED_MS)));
     return Promise.all(visible.slice(0, 20).map((r) => this.view(r)));
   }
 
@@ -330,12 +353,16 @@ export class OperatorProposalService implements OnModuleInit, OnModuleDestroy {
           .some((op) => op.manager_id === fresh.manager_id && op.cli === fresh.cli && op.session_id === fresh.session_id);
         const { turn_id } = await this.sessions.promptOnBehalf(
           fresh.account_id, fresh.user_id, fresh.manager_id, fresh.cli, fresh.session_id,
-          composeOperatorTaskPrompt(fresh.operator_name, fresh.text, fresh.decided_via === PROPOSAL_VIA_DIRECT),
-          { beforeDispatch: (turnId) => { if (targetIsOperator) this.reports.noteOperatorTaskTurn(turnId); } },
+          composeOperatorTaskPrompt(fresh.operator_name, fresh.text, operatorTaskSource(fresh.decided_via)),
+          {
+            beforeDispatch: (turnId) => { if (targetIsOperator) this.reports.noteOperatorTaskTurn(turnId); },
+            // 자동 전송은 사람의 말 없이 이어진 깊이를 받는 턴에 싣는다(사람이 승인했거나 직접 시킨 것은 0 — 새 고리다).
+            ...(fresh.chain_depth > 0 ? { messageChainDepth: fresh.chain_depth } : {}),
+          },
         );
         await this.repo.update({ id: fresh.id, status: 'queued' }, { status: 'sent', delivered_turn_id: turn_id });
-        this.logService.info('Voice', `sent an approved operator proposal to its session`, {
-          proposal_id: fresh.id, operator: fresh.operator_name, turn_id,
+        this.logService.info('Voice', `sent an operator task to its session`, {
+          proposal_id: fresh.id, operator: fresh.operator_name, turn_id, via: fresh.decided_via,
           manager_id: fresh.manager_id, cli: fresh.cli, session_id: fresh.session_id,
         });
         return this.emit((await this.repo.findOne({ where: { id: fresh.id } }))!, 'sent');

@@ -8,6 +8,9 @@ import { Entity, PrimaryGeneratedColumn, Column, Index, CreateDateColumn, Update
  * 보낸다(화면의 Send, 또는 사용자가 시작한 operator 턴에서의 확인). 서버 재시작(배포마다)에도 사라지지 않게
  * 메모리가 아니라 여기 둔다.
  *
+ * 사용자가 직접 시킨 일(`decided_via: 'direct'`)과, 묻지 않는 권한 모드로 도는 operator 가 스스로 보낸 일(`'auto'`)은
+ * 승인을 기다리지 않고 `queued` 로 만들어져 같은 배달 경로를 탄다 — 무엇을 어떻게 보냈는지의 기록이 이 행이다.
+ *
  * status: pending(승인 대기) → queued(승인됨, 대상이 턴 중이라 끝나면 보낸다) → sent | failed,
  *         또는 dismissed(사용자가 거절) · withdrawn(operator 가 거둠) · superseded(같은 대상에 새 제안).
  */
@@ -27,7 +30,10 @@ export class AgentSessionPromptProposal {
   operator_id: string;
   @Column({ type: 'varchar' })
   operator_name: string;
-  /** 제안이 나온 operator 턴의 종류 — 'report'(AWB 보고 턴) | 'user'(사용자가 시작한 턴) | 'unknown'. */
+  /**
+   * 제안·전송이 나온 operator 턴의 종류 — 'report'(AWB 보고 턴) | 'user'(사용자가 시작한 턴) | 'host_check'(정기 점검 턴) |
+   * 'task'(연결 앱 · 다른 세션 · 다른 operator 가 보낸 메시지로 도는 턴) | 'unknown'.
+   */
   @Column({ type: 'varchar', default: 'unknown' })
   origin: string;
   @Column({ type: 'varchar' })
@@ -47,11 +53,22 @@ export class AgentSessionPromptProposal {
   status: string;
   @Column({ type: 'varchar', nullable: true, default: null })
   decided_by: string | null;
-  /** 'screen' | 'voice' | 'operator'(거둠). */
+  /**
+   * 누가 어떻게 정했나 — 'screen' · 'voice'(사용자 승인) | 'direct'(사용자가 시킨 일을 operator 가 그 턴에서 바로 보냄) |
+   * 'auto'(사용자의 말이 없는 턴에서 operator 가 스스로 보냄 — 묻지 않는 권한 모드, `decided_by` 는 비어 있다) |
+   * 'operator'(거둠).
+   */
   @Column({ type: 'varchar', nullable: true, default: null })
   decided_via: string | null;
   @Column({ type: 'varchar', nullable: true, default: null })
   delivered_turn_id: string | null;
+  /**
+   * 사람의 말 없이 이어진 자동 전송의 깊이 — 받는 세션의 턴에 그대로 실린다(`messageChainDepth`). 사용자가 승인했거나
+   * 직접 시킨 것은 0, 자동 전송은 보낸 operator 턴의 깊이 + 1(상한 3, `SessionMessagesService`). 대상이 턴 중이라
+   * 나중에 배달될 때도, 서버가 다시 뜬 뒤에도 깊이가 남도록 행에 둔다.
+   */
+  @Column({ type: 'int', default: 0 })
+  chain_depth: number;
   @Column({ type: 'text', nullable: true, default: null })
   error: string | null;
   @Column({ type: Date, nullable: true, default: null })

@@ -124,9 +124,15 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
     'if it is not running, AWB opens it first (waits up to 30s; open failures and open_timeout are returned and nothing is sent). ' +
     'Busy recipients receive steering or a queued prompt. Includes your address for replies. ' +
     'After submitted, use get_session_messages to read the reply. No human approval is granted. Self-messages and chains beyond 3 messages are blocked. ' +
-    'Operators: allowed only in a turn the user started (work the user asked you for) — it then goes out at once as your delegated task ' +
-    '(first line names you; a busy session gets it when its turn ends, status "queued"), and when that turn finishes, fails or waits for a decision ' +
-    'the result returns to you as a work report. In a work-report, host-check or delegated-task turn it is refused (operator_requires_proposal) — use propose_session_prompt there.',
+    'Operators: it goes out at once as your delegated task (first line names you and how it was sent; a busy session gets it when its turn ends, ' +
+    'status "queued"), and when that turn finishes, fails or waits for a decision the result returns to you as a work report. ' +
+    'Allowed in a turn the user started (work the user asked you for, via "direct"). In a turn the user did not start — an AWB work report, a host check, ' +
+    'a message from a connected app or another session — it is allowed only while your own session runs in a no-approval permission mode ' +
+    '(Claude bypassPermissions, Codex agent-full-access): it is then sent without user approval and recorded as an automatic send (via "auto", ' +
+    'listed by list_session_prompt_proposals). In any other mode it is refused there (operator_requires_proposal) — use propose_session_prompt. ' +
+    'Even in a no-approval mode, propose rather than send work that is hard to undo (deleting, merging, deploying, restarting, changing permissions or keys) ' +
+    'when the user did not ask for it in this turn. Automatic sends chain at most 3 deep without new user input (message_chain_limit). ' +
+    'This covers sending work only: answering another session\'s permission request or question still needs a user turn.',
     {
       session_id: z.string().trim().min(1).describe('Full native session ID, not an rt- key or MCP transport ID.'),
       content: z.string().min(1).max(SESSION_MESSAGE_MAX_CHARS).describe('Message text.'),

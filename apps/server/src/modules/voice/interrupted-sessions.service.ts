@@ -135,7 +135,7 @@ export class InterruptedSessionsService implements OnModuleInit, OnModuleDestroy
     const entry = this.#interrupted.get(key);
     if (!entry) {
       throw new InterruptedSessionError(404, 'not_interrupted',
-        'AWB has no record of a restart cutting that session off (or it was more than 6 hours ago). Use propose_session_prompt for new work.');
+        'AWB has no record of a restart cutting that session off (or it was more than 6 hours ago). For new work use send_session_message or propose_session_prompt.');
     }
     if (entry.resumed) throw new InterruptedSessionError(409, 'already_resumed', 'That session was already resumed after this restart.');
     const lang = announcementLanguage((await loadVoiceConfig(this.dataSource)).stt.languages);

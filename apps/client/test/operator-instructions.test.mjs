@@ -72,23 +72,31 @@ test('the note is folded in the transcript and unfolds to what was attached', ()
   } finally { dom.cleanup(); }
 });
 
-test('a task the operator sent at the user\'s request is labelled apart from an approved proposal', () => {
+test('a task the operator sent at the user\'s request, or on its own, is labelled apart from an approved proposal', () => {
   const direct = `${OPERATOR_TASK_PREFIX} Rolf — 사용자 요청\n테스트 돌려 줘`;
   const approved = `${OPERATOR_TASK_PREFIX} Rolf — 사용자 승인\n테스트 돌려 줘`;
+  // 사용자의 말이 없는 턴에서 operator 가 스스로 보낸 것(묻지 않는 권한 모드) — 사람이 시키지도 승인하지도 않았다.
+  const auto = `${OPERATOR_TASK_PREFIX} Rolf — 자동 전송\n테스트 돌려 줘`;
   assert.deepEqual(parseOperatorTaskPrompt(direct), { operator: 'Rolf', text: '테스트 돌려 줘', direct: true });
   assert.deepEqual(parseOperatorTaskPrompt(approved), { operator: 'Rolf', text: '테스트 돌려 줘' });
+  assert.deepEqual(parseOperatorTaskPrompt(auto), { operator: 'Rolf', text: '테스트 돌려 줘', auto: true });
+  assert.equal(parseOperatorTaskPrompt(`${OPERATOR_TASK_PREFIX} Rolf — 누군가의 말\n테스트 돌려 줘`), null, 'an unknown source is not passed off as an operator task');
   const dom = setupDom();
   try {
     const blocks = buildTranscript([
       { id: 'p1', seq: 1, turn_id: 't1', type: 'user_prompt', created_at: '2026-12-10T09:00:00.000Z', payload: { text: direct } },
       { id: 'p2', seq: 2, turn_id: 't2', type: 'user_prompt', created_at: '2026-12-10T09:01:00.000Z', payload: { text: approved } },
+      { id: 'p3', seq: 3, turn_id: 't3', type: 'user_prompt', created_at: '2026-12-10T09:02:00.000Z', payload: { text: auto } },
     ]);
-    assert.deepEqual(blocks.map((b) => [b.origin, b.operatorTask, !!b.operatorTaskDirect, b.text]), [
-      ['operator-task', 'Rolf', true, '테스트 돌려 줘'],
-      ['operator-task', 'Rolf', false, '테스트 돌려 줘'],
+    assert.deepEqual(blocks.map((b) => [b.origin, b.operatorTask, !!b.operatorTaskDirect, !!b.operatorTaskAuto, b.text]), [
+      ['operator-task', 'Rolf', true, false, '테스트 돌려 줘'],
+      ['operator-task', 'Rolf', false, false, '테스트 돌려 줘'],
+      ['operator-task', 'Rolf', false, true, '테스트 돌려 줘'],
     ]);
     const view = mount(h(SessionTranscript, { blocks, decidingRequestId: null, permissionsEnabled: true, onDecidePermission() {} }));
-    const [first, second] = document.querySelectorAll('[data-block="operator-task"]');
+    const [first, second, third] = document.querySelectorAll('[data-block="operator-task"]');
+    assert.equal(third.dataset.operatorTask, 'auto');
+    assert.match(third.parentElement.textContent, uiPattern('sent this on its own · no user approval — not written by me'));
     assert.equal(first.dataset.operatorTask, 'direct');
     assert.match(first.parentElement.textContent, uiPattern('delegated this · the user asked for it — not written by me'));
     assert.equal(second.dataset.operatorTask, 'approved');

@@ -163,7 +163,7 @@ export type TranscriptBlock =
    * `origin` — 말풍선 색·정렬을 정하는 출처. 기존 flag 와 같은 정보를 한 곳에 모은 것으로,
    *   둘 중 하나만 봐도 같은 결론이 나게 유지한다 (flag 는 구 렌더러·테스트 호환용).
    */
-  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; origin: PromptOrigin }
+  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean; origin: PromptOrigin }
   | { kind: 'automatic_prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string }
   | { kind: 'assistant'; key: string; seq: number; turnId: string; text: string; createdAt: string }
   | { kind: 'reasoning'; key: string; seq: number; turnId: string; text: string }
@@ -355,10 +355,12 @@ export function isSessionResumePrompt(text: string): boolean {
 }
 
 /** user_prompt 한 건의 출처 — payload 에 명시(origin)가 있으면 그것을 믿고, 없으면 텍스트 앞머리로 안다. */
-export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null; operatorTaskDirect?: boolean } {
+export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean } {
   const resolved = resolvePromptOriginBase(rawText, noted, payloadOrigin);
-  // 사용자가 시킨 일을 operator 가 바로 보낸 것인가(제안을 승인한 것이 아니라) — 첫 줄이 말해 준다.
-  return resolved.origin === 'operator-task' && parseOperatorTaskPrompt(rawText)?.direct ? { ...resolved, operatorTaskDirect: true } : resolved;
+  if (resolved.origin !== 'operator-task') return resolved;
+  // 사용자가 시킨 일을 operator 가 바로 보낸 것인가, operator 가 스스로 보낸 것인가(제안을 승인한 것이 아니라) — 첫 줄이 말해 준다.
+  const task = parseOperatorTaskPrompt(rawText);
+  return task?.direct ? { ...resolved, operatorTaskDirect: true } : task?.auto ? { ...resolved, operatorTaskAuto: true } : resolved;
 }
 
 function resolvePromptOriginBase(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null } {
@@ -472,6 +474,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
           ...(resolved.report ? { report: true } : {}),
           ...(resolved.operatorTask ? { operatorTask: resolved.operatorTask } : {}),
           ...(resolved.operatorTaskDirect ? { operatorTaskDirect: true } : {}),
+          ...(resolved.operatorTaskAuto ? { operatorTaskAuto: true } : {}),
         });
         break;
       }
@@ -965,14 +968,16 @@ export function describeSessionAuth(auth: AgentSessionAuth | null | undefined, c
 /**
  * operator 가 다른 세션에 보낸 작업(docs/voice-operator.md "작업 제안"). 첫 줄이 출처다 — server
  * `modules/voice/operator-proposal.ts` 의 `composeOperatorTaskPrompt` 와 같은 모양(바꾸면 같이). "사용자 승인" 은
- * operator 가 제안하고 사용자가 승인한 것, "사용자 요청"(`direct`)은 사용자가 시킨 일을 operator 가 바로 보낸 것이다.
+ * operator 가 제안하고 사용자가 승인한 것, "사용자 요청"(`direct`)은 사용자가 시킨 일을 operator 가 바로 보낸 것,
+ * "자동 전송"(`auto`)은 사용자의 말이 없는 턴에서 operator 가 스스로 보낸 것이다(묻지 않는 권한 모드).
  */
 export const OPERATOR_TASK_PREFIX = '[AWB 오퍼레이터 작업]';
-const OPERATOR_TASK_RE = /^\[AWB 오퍼레이터 작업\] (.+?) — 사용자 (승인|요청)\n([\s\S]*)$/;
+const OPERATOR_TASK_RE = /^\[AWB 오퍼레이터 작업\] (.+?) — (사용자 승인|사용자 요청|자동 전송)\n([\s\S]*)$/;
 
-export function parseOperatorTaskPrompt(text: string): { operator: string; text: string; direct?: true } | null {
+export function parseOperatorTaskPrompt(text: string): { operator: string; text: string; direct?: true; auto?: true } | null {
   const m = OPERATOR_TASK_RE.exec(text || '');
-  return m ? { operator: m[1], text: m[3], ...(m[2] === '요청' ? { direct: true as const } : {}) } : null;
+  if (!m) return null;
+  return { operator: m[1], text: m[3], ...(m[2] === '사용자 요청' ? { direct: true as const } : m[2] === '자동 전송' ? { auto: true as const } : {}) };
 }
 
 /**

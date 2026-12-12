@@ -166,19 +166,22 @@ function ReportPromptBlock({ text, createdAt }: { text: string; createdAt?: stri
 }
 
 /**
- * operator 가 보낸 작업 — 왼쪽 주황 카드로 그려 사용자 직접 입력과 구분한다. 제안을 사용자가 승인한 것과, 사용자가
- * 시킨 일을 operator 가 바로 보낸 것(`direct`)을 라벨로 가른다.
+ * operator 가 보낸 작업 — 왼쪽 주황 카드로 그려 사용자 직접 입력과 구분한다. 제안을 사용자가 승인한 것, 사용자가
+ * 시킨 일을 operator 가 바로 보낸 것(`direct`), operator 가 사용자의 말 없이 스스로 보낸 것(`auto`)을 라벨로 가른다.
  */
-function OperatorTaskPromptBlock({ text, operator, createdAt, direct }: { text: string; operator: string; createdAt?: string; direct?: boolean }) {
+function OperatorTaskPromptBlock({ text, operator, createdAt, direct, auto }: { text: string; operator: string; createdAt?: string; direct?: boolean; auto?: boolean }) {
   useLocale();
   const time = createdAt ? promptTime(createdAt) : '';
+  const how = auto ? translate('sent this on its own · no user approval — not written by me')
+    : direct ? translate('delegated this · the user asked for it — not written by me')
+      : translate('제안 · 사용자 승인 — 내가 쓴 말이 아닙니다');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
-      <SenderLabel align="left">🧭 {operator} {direct ? translate('delegated this · the user asked for it — not written by me') : translate('제안 · 사용자 승인 — 내가 쓴 말이 아닙니다')}{time ? ` · ${time}` : ''}</SenderLabel>
+      <SenderLabel align="left">🧭 {operator} {how}{time ? ` · ${time}` : ''}</SenderLabel>
       <div
         data-block="operator-task"
         data-origin="operator-task"
-        data-operator-task={direct ? 'direct' : 'approved'}
+        data-operator-task={auto ? 'auto' : direct ? 'direct' : 'approved'}
         style={{
           maxWidth: 860, alignSelf: 'flex-start',
           padding: '9px 13px', borderRadius: tokens.radii.md,
@@ -1726,7 +1729,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
               return <ReportPromptBlock key={block.key} text={block.text} createdAt={block.createdAt} />;
             }
             if (origin === 'operator-task' || block.operatorTask) {
-              return <OperatorTaskPromptBlock key={block.key} text={block.text} operator={block.operatorTask || ''} createdAt={block.createdAt} direct={block.operatorTaskDirect} />;
+              return <OperatorTaskPromptBlock key={block.key} text={block.text} operator={block.operatorTask || ''} createdAt={block.createdAt} direct={block.operatorTaskDirect} auto={block.operatorTaskAuto} />;
             }
             if (origin === 'async-answer') {
               return <SystemPromptBlock key={block.key} origin="async-answer" label={translate('💬 질문 답변 자동 전달 · 시스템')} text={block.text} createdAt={block.createdAt} dropFirstLine />;

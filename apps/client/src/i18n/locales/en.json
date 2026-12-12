@@ -8108,6 +8108,7 @@
   "Restore the default guidance": "Restore the default guidance",
   "Could not load the operating guidance": "Could not load the operating guidance",
   "delegated this · the user asked for it — not written by me": "delegated this · the user asked for it — not written by me",
+  "sent this on its own · no user approval — not written by me": "sent this on its own · no user approval — not written by me",
   "Operator instructions withdrawn — this session is no longer an operator": "Operator instructions withdrawn — this session is no longer an operator",
   "Operator instructions v{0} — in the system prompt since the session started": "Operator instructions v{0} — in the system prompt since the session started",
   "Operator instructions changed — v{0} was added to this turn": "Operator instructions changed — v{0} was added to this turn",

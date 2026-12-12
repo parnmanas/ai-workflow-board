@@ -53,7 +53,11 @@ export interface CliDescriptor {
   collaboration: CliCollaboration[];
   credential: { prefix: string; providers: CliCredentialProviderDescriptor[] } | null;
   login: CliLoginDescriptor | null;
-  sessions: { acp: boolean; backend_profile: boolean };
+  /**
+   * `unattended_modes` — the session permission modes in which this CLI acts without asking a person
+   * (server-side rule: an operator session in such a mode may send work in turns the user did not start).
+   */
+  sessions: { acp: boolean; backend_profile: boolean; unattended_modes: string[] };
   effort: { slice_key?: string; keys: CliEffortKey[] } | null;
   model_selectable: boolean;
   runtime_config: { profiles: boolean; child_limits: boolean };
@@ -92,7 +96,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
       extra_file_field: null,
       presets: [],
     },
-    sessions: { acp: true, backend_profile: true },
+    sessions: { acp: true, backend_profile: true, unattended_modes: ['bypassPermissions'] },
     effort: { keys: ['effort', 'ultracode', 'model'] },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -112,7 +116,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
       ],
     },
     login: null,
-    sessions: { acp: false, backend_profile: false },
+    sessions: { acp: false, backend_profile: false, unattended_modes: [] },
     effort: { slice_key: 'claude', keys: ['effort', 'ultracode', 'model'] },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -141,7 +145,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
       extra_file_field: 'config_toml',
       presets: [],
     },
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: ['agent-full-access'] },
     effort: { keys: ['model', 'effort'] },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -162,7 +166,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
       ],
     },
     login: null,
-    sessions: { acp: false, backend_profile: false },
+    sessions: { acp: false, backend_profile: false, unattended_modes: [] },
     effort: { ...MODEL_ONLY_EFFORT },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -177,7 +181,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
     collaboration: ['single'],
     credential: null,
     login: null,
-    sessions: { acp: false, backend_profile: false },
+    sessions: { acp: false, backend_profile: false, unattended_modes: [] },
     effort: { ...MODEL_ONLY_EFFORT },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -209,7 +213,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
         { label: 'GitHub Copilot', provider: 'github-copilot', method: 'Login with GitHub Copilot' },
       ],
     },
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: [] },
     effort: { ...MODEL_ONLY_EFFORT },
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },
@@ -224,7 +228,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
     collaboration: ['single', 'delegated', 'swarm'],
     credential: null,
     login: null,
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: [] },
     effort: null,
     model_selectable: false,
     runtime_config: { profiles: true, child_limits: true },
@@ -239,7 +243,7 @@ export const STATIC_CLI_CATALOG: CliDescriptor[] = [
     collaboration: ['single'],
     credential: null,
     login: null,
-    sessions: { acp: false, backend_profile: false },
+    sessions: { acp: false, backend_profile: false, unattended_modes: [] },
     effort: null,
     model_selectable: true,
     runtime_config: { ...NO_RUNTIME_CONFIG },

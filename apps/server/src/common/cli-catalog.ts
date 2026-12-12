@@ -87,6 +87,14 @@ export interface CliDescriptor {
     acp: boolean;
     /** Claude backend profile 을 받을 수 있는가. */
     backend_profile: boolean;
+    /**
+     * 이 CLI 의 세션 권한 모드 중 **사람에게 묻지 않고 도는** 값 — 매니저 실행 옵션 `__permission_mode` 의 값이자
+     * 어댑터의 ACP mode id 다(claude `bypassPermissions`, codex `agent-full-access`). 그런 모드가 없는 CLI 는 빈 목록.
+     * 세션이 지금 이 모드로 돌면 사용자는 그 에이전트가 확인 없이 행동하도록 이미 정한 것이다 — operator 가 사용자의
+     * 말이 없는 턴에서 작업 지시를 바로 보낼 수 있는지가 이 값으로 갈린다(`modules/voice/operator-autonomy.ts`).
+     * 매니저 선택지와의 일치는 agent-manager 의 cli-catalog-contract 테스트가 강제한다.
+     */
+    unattended_modes: readonly string[];
   };
   /**
    * launch override(effort/model) 블록. null = 블록 없음(hermes / custom).
@@ -115,7 +123,7 @@ export interface CliDescriptor {
   mission_approvals: boolean;
 }
 
-const NO_SESSIONS = { acp: false, backend_profile: false } as const;
+const NO_SESSIONS = { acp: false, backend_profile: false, unattended_modes: [] } as const;
 const NO_RUNTIME_KNOBS = { profiles: false, child_limits: false } as const;
 const MODEL_ONLY = { keys: ['model'] } as const;
 
@@ -173,7 +181,7 @@ const CATALOG = [
       extra_file_field: null,
       presets: [],
     },
-    sessions: { acp: true, backend_profile: true },
+    sessions: { acp: true, backend_profile: true, unattended_modes: ['bypassPermissions'] },
     effort: { keys: ['effort', 'ultracode', 'model'] },
     model_selectable: true,
     runtime_config: NO_RUNTIME_KNOBS,
@@ -247,7 +255,7 @@ const CATALOG = [
       extra_file_field: 'config_toml',
       presets: [],
     },
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: ['agent-full-access'] },
     effort: { keys: ['model', 'effort'] },
     model_selectable: true,
     runtime_config: NO_RUNTIME_KNOBS,
@@ -352,7 +360,7 @@ const CATALOG = [
         { label: 'GitHub Copilot', provider: 'github-copilot', method: 'Login with GitHub Copilot' },
       ],
     },
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: [] },
     effort: MODEL_ONLY,
     model_selectable: true,
     runtime_config: NO_RUNTIME_KNOBS,
@@ -369,7 +377,7 @@ const CATALOG = [
     collaboration: ['single', 'delegated', 'swarm'],
     credential: null,
     login: null,
-    sessions: { acp: true, backend_profile: false },
+    sessions: { acp: true, backend_profile: false, unattended_modes: [] },
     effort: null,
     model_selectable: false,
     runtime_config: { profiles: true, child_limits: true },
@@ -468,6 +476,7 @@ export function validateCliCatalog(catalog: readonly CliDescriptor[] = CLI_CATAL
     if (d.transport !== 'none' && !d.executable) errors.push(`${d.id}: transport '${d.transport}' must be executable`);
     if (!d.collaboration.includes('single')) errors.push(`${d.id}: collaboration must include 'single'`);
     if (d.sessions.backend_profile && !d.sessions.acp) errors.push(`${d.id}: backend_profile requires acp sessions`);
+    if (d.sessions.unattended_modes?.length && !d.sessions.acp) errors.push(`${d.id}: unattended_modes requires acp sessions`);
 
     if (d.credential) {
       const expectedPrefix = `${d.id}_`;

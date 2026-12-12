@@ -8108,6 +8108,7 @@
   "Restore the default guidance": "기본 운영 지침으로 되돌리기",
   "Could not load the operating guidance": "운영 지침을 불러오지 못했습니다",
   "delegated this · the user asked for it — not written by me": "위임 · 사용자 요청 — 내가 쓴 말이 아닙니다",
+  "sent this on its own · no user approval — not written by me": "자동 전송 · 사용자 승인 없음 — 내가 쓴 말이 아닙니다",
   "Operator instructions withdrawn — this session is no longer an operator": "operator 지침 해제 — 이 세션은 더 이상 operator가 아닙니다",
   "Operator instructions v{0} — in the system prompt since the session started": "operator 지침 v{0} — 세션을 띄울 때 시스템 지침으로 들어갔습니다",
   "Operator instructions changed — v{0} was added to this turn": "operator 지침이 바뀌었습니다 — v{0}을(를) 이 턴 앞에 붙였습니다",
