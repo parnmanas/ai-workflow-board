@@ -9,7 +9,7 @@ import { Button } from '../common';
 import RuntimeConnectionFields from '../runtime/RuntimeConnectionFields';
 import RuntimeOptionControl from '../runtime/RuntimeOptionControl';
 import { runtimeLabel } from './sessionTranscript.logic';
-import { useHostModels, withHostModelOption } from '../../cli/hostModels';
+import { describeHostCatalog, useHostModels, withHostModelOption } from '../../cli/hostModels';
 
 /**
  * CLI 설정 — 이 Runtime Host 의 이 CLI 에 대해 두 가지를 정한다.
@@ -72,6 +72,7 @@ export default function CliSettingsPanel({ accountId, managerId, cli, hostName, 
   // 모델 목록은 모든 화면이 공유하는 스토어에서 온다 — 세션을 한 번 열어야만 갱신되던 옛
   // 동작 대신, 열릴 때 오래된/빈 목록을 훅이 재열거하고 버튼으로도 바로 새로고침한다.
   const hostModels = useHostModels(managerId, cli);
+  const catalogNote = describeHostCatalog(hostModels.catalog);
   // Launch choices and model defaults use the same catalog as the new-session form.
   const defaultOptions = [
     ...(settings?.launch_options ?? []),
@@ -187,6 +188,12 @@ export default function CliSettingsPanel({ accountId, managerId, cli, hostName, 
               >
                 {hostModels.refreshing ? translate('Refreshing models…') : translate('Refresh models')}
               </Button>
+              {catalogNote && (
+                <span role="status" data-model-catalog-note title={catalogNote.title}
+                  style={{ fontSize: 11, maxWidth: 420, color: catalogNote.error ? tokens.colors.dangerLight : tokens.colors.textMuted }}>
+                  {catalogNote.text}
+                </span>
+              )}
             </div>
           </div>
         ) : (

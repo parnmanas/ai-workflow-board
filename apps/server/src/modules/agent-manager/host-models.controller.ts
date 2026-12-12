@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { HostModelsError, HostModelsService } from './host-models.service';
@@ -21,11 +21,15 @@ export class HostModelsController {
     }
   }
 
+  /**
+   * `{ force?: boolean }` — Refresh 버튼은 `force: true` 로 새 세션 선택지를 무조건 다시 묻는다. 화면의 자동
+   * 갱신(본문 없음·false)은 오래됐거나 실행 파일이 바뀐 목록만 다시 묻는다.
+   */
   @Post(':managerAgentId/models/refresh')
-  async refresh(@Param('managerAgentId') managerAgentId: string, @Req() req: any, @Res() res: Response) {
+  async refresh(@Param('managerAgentId') managerAgentId: string, @Body() body: any, @Req() req: any, @Res() res: Response) {
     try {
       const issuedBy = `user:${req?.currentUser?.id ?? req?.user?.id ?? 'unknown'}`;
-      return res.status(200).json(await this.hostModels.refresh(managerAgentId, issuedBy));
+      return res.status(200).json(await this.hostModels.refresh(managerAgentId, issuedBy, { force: body?.force === true }));
     } catch (err) {
       return this.fail(res, err);
     }

@@ -167,7 +167,7 @@ export class OrchestrationHostsService {
     // 같은 경로. 여기서는 그 결과에 이 로스터 화면 고유의 병합(agent 행에 핀된 모델)만 얹는다.
     let id: string;
     try {
-      id = (await this.hostModels.refresh(managerAgentId, ISSUED_BY)).manager_agent_id;
+      id = (await this.hostModels.refresh(managerAgentId, ISSUED_BY, { force: true })).manager_agent_id;
     } catch (err) {
       if (err instanceof HostModelsError) throw orchestrationError(err.status, err.message);
       throw err;

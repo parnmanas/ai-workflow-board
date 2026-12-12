@@ -117,6 +117,7 @@ test/github-connector-credential-completeness.test.mjs
 test/github-sync-credential.test.mjs
 test/glob-dependency-compat.test.mjs
 test/hard-budget-config.test.mjs
+test/host-models-session-options.test.mjs
 test/host-models-single-source.test.mjs
 test/host-models.test.mjs
 test/host-session-check-configuration.test.mjs

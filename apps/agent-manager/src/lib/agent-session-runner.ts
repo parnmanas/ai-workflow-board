@@ -88,7 +88,7 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload';
   web_preview?: LocalWebRequest;
   request_id?: string;
   session_id?: string | null;
@@ -361,6 +361,18 @@ interface LiveSession {
 const DEFAULT_IDLE_MINUTES = 180;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+/** `session/options` 한 번의 상한 — 서버 RPC(60초)보다 짧게, 실패를 서버가 이유와 함께 받게. */
+const SESSION_OPTIONS_TIMEOUT_MS = 45_000;
+/** 어댑터가 실제로 띄우는 CLI 코어를 가리키는 env — 목록이 어느 실행 파일의 것인지 화면에 보이려고 싣는다. */
+const SESSION_CORE_ENV: Record<string, string> = { codex: 'CODEX_PATH', claude: 'CLAUDE_CODE_EXECUTABLE' };
+
+/** `session_options` RPC 의 답(server agent-sessions.service.ts probeSessionOptions). */
+export interface SessionOptionsResult {
+  config_options: AgentSessionConfigOptionPatch[];
+  current_mode: string | null;
+  available_modes: Array<{ id: string; name: string; description?: string }>;
+  adapter: { core: string | null };
+}
 /**
  * 턴의 "멎음" 판정 창. **턴 길이의 상한이 아니다** — 예전엔 `session/prompt` 의 JSON-RPC 기한이었는데,
  * 기한이 지나면 매니저만 기다리기를 그만두고(턴 실패·오류 상태·operator 에 "타임아웃으로 종료" 보고)
@@ -937,6 +949,11 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result: this.#stateOf(live) });
           return;
         }
+        case 'session_options': {
+          // 이 실행 설정으로 새 세션을 열면 어댑터가 내놓을 선택지 — 서버의 호스트 모델 목록이 이것이다.
+          await this.#reply(requestId, op, { ok: true, result: await this.#sessionOptions(cli, request) });
+          return;
+        }
         default:
           await this.#reply(requestId, op, { ok: false, error: `Unknown RPC op ${op}`, code: 'bad_request' });
       }
@@ -957,7 +974,7 @@ export class AgentSessionRunner {
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
     const short = ['list', 'info', 'usage_limits', 'workspace_list', 'workspace_upload'].includes(op);
-    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation';
+    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;
     let failures = 0;
@@ -1587,6 +1604,89 @@ export class AgentSessionRunner {
    * 만든다), 그 안의 기록 디렉터리(projects / sessions)만 운영자 홈으로 심볼릭 링크해
    * 기존 세션이 그대로 보이고 이어지게 한다.
    */
+  /** 같은 계정·CLI·credential·backend 의 동시 `session_options` 는 어댑터 하나를 나눈다. */
+  readonly #optionProbes = new Map<string, Promise<SessionOptionsResult>>();
+
+  #sessionOptions(cli: string, request: AgentSessionRequest): Promise<SessionOptionsResult> {
+    const key = JSON.stringify([cli, request.account_id || '', request.credential_id || '', request.runtime_profile ?? null]);
+    const running = this.#optionProbes.get(key);
+    if (running) return running;
+    const probe = this.#probeSessionOptions(cli, request).finally(() => this.#optionProbes.delete(key));
+    this.#optionProbes.set(key, probe);
+    return probe;
+  }
+
+  /**
+   * ACP `session/options` — 지금 이 실행 설정으로 **새 세션을 열면** 어댑터가 내놓을 선택지(모델·effort·모드).
+   * 새 세션과 같은 경로(어댑터 해석 · credential cli-home · backend profile · CLI 별 env 보정, codex 의
+   * `CODEX_PATH` 포함)로 어댑터를 띄워 묻고 바로 닫는다. 세션도 기록도 만들지 않는다. 그래서 이 답은 로그인·
+   * 어댑터·코어가 바뀌면 함께 바뀌고, 오래 살아 있는 세션의 옛 목록과 섞이지 않는다.
+   *
+   * 어댑터가 `sessionCapabilities.options` 를 광고하지 않으면 `unsupported` — 서버는 그 CLI 만 예전처럼
+   * 세션이 보고한 목록을 쓴다.
+   */
+  async #probeSessionOptions(cli: string, request: AgentSessionRequest): Promise<SessionOptionsResult> {
+    const tag = `[agent-session ${cli} options]`;
+    // 프로젝트 설정이 섞이지 않게 빈 폴더에서 묻는다(호스트 전체의 새 세션 목록이다).
+    const cwd = join(this.#options.sessionHomesDir, '..', 'session-options');
+    await mkdir(cwd, { recursive: true, mode: 0o700 });
+    const resolver = this.#options.commandResolver ?? resolveAcpCommandForCli;
+    const { command, args, env: commandEnv } = await resolver(cli);
+    const auth = await this.#prepareAuth(cli, cwd, request);
+    let client: AcpClient | null = null;
+    try {
+      const agentEnv = await agentCredentialEnvFor(this.#config, request.account_id, this.#authEnvKeys(cli), tag);
+      const env = this.#buildEnv(cli, 'new', auth, agentEnv, request.config_defaults);
+      for (const [key, value] of Object.entries(commandEnv ?? {})) {
+        if (env[key] === undefined) env[key] = value;
+      }
+      stripPersonalLoginEnv(env);
+      client = await AcpClient.spawn({
+        command,
+        args,
+        cwd,
+        env,
+        requestTimeoutMs: this.#options.requestTimeoutMs,
+        onStderr: (line) => log(`${tag} stderr: ${redactSecrets(line)}`),
+        spawnOptions: { detached: process.platform !== 'win32' },
+      });
+      const initialized = await client.initialize({
+        clientInfo: { name: 'awb-agent-session', version: this.#options.clientVersion || '1' },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          elicitation: { form: {}, url: {} },
+          session: { configOptions: { boolean: {} } },
+          plan: {},
+        },
+      });
+      const caps = (initialized?.agentCapabilities ?? {}) as Record<string, unknown>;
+      const sessionCaps = (caps.sessionCapabilities ?? {}) as Record<string, unknown>;
+      if (!sessionCaps.options) {
+        throw Object.assign(new Error(`The ${cli} ACP adapter does not answer session/options. Update the adapter to list models without a session.`), { code: 'unsupported' });
+      }
+      const authMethods = Array.isArray(initialized?.authMethods) ? initialized.authMethods : [];
+      const opened = client;
+      const answer = await this.#withAuthRetry(opened, cli, authMethods, env, auth,
+        () => opened.request<Record<string, unknown>>('session/options', { cwd }, { timeoutMs: SESSION_OPTIONS_TIMEOUT_MS }));
+      const modes = this.#parseModes(answer?.modes);
+      const configOptions = parseConfigOptions(answer?.configOptions);
+      const coreKey = SESSION_CORE_ENV[cli];
+      log(`${tag} ${configOptions.find((o) => o.category === 'model')?.options.length ?? 0} models, auth=${auth.label}${coreKey && env[coreKey] ? ` core=${env[coreKey]}` : ''}`);
+      return {
+        config_options: configOptions,
+        current_mode: modes.current,
+        available_modes: modes.available,
+        adapter: { core: (coreKey && env[coreKey]) || null },
+      };
+    } finally {
+      const child = client?.process;
+      client?.close();
+      if (child?.pid) await terminateDetachedProcessTree(child.pid, 250, { child }).catch(() => undefined);
+      await auth.runtimeLease?.close().catch(() => undefined);
+    }
+  }
+
   async #prepareAuth(cli: string, cwd: string, request: AgentSessionRequest): Promise<SessionAuth> {
     const none: SessionAuth = { label: 'operator-login', source: 'operator', env: {}, stripEnvKeys: [], cliHome: null };
     const credentialId = request.credential_id || '';

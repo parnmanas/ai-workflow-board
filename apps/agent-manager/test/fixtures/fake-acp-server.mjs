@@ -237,7 +237,8 @@ rl.on('line', (line) => {
         result: {
           protocolVersion: 1,
           agentInfo: { name: 'fake-hermes', version: '0.1.0' },
-          agentCapabilities: { loadSession: true },
+          // session/options(새 세션의 선택지를 세션 없이) — 지원하는 어댑터만 광고한다(opt-in).
+          agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_SESSION_OPTIONS === '1' ? { sessionCapabilities: { options: {} } } : {}) },
           authMethods: [],
           ...(process.env.FAKE_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
         },
@@ -323,6 +324,25 @@ rl.on('line', (line) => {
           },
         },
       });
+      break;
+    }
+    case 'session/options': {
+      // 실제 어댑터(codex-acp 2.14 · claude-agent-acp 0.117)처럼 세션을 만들지 않고 새 세션의 선택지만 답한다.
+      if (process.env.FAKE_ACP_AUTH_REQUIRED) {
+        send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Authentication required' } });
+        break;
+      }
+      if (process.env.FAKE_ACP_OPTIONS_CAPTURE_FILE) {
+        appendFileSync(process.env.FAKE_ACP_OPTIONS_CAPTURE_FILE, `${JSON.stringify({
+          params: message.params, pid: process.pid,
+          CODEX_HOME: process.env.CODEX_HOME ?? null, CODEX_PATH: process.env.CODEX_PATH ?? null,
+          AWB_SESSION_ID: process.env.AWB_SESSION_ID ?? null,
+        })}\n`);
+      }
+      const options = process.env.FAKE_ACP_OPTIONS_MODELS
+        ? [{ ...configOptions[0], options: process.env.FAKE_ACP_OPTIONS_MODELS.split(',').map((value) => ({ value, name: value })) }, ...configOptions.slice(1)]
+        : configOptions;
+      result(message.id, { configOptions: options, modes: { currentModeId: 'agent', availableModes: [{ id: 'agent', name: 'Agent' }, { id: 'read-only', name: 'Read only' }] } });
       break;
     }
     case 'session/load': {

@@ -291,7 +291,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
     if (!startInstanceOp(id, INSTANCE_OP.refreshModels)) return;
     try {
       // 모든 모델 화면과 같은 경로 — 서버가 재열거 커맨드의 ack 를 기다린 뒤 새 목록을 준다.
-      const fresh = await refreshHostModels(inst.agent_id);
+      const fresh = await refreshHostModels(inst.agent_id, { force: true });
       if (!fresh) throw new Error(translate('갱신 결과를 받지 못했습니다'));
       const summary = summarizeHostModels(fresh);
       showToast(translate('모델 목록 갱신 완료{0}', { 0: summary ? ` — ${summary}` : '' }), 'success');

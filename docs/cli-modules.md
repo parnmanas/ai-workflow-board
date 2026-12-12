@@ -82,25 +82,53 @@ credential 폼, 로그인 화면, effort 편집기가 그 CLI 를 그린다.
 
 ## 모델 목록 — 화면마다 다르게 읽지 않는다
 
-호스트 × CLI 의 모델 목록은 매니저의 CLI 모듈(어댑터 `listModels()`)이 열거하고, 하트비트의
-`available_models` / `available_models_at`(마지막 재열거 시각)로 서버에 온다. 매니저는 부팅 시,
-`refresh_available_models` 커맨드 시, 그리고 `AVAILABLE_MODELS_REFRESH_MS`(15분)마다 다시 센다.
+호스트 × CLI 의 모델 목록은 **그 호스트에서 지금 새 세션을 열면 어댑터가 내놓을 선택지**다. 매니저가 새 세션과
+같은 경로(같은 ACP 어댑터 · CLI 코어 · 로그인/credential · backend profile · CLI 별 env 보정)로 어댑터를 띄워
+ACP `session/options` 를 묻고 바로 닫는다(RPC op `session_options`, `agent-session-runner.ts`
+`#probeSessionOptions`). 세션도 기록도 만들지 않는다. 서버는 그 답을 `agent_session_cli_settings.known_config_options`
+에 출처·시각·지문(`known_config_meta`)과 함께 저장한다(`AgentSessionsService.probeSessionOptions`).
 
-서버는 `HostModelsService`(`modules/agent-manager/host-models.service.ts`) 하나로 읽기·갱신을
-제공한다 — `GET /api/agent-manager/hosts/:managerAgentId/models`, `POST …/models/refresh`(서버가
-커맨드 ack 를 기다린 뒤 새 목록을 돌려준다). 오케스트레이션 로스터의 refresh 도 이 서비스를
-거친다. ACP 보고가 있으면 그 목록을 우선하며 하트비트 목록과 합치지 않는다.
+언제 다시 묻는지는 서버의 `HostModelsService`(`modules/agent-manager/host-models.service.ts`)가 정한다.
+
+| 때 | 동작 |
+| --- | --- |
+| 매니저가 붙음. 하트비트의 어댑터(`acp_adapters`)·CLI(`cli_versions`)·매니저(`plugin_version`) 버전이 바뀜 | 바로 다시 묻는다 |
+| CLI 설정에서 credential·backend 를 바꿈 | 다음 조회 때 다시 묻는다 |
+| 마지막 답이 6시간(`CATALOG_TTL_MS`)보다 오래됨. 제공자가 계정에 새 모델을 여는 것은 지문을 바꾸지 않는다 | 다음 조회나 5분 점검 때 |
+| Refresh 버튼(`POST …/models/refresh` 본문 `{ "force": true }`) | 무조건 다시 묻고, 끝날 때까지 기다려 새 목록을 준다 |
+| 실패(시간 초과·어댑터 오류) | 이전 목록을 두고 이유를 `catalogs[cli].error` 로 보인다. 같은 지문으로는 10분 뒤에 다시 |
+| 어댑터가 `session/options` 를 모름(`unsupported`) | 그 지문인 동안 그 CLI 만 예전처럼 세션 보고를 쓴다 |
+
+화면 조회(`GET …/models`, CLI 설정)는 기다리지 않고 뒤에서 다시 묻게 한다. 목록이 아직 하나도 없을 때만 CLI
+설정 조회가 첫 답을 20초까지 기다린다. 스냅샷의 `catalogs[cli]` 는 출처(`probe`/`session`/`heartbeat`)·시각·
+어댑터·마지막 실패·`stale`(다시 묻는 중이거나 물어야 함)을 싣는다. 화면은 `stale` 이면 자동 갱신으로 새 목록을
+기다리고, 모델 선택기 아래에 출처와 실패 이유를 한 줄로 보인다.
+
+**살아 있는 세션의 선택지는 그 세션의 것이다.** 세션이 뜰 때의 어댑터·코어·로그인의 목록이라 세션 화면
+드롭다운과 그 세션의 MCP 설정 변경만 그것을 쓴다. 호스트 목록(새 세션·CLI 설정·팀 슬롯·Agent 다이얼로그·
+Runtime Hosts·MCP `open_session`)은 바꾸지 않는다 — 서버(`noteObservedModels`·`persistKnownOptions`)도
+클라이언트(예전 `noteHostSessionModels`)도 그 통로를 닫았다. `session_options` 를 모르는 구버전 매니저
+(`manager_capabilities` 에 없음)만 예전처럼 세션 보고를 쓴다.
+
+하트비트의 `available_models`(어댑터 `listModels()` 열거, 부팅·15분마다·`refresh_available_models` 커맨드 때)는
+세션을 열 수 없는 CLI 와 구버전 매니저를 위한 마지막 출처다. 세션을 여는 CLI 는 probe 답이 있으면 쓰지 않는다.
 
 claude 는 두 출처가 **같은 바이너리**를 본다: 하트비트 스캔도, 세션(ACP 어댑터)도 장비의 `claude` 다 —
 어댑터가 SDK 와 함께 번들한 claude 가 아니라(`clis/claude/session-executable.ts`, 장비의 것이 번들보다
 오래됐을 때만 번들). 예전에는 세션이 번들 CLI 를 띄워서 어댑터 버전에 따라 호스트마다 세션 모델 목록이
 달랐다(2026-11-10, Fable 5.2 vs 5.1). 상세: `docs/agent-sessions.md` → 매니저 `agent-session-runner.ts` 항목.
 
+codex 도 같다: 장비에 설치된 codex 가 codex-acp 번들 코어(`@openai/codex`)보다 새 버전이면 세션과 probe 가
+그것을 쓴다(`clis/codex/core-path.ts` → `CODEX_PATH`). OpenAI 는 새 모델을 클라이언트 버전으로 연다 — 같은
+계정·같은 홈에서 0.177.1 은 `gpt-6.3-astra` 를 받았고 번들 0.176.1 은 받지 못했다(2026-12-12). codex-acp 는
+0.x 캐럿(`^0.176.0` = `<0.177.0`)으로 코어를 묶어 최신 어댑터도 코어가 한 단계 뒤처질 수 있다.
+
 클라이언트는 `src/cli/hostModels.ts` 의 `useHostModels(managerAgentId, cli)` 하나를 쓴다 —
 Agent 템플릿/RuntimeSpec 선택기, 팀 슬롯 편집기, 세션 CLI 설정, 새 세션 모달, Runtime Hosts 화면 전부.
-훅은 열릴 때 목록이 비었거나(host×cli 당 한 번) 재열거 시각이 10분보다 오래됐으면 조용히
-갱신하고, 각 화면의 "Refresh" 버튼은 같은 `refresh()` 를 부른다. 모델을 보여주는 새 화면을
-만들 때 `available_models` 를 직접 읽거나 `refresh_available_models` 를 직접 보내지 말 것.
+훅은 열릴 때 스냅샷을 다시 읽고(30초보다 오래됐으면), 목록이 비었거나(host×cli 당 한 번) 서버가 `stale` 이라
+하거나 재열거 시각이 10분보다 오래됐으면 조용히 갱신한다(force 없음). 각 화면의 Refresh 버튼은 `refresh()`
+(force)다. 모델을 보여주는 새 화면을 만들 때 `available_models` 를 직접 읽거나 `refresh_available_models` 를
+직접 보내지 말 것. 살아 있는 세션의 선택지를 이 스토어에 넣지 말 것.
 
 ### 실행 설정 UI 공통 모듈
 
@@ -122,17 +150,17 @@ Business 업무·메일 자동화, 티켓, 채팅, Action/QA/예약, 팀 슬롯,
 모델 목록을 실렌더로 비교하고, 추가 옵션 보존·호스트 전환·폴더 탐색·인증 필터를 확인한다.
 `business-header.e2e.mjs`는 모바일·태블릿·가로 화면에서 업무 실행 폼의 폴더 탐색과 실행을 검증한다.
 
-### 목록은 어디서 합쳐지는가 (2026-09-27)
+### 목록은 어디서 합쳐지는가 (2026-09-27, 2026-12-12 개정)
 
 "한 경로"는 **서버 안에서도** 지켜야 한다. `HostModelsService.modelsFor()` /
 `modelsByCli()` 가 유일한 답이고, 그 값은 아래 출처 중 **처음으로 비어 있지 않은 하나**다
 (합치지 않는다, 2026-10-02):
 
-1. 지금 살아 있는 세션의 ACP 보고 (`noteObservedModels()`, TTL 24시간) — 가장 최신.
-2. 영속된 ACP 보고 — 세션이 열릴 때 `agent_session_cli_settings.known_config_options` 에
-   저장된 목록. 계정마다 행이 있으면 **가장 최근에 갱신된 행**. 서버 재시작 뒤에도
-   유효하며, `onModuleInit` + 스냅샷 조회(60초 간격)로 읽는다.
-3. 하트비트 `available_models[cli]` — 그 host×cli 로 세션을 한 번도 연 적이 없을 때만.
+1. 구버전 매니저·`unsupported` CLI 에서만: 지금 살아 있는 세션의 ACP 보고(`noteObservedModels()`, TTL 24시간).
+2. 저장된 새 세션 선택지 — `known_config_options`. `session_options` probe 의 답이다(구버전 경로에서는 세션
+   보고). 계정마다 행이 있으면 **목록이 가장 최근에 만들어진 행**(`known_config_meta.at`)을 쓴다. 서버 재시작
+   뒤에도 유효하며, `onModuleInit` + 스냅샷 조회(60초 간격) + probe 직후에 읽는다.
+3. 하트비트 `available_models[cli]`.
 
 이름(`labels`, id → 표시 이름)도 같은 출처에서 함께 내려가 팀 슬롯·Agent 템플릿/RuntimeSpec 선택기가 세션과
 같은 이름(`sonnet` → `Sonnet 5.5`)으로 그린다.
@@ -143,8 +171,8 @@ Business 업무·메일 자동화, 티켓, 채팅, Action/QA/예약, 팀 슬롯,
 `claude-sonnet-5-5` 가 있고 세션 안 드롭다운에는 없었다(운영 보고 2026-10-02, ragnar).
 세션 안은 어댑터가 아는 값만 받으므로(모르는 id 는 거절) 그쪽을 넓힐 수는 없고, 그래서 모든
 화면이 어댑터 목록 하나로 좁혀진다. 어댑터 값(`sonnet`·`opus`·`claude-fable-5-1`)은 CLI
-`--model` 도 받으므로 팀 슬롯·RuntimeSpec 에서도 유효하다. 어댑터를 올린 뒤 목록이 따라오려면
-그 host×cli 로 세션을 한 번 열면 된다(보고가 새로 영속된다).
+`--model` 도 받으므로 팀 슬롯·RuntimeSpec 에서도 유효하다. 어댑터나 CLI 를 올리면 하트비트 지문이 바뀌어
+서버가 바로 다시 묻는다(세션을 열 필요가 없다).
 
 2번이 없으면 "이 서버 프로세스에서 세션을 한 번 열었는가"에 따라 목록이 갈린다 — 실측
 (2026-09-27 운영 DB): Ralf 의 opencode 는 ACP 가 108개(`opencode-go/*`)를 보고해 세션
@@ -161,9 +189,31 @@ Business 업무·메일 자동화, 티켓, 채팅, Action/QA/예약, 팀 슬롯,
   저장된 model 을 "(not listed by this host)" 로 덧붙이고, 목록이 비면 자유 입력으로
   떨어진다. 그 대비를 **목록 자체를 갈라놓는 것**으로 대신하지 말 것.
 
-회귀: `apps/server/test/host-models-single-source.test.mjs`(스냅샷·로스터·세션 fallback 세
-경로의 결과가 글자 그대로 같은지 + 관측 합류), `apps/client/test/mission-slot-model-list.test.mjs`
-(팀 슬롯 dropdown 이 로스터 스냅샷을 그리지 않는지).
+### 왜 몇 달 동안 고쳐지지 않았나 (2026-12-12)
+
+새 모델(Fable 5.1·5.2, `gpt-6.3-astra` …)이 나올 때마다 "모델이 안 보인다"가 되풀이됐다. 원인이 여러 겹이라
+한 겹을 고치면 다른 겹이 같은 증상을 냈다.
+
+1. **Refresh 가 보이는 목록을 바꾸지 않았다.** Refresh 와 15분 재열거는 하트비트 목록만 갱신했는데, 세션을 한
+   번이라도 연 host×cli 는 세션이 남긴 목록이 이겼다. 새로고침 시각만 움직여 화면은 최신처럼 보였다.
+2. **오래 사는 세션이 옛 목록을 계속 다시 써 넣었다.** 세션의 목록은 그 세션이 뜰 때의 어댑터·코어·로그인의
+   것인데, 서버는 그것을 24시간 관측으로 올리고 계정 행에 영속했으며, 클라이언트는 세션 화면이 열릴 때마다 그
+   목록을 호스트 스토어에 밀어 넣고 그동안 도착한 서버 응답까지 버렸다.
+3. **하트비트 열거는 세션과 다른 방법이었다.** claude 는 바이너리 문자열 스캔, codex 는 오래된 캐시 파일이라
+   id 형식도 내용도 세션 목록과 달랐다.
+4. **실행 파일이 뒤처졌다.** 번들 어댑터는 캐럿 범위(`^0.90.0`, `^1.12.0`)에 묶여 최신 버전에 닿지 못했고,
+   codex-acp 의 번들 코어는 설치된 codex 보다 뒤처져 버전으로 열리는 새 모델을 받지 못했다.
+
+지금 규칙은 하나다: **호스트 목록 = 새 세션 경로로 물은 답.** 그 밖의 어떤 경로도 호스트 목록을 쓰지 않는다.
+목록이 이상하면 모델 선택기 아래의 출처 줄(어댑터·확인 시각·실패 이유)과 Runtime Hosts 의 어댑터 버전을 먼저 본다.
+
+회귀: `apps/server/test/host-models-session-options.test.mjs`(probe 가 목록을 만들고, 세션 보고가 덮지 못하고,
+지문 변경·Refresh 가 다시 묻고, 실패·미지원·구버전 매니저를 처리하는지), `apps/agent-manager/test/agent-session-options.test.mjs`
+(같은 경로로 묻고 세션을 만들지 않으며 어댑터를 닫는지), `apps/agent-manager/test/codex-acp-core-path.test.mjs`·
+`codex-model-list.test.mjs`(설치된 codex 코어·하트비트 열거), `apps/server/test/host-models-single-source.test.mjs`
+(스냅샷·로스터·세션 fallback 세 경로의 결과가 글자 그대로 같은지), `apps/client/test/host-models-store.test.mjs`·
+`cli-settings-defaults.test.mjs`(스토어가 서버 답만 보이고, Refresh 는 force·자동 갱신은 `stale` 일 때만인지),
+`apps/client/test/mission-slot-model-list.test.mjs`(팀 슬롯 dropdown 이 로스터 스냅샷을 그리지 않는지).
 
 ## 새 CLI 추가
 

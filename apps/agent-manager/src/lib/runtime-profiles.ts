@@ -417,12 +417,18 @@ export const MANAGER_CAPABILITY_CLI_MEMORY = 'cli_memory';
  *  옛 매니저는 그 실행을 거부해 step 이 lease 만료까지 소식 없이 멈춘다. 값은 서버
  *  `MANAGER_CAPABILITY_MISSION_APPROVALS`(modules/orchestration/orchestration-approval.ts)와 같아야 한다. */
 export const MANAGER_CAPABILITY_MISSION_APPROVALS = 'mission_approvals';
+/** 이 빌드는 `session_options` RPC 를 안다 — 새 세션과 같은 실행 설정으로 어댑터에 ACP `session/options` 를
+ *  물어 새 세션의 선택지(모델 목록)를 답한다(agent-session-runner.ts). 서버는 이 플래그가 있는 호스트의
+ *  모델 목록을 그 답으로만 만들고, 세션이 보고한 목록으로 덮지 않는다. 값은 서버
+ *  `SESSION_OPTIONS_CAPABILITY`(modules/agent-manager/host-models.service.ts)와 같아야 한다. */
+export const MANAGER_CAPABILITY_SESSION_OPTIONS = 'session_options';
 export const MANAGER_CAPABILITIES: readonly string[] = [
   'chat_session_restart',
   MANAGER_CAPABILITY_CONTEXT_WINDOW_CLAMP,
   MANAGER_CAPABILITY_ACP_ADAPTER_UPDATE,
   MANAGER_CAPABILITY_CLI_MEMORY,
   MANAGER_CAPABILITY_MISSION_APPROVALS,
+  MANAGER_CAPABILITY_SESSION_OPTIONS,
 ];
 
 /** 티켓 ee26302d(faa32380 감사 후속) — 이 문턱 미만 context_window 를 가진

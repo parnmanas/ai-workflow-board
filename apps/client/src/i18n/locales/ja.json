@@ -2342,7 +2342,7 @@
   "Refresh": "更新",
   "Refresh Graph": "フレッシュグラフ",
   "Refresh credentials": "認証更新",
-  "Refresh models": "リフレッシュモデル",
+  "Refresh models": "モデルを再取得",
   "Refresh token": "リフレッシュトークン",
   "Refresh token (optional)": "リフレッシュトークン (オプション)",
   "Refresh token from gcloud or Playground (1//…)": "gcloud・Playgroundで取得したrefresh token（1//…）",
@@ -8175,5 +8175,10 @@
   "회사 정보": "会社情報",
   "미입력 {0}개": "未入力 {0} 件",
   "회사 정보 입력": "会社情報を入力",
-  "관할 지역": "管轄地域"
+  "관할 지역": "管轄地域",
+  "Could not re-check the model list: {0}. Showing the list from {1}.": "モデル一覧を再確認できませんでした: {0}。{1}に取得した一覧を表示しています。",
+  "Models listed by {0}, checked {1}.": "{0} が返したモデル一覧（{1}に確認）",
+  "Models checked {0}.": "モデル一覧を{0}に確認",
+  "Models reported by the last session on this host. Update its Agent Manager to list them directly.": "このホストの直近のセッションが報告したモデル一覧です。Agent Manager を更新するとホストが直接一覧を返します。",
+  "Models reported by the last session on this host. Its adapter cannot list them without a session.": "このホストの直近のセッションが報告したモデル一覧です。この CLI のアダプターはセッションなしでは一覧を返せません。"
 }

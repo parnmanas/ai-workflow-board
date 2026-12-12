@@ -8175,5 +8175,10 @@
   "회사 정보": "公司信息",
   "미입력 {0}개": "{0} 项未填写",
   "회사 정보 입력": "填写公司信息",
-  "관할 지역": "管辖地区"
+  "관할 지역": "管辖地区",
+  "Could not re-check the model list: {0}. Showing the list from {1}.": "无法重新检查模型列表：{0}。正在显示{1}获取的列表。",
+  "Models listed by {0}, checked {1}.": "模型列表来自 {0}，{1}检查。",
+  "Models checked {0}.": "模型列表于{0}检查。",
+  "Models reported by the last session on this host. Update its Agent Manager to list them directly.": "这是此主机最近一次会话报告的模型列表。更新 Agent Manager 后，主机会直接提供列表。",
+  "Models reported by the last session on this host. Its adapter cannot list them without a session.": "这是此主机最近一次会话报告的模型列表。此 CLI 的适配器无法在没有会话时提供列表。"
 }

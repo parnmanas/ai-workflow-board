@@ -328,9 +328,10 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
     결정은 매니저 로그 `[claude] sessions use <경로> — <사유>` 로 남는다(바뀔 때만). 운영자가 매니저 env 에
     `CLAUDE_CODE_EXECUTABLE` 을 두면 그것이 이긴다(러너는 이미 있는 키를 덮지 않는다). 그러니 **새 모델이 세션에 안 보이면
     어댑터가 아니라 그 장비의 `claude` 를 올린다**(화면의 CLI Update) — 어댑터 업데이트는 ACP 기능을 위한 것이다.
-    모델 목록은 그래도 세션을 한 번 열어야 다시 영속된다(아래 "모델 목록").
-  - **bundled** — `awb-agent-manager` 의존성(`^0.84.0` / `^1.12.0`). 매니저와 함께 깔리지만 범위에 묶여, 새 어댑터가
-    나와도 매니저를 다시 깔아서는 따라오지 않는다.
+    CLI 를 올리면 하트비트의 `cli_versions` 가 바뀌어 서버가 새 세션 선택지를 바로 다시 묻는다(아래 "모델 목록").
+  - **bundled** — `awb-agent-manager` 의존성(2026-12-12 부터 `^0.117.1` / `^2.14.0`, 둘 다 `session/options` 를 안다).
+    매니저와 함께 깔리지만 범위에 묶여, 새 어댑터가 나와도 매니저를 다시 깔아서는 따라오지 않는다(0.x 캐럿은 다음 minor
+    를 막는다). 범위를 올릴 때는 운영 호스트의 managed 어댑터로 먼저 검증된 버전을 쓴다.
   - **managed** — 운영자가 Runtime Hosts 의 어댑터 줄 **Update**(`update_acp_adapter`, "전부 업데이트" 에도 포함)로
     매니저 홈 `acp-adapters/` 에 `npm install --prefix … <pkg>@latest` 한 것. 홈에 두므로 **매니저 업데이트에도
     살아남고**, 전역 prefix 를 건드리지 않아 권한 상승이 필요 없다. 둘 다 있으면 더 새 쪽을 쓴다 — 운영자가 올린 것이
@@ -342,8 +343,9 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
     설치된 codex CLI 와 같은 세대의 `@openai/codex` 를 번들한다.
   - **codex 코어는 설치된 codex 가 더 새면 그것을 쓴다.** OpenAI 는 새 모델을 새 클라이언트에만 내려준다. 2026-12-12에는
     codex-acp 2.14.0의 번들 코어가 `@openai/codex ^0.176.0`(npm 에선 0.176.x)이었다. 그래서 같은 계정이어도 `model/list` 에
-    `gpt-6.3-astra` 가 없었고, 설치된 codex 0.177.1 에는 있었다. 세션의 모델 선택지가 모든 화면의 목록이 되므로
-    (`HostModelsService`) 모든 호스트에서 astra 가 보이지 않았다. 지금은 매니저가 세션을 띄울 때
+    `gpt-6.3-astra` 가 없었고, 설치된 codex 0.177.1 에는 있었다. 세션이 남긴 모델 선택지가 모든 화면의 목록이 됐으므로
+    (`HostModelsService`) 모든 호스트에서 astra 가 보이지 않았다. 지금은 매니저가 세션을 띄울 때(그리고 같은 경로로 묻는
+    `session_options` 도)
     설치된 codex(`codex --version`)가 실행할 codex-acp 의 번들 `@openai/codex` 보다 새면 `CODEX_PATH` 로 그것을 넘긴다
     (`clis/codex/core-path.ts`). 같거나 오래됐거나 버전을 못 읽으면 번들 코어를 그대로 쓰고, 매니저 환경에 `CODEX_PATH` 가 있으면 그 값이 우선한다.
     매니저 로그의 `[codex-acp] using the installed codex …` 줄이 교체를 알린다.
@@ -423,12 +425,18 @@ Codex의 `request_user_input_async`는 네이티브 기록의 비동기 질문�
 `ready`에서도 활성화한다. 화면을 다시 열거나 답을 고르는 도중 턴이 끝나도 같은 규칙이며, 답변 전송 중에는
 중복 제출을 막기 위해 잠근다. `closed`·`idle`·`error`·`starting`에서는 아직 답변을 받을 프로세스가 준비되지 않았으므로 잠근다.
 
-**모델 목록은 `HostModelsService` 한 경로로 해소한다.** 살아 있는 세션의 ACP 보고 → 가장 최근에
-영속된 `agent_session_cli_settings.known_config_options` → 하트비트 `available_models[cli]` 순서로
-처음 비지 않은 출처를 쓴다. ACP 보고가 있으면 하트비트 목록을 합치지 않고 표시 이름도 같은
-출처에서 가져온다. 클라이언트는 `useHostModels()`로 같은 목록을 읽으므로 새 세션·기존 세션·팀
-slot 사이에서 출처나 순서가 갈리지 않는다. 아직 세션을 열어 본 적 없는 Host × CLI는 하트비트를
-fallback으로 쓴다. 현재 세션의 선택값은 별도 실행 snapshot에서 재개한다.
+**모델 목록은 `HostModelsService` 한 경로로 해소한다.** 호스트 목록은 매니저가 새 세션과 같은 경로로 어댑터에
+ACP `session/options` 를 물은 답이다(RPC op `session_options` — 세션은 만들지 않는다). 서버가
+`agent_session_cli_settings.known_config_options` 에 출처·시각·지문(`known_config_meta`)과 함께 저장하고, 어댑터·CLI·
+매니저 버전이나 credential·backend 가 바뀌거나 6시간이 지나거나 Refresh(force)를 누르면 다시 묻는다. 그 답이 없을 때만
+하트비트 `available_models[cli]` 를 쓰며, 둘을 합치지 않고 표시 이름도 같은 출처에서 가져온다. 클라이언트는
+`useHostModels()`로 같은 목록을 읽으므로 새 세션·CLI 설정·팀 slot·MCP `open_session` 사이에서 출처나 순서가 갈리지 않는다.
+
+**살아 있는 세션의 선택지는 그 세션의 것이다.** 세션이 뜰 때의 어댑터·코어·로그인의 목록이라 세션 화면 드롭다운과
+그 세션의 MCP `update_session_settings` 만 쓴다. 호스트 목록에 올리지 않는다 — 옛 어댑터로 오래 살아 있는 세션이 새 세션의
+목록을 덮던 것이 2026-12-12 `gpt-6.3-astra` 사건의 한 원인이었다. 어댑터를 올린 뒤 기존 세션에서 새 모델을 쓰려면 그 세션을
+Restart 한다. `session_options` 를 모르는 구버전 매니저와 `session/options` 를 모르는 어댑터(`unsupported`)만 예전처럼 세션
+보고를 호스트 목록으로 쓴다. 규칙과 경위: `docs/cli-modules.md` → "모델 목록". 현재 세션의 선택값은 별도 실행 snapshot에서 재개한다.
 
 config option 의 id 키는 어댑터 세대에 따라 `id`(SDK 1.x 스키마 — codex-acp 1.12, claude-agent-acp 0.79 실측) 또는
 `configId`(v2 초안) 로 오므로 매니저는 둘 다 받는다(요청 `session/set_config_option` 은 항상 `configId`).
@@ -438,10 +446,9 @@ approval 모드와 모델이 어댑터 기본값으로 돌아간다. `agent_sess
 첫 실행에서 그 값을 `AgentSessionExecution.config_defaults`에 고정하고, 기존 세션에서는 명시적으로 바꾼 값을
 그 세션 snapshot에 반영한다. open/prompt payload는 계정의 최신 기본값 대신 고정된 `config_defaults`를
 매니저에 실어 보내 세션이 열린 직후 다시 건다. 이미 그 값이면 왕복하지 않고, 어댑터가 더는 제공하지 않는 키는 조용히 건너뛴다.
-선택지 자체는 어댑터가 살아 있어야 알 수 있어 마지막 목록을 `known_config_options` 에 캐시한다(세션을 열 때 그 계정에
-저장하고, 아직 비었으면 지금 살아 있는 세션의 목록으로 답한다 — credential 을 묶은 적 없는 호스트는 row 자체가 없어서 예전엔
-캐시가 영영 비어 있었다). 덕분에 **세션을 열기 전에** approval 모드와 모델을 고를 수 있다: 새 세션 모달과 호스트 목록의
-"CLI settings" 패널 두 곳에서. 그 둘만 여기 두고 나머지 설정은 세션 헤더에서 바꾼다.
+선택지는 매니저가 새 세션과 같은 경로로 어댑터에 물어(`session_options`) `known_config_options` 에 저장한다(row 가 없으면
+만든다. 구버전 매니저는 세션을 열 때 저장한다). 아직 비었으면 CLI 설정 조회가 첫 답을 20초까지 기다린다. 덕분에 **세션을
+열기 전에** approval 모드와 모델을 고를 수 있다: 새 세션 모달과 호스트 목록의 "CLI settings" 패널 두 곳에서. 그 둘만 여기 두고 나머지 설정은 세션 헤더에서 바꾼다.
 `PUT …/settings` 의 `default_config` 는 부분 갱신이고 `null` 은 그 키를 지운다(= 어댑터 기본값으로).
 
 설정 변경(`set_config_option` / `set_mode`)은 **언제든 된다**. 프로세스가 없으면 서버가 `starting` 으로 올리고 매니저가
@@ -1074,12 +1081,12 @@ PR 로** 고친다(`agent-session-runner.ts` 의 `AgentSessionRequest`).
 
 ## 모델 선택지의 출처
 
-CLI 설정 패널과 새 세션 모달의 `model` 선택지는 두 출처를 합친다: (1) 그 host×CLI 로 세션을 열었을
-때 ACP 가 보고해 캐시한 configOptions(표시 이름·현재값), (2) 호스트 하트비트의 `available_models`
-(캐시에 없는 id 를 덧붙인다 — 서버 `withModelFallback`, 클라이언트 `withHostModelOption`). 갱신은
-모든 모델 화면과 같은 `useHostModels()` 훅 / `POST /api/agent-manager/hosts/:id/models/refresh`
-경로다. 세션을 다시 열어야만 목록이 바뀌던 동작은 없어졌다. 자세한 규칙은 `docs/cli-modules.md`
-→ "모델 목록".
+CLI 설정 패널과 새 세션 모달의 `model` 선택지는 호스트 목록(`HostModelsService`) **하나**다: 저장된 configOptions 의
+model 설정 id·현재값은 두고, 선택지와 이름만 호스트 목록으로 바꾼다(서버 `withModelFallback`, 클라이언트
+`withHostModelOption`). 호스트 목록은 매니저가 새 세션 경로로 물은 `session_options` 답이다. 갱신은 모든 모델 화면과 같은
+`useHostModels()` 훅 / `POST /api/agent-manager/hosts/:id/models/refresh`(Refresh 버튼은 `{ "force": true }`) 경로다.
+모델 선택기 아래에는 목록의 출처(어댑터·확인 시각)와 마지막 확인 실패 이유가 한 줄로 보인다. 자세한 규칙은
+`docs/cli-modules.md` → "모델 목록".
 
 
 ### OpenCode history query size and failures

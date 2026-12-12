@@ -4,7 +4,7 @@ import { setupDom, mount, act, click, React } from './helpers/jsdom.mjs';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
 import { api } from '../src/api.ts';
-import { resetHostModelsStore, noteHostSessionModels } from '../src/cli/hostModels.ts';
+import { resetHostModelsStore, loadHostModels } from '../src/cli/hostModels.ts';
 import RuntimeSelectionFields from '../src/components/runtime/RuntimeSelectionFields.tsx';
 import RuntimeSpecEditor, { emptyRuntimeSpec } from '../src/components/runtime/RuntimeSpecEditor.tsx';
 import RuntimeOptionControl from '../src/components/runtime/RuntimeOptionControl.tsx';
@@ -69,11 +69,13 @@ test('Business, templates, team slots, custom execution, new sessions, defaults 
   }
 });
 
-test('live catalog updates replace choices everywhere without erasing an existing saved model', async t => {
+test('host catalog updates replace choices everywhere without erasing an existing saved model', async t => {
   const cleanup = setup(t);
   const view = mount(h(RuntimeSelectionFields, { value: selection, hosts, onChange() {} }));
   t.after(() => { view.unmount(); cleanup(); }); await flush();
-  act(() => noteHostSessionModels(hosts[0].id, 'codex', [{ ...model, options: [{ value: 'new-model', name: 'New model' }] }]));
+  api.getHostModels.mock.mockImplementation(async () => ({ manager_agent_id: hosts[0].id, is_online: true,
+    models: { codex: ['new-model'] }, labels: { codex: { 'new-model': 'New model' } }, refreshed_at: new Date().toISOString() }));
+  await act(async () => { await loadHostModels(hosts[0].id); });
   assert.deepEqual(optionsOf().map(o => o[0]), ['', 'new-model', 'model-z']);
   assert.match(optionsOf()[2][1], /not listed by this host/);
   assert.equal(document.querySelector('select[data-config-category="model"]').value, 'model-z');

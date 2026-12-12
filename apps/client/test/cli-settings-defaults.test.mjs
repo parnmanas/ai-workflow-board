@@ -227,3 +227,33 @@ test('backend profile 이 하나도 없으면 안내만 보이고, codex 에는 
     dom2.cleanup();
   }
 });
+
+test('the model list waits for a re-check the server says is due, and "Refresh models" always asks the host again', async (t) => {
+  const dom = setupDom();
+  try {
+    stubAudio(t);
+    stubApi(t, settings());
+    const refreshCalls = [];
+    const now = () => new Date().toISOString();
+    api.getHostModels.mock.mockImplementation(async () => ({ manager_agent_id: 'm-rolf', is_online: true, refreshed_at: now(),
+      models: { codex: ['gpt-a'] }, catalogs: { codex: { source: 'probe', at: now(), adapter: null, error: null, stale: true } } }));
+    api.refreshHostModels.mock.mockImplementation(async (id, options) => {
+      refreshCalls.push(options);
+      return { manager_agent_id: 'm-rolf', is_online: true, refreshed_at: now(), models: { codex: ['gpt-a', 'gpt-new'] },
+        catalogs: { codex: { source: 'probe', at: now(), error: null, stale: false,
+          adapter: { package: '@agentclientprotocol/codex-acp', version: '2.14.0', source: 'managed', core: null } } } };
+    });
+    const view = mount(panel({}));
+    for (let i = 0; i < 4; i += 1) await flush();
+    assert.deepEqual(refreshCalls, [{ force: false }], 'a list the server marks stale is re-checked, without force');
+    const model = document.querySelector('select[data-default-config-id="model"]');
+    assert.ok([...model.options].some((o) => o.value === 'gpt-new'), 'the re-checked list replaces the old one');
+    assert.match(document.querySelector('[data-model-catalog-note]').textContent, /codex-acp 2\.14\.0/);
+    click([...document.querySelectorAll('button')].find((b) => b.textContent === 'Refresh models'));
+    for (let i = 0; i < 2; i += 1) await flush();
+    assert.deepEqual(refreshCalls, [{ force: false }, { force: true }], 'Refresh models always asks the host again');
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
+});

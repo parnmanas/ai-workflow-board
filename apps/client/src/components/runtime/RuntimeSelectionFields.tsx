@@ -5,8 +5,9 @@ import { api } from '../../api';
 import type { AgentTemplate } from '../../types';
 import { hostEffortReport } from '../../cli/hostEfforts';
 import { cliEffortKeys, cliLabel, useCliCatalog } from '../../cli/catalog';
-import { loadHostModels, useHostModels } from '../../cli/hostModels';
+import { describeHostCatalog, loadHostModels, useHostModels } from '../../cli/hostModels';
 import { Button, Select } from '../common';
+import { tokens } from '../../tokens';
 import RuntimeConfigFields, { buildRuntimeConfig, runtimeSelectionFromAgent, runtimeOptions } from '../admin/RuntimeConfigFields';
 import RuntimeModelSelect from './RuntimeModelSelect';
 
@@ -54,6 +55,7 @@ export default function RuntimeSelectionFields({ value, onChange, hosts, disable
   const [templatesLoading, setTemplatesLoading] = useState(showTemplates);
   const [error, setError] = useState('');
   const hostModels = useHostModels(value.host_id || null, value.cli || null);
+  const catalogNote = describeHostCatalog(hostModels.catalog);
   const effortReport = hostEffortReport(hostModels.view, value.cli, value.model);
   const supportsLaunchEffort = session || cliEffortKeys(value.cli).includes('effort');
   const effortOptions = supportsLaunchEffort && effortReport?.config_id ? effortReport.options : [];
@@ -138,6 +140,12 @@ export default function RuntimeSelectionFields({ value, onChange, hosts, disable
           {hostModels.refreshing ? translate('새로고침 중…') : translate('새로고침')}
         </Button>
       </div>
+      {catalogNote && value.cli && value.host_id && (
+        <div role="status" data-model-catalog-note title={catalogNote.title}
+          style={{ fontSize: 11.5, color: catalogNote.error ? tokens.colors.dangerLight : tokens.colors.textMuted }}>
+          {catalogNote.text}
+        </div>
+      )}
       <Select id={`${controlId}-effort`} aria-label={translate('Effort')} label={translate('Effort')} value={value.effort || ''}
         disabled={disabled || !value.cli || !value.host_id} options={[
           { value: '', label: translate('CLI 기본값') }, ...effortOptions,

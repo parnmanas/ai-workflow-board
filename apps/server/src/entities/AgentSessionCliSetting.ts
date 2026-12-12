@@ -53,6 +53,15 @@ export class AgentSessionCliSetting {
   @Column({ type: 'text', default: '[]' })
   known_config_options: string;
 
+  /**
+   * Where `known_config_options` came from (JSON, `KnownConfigMeta` in host-models.service.ts):
+   * `source` ('probe' = the manager asked the adapter with `session/options`, 'session' = a session
+   * reported it), `at`, the adapter/CLI `fingerprint` it was listed with, the credential and backend it
+   * was listed for, and the last probe failure. The list is refreshed when any of those no longer match.
+   */
+  @Column({ type: 'text', default: '{}' })
+  known_config_meta: string;
+
   @Column({ type: 'varchar', default: '' })
   updated_by: string;
 

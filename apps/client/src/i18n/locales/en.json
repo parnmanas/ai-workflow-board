@@ -8175,5 +8175,10 @@
   "회사 정보": "Company details",
   "미입력 {0}개": "{0} not entered",
   "회사 정보 입력": "Enter company details",
-  "관할 지역": "Jurisdiction"
+  "관할 지역": "Jurisdiction",
+  "Could not re-check the model list: {0}. Showing the list from {1}.": "Could not re-check the model list: {0}. Showing the list from {1}.",
+  "Models listed by {0}, checked {1}.": "Models listed by {0}, checked {1}.",
+  "Models checked {0}.": "Models checked {0}.",
+  "Models reported by the last session on this host. Update its Agent Manager to list them directly.": "Models reported by the last session on this host. Update its Agent Manager to list them directly.",
+  "Models reported by the last session on this host. Its adapter cannot list them without a session.": "Models reported by the last session on this host. Its adapter cannot list them without a session."
 }

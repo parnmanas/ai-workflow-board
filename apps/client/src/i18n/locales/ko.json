@@ -2342,7 +2342,7 @@
   "Refresh": "새로고침",
   "Refresh Graph": "리프레저 그래프",
   "Refresh credentials": "신설을 업데이트",
-  "Refresh models": "리프레저 모델",
+  "Refresh models": "모델 새로고침",
   "Refresh token": "리프레쉬 토큰",
   "Refresh token (optional)": "리프리즈 토큰 (선택)",
   "Refresh token from gcloud or Playground (1//…)": "gcloud · Playground 로 받은 refresh token(1//…)",
@@ -8175,5 +8175,10 @@
   "회사 정보": "회사 정보",
   "미입력 {0}개": "미입력 {0}개",
   "회사 정보 입력": "회사 정보 입력",
-  "관할 지역": "관할 지역"
+  "관할 지역": "관할 지역",
+  "Could not re-check the model list: {0}. Showing the list from {1}.": "모델 목록을 다시 확인하지 못했습니다: {0}. {1}에 받은 목록을 보여 줍니다.",
+  "Models listed by {0}, checked {1}.": "{0} 기준 모델 목록 · {1} 확인",
+  "Models checked {0}.": "모델 목록 {0} 확인",
+  "Models reported by the last session on this host. Update its Agent Manager to list them directly.": "이 호스트의 마지막 세션이 보고한 모델 목록입니다. Agent Manager 를 업데이트하면 호스트가 직접 목록을 알려 줍니다.",
+  "Models reported by the last session on this host. Its adapter cannot list them without a session.": "이 호스트의 마지막 세션이 보고한 모델 목록입니다. 이 CLI 의 어댑터는 세션 없이 목록을 알려 주지 못합니다."
 }

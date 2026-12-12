@@ -19,7 +19,7 @@ import { activityEvents } from '../../services/activity.service';
 import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
 import { LogService } from '../../services/log.service';
 import { InstanceRecord, InstanceRegistryService } from '../agent-manager/instance-registry.service';
-import { HostModelsService, modelLabelsFromOptions } from '../agent-manager/host-models.service';
+import { type CatalogAdapter, type CatalogProbeRequest, HostModelsService, type KnownConfigMeta, modelLabelsFromOptions, parseKnownConfigMeta } from '../agent-manager/host-models.service';
 import {
   ACP_SESSION_CLIS,
   AGENT_SESSION_COMMANDS_MAX,
@@ -261,12 +261,35 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   path_denied: 403,
 };
 // local_video 는 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000 } as const;
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000 } as const;
+/** 새 세션 선택지가 아직 하나도 없을 때 CLI 설정 조회가 첫 probe 를 기다리는 상한. */
+const FIRST_CATALOG_WAIT_MS = 20_000;
+
+/** 세션이 보고한 선택지를 저장할 때의 meta — 구버전 매니저 경로. probe 기록(실패·미지원)은 남긴다. */
+function sessionReportMeta(previousRaw: string | null | undefined): string {
+  const previous = parseKnownConfigMeta(previousRaw);
+  return JSON.stringify({
+    ...previous, source: 'session', at: new Date().toISOString(),
+    fingerprint: undefined, credential_id: undefined, backend_profile_id: undefined, adapter: null,
+  } satisfies KnownConfigMeta);
+}
+
+/**
+ * 목록을 만든 어댑터 — 하트비트가 알린 어댑터(probe 를 시작할 때의 지문)와 매니저가 답한 코어(설치본을 쓸 때의
+ * 경로). 화면 설명용이라 짧은 문자열만 받는다.
+ */
+function catalogAdapter(heartbeat: CatalogProbeRequest['adapter'], reply: unknown): CatalogAdapter | null {
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 200) : null);
+  const core = reply && typeof reply === 'object' ? text((reply as Record<string, unknown>).core) : null;
+  if (!heartbeat && !core) return null;
+  return { package: text(heartbeat?.package), version: text(heartbeat?.version), source: text(heartbeat?.source), core };
+}
+
 /**
  * 매니저 스트림이 없는 동안 보낸 요청 중 **다시 보내도 안전한 것**(읽기 전용). `open` 은 빠진다 —
  * 첫 요청이 실제로는 닿았을 수 있어 두 번 열면 세션 프로세스가 둘이 된다.
  */
-const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'image', 'local_image', 'local_video', 'workspace_list']);
+const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'session_options', 'image', 'local_image', 'local_video', 'workspace_list']);
 const WORKSPACE_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
 function workspaceName(value: unknown): value is string {
@@ -488,6 +511,67 @@ export class AgentSessionsService implements OnModuleDestroy {
   ) {
     activityEvents.on('agent_instance_update', this.onInstanceUpdate);
     this.offReachable = this.connectivity.onBecameReachable(this.onManagerReachable);
+    // 호스트 모델 목록은 새 세션과 같은 실행 설정으로 매니저에 묻는다 — 그 설정과 RPC 가 여기 있다.
+    this.hostModels.registerCatalogProber((request) => this.probeSessionOptions(request));
+  }
+
+  /**
+   * 이 계정×호스트×CLI 로 **지금 새 세션을 열면** 어댑터가 내놓을 선택지를 매니저에 묻고 저장한다
+   * (op `session_options` → ACP `session/options`, 세션은 만들지 않는다). 새 세션과 같은 실행 설정
+   * (credential · backend profile · 기본값)을 실어 보내므로, 로그인에 따라 다른 모델 목록도 그대로 나온다.
+   *
+   * 실패하면 이전 목록을 그대로 두고 이유만 남긴다(`known_config_meta.error`) — 다음 자동 갱신은
+   * CATALOG_RETRY_MS 뒤, 또는 실행 파일이 바뀐 뒤에 다시 묻는다. 어댑터가 `session/options` 를 모르면
+   * 그 실행 파일 그대로인 동안은 세션이 보고한 목록을 쓴다(`unsupported`).
+   */
+  async probeSessionOptions(request: CatalogProbeRequest): Promise<void> {
+    const { accountId, managerId, cli, fingerprint, reason, adapter } = request;
+    const row = await this.settings.findOne({ where: { account_id: accountId, manager_id: managerId, cli } });
+    const previous = parseKnownConfigMeta(row?.known_config_meta);
+    const now = new Date().toISOString();
+    let options: AgentSessionConfigOption[] | null = null;
+    let meta: KnownConfigMeta;
+    try {
+      const execution = await this.executionFor(accountId, managerId, cli, null);
+      const result = await this.rpc<{ config_options?: unknown; adapter?: unknown }>(managerId, cli, 'session_options', {
+        account_id: accountId,
+        credential_id: execution.credential_id,
+        config_defaults: execution.config_defaults,
+        runtime_profile: execution.runtime_profile,
+      }, '');
+      options = normalizeConfigOptions(result?.config_options);
+      if (!options.some((o) => o.category === 'model' && o.options.length)) {
+        throw new AgentSessionError(502, 'no_models', 'The adapter listed no models for a new session.');
+      }
+      meta = {
+        source: 'probe', at: now, fingerprint, attempt_fingerprint: fingerprint,
+        credential_id: row?.credential_id ?? null, backend_profile_id: row?.backend_profile_id ?? null,
+        adapter: catalogAdapter(adapter, result?.adapter), unsupported: false, error: null, error_at: null,
+      };
+      this.logService.info('AgentSession', `session options ${managerId.slice(0, 8)}/${cli} (${reason}): ${options.find((o) => o.category === 'model')?.options.length ?? 0} models`);
+    } catch (err: any) {
+      const code = String(err?.code ?? '');
+      const message = String(err?.message ?? err).slice(0, 500);
+      // 어댑터가 session/options 를 모르는 것은 고칠 실패가 아니다 — 그 실행 파일인 동안 세션 보고를 쓴다는 표시만 남긴다.
+      const unsupported = code === 'unsupported' || code === 'bad_request';
+      meta = {
+        ...previous, attempt_fingerprint: fingerprint, unsupported,
+        error: unsupported ? null : message, error_at: unsupported ? null : now,
+      };
+      this.logService.warn('AgentSession', `session options ${managerId.slice(0, 8)}/${cli} (${reason}) failed: ${code || 'error'} ${message}`);
+    }
+    const serializedMeta = JSON.stringify(meta);
+    if (row) {
+      if (options) row.known_config_options = JSON.stringify(options);
+      row.known_config_meta = serializedMeta;
+      await this.settings.save(row);
+      return;
+    }
+    await this.settings.save(this.settings.create({
+      account_id: accountId, manager_id: managerId, cli, credential_id: null,
+      default_config: '{}', known_config_options: options ? JSON.stringify(options) : '[]',
+      known_config_meta: serializedMeta, updated_by: '',
+    }));
   }
 
   private readonly offReachable: () => void;
@@ -774,6 +858,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     for (const row of rows) {
       if (row.known_config_options === serialized) continue;
       row.known_config_options = serialized;
+      row.known_config_meta = sessionReportMeta(row.known_config_meta);
       await this.settings.save(row);
     }
   }
@@ -940,7 +1025,14 @@ export class AgentSessionsService implements OnModuleDestroy {
   async getCliSettings(accountId: string, managerId: string, cli: string): Promise<AgentSessionCliSettings> {
     if (!CLI_RE.test(cli)) throw new AgentSessionError(400, 'cli_invalid');
     await this.requireManagerAgent(accountId, managerId);
-    const row = await this.settings.findOne({ where: { account_id: accountId, manager_id: managerId, cli } });
+    // 새 세션 선택지가 지금 이 호스트의 실행 파일·로그인의 것인지 확인한다(아니면 매니저에 다시 묻는다).
+    // 아직 하나도 없을 때만 잠깐 기다리고, 그 밖에는 지금 목록으로 답하고 뒤에서 갱신한다.
+    const catalog = this.hostModels.ensureCatalog(accountId, managerId, cli);
+    let row = await this.settings.findOne({ where: { account_id: accountId, manager_id: managerId, cli } });
+    if (!this.parseKnownOptions(row?.known_config_options).length && this.hostModels.listsFromProbes(managerId, cli)) {
+      await Promise.race([catalog, new Promise((resolve) => setTimeout(resolve, FIRST_CATALOG_WAIT_MS).unref?.())]);
+      row = await this.settings.findOne({ where: { account_id: accountId, manager_id: managerId, cli } });
+    }
     const candidates = await this.candidateCredentials(accountId, cli);
     const current = row?.credential_id ? candidates.find((c) => c.id === row.credential_id) ?? null : null;
     const cached = this.parseKnownOptions(row?.known_config_options);
@@ -1764,8 +1856,11 @@ export class AgentSessionsService implements OnModuleDestroy {
     });
     state.driver_user_id = userId;
     // 선택지를 이 계정에 남긴다(best-effort) — 다음에 새 세션 모달이 세션 없이도 고를 수 있게.
-    await this.persistKnownOptions(accountId, managerId, cli, state.config_options)
-      .catch((err) => this.logService.debug('AgentSession', `known config options persist failed: ${err?.message ?? err}`));
+    // probe 가 목록을 만드는 호스트에서는 하지 않는다: 이 세션의 선택지는 새 세션의 것이 아닐 수 있다.
+    if (!this.hostModels.listsFromProbes(managerId, cli)) {
+      await this.persistKnownOptions(accountId, managerId, cli, state.config_options)
+        .catch((err) => this.logService.debug('AgentSession', `known config options persist failed: ${err?.message ?? err}`));
+    }
     return this.emitUpdate(state, 'opened');
   }
 
@@ -2101,12 +2196,13 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (row) {
       if (row.known_config_options === serialized) return;
       row.known_config_options = serialized;
+      row.known_config_meta = sessionReportMeta(row.known_config_meta);
       await this.settings.save(row);
       return;
     }
     await this.settings.save(this.settings.create({
       account_id: accountId, manager_id: managerId, cli, credential_id: null,
-      default_config: '{}', known_config_options: serialized, updated_by: '',
+      default_config: '{}', known_config_options: serialized, known_config_meta: sessionReportMeta(null), updated_by: '',
     }));
   }
 
@@ -2556,6 +2652,10 @@ export class AgentSessionsService implements OnModuleDestroy {
     }
     if (patch.config_options !== undefined) {
       state.config_options = normalizeConfigOptions(patch.config_options);
+    }
+    // 이 세션의 선택지는 **이 세션의 것**이다(뜰 때의 어댑터·코어·로그인). 호스트 목록은 매니저가
+    // `session_options` 로 새 세션의 것을 묻는다 — 그걸 모르는 매니저·어댑터일 때만 세션 보고를 쓴다.
+    if (patch.config_options !== undefined && !this.hostModels.listsFromProbes(state.manager_id, state.cli)) {
       this.hostModels.noteObservedConfigOptions(state.manager_id, state.cli, state.config_options);
       // 살아 있는 어댑터가 보고한 모델 목록은 이 화면만의 지식이 아니다 — 모델을
       // 보여주는 모든 화면의 단일 출처로 올려보낸다(티켓: mission/session/chat 의

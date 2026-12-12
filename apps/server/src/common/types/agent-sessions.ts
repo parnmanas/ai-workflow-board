@@ -79,6 +79,9 @@ export const AGENT_SESSION_REQUEST_OPS = [
   'info',
   'open',       // RPC: 세션을 연다(session_id 없으면 session/new, 있으면 session/load)
   'new_conversation', // RPC: start an empty native session in the source session's working directory
+  // RPC: what a new session would offer (ACP `session/options`), asked of the same adapter, core and login
+  // a new session would use. Creates no session. This is the host's model list (host-models.service.ts).
+  'session_options',
   'prompt',      // { turn_id, text } — 살아 있지 않으면 매니저가 먼저 연다
   'permission',  // { permission_request_id, option_id | null }
   'elicitation', // { elicitation_id, elicitation_action: 'accept'|'decline'|'cancel', elicitation_content? } — 질문/폼 답

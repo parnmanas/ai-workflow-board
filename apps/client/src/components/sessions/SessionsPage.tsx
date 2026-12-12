@@ -29,7 +29,6 @@ import SessionHeaderMenu, { SessionMenuItem, SessionMenuSection } from './Sessio
 import SessionProcessSettings from './SessionProcessSettings';
 import SessionProposalCards from './SessionProposalCards';
 import { proposalsForSession, useSessionProposals } from './sessionProposals';
-import { noteHostSessionModels } from '../../cli/hostModels';
 import SessionComposer from './SessionComposer';
 import { sessionDraftKey } from './sessionDraft';
 import type { SessionPrompt, VoiceWakeBinding } from './SessionComposer';
@@ -784,12 +783,9 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
     () => describeSessionAuth(live?.auth, host?.cli_settings?.[cli]?.name),
     [live?.auth, host, cli, getLocale()],
   );
-  // The live adapter is authoritative. Publish its exact choices to the shared catalog
-  // so New session immediately uses the same list, without widening this control.
+  // 이 세션의 선택지는 이 세션의 것이다(뜰 때의 어댑터·코어·로그인). 호스트 목록(새 세션 화면)에 올리지
+  // 않는다 — 서버가 매니저에 새 세션의 목록을 따로 묻는다(src/cli/hostModels.ts).
   const configOptions = live?.config_options ?? [];
-  useEffect(() => {
-    if (live) noteHostSessionModels(managerId, cli, live.config_options ?? []);
-  }, [managerId, cli, live?.config_options]);
   const commands = live?.available_commands ?? [];
   const runSessionCommand = useCallback(async (action: 'new_conversation' | 'sessions', title: string) => {
     if (action === 'sessions') {

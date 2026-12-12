@@ -2,11 +2,15 @@
 //
 //   - withHostModelOption: the shared catalog replaces cached choices; no per-screen unions.
 //   - isHostModelsStale: 재열거 시각이 없거나(구버전 매니저) STALE_MS 보다 오래됐으면 stale.
+//   - 스토어는 서버의 답만 보여 준다. 살아 있는 세션의 목록을 넣는 통로는 없다(2026-12-12: 옛 어댑터로 뜬
+//     세션이 새 세션 화면의 목록을 덮고 서버의 새 목록 응답을 버리게 했다 — gpt-6.3-astra).
+//   - Refresh 버튼은 force, 화면의 자동 갱신은 force 없이 — 서버가 오래된 목록만 다시 묻는다.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { HOST_MODELS_STALE_MS, isHostModelsStale, withHostModelOption, noteHostSessionModels, loadHostModels,
+import * as hostModels from '../src/cli/hostModels.ts';
+import { HOST_MODELS_STALE_MS, isHostModelsStale, withHostModelOption, loadHostModels, describeHostCatalog,
   refreshHostModels, hostModelsFor, hostModelLabelsFor, resetHostModelsStore } from '../src/cli/hostModels.ts';
 import { api } from '../src/api.ts';
 
@@ -28,31 +32,64 @@ test('withHostModelOption replaces stale choices, names and order with the share
   assert.deepEqual(narrowed[1].options.map((option) => option.value), ['opencode-go/glm-5.3'], 'retired cached choices are removed');
 });
 
-for (const operation of ['loadHostModels', 'refreshHostModels']) {
-  for (const alreadyReported of [false, true]) {
-    test(`${operation}: an older response cannot overwrite a ${alreadyReported ? 'repeated' : 'new'} live ACP report`, async (t) => {
-      resetHostModelsStore();
-      t.after(resetHostModelsStore);
-      const report = [{ category: 'model', type: 'select', options: [
-        { value: 'gpt-6.1-sol', name: '6.1 Sol' }, { value: 'gpt-6-astra', name: '6 Astra' },
-      ] }];
-      if (alreadyReported) noteHostSessionModels('cache-race', 'codex', report);
-      let resolve;
-      let started;
-      const ready = new Promise((done) => { started = done; });
-      t.mock.method(api, operation === 'loadHostModels' ? 'getHostModels' : 'refreshHostModels', () => {
-        started(); return new Promise((done) => { resolve = done; });
-      });
-      const pending = (operation === 'loadHostModels' ? loadHostModels : refreshHostModels)('cache-race');
-      await ready;
-      noteHostSessionModels('cache-race', 'codex', report);
-      resolve({ manager_agent_id: 'cache-race', models: { codex: ['retired'] }, labels: { codex: { retired: 'Old' } } });
-      await pending;
-      assert.deepEqual(hostModelsFor('cache-race', 'codex'), ['gpt-6.1-sol', 'gpt-6-astra']);
-      assert.deepEqual(hostModelLabelsFor('cache-race', 'codex'), { 'gpt-6.1-sol': '6.1 Sol', 'gpt-6-astra': '6 Astra' });
-    });
-  }
-}
+test('the store shows what the server answered — there is no path for a live session to replace it', async (t) => {
+  resetHostModelsStore();
+  t.after(resetHostModelsStore);
+  assert.equal('noteHostSessionModels' in hostModels, false, 'a session screen must not publish its own list as the host list');
+  t.mock.method(api, 'getHostModels', async () => ({ manager_agent_id: 'h', is_online: true, refreshed_at: null,
+    models: { codex: ['gpt-6.2-sol'] }, labels: { codex: { 'gpt-6.2-sol': '6.2 Sol' } } }));
+  t.mock.method(api, 'refreshHostModels', async () => ({ manager_agent_id: 'h', is_online: true, refreshed_at: null,
+    models: { codex: ['gpt-6.3-astra', 'gpt-6.2-sol'] }, labels: { codex: { 'gpt-6.3-astra': '6.3 Astra', 'gpt-6.2-sol': '6.2 Sol' } } }));
+  await loadHostModels('h');
+  assert.deepEqual(hostModelsFor('h', 'codex'), ['gpt-6.2-sol']);
+  await refreshHostModels('h');
+  assert.deepEqual(hostModelsFor('h', 'codex'), ['gpt-6.3-astra', 'gpt-6.2-sol'], 'the newer server answer replaces the list');
+  assert.deepEqual(hostModelLabelsFor('h', 'codex'), { 'gpt-6.3-astra': '6.3 Astra', 'gpt-6.2-sol': '6.2 Sol' });
+});
+
+test('a Refresh pressed while an automatic refresh runs asks the server again with force', async (t) => {
+  resetHostModelsStore();
+  t.after(resetHostModelsStore);
+  const calls = [];
+  const resolvers = [];
+  t.mock.method(api, 'refreshHostModels', (id, options) => {
+    calls.push(options);
+    return new Promise((done) => resolvers.push(() => done({ manager_agent_id: id, is_online: true, refreshed_at: null,
+      models: { codex: [`answer-${calls.length}`] } })));
+  });
+  const automatic = refreshHostModels('h');
+  assert.equal(refreshHostModels('h'), automatic, 'automatic refreshes share the request in flight');
+  const forced = refreshHostModels('h', { force: true });
+  assert.notEqual(forced, automatic, 'a forced Refresh is not absorbed by the automatic one');
+  assert.equal(refreshHostModels('h', { force: true }), forced, 'repeated forced presses share one request');
+  assert.equal(refreshHostModels('h'), forced, 'an automatic refresh joins the forced one');
+  for (let i = 0; i < 50 && resolvers.length < 1; i += 1) await new Promise((r) => setTimeout(r, 5));
+  resolvers.shift()();
+  await automatic;
+  for (let i = 0; i < 50 && resolvers.length < 1; i += 1) await new Promise((r) => setTimeout(r, 5));
+  resolvers.shift()();
+  await forced;
+  assert.deepEqual(calls, [{ force: false }, { force: true }]);
+  assert.deepEqual(hostModelsFor('h', 'codex'), ['answer-2']);
+});
+
+test('describeHostCatalog explains where the list came from and a failed re-check', () => {
+  const at = new Date(Date.now() - 5 * 60_000).toISOString();
+  const probe = describeHostCatalog({ source: 'probe', at, error: null, stale: false,
+    adapter: { package: '@agentclientprotocol/codex-acp', version: '2.14.0', source: 'managed', core: '/usr/bin/codex' } });
+  assert.equal(probe.error, false);
+  assert.match(probe.text, /codex-acp 2\.14\.0/);
+  assert.match(probe.text, /5m ago/);
+  assert.equal(probe.title, '/usr/bin/codex', 'the CLI core the adapter ran is shown on hover');
+  const failed = describeHostCatalog({ source: 'probe', at, error: 'The Runtime Host did not respond in time.', stale: false, adapter: null });
+  assert.equal(failed.error, true);
+  assert.match(failed.text, /did not respond in time/);
+  assert.match(describeHostCatalog({ source: 'session', at, error: null, stale: false, adapter: null }).text, /Update its Agent Manager/);
+  assert.match(describeHostCatalog({ source: 'session', at, error: null, stale: false, unsupported: true, adapter: null }).text,
+    /cannot list them without a session/, 'an adapter without session/options is explained, not blamed on the manager');
+  assert.equal(describeHostCatalog({ source: 'heartbeat', at, error: null, stale: false, adapter: null }), null);
+  assert.equal(describeHostCatalog(null), null);
+});
 
 test('withHostModelOption: model 옵션이 없으면 합성하고, 호스트 목록이 비면 아무것도 하지 않는다', () => {
   const synthesized = withHostModelOption([modeOption], ['opus', 'sonnet']);

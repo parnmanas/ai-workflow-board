@@ -1493,8 +1493,11 @@ export const api = {
   getHostModels: (managerAgentId: string) =>
     request<HostModelsView>(`/agent-manager/hosts/${encodeURIComponent(managerAgentId)}/models`),
   /** 호스트에 재열거를 시키고 ack 까지 기다린 뒤 갱신된 목록을 받는다(서버가 기다린다 — 폴링 없음). */
-  refreshHostModels: (managerAgentId: string) =>
-    request<HostModelsView>(`/agent-manager/hosts/${encodeURIComponent(managerAgentId)}/models/refresh`, { method: 'POST' }),
+  /** `force` 는 사람이 누른 Refresh — 서버가 매니저에 무조건 다시 묻는다. 없으면 오래된 목록만 다시 묻는다. */
+  refreshHostModels: (managerAgentId: string, options: { force?: boolean } = {}) =>
+    request<HostModelsView>(`/agent-manager/hosts/${encodeURIComponent(managerAgentId)}/models/refresh`, {
+      method: 'POST', body: JSON.stringify({ force: options.force === true }),
+    }),
   /** RuntimeSpec live 검증 — RuntimeSpecEditor의 저장 전 체크. 저장하지 않는다. */
   /** `chat_workdir_root` — 연결된 매니저가 알린 채팅 전용 폴더 루트(구버전·꺼진 Host 는 null). */
   listTemplateHosts: () => request<Array<{ id: string; name: string; clis?: string[]; chat_workdir_root?: string | null }>>('/agent-templates/hosts'),
