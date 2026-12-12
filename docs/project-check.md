@@ -17,7 +17,7 @@ Project check 는 Runtime Host 의 프로젝트 저장소에 **끝나지 않은 
 1. **AWB 에 등록된 프로젝트 폴더** — 그 Account 의 Project 가 이 호스트에 등록한 폴더(`project_host_folders`, `list_session_hosts` 의 `project_folders` 와 같은 목록).
 2. **최근 30일 안에 쓴 세션의 작업 폴더** — 그 호스트의 CLI 세션 기록(claude · codex 등)에 남은 `cwd`. 지금 턴 중인 세션의 폴더는 기간과 상관없이 넣는다.
 
-폴더는 그것이 속한 git 저장소로 바꿔서 센다(`git rev-parse --git-common-dir`). 저장소의 하위 폴더나 worktree 에서 연 세션은 그 저장소 하나로 합쳐지고, worktree 는 저장소와 함께 검사한다. 등록된 프로젝트 폴더가 없거나 git 저장소가 아니면 결과의 `skipped` 에 까닭과 함께 남는다(`missing` · `not_git` · `bare`). 세션 폴더가 git 저장소가 아니면 조용히 뺀다.
+폴더는 그것이 속한 git 저장소로 바꿔서 센다(`git rev-parse --git-common-dir` 를 실제 경로로 푼 값). 저장소의 하위 폴더나 worktree, 심볼릭 링크나 Windows 짧은 이름(`RUNNER~1`)으로 들어온 세션도 그 저장소 하나로 합쳐지고, worktree 는 저장소와 함께 검사한다. 결과의 경로는 호스트의 표기를 따른다(Windows 는 git 이 내는 `D:/…` 가 아니라 `D:\…`). 등록된 프로젝트 폴더가 없거나 git 저장소가 아니면 결과의 `skipped` 에 까닭과 함께 남는다(`missing` · `not_git` · `bare`). 세션 폴더가 git 저장소가 아니면 조용히 뺀다.
 
 디스크 전체를 뒤지지 않는다. 등록하지 않았고 최근 세션도 없던 저장소는 검사하지 않는다 — 그런 저장소를 보려면 Project 에 호스트 폴더로 등록한다.
 

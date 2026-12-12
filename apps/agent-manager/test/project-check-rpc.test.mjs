@@ -5,13 +5,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp, mkdtempSync } from 'node:fs';
+import { promises as fsp, mkdtempSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
 // The manager home is fixed when its modules load — point it at a scratch folder first.
-const HOME = mkdtempSync(join(tmpdir(), 'awb-project-check-rpc-'));
+// Canonical, as git reports it (no Windows 8.3 short name, no macOS /var symlink).
+const HOME = realpathSync.native(mkdtempSync(join(tmpdir(), 'awb-project-check-rpc-')));
 process.env.AWB_AGENT_MANAGER_HOME = HOME;
 const { AgentSessionRunner } = await import('../dist/lib/agent-session-runner.js');
 const { AgentSessionStore } = await import('../dist/lib/agent-session-store.js');

@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp } from 'node:fs';
+import { promises as fsp, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -16,6 +16,7 @@ import {
   BRANCH_REF_FORMAT,
   formatProjectCheck,
   hasUnfinishedWork,
+  hostPath,
   isInsideFolder,
   leftoversOf,
   managedWorktreeSlug,
@@ -52,7 +53,8 @@ async function commit(repo, file, text, message) {
 
 /** A bare remote with one commit on main and a clone of it. */
 async function makeClone(name = 'clone') {
-  const root = await fsp.mkdtemp(join(tmpdir(), 'awb-project-check-'));
+  // The canonical path: git reports the real one (no Windows 8.3 short name like RUNNER~1, no macOS /var symlink).
+  const root = realpathSync.native(await fsp.mkdtemp(join(tmpdir(), 'awb-project-check-')));
   const remote = join(root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { env: GIT_ENV });
   const seed = join(root, 'seed');
@@ -227,6 +229,15 @@ test('folder containment handles subfolders, separators and Windows case', () =>
   assert.equal(isInsideFolder('/x', '', 'linux'), false);
 });
 
+test('git paths come back in the host\'s own form', () => {
+  // Git prints `/` on Windows; registered folders and session cwds there use `\`.
+  assert.equal(hostPath('C:/Users/runneradmin/AppData/Local/Temp/x/clone', 'win32'), 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\x\\clone');
+  assert.equal(hostPath('D:/Repository/game/.git', 'win32'), 'D:\\Repository\\game\\.git');
+  assert.equal(isInsideFolder(hostPath('D:/Repository/game', 'win32'), 'D:\\Repository\\game', 'win32'), true);
+  assert.equal(hostPath('/mnt/data/repo', 'linux'), '/mnt/data/repo');
+  assert.equal(hostPath('', 'win32'), '');
+});
+
 test('ticket worktrees are recognised by their path', () => {
   assert.equal(managedWorktreeSlug('/clone/.awb/wt/1234abcd'), '1234abcd');
   assert.equal(managedWorktreeSlug('D:\\Repo\\x\\.awb\\wt\\1234abcd\\'), '1234abcd');
@@ -386,10 +397,12 @@ test('the remote is asked for its tips: a stale clone is found without fetching,
 });
 
 test('the remote tip corrects a stale tracking ref when the commits are already here', async () => {
-  const { clone, remote } = await makeClone();
+  const { clone } = await makeClone();
   await commit(clone, 'a.txt', 'a\n', 'local work');
-  // Pushed straight to the remote URL, so origin/main in this clone still points at the old tip.
-  git(clone, ['push', '-q', remote, 'main']);
+  git(clone, ['push', '-q', 'origin', 'main']);
+  // As if the push went out some other way (another clone, a push to the bare URL): origin/main here still
+  // points at the old tip. Set it back by hand — newer git moves it even on a push to the URL.
+  git(clone, ['update-ref', 'refs/remotes/origin/main', 'HEAD~1']);
   assert.match(git(clone, ['status', '-sb']), /ahead 1/, 'git status alone still calls it unpushed');
   const repo = only(await runProjectCheck({ folders: [{ path: clone }] }), clone);
   assert.equal(repo.main.remote_checked, true);
@@ -436,6 +449,25 @@ test('an embedded credential never reaches the result', async () => {
   const serialized = JSON.stringify(result) + formatProjectCheck(result, { all: true });
   assert.ok(!serialized.includes(token), 'the token appears nowhere in the result or its text');
   assert.ok(!serialized.includes('deploy:'), 'nor does the login it came with');
+});
+
+test('scope: a repository reached by another path (a symlink, a short name) is still one repository', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows; the 8.3 short-name case runs there through the temp folder' }, async () => {
+  const { clone, root } = await makeClone();
+  await fsp.mkdir(join(clone, 'apps', 'server'), { recursive: true });
+  const link = join(root, 'link');
+  await fsp.symlink(clone, link, 'dir');
+  const wt = join(root, 'wt');
+  git(clone, ['worktree', 'add', '-q', '-b', 'wt', wt]);
+  const result = await runProjectCheck({
+    remote: false,
+    folders: [{ path: link, project: 'Linked' }],
+    sessions: [
+      { cli: 'claude', session_id: 's-link', cwd: join(link, 'apps', 'server'), updated_at: new Date().toISOString() },
+      { cli: 'codex', session_id: 's-wt', cwd: wt, updated_at: new Date().toISOString() },
+    ],
+  });
+  assert.deepEqual(result.repositories.map((r) => r.path), [clone], 'the symlinked folder, its subfolder and the worktree are one repository');
+  assert.equal(result.repositories[0].project, 'Linked');
 });
 
 test('scope: session folders resolve to their repository, old sessions and non-repositories are left out', async () => {

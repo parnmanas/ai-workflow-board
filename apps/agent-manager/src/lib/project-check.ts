@@ -18,8 +18,8 @@
 // per git call, a deadline for the whole run, and caps on every list.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { AGENT_MANAGER_HOME } from './constants.js';
 
 export const PROJECT_CHECK_VERSION = 1;
@@ -384,6 +384,15 @@ export interface ParsedWorktree {
   prunable: boolean;
 }
 
+/**
+ * Git prints paths with `/` even on Windows (`D:/Repository/game`). Hand them back in the host's own
+ * form (`D:\Repository\game`) so they read like — and compare equal to — the registered project
+ * folders and session working folders.
+ */
+export function hostPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' && path ? win32.normalize(path) : path;
+}
+
 /** Parse `git worktree list --porcelain`. The first entry is the main worktree. */
 export function parseWorktreeList(output: string): ParsedWorktree[] {
   const list: ParsedWorktree[] = [];
@@ -724,12 +733,14 @@ class Check {
   readonly #deadline: number;
   readonly #askRemote: boolean;
   readonly #activeSlugs: ReadonlySet<string>;
+  readonly #platform: NodeJS.Platform;
 
-  constructor(git: GitRunner, deadline: number, askRemote: boolean, activeSlugs: readonly string[] = []) {
+  constructor(git: GitRunner, deadline: number, askRemote: boolean, activeSlugs: readonly string[] = [], platform: NodeJS.Platform = process.platform) {
     this.#git = git;
     this.#deadline = deadline;
     this.#askRemote = askRemote;
     this.#activeSlugs = new Set(activeSlugs);
+    this.#platform = platform;
   }
 
   remaining(): number {
@@ -829,7 +840,7 @@ class Check {
       if (errors.length < MAX_ERRORS) errors.push(message);
     };
     const listed = await this.run(plan.entry, ['worktree', 'list', '--porcelain']);
-    const trees = listed.ok ? parseWorktreeList(listed.stdout) : [];
+    const trees = listed.ok ? parseWorktreeList(listed.stdout).map((tree) => ({ ...tree, path: hostPath(tree.path, this.#platform) })) : [];
     if (!listed.ok) note(gitError(listed, 'worktree list'));
     const mainListed = trees[0] ?? null;
     if (mainListed?.bare) return { path: mainListed.path, project_id: plan.project_id, project: plan.project, reason: 'bare' };
@@ -1002,7 +1013,7 @@ export async function runProjectCheck(options: ProjectCheckOptions = {}): Promis
   const versionOut = await git(process.cwd(), ['version'], { timeoutMs: QUICK_TIMEOUT_MS });
   const gitVersion = versionOut.ok ? (versionOut.stdout.trim().replace(/^git version\s+/i, '') || 'unknown') : null;
   const folderKey = (path: string) => {
-    const key = path.replace(/[\\/]+$/, '');
+    const key = hostPath(path, platform).replace(/[\\/]+$/, '');
     return platform === 'win32' ? key.toLowerCase() : key;
   };
 
@@ -1047,7 +1058,7 @@ export async function runProjectCheck(options: ProjectCheckOptions = {}): Promis
     result.duration_ms = Date.now() - started;
     return result;
   }
-  const check = new Check(git, deadline, askRemote, options.activeWorktreeSlugs);
+  const check = new Check(git, deadline, askRemote, options.activeWorktreeSlugs, platform);
 
   // Folder → repository (by its common git dir, so a worktree and a subfolder land on the same one).
   const plans = new Map<string, RepoPlan>();
@@ -1059,7 +1070,10 @@ export async function runProjectCheck(options: ProjectCheckOptions = {}): Promis
     const resolved = await check.run(candidate.folder, ['rev-parse', '--git-common-dir']);
     const line = resolved.stdout.split(/\r?\n/)[0]?.trim();
     if (!resolved.ok || !line) return skip(resolved.timedOut ? 'time_budget' : 'not_git');
-    const commonDir = isAbsolute(line) ? line : resolve(candidate.folder, line);
+    // The real path, so every way in lands on one key: git answers relative or absolute depending on where
+    // it was asked, and a folder may be reached through a symlink or a Windows 8.3 short name (RUNNER~1).
+    const asked = isAbsolute(line) ? line : resolve(candidate.folder, line);
+    const commonDir = hostPath(await realpath(asked).catch(() => asked), platform);
     const key = folderKey(commonDir);
     const used = Math.max(0, ...candidate.sessions.map((session) => Date.parse(session.updated_at || '') || 0));
     const plan = plans.get(key);
