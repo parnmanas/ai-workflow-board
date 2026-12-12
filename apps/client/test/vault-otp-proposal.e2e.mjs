@@ -117,7 +117,9 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
   expect((await owner('')).logins.find(login => login.id === target.id).otp).toBe(false);
 
   let leaked = false;
-  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
+  // VAULT_COLOR_SCHEME=dark takes the screenshots in the dark theme.
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 },
+    ...(process.env.VAULT_COLOR_SCHEME ? { colorScheme: process.env.VAULT_COLOR_SCHEME } : {}) });
   await context.addInitScript(token => {
     localStorage.setItem('auth_token', token);
     window.EventSource = class extends EventTarget { close() {} };
@@ -173,9 +175,17 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
         }).length;
         const buttons = [...document.querySelectorAll('.personal-vault-card button')].map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
         const overlapping = buttons.some((a, i) => buttons.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
-        return { overflow, overlapping, sideways: document.documentElement.scrollWidth > window.innerWidth + 1 };
+        // Saved logins are a table on the wide card: every row's cells start under their column heading.
+        // On the narrow card each login is a card that labels its own values.
+        const head = document.querySelector('.personal-vault-table-head');
+        const table = getComputedStyle(head).display !== 'none';
+        const columns = table ? [...head.children].map(cell => cell.getBoundingClientRect().left) : [];
+        const rows = [...document.querySelectorAll('.personal-vault-login')];
+        const aligned = rows.every(row => [...row.children].slice(0, columns.length).every((cell, i) => Math.abs(cell.getBoundingClientRect().left - columns[i]) <= 1));
+        const labelled = [...document.querySelectorAll('.personal-vault-field dt')].every(label => label.getBoundingClientRect().width > 1);
+        return { overflow, overlapping, sideways: document.documentElement.scrollWidth > window.innerWidth + 1, rows: rows.length, table, aligned, labelled };
       });
-      expect(layout, name).toEqual({ overflow: 0, overlapping: false, sideways: false });
+      expect(layout, name).toEqual({ overflow: 0, overlapping: false, sideways: false, rows: 4, table: width > 1000, aligned: true, labelled: width < 1000 });
       if (shots) {
         // The page scrolls inside the app shell, so a tall window shows all of it.
         await page.setViewportSize({ width, height: 2200 });
@@ -188,11 +198,13 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
     await card.getByRole('button', { name: 'Approve and save key' }).click();
     await expect(page.getByRole('status')).toHaveText('Saved the one-time code key on https://dash.cloudflare.test. Its agent access is unchanged.');
     await expect(panel).toHaveCount(0);
-    const row = page.getByRole('listitem').filter({ hasText: 'https://dash.cloudflare.test' });
+    const row = page.getByRole('listitem').filter({ hasText: 'dash.cloudflare.test' });
     await expect(row.getByText('One-time codes set')).toBeVisible();
-    await expect(row.getByText('Agent access on Synthetic runtime')).toBeVisible();
+    await expect(row.locator('dl', { has: page.getByText('Agent access', { exact: true }) }).locator('dd')).toHaveText('Synthetic runtime');
     if (shots) await page.screenshot({ path: join(shots, 'password-manager-approved-1280.png'), fullPage: true });
-    await row.getByRole('button', { name: 'Login activity' }).click();
+    // Less frequent actions sit in the row's ⋯ menu.
+    await row.getByRole('button', { name: 'More actions for dash.cloudflare.test' }).click();
+    await page.getByRole('menuitem', { name: 'Login activity' }).click();
     await expect(row.getByText('You changed one-time code · from a key an agent on Synthetic runtime proposed · agent access kept')).toBeVisible();
     await expect(row.getByText('You approved the one-time code key an agent on Synthetic runtime proposed')).toBeVisible();
     await expect(row.getByText('An agent proposed a one-time code key for you to approve')).toBeVisible();
@@ -221,6 +233,21 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
     await expect(panel).toHaveCount(0);
     const still = await agent('otp', { token: issued.token, login: target.id });
     expect([-30_000, 0, 30_000].map(offset => totpCode({ secret: base32(FAKE_B), digits: 6, period: 30, algorithm: 'SHA1' }, Date.now() + offset).code)).toContain(still.code);
+
+    // The ⋯ menu holds a login's less frequent actions; one with a browser profile also opens its sign-in window.
+    await row.getByRole('button', { name: 'More actions for dash.cloudflare.test' }).click();
+    await expect(page.getByRole('menuitem')).toHaveText([/Login activity$/, /Remove$/]);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'More actions for dash.cloudflare.test' })).toBeFocused();
+    const google = page.getByRole('listitem').filter({ hasText: 'accounts.google.test' });
+    await google.getByRole('button', { name: 'More actions for accounts.google.test' }).click();
+    await expect(page.getByRole('menuitem')).toHaveText([/Open sign-in window$/, /Login activity$/, /Remove$/]);
+    await page.getByRole('menuitem', { name: 'Remove' }).click();
+    await expect(google.getByText('Remove this saved login?')).toBeVisible();
+    await google.getByRole('button', { name: 'Cancel' }).click();
+    await expect(google.getByText('Remove this saved login?')).toHaveCount(0);
+    expect((await owner('')).logins).toHaveLength(4);
     expect(leaked).toBe(false);
   } finally {
     await context.close();

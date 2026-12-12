@@ -118,6 +118,8 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
     const remote = await second.newPage();
     await remote.goto(appOrigin + '/settings/password-manager');
     const row = remote.getByRole('listitem').filter({ hasText: login });
+    // The row's Agent access value: the column in the table layout, a labelled line on a card.
+    const agentAccess = row.locator('dl', { has: remote.getByText('Agent access', { exact: true }) }).locator('dd');
     await row.getByRole('button', { name: 'Edit', exact: true }).click();
     expect(await remote.getByLabel('Password', { exact: true }).inputValue() === secret).toBe(true);
     await remote.getByRole('button', { name: 'Cancel' }).click();
@@ -127,18 +129,18 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
     await hosts.getByLabel('Synthetic runtime', { exact: true }).check();
     await expect(hosts.getByLabel('Sibling runtime', { exact: true })).not.toBeChecked();
     await row.getByRole('button', { name: 'Save' }).click();
-    await expect(row.getByText('Agent access on Synthetic runtime')).toBeVisible();
+    await expect(agentAccess).toHaveText('Synthetic runtime');
     // A second host can be added and later removed without touching the first.
     await row.getByRole('button', { name: 'Agent access', exact: true }).click();
     await hosts.getByLabel('Sibling runtime', { exact: true }).check();
     await row.getByRole('button', { name: 'Save' }).click();
-    await expect(row.getByText('Agent access on Sibling runtime, Synthetic runtime')).toBeVisible();
+    await expect(agentAccess).toHaveText('Sibling runtime, Synthetic runtime');
     expect(await runtime.deniedLogins()).toHaveLength(1);
     await row.getByRole('button', { name: 'Agent access', exact: true }).click();
     await expect(hosts.getByLabel('Synthetic runtime', { exact: true })).toBeChecked();
     await hosts.getByLabel('Sibling runtime', { exact: true }).uncheck();
     await row.getByRole('button', { name: 'Save' }).click();
-    await expect(row.getByText('Agent access on Synthetic runtime')).toBeVisible();
+    await expect(agentAccess).toHaveText('Synthetic runtime');
     expect(await runtime.deniedLogins()).toEqual([]);
     await second.close();
 
@@ -164,7 +166,8 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
       await page.getByRole('button', { name: 'Import logins into AWB' }).click();
       await expect(page.getByRole('status')).toHaveText('Imported ' + added + ' logins. Already saved: ' + skipped + '.');
     }
-    await expect(page.getByText('https://legacy.example.test', { exact: true })).toBeVisible();
+    // The list names a site by its host; every saved site is HTTPS.
+    await expect(page.getByText('legacy.example.test', { exact: true })).toBeVisible();
     expect(await page.evaluate(({ storageKey, backup }) => localStorage.getItem(storageKey) === backup, previous)).toBe(true);
     await first.close();
     await browser.close();

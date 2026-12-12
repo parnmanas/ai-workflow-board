@@ -6,6 +6,7 @@ import { unwrapStreamEvent } from '../contexts/NotificationContext';
 import { t } from '../i18n/core';
 import { getApiBase, SERVER_URL_CHANGED_EVENT, SERVER_URL_KEY } from '../serverConfig';
 import { Button } from './common/Button';
+import { ComposerAddMenu } from './common/ComposerAddMenu';
 import { kindLabel, LoginForm, providerLabel } from './VaultLoginForm';
 import { VaultActivity, type VaultActivityEntry } from './VaultActivity';
 import { VaultOtpProposals, type VaultOtpProposal } from './VaultOtpProposals';
@@ -33,6 +34,40 @@ function grantedHostNames(row: SavedLogin, hosts: VaultView['hosts']) {
   const names = hosts.filter(h => row.hostIds.includes(h.id)).map(h => h.name);
   if (names.length < row.hostIds.length) names.push(t('Unavailable host'));
   return names.join(', ');
+}
+
+// A login's name in the list: the site's host (every saved site is HTTPS, so the scheme
+// adds nothing), or the account's own name.
+function loginTitle(row: SavedLogin) {
+  if (row.kind !== 'website' && row.kind !== 'federated') return row.name;
+  try { return new URL(row.origin).host; } catch { return row.origin; }
+}
+
+// The line under a login's name: its kind and address, or the provider it signs in with.
+function loginDetail(row: SavedLogin): React.ReactNode {
+  if (row.kind === 'federated') return t('Signs in with {provider}', { provider: providerLabel(row.provider) });
+  if (row.kind === 'website' || !row.address) return kindLabel(row.kind);
+  return <>{kindLabel(row.kind)} · {breakable(row.address)}</>;
+}
+
+// The first letter of the host or name stands in for an icon; no favicon is fetched for a saved login.
+function loginInitial(row: SavedLogin) {
+  const text = loginTitle(row).replace(/^www\./, '').replace(/^[^\p{L}\p{N}]+/u, '');
+  return (Array.from(text)[0] ?? '?').toUpperCase();
+}
+
+// A host or e-mail address in a narrow column wraps after a dot or @ rather than mid-word.
+// <wbr> adds no characters, so copied text stays the same.
+function breakable(text: string) {
+  const parts: React.ReactNode[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length - 1; i += 1) {
+    if (text[i] !== '.' && text[i] !== '@') continue;
+    parts.push(text.slice(start, i + 1), <wbr key={i} />);
+    start = i + 1;
+  }
+  parts.push(text.slice(start));
+  return parts;
 }
 
 export default function AccountVault({ userId, accountId }: VaultScope) {
@@ -226,6 +261,15 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     });
   }
   const active = !!editor || !!access || !!remove || !!opening || busy;
+  // An edited login opens inside its own row. A new login, or one that left the list while
+  // it was open, opens above the list.
+  const editingId = editor?.mode === 'edit' && view?.logins.some(row => row.id === editor.entry.id) ? editor.entry.id : null;
+  const editorForm = view && editor && <>
+    {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Saving changes keeps this login’s agent access.')}</p>}
+    <LoginForm key={editor.mode === 'edit' ? editor.entry.id : editor.id} entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy}
+      providerLogins={view.logins.filter(r => r.kind === 'website' && r.id !== (editor.mode === 'edit' ? editor.entry.id : '')).map(r => ({ id: r.id, label: vaultLoginLabel(r) + (r.kind === 'website' && r.username ? ' · ' + r.username : '') }))}
+      onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
+  </>;
   return <section className="personal-vault-card" aria-labelledby="account-vault-heading">
     <div className="personal-vault-bar">
       <h2 id="account-vault-heading">{t('AWB account vault')}</h2>
@@ -260,84 +304,101 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
         <VaultOtpProposals proposals={proposals.rows} labels={labels} skew={proposals.skew} disabled={active} onStale={reloadProposals}
           onApprove={proposal => void act(() => resolveProposal(proposal, 'approve'))} onDecline={proposal => void act(() => resolveProposal(proposal, 'decline'))} />
         {activity === '' && <VaultActivity load={loadActivity} labels={labels} onClose={() => setActivity(undefined)} />}
-        {!view.logins.length && !editor && <p>{t('Choose Add login to save a website, VPN, application or company directory account and its password, or a site you sign in to with Google or another account.')}</p>}
-        {view.logins.length > 0 && <ul className="personal-vault-list">{view.logins.map(row => <li key={row.id}>
-          <div className="personal-vault-bar">
-            <div><strong>{vaultLoginLabel(row)}</strong>
-              {row.kind === 'federated'
-                ? <div>{t('Signs in with {provider}', { provider: providerLabel(row.provider) })} · {row.account}</div>
-                : <>
-                  {row.kind !== 'website' && <div>{kindLabel(row.kind)}{row.address && ' · ' + row.address}</div>}
-                  {row.username && <div>{row.username}</div>}
-                  {row.otp && <div>{t('One-time codes set')}</div>}
-                </>}
-              {row.profile && <div>{t('Browser profile {name}', { name: row.profile })}</div>}
-              <div>{row.hostIds.length ? t('Agent access on {hosts}', { hosts: grantedHostNames(row, view.hosts) }) : t('Owner only')}</div>
-            </div>
-            <div className="personal-vault-actions">
-              <Button type="button" variant="secondary" disabled={active} onClick={() => void act(() => edit(row))}>{t('Edit')}</Button>
-              <Button type="button" variant="secondary" disabled={active} onClick={() => setAccess(row)}>{t('Agent access')}</Button>
-              {row.profile && <Button type="button" variant="secondary" disabled={active} onClick={() => setOpening(row)}>{t('Open sign-in window')}</Button>}
-              <Button type="button" variant="secondary" aria-pressed={activity === row.id} onClick={() => setActivity(activity === row.id ? undefined : row.id)}>{t('Login activity')}</Button>
-              <Button type="button" variant="secondary" disabled={active} onClick={() => setRemove(row.id)}>{t('Remove')}</Button>
-            </div>
+        {editor && !editingId && editorForm}
+        {!view.logins.length && !editor && <p className="personal-vault-empty">{t('Choose Add login to save a website, VPN, application or company directory account and its password, or a site you sign in to with Google or another account.')}</p>}
+        {view.logins.length > 0 && <div className="personal-vault-logins"><div className="personal-vault-table">
+          {/* Headings for the table layout only; every value also carries its own label. */}
+          <div className="personal-vault-table-head" aria-hidden="true">
+            <span>{t('Login')}</span><span>{t('Username')}</span><span>{t('Sign-in')}</span><span>{t('Agent access')}</span><span />
           </div>
-          {activity === row.id && <VaultActivity load={loadActivity} loginId={row.id} labels={labels} onClose={() => setActivity(undefined)} />}
-          {remove === row.id && <div className="personal-vault-actions">
-            <span>{t('Remove this saved login?')}</span>
-            <Button type="button" variant="danger" disabled={busy} onClick={() => void act(async () => {
-              await request('/logins/' + row.id + '/remove', { revision: row.revision }); setRemove(null); await refresh();
-            })}>{t('Delete')}</Button>
-            <Button type="button" variant="secondary" disabled={busy} onClick={() => setRemove(null)}>{t('Cancel')}</Button>
-          </div>}
-          {opening?.id === row.id && <form method="dialog" className="personal-vault-form" onSubmit={event => {
-            event.preventDefault();
-            const hostId = String(new FormData(event.currentTarget).get('host') || '');
-            if (hostId) void act(() => openBrowser(row, hostId));
-          }}>
-            <fieldset disabled={busy}>
-              <fieldset className="personal-vault-hosts">
-                <legend>{t('Open the browser profile on')}</legend>
-                {view.hosts.map((h, index) => <label key={h.id} className="personal-vault-host">
-                  <input type="radio" name="host" value={h.id} required
-                    defaultChecked={row.hostIds.length ? row.hostIds[0] === h.id : index === 0} />{h.name}
-                </label>)}
-                {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
-              </fieldset>
-              <p>{t('A browser window opens on that host’s screen. Sign in as you normally would, including any second step, then close the window. Agents on that host reuse the session.')}</p>
-              <div className="personal-vault-actions"><Button type="submit" disabled={!view.hosts.length}>{t('Open window')}</Button>
-                <Button type="button" variant="secondary" onClick={() => setOpening(null)}>{t('Cancel')}</Button></div>
-            </fieldset>
-          </form>}
-          {access?.id === row.id && <form method="dialog" className="personal-vault-form" onSubmit={event => {
-            event.preventDefault();
-            const hostIds = new FormData(event.currentTarget).getAll('host').map(String);
-            void act(async () => {
-              await request('/logins/' + row.id + '/host', { revision: access.revision, hostIds });
-              setAccess(null); await refresh();
-            });
-          }}>
-            <fieldset disabled={busy}>
-              <fieldset className="personal-vault-hosts">
-                <legend>{t('Allow agents on these Runtime Hosts')}</legend>
-                {view.hosts.map(h => <label key={h.id} className="personal-vault-host">
-                  <input type="checkbox" name="host" value={h.id} defaultChecked={row.hostIds.includes(h.id)} />{h.name}
-                </label>)}
-                {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
-              </fieldset>
-              <p>{t('With no host selected, only the owner can use this login.')}</p>
-              <p>{t('Agents on the selected hosts request this login each time a login program needs it, including running sessions. Each login, one-time code and refused request is recorded in Login activity.')}</p>
-              <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
-                <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
-            </fieldset>
-          </form>}
-        </li>)}</ul>}
-        {editor && <>
-          {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Saving changes keeps this login’s agent access.')}</p>}
-          <LoginForm key={editor.mode === 'edit' ? editor.entry.id : editor.id} entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy}
-            providerLogins={view.logins.filter(r => r.kind === 'website' && r.id !== (editor.mode === 'edit' ? editor.entry.id : '')).map(r => ({ id: r.id, label: vaultLoginLabel(r) + (r.kind === 'website' && r.username ? ' · ' + r.username : '') }))}
-            onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
-        </>}
+          <ul className="personal-vault-list" aria-label={t('Saved logins')}>{view.logins.map(row => {
+            const open = editingId === row.id || activity === row.id || remove === row.id || opening?.id === row.id || access?.id === row.id;
+            const account = row.kind === 'federated' ? row.account : row.username;
+            return <li key={row.id} className={open ? 'personal-vault-login is-open' : 'personal-vault-login'}>
+              <div className="personal-vault-login-name">
+                <span className="personal-vault-avatar" data-kind={row.kind} aria-hidden="true">{loginInitial(row)}</span>
+                <div><strong>{breakable(loginTitle(row))}</strong><small>{loginDetail(row)}</small></div>
+              </div>
+              <dl className="personal-vault-field">
+                <dt>{t('Username')}</dt>
+                <dd>{account ? breakable(account) : <span className="personal-vault-muted">{t('None')}</span>}</dd>
+              </dl>
+              <dl className="personal-vault-field">
+                <dt>{t('Sign-in')}</dt>
+                <dd className="personal-vault-badges">
+                  {row.otp && <span className="personal-vault-badge" data-tone="ok">{t('One-time codes set')}</span>}
+                  {row.profile && <span className="personal-vault-badge">{t('Browser profile {name}', { name: row.profile })}</span>}
+                  {!row.otp && !row.profile && <span className="personal-vault-muted">{t('Password only')}</span>}
+                </dd>
+              </dl>
+              <dl className="personal-vault-field">
+                <dt>{t('Agent access')}</dt>
+                <dd>{row.hostIds.length ? grantedHostNames(row, view.hosts) : <span className="personal-vault-muted">{t('Owner only')}</span>}</dd>
+              </dl>
+              <div className="personal-vault-actions personal-vault-login-actions">
+                <Button type="button" variant="secondary" disabled={active} onClick={() => void act(() => edit(row))}>{t('Edit')}</Button>
+                <Button type="button" variant="secondary" disabled={active} onClick={() => setAccess(row)}>{t('Agent access')}</Button>
+                <ComposerAddMenu glyph="⋯" returnFocus label={t('More actions for {login}', { login: loginTitle(row) })} items={[
+                  ...(row.profile ? [{ id: 'open', icon: '↗', label: t('Open sign-in window'), disabled: active, onSelect: () => setOpening(row) }] : []),
+                  { id: 'activity', icon: '🕘', label: t('Login activity'), onSelect: () => setActivity(row.id) },
+                  { id: 'remove', icon: '🗑', label: t('Remove'), danger: true, disabled: active, onSelect: () => setRemove(row.id) },
+                ]} />
+              </div>
+              {editingId === row.id && <div className="personal-vault-login-panel">{editorForm}</div>}
+              {activity === row.id && <div className="personal-vault-login-panel">
+                <VaultActivity load={loadActivity} loginId={row.id} labels={labels} onClose={() => setActivity(undefined)} />
+              </div>}
+              {remove === row.id && <div className="personal-vault-login-panel personal-vault-actions">
+                <span>{t('Remove this saved login?')}</span>
+                <Button type="button" variant="danger" disabled={busy} onClick={() => void act(async () => {
+                  await request('/logins/' + row.id + '/remove', { revision: row.revision }); setRemove(null); await refresh();
+                })}>{t('Delete')}</Button>
+                <Button type="button" variant="secondary" disabled={busy} onClick={() => setRemove(null)}>{t('Cancel')}</Button>
+              </div>}
+              {opening?.id === row.id && <form method="dialog" className="personal-vault-form personal-vault-login-panel" onSubmit={event => {
+                event.preventDefault();
+                const hostId = String(new FormData(event.currentTarget).get('host') || '');
+                if (hostId) void act(() => openBrowser(row, hostId));
+              }}>
+                <fieldset disabled={busy}>
+                  <fieldset className="personal-vault-hosts">
+                    <legend>{t('Open the browser profile on')}</legend>
+                    {view.hosts.map((h, index) => <label key={h.id} className="personal-vault-host">
+                      <input type="radio" name="host" value={h.id} required
+                        defaultChecked={row.hostIds.length ? row.hostIds[0] === h.id : index === 0} />{h.name}
+                    </label>)}
+                    {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
+                  </fieldset>
+                  <p>{t('A browser window opens on that host’s screen. Sign in as you normally would, including any second step, then close the window. Agents on that host reuse the session.')}</p>
+                  <div className="personal-vault-actions"><Button type="submit" disabled={!view.hosts.length}>{t('Open window')}</Button>
+                    <Button type="button" variant="secondary" onClick={() => setOpening(null)}>{t('Cancel')}</Button></div>
+                </fieldset>
+              </form>}
+              {access?.id === row.id && <form method="dialog" className="personal-vault-form personal-vault-login-panel" onSubmit={event => {
+                event.preventDefault();
+                const hostIds = new FormData(event.currentTarget).getAll('host').map(String);
+                void act(async () => {
+                  await request('/logins/' + row.id + '/host', { revision: access.revision, hostIds });
+                  setAccess(null); await refresh();
+                });
+              }}>
+                <fieldset disabled={busy}>
+                  <fieldset className="personal-vault-hosts">
+                    <legend>{t('Allow agents on these Runtime Hosts')}</legend>
+                    {view.hosts.map(h => <label key={h.id} className="personal-vault-host">
+                      <input type="checkbox" name="host" value={h.id} defaultChecked={row.hostIds.includes(h.id)} />{h.name}
+                    </label>)}
+                    {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
+                  </fieldset>
+                  <p>{t('With no host selected, only the owner can use this login.')}</p>
+                  <p>{t('Agents on the selected hosts request this login each time a login program needs it, including running sessions. Each login, one-time code and refused request is recorded in Login activity.')}</p>
+                  <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
+                    <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
+                </fieldset>
+              </form>}
+            </li>;
+          })}</ul>
+        </div></div>}
       </>}
       {(view || hasLocal) && <details className="personal-vault-import">
         <summary>{t('Import from a browser vault or encrypted backup')}</summary>

@@ -5,7 +5,8 @@ import { tokens } from '../../tokens';
 // One "+" next to a prompt instead of a row of attach / camera / files / command buttons.
 // The menu is portalled and fixed-positioned: composers can scroll (overflow:auto in landscape)
 // and would clip an absolutely positioned menu. It opens above the trigger when there is room,
-// otherwise below, and is clamped inside the viewport at every width.
+// otherwise below, and is clamped inside the viewport at every width. With a "⋯" glyph it is
+// also a list row's menu of less frequent actions (password manager logins).
 
 export interface ComposerMenuItem {
   id: string;
@@ -14,18 +15,24 @@ export interface ComposerMenuItem {
   /** Longer explanation, shown as the item's tooltip. */
   title?: string;
   disabled?: boolean;
+  /** Destructive, e.g. removing the row: drawn in the danger colour. */
+  danger?: boolean;
   onSelect: () => void;
 }
 
 const MARGIN = 8;
 const GAP = 6;
 
-export function ComposerAddMenu({ label, items, disabled, badge }: {
+export function ComposerAddMenu({ label, items, disabled, badge, glyph, returnFocus = false }: {
   label: string;
   items: ComposerMenuItem[];
   disabled?: boolean;
   /** A count shown on the trigger, e.g. attached images. */
   badge?: number;
+  /** The trigger's symbol. Only the default "+" turns into "×" while open. */
+  glyph?: string;
+  /** Focus the trigger again after an item is chosen, so keyboard users continue from the row. */
+  returnFocus?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
@@ -64,10 +71,13 @@ export function ComposerAddMenu({ label, items, disabled, badge }: {
     document.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('resize', onViewport);
     window.visualViewport?.addEventListener('resize', onViewport);
+    // A scrolling page or list moves the trigger; the fixed menu follows it.
+    window.addEventListener('scroll', onViewport, true);
     return () => {
       document.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('resize', onViewport);
       window.visualViewport?.removeEventListener('resize', onViewport);
+      window.removeEventListener('scroll', onViewport, true);
     };
   }, [open, close, measure]);
 
@@ -90,7 +100,7 @@ export function ComposerAddMenu({ label, items, disabled, badge }: {
 
   function choose(item: ComposerMenuItem) {
     if (item.disabled) return;
-    close(false);
+    close(returnFocus);
     item.onSelect();
   }
 
@@ -116,7 +126,7 @@ export function ComposerAddMenu({ label, items, disabled, badge }: {
           fontSize: 20, lineHeight: 1, cursor: triggerOff ? 'not-allowed' : 'pointer',
         }}
       >
-        <span aria-hidden style={{ display: 'inline-block', transform: open ? 'rotate(45deg)' : 'none', transition: 'transform 120ms' }}>+</span>
+        <span aria-hidden style={{ display: 'inline-block', transform: open && !glyph ? 'rotate(45deg)' : 'none', transition: 'transform 120ms' }}>{glyph ?? '+'}</span>
         {!!badge && <span aria-hidden style={{
           position: 'absolute', top: -5, right: -5, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8,
           background: tokens.colors.accent, color: '#fff', fontSize: 10.5, fontWeight: 700, lineHeight: '16px', textAlign: 'center',
@@ -148,7 +158,7 @@ export function ComposerAddMenu({ label, items, disabled, badge }: {
               style={{
                 display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: 40, padding: '8px 12px',
                 border: 'none', borderRadius: tokens.radii.md, background: 'transparent', textAlign: 'left',
-                color: item.disabled ? tokens.colors.textMuted : tokens.colors.textPrimary,
+                color: item.disabled ? tokens.colors.textMuted : item.danger ? tokens.colors.dangerLight : tokens.colors.textPrimary,
                 fontSize: 13.5, fontFamily: 'inherit', cursor: item.disabled ? 'not-allowed' : 'pointer', opacity: item.disabled ? 0.6 : 1,
               }}
             >
