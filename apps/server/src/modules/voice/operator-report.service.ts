@@ -240,6 +240,11 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     return this.enqueue({ ...report, tried: [] });
   }
 
+  /** 줄 세우지 못한 보고를 버리지 않고 직접 알리도록 넘긴다 — 세션의 소식이 아닌 보고(프로젝트 점검)가 쓴다. */
+  async submitOrAnnounce(report: SessionReport): Promise<void> {
+    if (!(await this.submit(report))) this.undeliverable([report], 'no operator could take the report');
+  }
+
   private async enqueue(report: QueuedReport): Promise<boolean> {
     const host = await this.dataSource.getRepository('RuntimeHost').findOneBy({ id: report.session.manager_id });
     if (!host?.is_active || !host.account_id) return false;
@@ -249,7 +254,10 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
       .filter((op) => !report.tried.includes(op.id));
     const candidates = routeOperators(reportRecipients(operators), report.session.manager_id, this.#lastConversation);
     // operator 가 시킨 작업의 결과는 시킨 operator 에게 먼저(점검 전담이라도) — 닿지 못하면 평소 순서의 다음 후보로.
-    const operator = (report.delegated && operators.find((op) => op.id === report.delegated!.operator_id)) || candidates[0];
+    // 받을 operator 가 정해진 보고(프로젝트 점검)도 같다 — 그 operator 에게 먼저, 닿지 못하면 다음 후보로.
+    const operator = (report.delegated && operators.find((op) => op.id === report.delegated!.operator_id))
+      || (report.operator_id && operators.find((op) => op.id === report.operator_id))
+      || candidates[0];
     if (!operator) return false;
     // 그 세션의 driver 를 모르면(서버 재시작 뒤 아무도 다시 열지 않았다) operator 를 등록한 사용자에게 간다.
     const queued: QueuedReport = report.user_id ? report : { ...report, user_id: owner.owner_user_id };

@@ -1408,6 +1408,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         credential_id: event.credential_id ?? null,
         operator_instructions: event.operator_instructions,
         force: event.force,
+        project_check: event.project_check,
         driver_user_id: event.driver_user_id,
         issued_at: event.issued_at,
       };

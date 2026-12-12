@@ -79,6 +79,7 @@ import type {
 } from './runtime/acp/acp-types.js';
 import type { RuntimeEvent } from './runtime/runtime-events.js';
 import { readLocalWebPage, type LocalWebRequest } from './local-web-preview.js';
+import { rememberProjectFolders, runProjectCheck, type ProjectCheckFolderInput, type ProjectCheckSessionInput } from './project-check.js';
 
 /** 서버 payload (apps/server/src/common/types/stream-events.ts AgentSessionRequestPayload). */
 export interface AgentSessionRequest extends WorkspaceFileRequest {
@@ -88,8 +89,10 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check';
   web_preview?: LocalWebRequest;
+  /** project_check — the host's registered project folders, and whether to ask remotes for their branch tips (project-check.ts). */
+  project_check?: { folders?: ProjectCheckFolderInput[]; remote?: boolean; session_days?: number };
   request_id?: string;
   session_id?: string | null;
   cwd?: string;
@@ -177,6 +180,8 @@ export interface AgentSessionRunnerOptions {
   credentialFetcher?: (credentialId: string, accountId: string) => Promise<SessionCredential | null>;
   /** stdout 한 줄 상한 override — 테스트가 64MiB 를 쓰지 않고 초과 경로를 돌기 위한 주입점. */
   maxLineBytes?: number;
+  /** Ticket worktree slugs an AWB-managed run is working in now — project check treats their repository as in use. */
+  activeWorktreeSlugs?: () => string[];
 }
 
 export interface SessionCredential {
@@ -581,7 +586,7 @@ export class AgentSessionRunner {
   /** 진행 중인 이미지 파일 쓰기 — 이벤트를 먼저 보내므로 읽기가 이걸 기다린다. */
   readonly #imageWrites = new Map<string, Promise<void>>();
   readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
-    & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes'>;
+    & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes' | 'activeWorktreeSlugs'>;
   readonly #store: AgentSessionStore;
   readonly #workspaces: SessionWorkspaces;
   #workspaceBrowser?: FsBrowser;
@@ -611,6 +616,7 @@ export class AgentSessionRunner {
       sessionHomesDir: options.sessionHomesDir ?? join(AGENT_MANAGER_HOME, 'session-homes'),
       credentialFetcher: options.credentialFetcher,
       maxLineBytes: options.maxLineBytes,
+      activeWorktreeSlugs: options.activeWorktreeSlugs,
     };
   }
 
@@ -629,6 +635,34 @@ export class AgentSessionRunner {
 
   countInFlight(): number {
     return this._snapshot().filter((s) => s.busy).length;
+  }
+
+  /**
+   * Sessions a project check looks at: every session recorded on this host (their working folders
+   * name the repositories to check) with the ones mid-turn marked busy — a repository in use is not
+   * fetched and is left out of the operator's report.
+   */
+  async projectCheckSessions(): Promise<ProjectCheckSessionInput[]> {
+    const byKey = new Map<string, ProjectCheckSessionInput>();
+    for (const module of cliModulesWith('sessions')) {
+      const sessions = await this.#store.listSessions(module.id).catch(() => [] as SessionSummary[]);
+      for (const s of sessions) {
+        if (s.cwd) byKey.set(this.#key(module.id, s.session_id), { cli: module.id, session_id: s.session_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at });
+      }
+    }
+    for (const live of this.#live.values()) {
+      if (live.exited || live.closing || !live.sessionId || !live.cwd) continue;
+      const busy = live.turn !== null || live.pendingPermissions.size > 0 || live.pendingElicitations.size > 0;
+      const key = this.#key(live.cli, live.sessionId);
+      const known = byKey.get(key);
+      byKey.set(key, {
+        cli: live.cli, session_id: live.sessionId, cwd: live.cwd, title: live.title || known?.title || '',
+        // A running process is in use now, whatever its record says.
+        updated_at: busy ? new Date().toISOString() : known?.updated_at ?? new Date().toISOString(),
+        busy,
+      });
+    }
+    return [...byKey.values()];
   }
 
   /**
@@ -840,6 +874,25 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result });
           return;
         }
+        case 'project_check': {
+          // What is left unfinished in this host's project repositories — read-only (project-check.ts).
+          if (!request.account_id || request.account_id !== this.#config.account_id
+              || request.manager_id !== this.#options.getManagerId()) {
+            throw Object.assign(new Error('Project check owner mismatch.'), { code: 'account_access_denied' });
+          }
+          const folders = Array.isArray(request.project_check?.folders) ? request.project_check!.folders! : [];
+          await rememberProjectFolders(folders).catch(() => undefined);
+          const result = await runProjectCheck({
+            folders,
+            sessions: await this.projectCheckSessions(),
+            remote: request.project_check?.remote !== false,
+            sessionDays: Number(request.project_check?.session_days) || undefined,
+            activeWorktreeSlugs: this.#options.activeWorktreeSlugs?.() ?? [],
+          });
+          log(`${tag} project check: ${result.repositories.length} repositories in ${result.duration_ms}ms (${result.repositories.filter((r) => r.leftovers.length).length} with leftovers)`);
+          await this.#reply(requestId, op, { ok: true, result });
+          return;
+        }
         case 'workspace_list':
         case 'workspace_upload': {
           if (!request.account_id || request.account_id !== this.#config.account_id
@@ -974,7 +1027,7 @@ export class AgentSessionRunner {
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
     const short = ['list', 'info', 'usage_limits', 'workspace_list', 'workspace_upload'].includes(op);
-    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options';
+    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options' || op === 'project_check';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;
     let failures = 0;

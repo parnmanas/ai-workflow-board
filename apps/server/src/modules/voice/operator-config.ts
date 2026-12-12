@@ -22,6 +22,10 @@ export const LEGACY_OPERATOR_SETTING_KEY = 'operator.session';
 export const MAX_OPERATORS = 12;
 export const MAX_OPERATOR_ALIASES = 8;
 const MAX_NAME_CHARS = 32;
+/** 프로젝트 점검 주기(시간) — 기본 하루. */
+export const PROJECT_CHECK_DEFAULT_HOURS = 24;
+export const PROJECT_CHECK_MIN_HOURS = 1;
+export const PROJECT_CHECK_MAX_HOURS = 24 * 30;
 
 export interface OperatorEntry {
   id: string;
@@ -46,6 +50,13 @@ export interface OperatorEntry {
    * (docs/voice-operator.md "호스트 세션 정기 점검"). 계정마다 하나. 작업 보고는 다른 operator 가 받는다.
    */
   session_checker: boolean;
+  /**
+   * 이 계정의 프로젝트 점검 전담 — `project_check_interval_hours` 마다 계정의 모든 호스트에서 끝나지 않은 git 상태를
+   * 모아 이 operator 가 보고받고 사용자에게 알린다(docs/project-check.md). 계정마다 하나.
+   */
+  project_checker: boolean;
+  /** 프로젝트 점검 주기(시간). */
+  project_check_interval_hours: number;
   created_at: string;
   created_by: string;
   updated_at: string;
@@ -61,6 +72,13 @@ function str(v: unknown, max = 512): string {
  */
 export function operatorNameKey(value: string): string {
   return value.normalize('NFC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+}
+
+/** 주기 입력 → 시간 수. 숫자가 아니면 기본값, 범위를 벗어나면 가까운 끝으로. */
+export function projectCheckIntervalHours(v: unknown): number {
+  const hours = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  if (!Number.isFinite(hours)) return PROJECT_CHECK_DEFAULT_HOURS;
+  return Math.min(PROJECT_CHECK_MAX_HOURS, Math.max(PROJECT_CHECK_MIN_HOURS, Math.round(hours)));
 }
 
 function parseName(v: unknown): string {
@@ -97,6 +115,8 @@ function sanitizeEntry(raw: any): OperatorEntry | null {
     account_id: str(raw?.account_id, 128),
     last_conversation_at: str(raw?.last_conversation_at, 64),
     session_checker: raw?.session_checker === true,
+    project_checker: raw?.project_checker === true,
+    project_check_interval_hours: projectCheckIntervalHours(raw?.project_check_interval_hours),
     created_at: str(raw?.created_at, 64),
     created_by: str(raw?.created_by, 128),
     updated_at: str(raw?.updated_at, 64) || str(raw?.created_at, 64),
@@ -152,6 +172,8 @@ export function createOperatorEntry(body: any, createdBy: string, list: Operator
     account_id: str(body?.account_id, 128),
     last_conversation_at: '',
     session_checker: body?.session_checker === true,
+    project_checker: body?.project_checker === true,
+    project_check_interval_hours: projectCheckIntervalHours(body?.project_check_interval_hours),
     created_at: at,
     created_by: createdBy,
     updated_at: at,
@@ -160,7 +182,7 @@ export function createOperatorEntry(body: any, createdBy: string, list: Operator
   return entry;
 }
 
-/** 이름·별칭·제목·점검 전담만 바꾼다. 세션 주소는 바꾸지 않는다 — 다른 세션이면 새로 등록한다. */
+/** 이름·별칭·제목·점검 전담(세션 · 프로젝트)과 프로젝트 점검 주기만 바꾼다. 세션 주소는 바꾸지 않는다 — 다른 세션이면 새로 등록한다. */
 export function patchOperatorEntry(current: OperatorEntry, body: any, list: OperatorEntry[], now: Date = new Date()): OperatorEntry {
   const name = body?.name !== undefined ? parseName(body.name) : current.name;
   if (!operatorNameKey(name)) throw new OperatorInputError(400, 'operator_name_required', 'Give the operator a name — it is what you call to wake it.');
@@ -170,6 +192,9 @@ export function patchOperatorEntry(current: OperatorEntry, body: any, list: Oper
     aliases: parseAliases(body?.aliases !== undefined ? body.aliases : current.aliases, name),
     title: body?.title !== undefined ? str(body.title, 256) : current.title,
     session_checker: typeof body?.session_checker === 'boolean' ? body.session_checker : current.session_checker,
+    project_checker: typeof body?.project_checker === 'boolean' ? body.project_checker : current.project_checker,
+    project_check_interval_hours: body?.project_check_interval_hours !== undefined
+      ? projectCheckIntervalHours(body.project_check_interval_hours) : current.project_check_interval_hours,
     updated_at: now.toISOString(),
   };
   assertNamesFree(next, list);
@@ -177,19 +202,29 @@ export function patchOperatorEntry(current: OperatorEntry, body: any, list: Oper
 }
 
 /**
- * `saved` 를 목록에 넣는다(같은 id 는 바꾸고, 없으면 덧붙인다). 세션 점검 전담은 계정마다 하나라 `saved` 가 맡으면
- * 같은 계정의 다른 operator 는 내려놓는다.
+ * `saved` 를 목록에 넣는다(같은 id 는 바꾸고, 없으면 덧붙인다). 세션 점검 전담과 프로젝트 점검 전담은 각각 계정마다
+ * 하나라 `saved` 가 맡으면 같은 계정의 다른 operator 는 그 역할을 내려놓는다. 한 operator 가 둘 다 맡을 수는 있다.
  */
 export function putOperatorEntry(list: OperatorEntry[], saved: OperatorEntry): OperatorEntry[] {
   const next = list.some(op => op.id === saved.id) ? list.map(op => (op.id === saved.id ? saved : op)) : [...list, saved];
-  if (!saved.session_checker) return next;
-  return next.map(op => (op.id !== saved.id && op.session_checker && op.account_id === saved.account_id
-    ? { ...op, session_checker: false, updated_at: saved.updated_at } : op));
+  if (!saved.session_checker && !saved.project_checker) return next;
+  return next.map((op) => {
+    if (op.id === saved.id || op.account_id !== saved.account_id) return op;
+    const session_checker = op.session_checker && !saved.session_checker;
+    const project_checker = op.project_checker && !saved.project_checker;
+    return session_checker === op.session_checker && project_checker === op.project_checker
+      ? op : { ...op, session_checker, project_checker, updated_at: saved.updated_at };
+  });
 }
 
 /** 이 계정의 세션 점검 전담 operator. */
 export function sessionCheckerOf(list: readonly OperatorEntry[], accountId: string): OperatorEntry | undefined {
   return list.find(op => op.session_checker && op.account_id === accountId);
+}
+
+/** 이 계정의 프로젝트 점검 전담 operator. */
+export function projectCheckerOf(list: readonly OperatorEntry[], accountId: string): OperatorEntry | undefined {
+  return list.find(op => op.project_checker && op.account_id === accountId);
 }
 
 // ─── 저장 ─────────────────────────────────────────────────────────────────

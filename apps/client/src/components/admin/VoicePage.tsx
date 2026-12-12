@@ -10,7 +10,7 @@ import { tokens } from '../../tokens';
 import type { VoiceConfigView, VoiceOperator, VoiceOptionView, VoiceTranscript } from '../../types';
 import { loadVoiceConfig } from '../../voice/useVoice';
 import { liveModelOptions } from '../../voice/liveModels';
-import { useVoiceOperators } from '../../voice/operator';
+import { PROJECT_CHECK_DEFAULT_HOURS, projectCheckIntervalLabel, useVoiceOperators } from '../../voice/operator';
 import OperatorDialog from '../../voice/OperatorDialog';
 import VoiceSpeakerCard from './VoiceSpeakerCard';
 import { useNotifications } from '../../contexts/NotificationContext';
@@ -69,6 +69,8 @@ const PROVIDER_KEYS: Array<{ key: string; label: string }> = [
 
 const sectionTitle: React.CSSProperties = { fontSize: 15, fontWeight: 700, color: tokens.colors.textStrong, marginBottom: 4 };
 const sectionHint: React.CSSProperties = { fontSize: 12, color: tokens.colors.textMuted, marginBottom: 14, lineHeight: 1.5 };
+/** operator 이름 옆의 역할 표시(세션 점검 전담 · 프로젝트 점검 전담). */
+const operatorRoleBadge: React.CSSProperties = { fontSize: 11, fontWeight: 600, color: tokens.colors.textSecondary, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.sm, padding: '1px 6px', whiteSpace: 'nowrap' };
 const grid2: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 };
 
 function EngineBadge({ label, status }: { label: string; status: { provider: string; ready: boolean; error: string | null } | undefined }) {
@@ -470,11 +472,12 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
           {operators.map((op) => (
             <div key={op.id} data-operator-id={op.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md }}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: tokens.colors.textPrimary }}>
-                  🎙 {op.name}
-                  {op.session_checker && (
-                    <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: tokens.colors.textSecondary, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.sm, padding: '1px 6px' }}>
-                      {translate('세션 점검 전담')}</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', fontSize: 13.5, fontWeight: 700, color: tokens.colors.textPrimary }}>
+                  <span>🎙 {op.name}</span>
+                  {op.session_checker && <span style={operatorRoleBadge}>{translate('세션 점검 전담')}</span>}
+                  {op.project_checker && (
+                    <span style={operatorRoleBadge} title={projectCheckIntervalLabel(op.project_check_interval_hours || PROJECT_CHECK_DEFAULT_HOURS)}>
+                      {translate('Project checker')}</span>
                   )}
                 </div>
                 <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

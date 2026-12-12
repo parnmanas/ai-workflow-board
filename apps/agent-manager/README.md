@@ -186,6 +186,19 @@ Send these to the manager process only. Under systemd that is `systemctl --user 
 
 The service retains runtime-local files for resume/recovery. These filesystem identities are separate from optional **Agent templates**, which only copy reusable preferences into new execution forms.
 
+## Project check
+
+`awb-agent-manager project-check` lists what is left unfinished in this host's git repositories: uncommitted and untracked files, unpushed commits, stashes, leftover worktrees, a detached HEAD, a merge or rebase in progress. It only reads — it never fetches and never refreshes the index — and it exits without starting the manager.
+
+```bash
+awb-agent-manager project-check            # repositories with something left
+awb-agent-manager project-check --all      # every repository that was checked
+awb-agent-manager project-check --json     # the full result
+awb-agent-manager project-check --offline  # do not ask remotes for their branch tips
+```
+
+It checks the project folders AWB registered for this host and the folders of sessions used in the last 30 days; add others with `--folder PATH`. AWB runs the same check from the server (the `check_host_projects` MCP tool and the operator's scheduled project check). See [Project check](../../docs/project-check.md).
+
 ## Updates
 
 Hosts shows the running version, installed version, and whether restart is required. Installing a newer global package does not replace code already loaded by the process; use the Hosts update/restart action to apply it.

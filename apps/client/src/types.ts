@@ -3452,6 +3452,10 @@ export interface VoiceOperator {
   title: string;
   /** 계정의 세션 점검 전담 — 정시·매니저 시작 점검을 이 operator 하나가 모든 호스트에 대해 한다. 계정마다 하나. */
   session_checker?: boolean;
+  /** 계정의 프로젝트 점검 전담 — 주기마다 모든 호스트의 끝나지 않은 git 상태를 보고받는다(docs/project-check.md). 계정마다 하나. */
+  project_checker?: boolean;
+  /** 프로젝트 점검 주기(시간). 서버 기본값 24. */
+  project_check_interval_hours?: number;
   created_at: string;
   created_by: string;
   updated_at: string;

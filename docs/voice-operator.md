@@ -687,6 +687,16 @@ operator 하나를 **세션 점검 전담**으로 지정하면 그 operator가 �
 
 - 회귀: `apps/server/test/voice-operator-host-check.test.mjs`(전담만 받음 · 모든 호스트 나열 · 재시작 호스트만 · 중복 방지), `apps/server/test/operator-session-continuation.test.mjs`(다른 호스트 재개 · 다른 계정 거절 · 전담이 아니면 거절), `apps/server/test/voice-operators.test.mjs`(계정마다 한 명), `apps/server/test/voice-operator-reports.test.mjs`(보고는 전담을 뺀다).
 
+### 프로젝트 정기 점검 (2026-12-13)
+
+operator 하나를 **프로젝트 점검 전담**으로 지정하면, 정한 주기(기본 매일)마다 AWB 가 계정의 모든 Runtime Host 에서 프로젝트 저장소에 끝나지 않은 채 남은 git 상태(커밋·푸시 안 된 변경, stash, 남은 worktree 등)를 모아 그 operator 에게 보고한다(2026-12-13 사용자 요청: 맡긴 세션이 커밋만 하고 푸시하지 않았거나 여러 호스트의 clone 이 뒤처진 것을 뒤늦게 알았다). 검사 대상 · 읽기 전용 계약 · 결과 모양은 [Project check](project-check.md)에 있다.
+
+- 설정은 operator 설정 창의 세션 점검 전담 바로 아래에 있다. 켜면 주기를 고른다. 계정마다 한 명이고, 세션 점검 전담과 같은 operator 여도 된다(`operator-config.ts` `putOperatorEntry`).
+- 보고는 작업 보고와 같은 길로 간다: `[AWB 작업 보고]` 프롬프트의 한 항목("프로젝트 점검: 정리 안 된 저장소 N곳 …")이고, operator 가 요약하면 사용자에게 알림음이 간다. 받을 operator 는 프로젝트 점검 전담이 먼저다(`SessionReport.operator_id`). 닿지 못하면 다른 operator, 그것도 안 되면 한 줄 요약이 `project_check` 알림으로 직접 나간다.
+- **지금 세션이 작업 중인 저장소는 보고에서 뺀다.** 남은 것이 없으면 보고하지 않는다. pull 만 하면 되는 clone 은 개수만 덧붙인다.
+- operator 는 알리기만 한다. 정리는 사용자가 시키면 그 저장소의 세션에 맡기고, 보고 턴에서 정리 작업을 스스로 보내거나 제안하지 않는다 — 권한을 묻지 않는 모드의 자동 전송(위 "자동 전송")도 프로젝트 점검에는 쓰지 않는다(지침 "작업 보고"의 프로젝트 점검 항목). 지금 상태는 `check_host_projects` 로 다시 본다.
+- 회귀: `apps/server/test/project-check-rules.test.mjs`(주기 · 제외 규칙 · 보고 글 · 전담은 계정마다 하나), `apps/server/test/project-check.test.mjs`(전담에게 보고 · 침묵 · 재시도 · 직접 알림).
+
 ### 재시작으로 끊긴 작업 — operator 가 이어서 진행시킨다 (2026-10-22)
 
 agent-manager 업데이트(·`restart_manager`)는 돌고 있는 작업을 기다리지 않는다. 매니저가 재시작 직전에 끊길 작업을

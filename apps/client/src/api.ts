@@ -2121,9 +2121,9 @@ export const api = {
   dismissSessionProposal: (id: string) =>
     request<{ proposal: SessionProposal }>(`/voice/proposals/${encodeURIComponent(id)}/dismiss`, { method: 'POST' }),
   listVoiceOperators: () => request<{ operators: VoiceOperator[] }>('/voice/operators'),
-  createVoiceOperator: (input: { name: string; aliases: string[]; manager_id: string; cli: string; session_id: string; cwd?: string; title?: string; session_checker?: boolean }) =>
+  createVoiceOperator: (input: { name: string; aliases: string[]; manager_id: string; cli: string; session_id: string; cwd?: string; title?: string; session_checker?: boolean; project_checker?: boolean; project_check_interval_hours?: number }) =>
     request<{ operator: VoiceOperator }>('/voice/operators', { method: 'POST', body: JSON.stringify(input) }),
-  updateVoiceOperator: (id: string, input: { name?: string; aliases?: string[]; title?: string; session_checker?: boolean }) =>
+  updateVoiceOperator: (id: string, input: { name?: string; aliases?: string[]; title?: string; session_checker?: boolean; project_checker?: boolean; project_check_interval_hours?: number }) =>
     request<{ operator: VoiceOperator }>(`/voice/operators/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteVoiceOperator: (id: string) =>
     request<{ operators: VoiceOperator[] }>(`/voice/operators/${encodeURIComponent(id)}`, { method: 'DELETE' }),

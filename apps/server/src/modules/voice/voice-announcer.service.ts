@@ -74,7 +74,7 @@ interface StoredAnnouncement extends VoiceAnnouncementPayload {
 
 const sessionKey = (managerId: string, cli: string, sessionId: string) => `${managerId}\u0000${cli}\u0000${sessionId}`;
 
-const DIRECT_KIND: Record<SessionReportKind, Extract<AnnouncementKind, `session_${string}`>> = {
+const DIRECT_KIND: Record<Exclude<SessionReportKind, 'project_check'>, Extract<AnnouncementKind, `session_${string}`>> = {
   finished: 'session_turn_finished',
   failed: 'session_turn_failed',
   needs_permission: 'session_needs_input',
@@ -413,8 +413,13 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     if (!reports.length) return;
     const lang = announcementLanguage((await loadVoiceConfig(this.dataSource)).stt.languages);
     for (const report of reports) {
-      const kind = DIRECT_KIND[report.kind];
       const s = report.session;
+      if (report.kind === 'project_check') {
+        // 세션 템플릿에 맞지 않는다 — 점검이 만든 한 줄 요약을 그대로 알리고, 누르면 점검 전담 operator 의 세션으로 간다.
+        if (report.headline) this.announce([report.user_id], 'project_check', report.headline, { type: 'session', manager_id: s.manager_id, cli: s.cli, session_id: s.session_id });
+        continue;
+      }
+      const kind = DIRECT_KIND[report.kind];
       const text = sessionAnnouncementText(kind, {
         hostName: s.manager_name,
         cliLabel: s.cli_label,

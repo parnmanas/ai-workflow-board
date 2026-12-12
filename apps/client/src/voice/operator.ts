@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { t as translate } from '../i18n/core';
 import { api } from '../api';
 import type { VoiceOperator } from '../types';
 import { RetainedList } from '../utils/retainedList';
@@ -63,6 +64,23 @@ export function announceOperatorsChanged(): void {
 /** 이 세션이 operator 인가 — (Host, CLI, 세션 id) 셋이 모두 같아야 한다. */
 export function operatorForSession(list: readonly VoiceOperator[], managerId: string, cli: string, sessionId: string): VoiceOperator | null {
   return list.find((op) => op.manager_id === managerId && op.cli === cli && op.session_id === sessionId) ?? null;
+}
+
+/** 프로젝트 점검 주기(docs/project-check.md) — 서버 기본값과 화면이 내놓는 선택지(시간). */
+export const PROJECT_CHECK_DEFAULT_HOURS = 24;
+export const PROJECT_CHECK_INTERVAL_HOURS = [6, 12, 24, 72, 168] as const;
+
+export function projectCheckIntervalLabel(hours: number): string {
+  if (hours === 24) return translate('Every day');
+  if (hours === 168) return translate('Every week');
+  if (hours > 24 && hours % 24 === 0) return translate('Every {0} days', { 0: hours / 24 });
+  return translate('Every {0} hours', { 0: hours });
+}
+
+/** 주기 선택지 — 저장된 값이 목록에 없으면(API 로 정한 값) 그 값도 함께 보여 준다. */
+export function projectCheckIntervalOptions(current: number): Array<{ value: string; label: string }> {
+  const hours = [...new Set([...PROJECT_CHECK_INTERVAL_HOURS, current])].filter((h) => Number.isFinite(h) && h > 0).sort((a, b) => a - b);
+  return hours.map((h) => ({ value: String(h), label: projectCheckIntervalLabel(h) }));
 }
 
 /** 별칭 입력칸(쉼표 구분) → 목록. */

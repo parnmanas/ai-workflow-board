@@ -251,6 +251,8 @@ test/outreach-reply-thread-validation.test.mjs
 test/outreach-resolve-notifier.test.mjs
 test/personal-account-migration.test.mjs
 test/postgres-schema-search-path.test.mjs
+test/project-check-rules.test.mjs
+test/project-check.test.mjs
 test/project-completion-default.test.mjs
 test/proxy-passthrough.test.mjs
 test/public-url.test.mjs

@@ -11,6 +11,7 @@ import type { AgentSessionConfigOption, AgentSessionRecordSettings, AgentSession
 import type { McpAgentContext } from '../mcp/shared/session-auth';
 import { cachedOperators, type OperatorEntry } from '../voice/operator-config';
 import { AgentSessionError, AgentSessionsService, type AgentSessionInfoLive } from './agent-sessions.service';
+import { folderKey, inFolder } from './folder-path';
 import { resolveSessionCaller, type SessionCaller } from './session-caller';
 
 /** 프로세스가 살아 있는 상태 — 이때의 라이브 설정이 지금 세션의 설정이다. */
@@ -114,22 +115,27 @@ function readCursor(raw: string): PageKey {
   throw new AgentSessionError(400, 'invalid_cursor', 'Use next_cursor returned by list_sessions.');
 }
 
-/**
- * 폴더 비교 키 — 끝 구분자를 떼고, Windows 경로(`E:\repo`)는 구분자를 `/` 로 맞춰 대소문자를 무시한다.
- * 화면에 내는 값은 원문 그대로다.
- */
-function folderKey(path: string): string {
-  const windows = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
-  const unified = windows ? path.replace(/\\/g, '/').toLowerCase() : path;
-  return unified.length > 1 ? unified.replace(/\/+$/, '') : unified;
+export interface HostProjectFolder {
+  project_id: string;
+  project: string;
+  path: string;
 }
 
-/** `cwd` 가 `folder` 이거나 그 아래인가(작업 트리 `.awb/wt/…` 같은 하위 폴더의 세션도 그 폴더의 세션이다). */
-function inFolder(cwd: string, folder: string): boolean {
-  const c = folderKey(cwd);
-  const f = folderKey(folder);
-  if (!c || !f) return false;
-  return c === f || c.startsWith(f.endsWith('/') ? f : `${f}/`);
+/** Host → 이 Account 의 project 폴더들(세션 목록과 project check 가 같은 목록을 쓴다). */
+export async function hostProjectFolders(dataSource: DataSource, accountId: string, hostIds: string[]): Promise<Map<string, HostProjectFolder[]>> {
+  const out = new Map<string, HostProjectFolder[]>();
+  if (!hostIds.length) return out;
+  const projects = await dataSource.getRepository(Project).find({ where: { account_id: accountId } });
+  if (!projects.length) return out;
+  const names = new Map(projects.map((p) => [p.id, p.name]));
+  const rows = await dataSource.getRepository(ProjectHostFolder).find({ where: { host_id: In(hostIds), project_id: In([...names.keys()]) } });
+  for (const row of rows) {
+    const list = out.get(row.host_id) ?? [];
+    list.push({ project_id: row.project_id, project: names.get(row.project_id) ?? row.project_id, path: row.path });
+    out.set(row.host_id, list);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.project.localeCompare(b.project));
+  return out;
 }
 
 function parseObject(raw: string | null | undefined): Record<string, string | boolean> {
@@ -628,21 +634,8 @@ export class SessionDirectoryService {
     return matches[0];
   }
 
-  /** Host → 이 Account 의 project 폴더들. */
-  private async projectFolders(accountId: string, hostIds: string[]): Promise<Map<string, Array<{ project_id: string; project: string; path: string }>>> {
-    const out = new Map<string, Array<{ project_id: string; project: string; path: string }>>();
-    if (!hostIds.length) return out;
-    const projects = await this.dataSource.getRepository(Project).find({ where: { account_id: accountId } });
-    if (!projects.length) return out;
-    const names = new Map(projects.map((p) => [p.id, p.name]));
-    const rows = await this.dataSource.getRepository(ProjectHostFolder).find({ where: { host_id: In(hostIds), project_id: In([...names.keys()]) } });
-    for (const row of rows) {
-      const list = out.get(row.host_id) ?? [];
-      list.push({ project_id: row.project_id, project: names.get(row.project_id) ?? row.project_id, path: row.path });
-      out.set(row.host_id, list);
-    }
-    for (const list of out.values()) list.sort((a, b) => a.project.localeCompare(b.project));
-    return out;
+  private projectFolders(accountId: string, hostIds: string[]): Promise<Map<string, HostProjectFolder[]>> {
+    return hostProjectFolders(this.dataSource, accountId, hostIds);
   }
 
   /** 세션 폴더가 속한 project — 가장 깊은(가장 구체적인) project 폴더. */

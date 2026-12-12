@@ -10,6 +10,7 @@ import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
 import { AgentSessionsController } from './agent-sessions.controller';
 import { AgentSessionsAgentController } from './agent-sessions-agent.controller';
 import { AgentSessionsService } from './agent-sessions.service';
+import { ProjectCheckService } from './project-check.service';
 import { AgentManagerModule } from '../agent-manager/agent-manager.module';
 import { SessionWebAppsService } from './session-web-apps.service';
 import { WebAppFrameController } from './web-app-frame.controller';
@@ -28,7 +29,8 @@ import { WebPreviewService } from './web-preview.service';
     forwardRef(() => AgentManagerModule),
   ],
   controllers: [AgentSessionsController, AgentSessionsAgentController, WebAppFrameController],
-  providers: [AgentSessionsService, WebPreviewService, SessionWebAppsService, AuthGuard, PermissionGuard, AgentAuthGuard],
-  exports: [AgentSessionsService],
+  providers: [AgentSessionsService, ProjectCheckService, WebPreviewService, SessionWebAppsService, AuthGuard, PermissionGuard, AgentAuthGuard],
+  // ProjectCheckService — MCP 의 check_host_projects 와 operator 의 정기 project check 가 쓴다(docs/project-check.md).
+  exports: [AgentSessionsService, ProjectCheckService],
 })
 export class AgentSessionsModule {}

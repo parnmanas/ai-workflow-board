@@ -2,11 +2,11 @@ import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { Button, Input, Modal, Textarea } from '../components/common';
+import { Button, Input, Modal, Select, Textarea } from '../components/common';
 import { tokens } from '../tokens';
 import type { OperatorGuidance, VoiceOperator } from '../types';
 import { startHandsFree, type HandsFreeSession } from './handsFree';
-import { announceOperatorsChanged, parseAliasInput } from './operator';
+import { PROJECT_CHECK_DEFAULT_HOURS, announceOperatorsChanged, parseAliasInput, projectCheckIntervalOptions } from './operator';
 import { voiceRecordingSupported } from './recorder';
 import { heardName, matchWake, withVocative } from './wake.logic';
 import { wakeStore } from './wakeState';
@@ -53,6 +53,8 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
   const [aliases, setAliases] = useState('');
   const [sendBrief, setSendBrief] = useState(true);
   const [sessionChecker, setSessionChecker] = useState(false);
+  const [projectChecker, setProjectChecker] = useState(false);
+  const [projectCheckHours, setProjectCheckHours] = useState(PROJECT_CHECK_DEFAULT_HOURS);
   const [saving, setSaving] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +73,8 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
     setAliases((operator?.aliases ?? []).join(', '));
     setSendBrief(true);
     setSessionChecker(!!operator?.session_checker);
+    setProjectChecker(!!operator?.project_checker);
+    setProjectCheckHours(operator?.project_check_interval_hours || PROJECT_CHECK_DEFAULT_HOURS);
     setConfirmRemove(false);
     setError(null);
     setTest({ phase: 'idle' });
@@ -146,10 +150,11 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
     setSaving(true);
     setError(null);
     try {
+      const roles = { session_checker: sessionChecker, project_checker: projectChecker, project_check_interval_hours: projectCheckHours };
       const saved = operator
-        ? (await api.updateVoiceOperator(operator.id, { name: draft.name, aliases: draft.aliases, session_checker: sessionChecker })).operator
+        ? (await api.updateVoiceOperator(operator.id, { name: draft.name, aliases: draft.aliases, ...roles })).operator
         : session
-          ? (await api.createVoiceOperator({ ...session, name: draft.name, aliases: draft.aliases, session_checker: sessionChecker })).operator
+          ? (await api.createVoiceOperator({ ...session, name: draft.name, aliases: draft.aliases, ...roles })).operator
           : null;
       if (!saved) return;
       announceOperatorsChanged();
@@ -247,6 +252,27 @@ export default function OperatorDialog({ open, onClose, operator, session, onSav
           <span>
             <b>{translate('세션 점검 전담')}</b>{' — '}{translate('매 정시와 Agent Manager가 다시 시작할 때 이 operator가 계정의 모든 호스트 세션을 점검하고 멈춘 작업을 이어서 진행시킵니다. 계정마다 한 명이며, 다른 operator에게는 점검 메시지가 가지 않습니다. 작업 보고는 다른 operator가 받습니다.')}</span>
         </label>
+        <div data-operator-project-check style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+            <input type="checkbox" aria-label={translate('Project check operator')} checked={projectChecker} onChange={(e) => setProjectChecker(e.target.checked)} style={{ marginTop: 3 }} />
+            <span>
+              <b>{translate('Project checker')}</b>{' — '}{translate('On the chosen interval AWB collects what is left unfinished in the git repositories on every host of the account (uncommitted or unpushed work, stashes, leftover worktrees) and reports it to this operator, who tells you. Repositories a session is working in right now are left out, and nothing is reported when nothing is left. One per account.')}</span>
+          </label>
+          {projectChecker && (
+            // 체크박스 글과 왼쪽을 맞춘다(체크박스 13px + 간격 8px).
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 21 }}>
+              <span style={{ fontSize: 12.5, color: tokens.colors.textSecondary, whiteSpace: 'nowrap' }}>{translate('Check interval')}</span>
+              <div style={{ width: 170, maxWidth: '100%' }}>
+                <Select
+                  aria-label={translate('Project check interval')}
+                  value={String(projectCheckHours)}
+                  options={projectCheckIntervalOptions(projectCheckHours)}
+                  onChange={(e) => setProjectCheckHours(Number(e.target.value) || PROJECT_CHECK_DEFAULT_HOURS)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
         {!operator && (
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
             <input type="checkbox" aria-label={translate('Notify the session now')} checked={sendBrief} onChange={(e) => setSendBrief(e.target.checked)} style={{ marginTop: 3 }} />

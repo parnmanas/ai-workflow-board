@@ -53,6 +53,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Hermes runtime](hermes-runtime.md) | ACP execution, delegated/swarm budgets, and runtime skill enforcement. |
 | [Credential relogin](managed-agent-relogin.md) | Credential preparation and reauthentication for existing runtime homes. |
 | [Worktree cleanup](worktree-orphan-cleanup.md) | Recovery and reclamation of ticket/run folders. |
+| [Project check](project-check.md) | Unfinished git state per host (uncommitted, unpushed, stash, worktrees): scope, the read-only contract, `check_host_projects`, and the operator's scheduled report. |
 | [Terminals](terminals.md) | Browser shells, PTY support, permissions, and process lifetime. |
 | [Voice operator](voice-operator.md) | Speech engines, reports/questions, notifications, hands-free input, and implemented/future voice work. |
 | [Self-hosted speech service](../services/voice-server/README.md) | The optional voice engine service. |

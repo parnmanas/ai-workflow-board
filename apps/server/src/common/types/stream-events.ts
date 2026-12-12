@@ -1044,6 +1044,11 @@ export interface AgentSessionRequestPayload {
   file_name?: string;
   file_base64?: string;
   web_preview?: { protocol: 'http:' | 'https:'; host: 'localhost' | '127.0.0.1' | '[::1]'; port: number; path: string; method: 'GET' | 'HEAD' };
+  /**
+   * project_check — the project folders registered for this host, and whether the manager may ask each
+   * repository's remote for its branch tips (`git ls-remote`; nothing is fetched). docs/project-check.md.
+   */
+  project_check?: { folders: Array<{ path: string; project_id?: string; project?: string }>; remote?: boolean; session_days?: number };
   /** local_video — 읽을 조각의 시작 바이트와 최대 길이. 길이가 없거나 크면 매니저가 조각 상한(8MiB)으로 자른다. */
   offset?: number;
   length?: number;

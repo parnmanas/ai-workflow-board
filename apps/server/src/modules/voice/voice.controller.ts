@@ -340,7 +340,10 @@ export class VoiceOperatorsController {
     }));
   }
 
-  /** `{ name?, aliases?, title?, session_checker? }` — 점검 전담을 맡기면 같은 계정의 다른 operator 는 내려놓는다. */
+  /**
+   * `{ name?, aliases?, title?, session_checker?, project_checker?, project_check_interval_hours? }` — 점검 전담(세션 ·
+   * 프로젝트)을 맡기면 같은 계정의 다른 operator 는 그 역할을 내려놓는다.
+   */
   @Patch(':id')
   async update(@Param('id') id: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
     return this.write(res, () => updateOperators(this.dataSource, (list) => {

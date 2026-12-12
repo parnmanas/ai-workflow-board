@@ -121,6 +121,8 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
   목록에서도 상세에서도 보이지 않는다. 조회는 driver 를 잡지 않으므로 사람이 보고 있는 세션을 빼앗지 않는다.
 - full·compact 도구 프로필에 모두 포함된다.
 
+같은 경계로 `check_host_projects` 가 Host 들의 프로젝트 저장소에 남은 git 상태를 읽는다 — [Project check](project-check.md).
+
 ## 세션 헤더
 
 - 헤더에는 늘 같은 것만 보인다: 제목(호스트 · CLI) · 상태 · **Mode · Model · Effort** 셀렉트 ·

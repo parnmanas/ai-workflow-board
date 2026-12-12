@@ -204,6 +204,9 @@ Usage:
                                           account of an export, --list shows them, --wait waits)
   awb-agent-manager browser-profile list | path NAME | open NAME [--url URL]
                                           sign in to a login's browser profile by hand
+  awb-agent-manager project-check [--json] [--all] [--offline] [--folder PATH]
+                                          show unfinished work left in this host's project
+                                          repositories (uncommitted, unpushed, stashes, worktrees)
   awb-agent-manager service install [..]  register as a background service (auto-detects host)
   awb-agent-manager service uninstall     remove the registered service
   awb-agent-manager mcp-host              run the host-tools MCP server over stdio
@@ -318,6 +321,14 @@ async function main(): Promise<void> {
     const run = { 'with-logins': vault.runWithLogins, 'vault-otp': vault.runVaultOtp,
       'vault-handoff': vault.runVaultHandoff, 'browser-profile': vault.runBrowserProfile }[argv[0] as 'with-logins'];
     process.exitCode = await run(argv.slice(1));
+    return;
+  }
+
+  // `awb-agent-manager project-check` prints what is left unfinished in this host's project
+  // repositories and exits (docs/project-check.md). Never starts the runtime or takes the lockfile.
+  if (argv[0] === 'project-check') {
+    const { runProjectCheckCli } = await import('./lib/project-check-cli.js');
+    process.exitCode = await runProjectCheckCli(argv.slice(1));
     return;
   }
 
@@ -708,10 +719,20 @@ async function runRuntime(
   // Agent Session(CLI 직접 세션) — 세션당 ACP 어댑터 프로세스를 소유하고 스트림을
   // 서버 트랜스크립트로 릴레이한다(docs/agent-sessions.md). 기존 chat/ticket
   // 세션 매니저와 독립적이며 `agent_session_request` SSE 만 소비한다.
+  // Ticket worktrees (`.awb/wt/<slug>`) that a managed ticket run holds right now. Called only
+  // while serving a project check, long after the managers below exist.
+  const activeTicketWorktreeSlugs = (): string[] => {
+    const slugs = new Set<string>();
+    for (const s of ticketSessionManager._snapshot()) if (s.ticketId) slugs.add(worktreeSlug(s.ticketId));
+    for (const s of subagentManager._snapshot()) if (s.ticket_id) slugs.add(worktreeSlug(s.ticket_id));
+    return [...slugs];
+  };
   const agentSessionRunner = new AgentSessionRunner(config, {
     getManagerId: () => loadAgentInfo()?.agent_id || '',
     idleMinutes: Number((config as any)?.agent_sessions?.idle_minutes) || undefined,
     clientVersion: version,
+    // Project check: a ticket run working in its worktree keeps that repository "in use".
+    activeWorktreeSlugs: () => activeTicketWorktreeSlugs(),
   });
   // Terminal(Runtime Host 셸) — 이 장비의 PTY 를 소유하고 출력을 서버로 중계한다
   // (docs/terminals.md). `terminal_request` SSE 만 소비하며, 세션 러너와 독립적이다.

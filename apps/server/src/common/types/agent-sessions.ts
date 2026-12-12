@@ -120,6 +120,9 @@ export const AGENT_SESSION_REQUEST_OPS = [
   'workspace_list',
   'workspace_upload',
   'web_preview',
+  // RPC: what is left unfinished in the host's project repositories — uncommitted and unpushed work, stashes,
+  // worktrees (docs/project-check.md). Read-only on the host; `{ project_check: { folders, remote } }`.
+  'project_check',
 ] as const;
 export type AgentSessionRequestOp = (typeof AGENT_SESSION_REQUEST_OPS)[number];
 

@@ -470,6 +470,8 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   update_session_settings: 'assistant', // Changes a session's model/effort; no ticket/artifact mutation.
   // Native session directory lookups (hosts, folders, sessions, one session's settings).
   list_session_hosts: 'read', list_session_folders: 'read', list_sessions: 'read', get_session_info: 'read',
+  // Project check (docs/project-check.md): reads git state on the account's hosts; changes nothing.
+  check_host_projects: 'read',
   get_session_messages: 'read',
   // agent-state (2)
   clear_current_task: 'agent-state', set_current_task: 'agent-state',

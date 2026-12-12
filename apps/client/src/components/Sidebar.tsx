@@ -1110,7 +1110,7 @@ export default function Sidebar({
                       state: KEEP_FRAME,
                       label: op.name,
                       icon: nameInitials(op.name),
-                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
+                      title: `${op.name} — ${op.title || runtimeLabel(op.cli)}${op.session_checker ? ` · ${translate('세션 점검 전담')}` : ''}${op.project_checker ? ` · ${translate('Project checker')}` : ''}${awake ? translate(' (깨어 있음)') : ''}`,
                       activity: awake && (activity.tone === 'idle' || (activity.tone === 'queued' && !activity.live)) ? awakeActivity : activity,
                     }, true);
                   })}

@@ -72,6 +72,7 @@ import { OperatorProposalService } from '../voice/operator-proposal.service';
 import { SessionOpenService } from '../agent-sessions/session-open.service';
 import { SessionMessagesService } from '../agent-sessions/session-messages.service';
 import { SessionDirectoryService } from '../agent-sessions/session-directory.service';
+import { ProjectCheckService } from '../agent-sessions/project-check.service';
 import { OperatorSessionContinuationService } from '../voice/operator-session-continuation.service';
 import { InterruptedSessionsService } from '../voice/interrupted-sessions.service';
 
@@ -203,6 +204,8 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly sessionMessagesService: SessionMessagesService,
     private readonly sessionOpenService: SessionOpenService,
     private readonly sessionDirectoryService: SessionDirectoryService,
+    // Project check — check_host_projects (AgentSessionsModule, docs/project-check.md).
+    private readonly projectCheckService: ProjectCheckService,
     // Shared lifecycle services keep REST and MCP ownership/review checks aligned.
     private readonly businessMailService: BusinessMailService,
     private readonly businessWorkflowService: BusinessWorkflowService,
@@ -329,6 +332,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       sessionMessagesService: this.sessionMessagesService,
       sessionOpenService: this.sessionOpenService,
       sessionDirectoryService: this.sessionDirectoryService,
+      projectCheckService: this.projectCheckService,
       operatorSessionContinuationService: this.operatorSessionContinuationService,
       interruptedSessionsService: this.interruptedSessionsService,
       businessMailService: this.businessMailService,

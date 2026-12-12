@@ -190,6 +190,8 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   get_knowledge: 'caller',
   get_skill: 'caller',
   configure_host_session_checks: 'full',
+  // Project check (docs/project-check.md): resolveSessionCaller on every call, like the session directory.
+  check_host_projects: 'full',
   // Coordinated multi-role QA (docs/qa-multi-role.md). Same audience as the
   // other run tools (record_qa_step / complete_qa_run): any agent in the run's
   // account — the service scopes every read and write to that account.
