@@ -148,7 +148,8 @@ public class VoiceService extends Service implements AppState.Listener {
 
   private enum Mode { SLEEPING, AWAKE }
 
-  private VoiceApi api;
+  private volatile VoiceApi api;
+  private VoiceRules.RecentAnnouncements announcements;
   private Speaker speaker;
   private EventStream events;
   private final VoiceRules.TurnAnswers answers = new VoiceRules.TurnAnswers();
@@ -334,6 +335,7 @@ public class VoiceService extends Service implements AppState.Listener {
 
   /** 서버에 묶인 것 — API · 탭 id · 단말 id. */
   private void bind(Server server) {
+    announcements = new VoiceRules.RecentAnnouncements();
     serverId = server.id;
     boundDeviceId = server.deviceId;
     api = new VoiceApi(this, server.id);
@@ -954,11 +956,10 @@ public class VoiceService extends Service implements AppState.Listener {
   }
 
   private void onAnnouncement(JSONObject data) {
-    // 앱 화면이 보이면 웹 화면이 알린다.
-    if (AppState.isForeground()) return;
     String id = data.optString("id", "");
     String text = data.optString("text", "");
-    if (id.isEmpty() || text.isEmpty()) return;
+    // A foreground event belongs to the WebView even if SSE delivers it again in the background.
+    if (id.isEmpty() || text.isEmpty() || !announcements.first(id) || AppState.isForeground()) return;
     JSONObject opJson = data.optJSONObject("operator");
     JSONObject target = data.optJSONObject("target");
     String kind = data.optString("kind", "");
@@ -976,7 +977,9 @@ public class VoiceService extends Service implements AppState.Listener {
       final VoiceApi a = api;
       speech.execute(() -> {
         try {
+          if (!running || api != a || AppState.isForeground()) return;
           VoiceApi.Audio audio = a.announcementAudio(id);
+          if (!running || api != a || AppState.isForeground()) return;
           withSpeaking(() -> speaker.play(audio.bytes, audio.contentType));
         } catch (Exception ignored) {
         }

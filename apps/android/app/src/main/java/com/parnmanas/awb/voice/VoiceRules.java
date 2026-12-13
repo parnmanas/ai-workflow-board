@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +33,17 @@ public final class VoiceRules {
   public static final long NOTIFICATION_FOLLOW_UP_MS = 15_000;
   /** 알림 뒤 "보고해" 만으로 그 operator 를 부를 수 있는 시간. */
   public static final long REPORT_TARGET_MS = 10 * 60_000;
+
+  /** Keep at most the server's announcement window, including events handed to the foreground WebView. */
+  static final class RecentAnnouncements {
+    private final LinkedHashSet<String> seen = new LinkedHashSet<>();
+
+    boolean first(String id) {
+      if (!seen.add(id)) return false;
+      if (seen.size() > 500) seen.remove(seen.iterator().next());
+      return true;
+    }
+  }
 
   // Android(ICU) 정규식은 \s · \p{P} 가 원래 유니코드다 — UNICODE_CHARACTER_CLASS 플래그를 주면 던진다.
   private static final Pattern SEPARATOR_RE = Pattern.compile("[\\s\\p{P}\\p{S}\\u3000]");

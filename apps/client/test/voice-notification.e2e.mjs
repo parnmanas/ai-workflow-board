@@ -1,8 +1,10 @@
 // Real Chromium + getUserMedia + Silero VAD. STT and session APIs are stubbed:
 // this tests microphone readiness and routing, not recognition accuracy.
 // VOICE_TEST_WAV=/absolute/path/to/speech-with-silence.wav CHROME_PATH=/usr/bin/google-chrome
-// PLAYWRIGHT_TEST_MATCH=voice-notification.e2e.mjs npm --account client run test:e2e
+// PLAYWRIGHT_TEST_MATCH=voice-notification.e2e.mjs npm run test:e2e -w client
 import { test, expect } from '@playwright/test';
+import { testSpeechMp3 } from '../../server/test/helpers/voice-mp3.mjs';
+import { cliCatalog } from '../src/cli/catalog.ts';
 
 const wav = process.env.VOICE_TEST_WAV;
 test.skip(!wav, 'Provide a speech WAV for Chromium fake microphone capture');
@@ -17,7 +19,7 @@ const operator = { id: 'op-test', name: 'Jarvis', aliases: [], manager_id: 'host
 const operatorPath = `/sessions/${operator.manager_id}/${operator.cli}/${operator.session_id}`;
 
 async function fixture(page, suspendOnPermission = false, initialPath = `/sessions`,
-  { autoMic = true, blockCue = false, wakeEnabled = false, cloudStt = false } = {}) {
+  { autoMic = true, blockCue = false, wakeEnabled = false, cloudStt = false, speech = false } = {}) {
   const prompts = [];
   const transcripts = [];
   const errors = [];
@@ -26,6 +28,7 @@ async function fixture(page, suspendOnPermission = false, initialPath = `/sessio
   await page.context().grantPermissions(['microphone']);
   await page.addInitScript(({ accountId, suspendOnPermission, autoMic, blockCue, wakeEnabled }) => {
     localStorage.setItem('auth_token', 'voice-test-token');
+    localStorage.setItem('awb.locale', 'en');
     localStorage.setItem('currentAccountId', accountId);
     localStorage.setItem('awb.voice.wake', wakeEnabled ? '1' : '0');
     localStorage.setItem('awb.notifications.prefs', JSON.stringify({ audio: true, voice: true, listenAfterWorkSound: autoMic }));
@@ -70,9 +73,10 @@ async function fixture(page, suspendOnPermission = false, initialPath = `/sessio
     } else if (path === '/auth/me') body = { id: 'user-test', name: 'Test', role: 'admin', status: 'active', permissions: [],
       resolved_permissions: ['admin.access', 'agent_sessions.use', 'voice.use'], accounts: [account] };
     else if (path === '/auth/setup-status') body = { needs_setup: false };
-    else if (path === '/workspaces') body = [account];
+    else if (path === '/accounts') body = [account];
+    else if (path === '/cli-catalog') body = { clis: cliCatalog() };
     else if (path === `/accounts/${account.id}`) body = account;
-    else if (path === '/voice/config') body = { stt: { provider: cloudStt ? 'openai' : 'local', ready: true }, tts: { provider: 'none', ready: false }, wake: { ready: !cloudStt } };
+    else if (path === '/voice/config') body = { stt: { provider: cloudStt ? 'openai' : 'local', ready: true }, tts: { provider: speech ? 'openai-realtime' : 'none', ready: speech, streaming: false }, wake: { ready: !cloudStt } };
     else if (path === '/voice/operators') body = { operators: [operator] };
     else if (path.includes('unread') || path.includes('count') || path.includes('mentions')) body = { count: 0, total: 0, items: [], perRoom: {}, perTicket: {} };
     else if (path === '/agent-sessions/hosts') body = [{ manager_id: operator.manager_id, name: 'Test', connected: true, clis: ['claude'], acp_session_clis: ['claude'], cli_settings: {} }];
@@ -94,7 +98,7 @@ async function fixture(page, suspendOnPermission = false, initialPath = `/sessio
 
 test('a question immediately focuses and enables the operator composer before speech, even with a 20-second cold model load', async ({ page }) => {
   test.setTimeout(75_000);
-  const f = await fixture(page, true);
+  const f = await fixture(page, true, undefined, { wakeEnabled: true, cloudStt: true });
   let modelRequested = false;
   await page.route('**/vad/*.onnx', async (route) => {
     if (!modelRequested) {
@@ -127,14 +131,14 @@ test('a question immediately focuses and enables the operator composer before sp
 
 test('blocked cue playback and cloud STT still open the actual operator microphone and explain speaker rejection', async ({ page }) => {
   test.setTimeout(45_000);
-  const f = await fixture(page, true, undefined, { blockCue: true, cloudStt: true });
+  const f = await fixture(page, true, undefined, { blockCue: true, cloudStt: true, wakeEnabled: true });
   f.rejectSpeaker();
   await f.announce();
   await expect(page).toHaveURL(new RegExp(`${operatorPath}$`));
   await expect(page.getByRole('button', { name: 'Stop conversation mode', exact: true })).toBeVisible();
   await expect(page.locator('textarea')).toBeFocused();
   expect(f.prompts).toHaveLength(0);
-  const rejection = page.getByRole('status').filter({ hasText: /등록한 내 목소리와 일치하지 않아/ });
+  const rejection = page.getByRole('status').filter({ hasText: /Voice did not match your registered voice/ });
   await expect(rejection).toBeVisible({ timeout: 15_000 });
   expect(f.prompts).toHaveLength(0);
   expect(f.transcripts.every((transcript) => transcript.purpose === null)).toBe(true);
@@ -153,7 +157,7 @@ test('the operator composer microphone resumes audio, explains speaker rejection
   f.rejectSpeaker();
   await page.getByRole('button', { name: 'Start conversation mode', exact: true }).click();
   await expect(page.locator('[data-conversation-phase]')).toHaveAttribute('data-conversation-phase', 'listening', { timeout: 15_000 });
-  const rejection = page.getByRole('status').filter({ hasText: /등록한 내 목소리와 일치하지 않아/ });
+  const rejection = page.getByRole('status').filter({ hasText: /Voice did not match your registered voice/ });
   await expect(rejection).toBeVisible({ timeout: 15_000 });
   expect(f.prompts).toHaveLength(0);
   expect(f.transcripts.every((transcript) => transcript.purpose === null)).toBe(true, 'the composer uses utterance STT, not sidebar name calling');
@@ -201,4 +205,40 @@ test('turning off automatic microphone input leaves a question cue without navig
   expect(await page.evaluate(() => window.__voiceStreams.length)).toBe(0);
   expect(f.prompts).toHaveLength(0);
   expect(f.errors).toEqual([]);
+});
+
+test('spoken replies play once per ID and recover after a dropped request and a provider failure', async ({ page }) => {
+  const audio = await testSpeechMp3(0.25);
+  const { errors } = await fixture(page, false, undefined, { autoMic: false, cloudStt: true, wakeEnabled: true, speech: true });
+  const fetched = [];
+  await page.route('**/api/voice/announcements/*/audio', async route => {
+    expect(route.request().headers().authorization).toBe('Bearer voice-test-token');
+    const id = route.request().url().split('/').at(-2);
+    fetched.push(id);
+    if (id === 'dropped') return route.abort('internetdisconnected');
+    if (id === 'failed') return route.fulfill({ status: 502, json: { error: 'voice_provider_failed' } });
+    return route.fulfill({ body: audio, contentType: 'audio/mpeg', headers: { 'Cache-Control': 'no-store' } });
+  });
+  await page.evaluate(() => {
+    window.starts = 0;
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      this.addEventListener('playing', () => { if (this.src.startsWith('blob:')) window.starts++; }, { once: true });
+      return play.call(this);
+    };
+  });
+  const announce = id => page.evaluate(id => window.__voiceAnnouncement({ id, kind: 'operator_reply', text: 'Hello.',
+    user_id: 'user-test', target: { type: 'session', manager_id: 'host-test', cli: 'claude', session_id: 'other' } }), id);
+  await announce('first');
+  await announce('first');
+  await expect.poll(() => page.evaluate(() => window.starts)).toBe(1);
+  await announce('dropped');
+  await announce('failed');
+  // Exercise the hidden browser tab's claim delay. Native Android visibility is covered on the emulator.
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
+  await announce('last');
+  await announce('last');
+  await expect.poll(() => page.evaluate(() => window.starts)).toBe(2);
+  expect(fetched).toEqual(['first', 'dropped', 'failed', 'last']);
+  expect(errors).toEqual([]);
 });

@@ -10,6 +10,16 @@ import org.junit.Test;
 
 /** 웹 `turnAnswer.logic.ts` · `wake.logic.ts` 와 같은 답을 내는지 — 화면과 앱이 같은 말을 읽어야 한다. */
 public class VoiceRulesTest {
+  @Test
+  public void replayedAnnouncementsAreSuppressedWithinTheServerWindow() {
+    VoiceRules.RecentAnnouncements recent = new VoiceRules.RecentAnnouncements();
+    for (int i = 0; i < 500; i++) assertTrue(recent.first("notice-" + i));
+    assertFalse(recent.first("notice-0"));
+    assertTrue(recent.first("notice-500"));
+    assertFalse(recent.first("notice-1"));
+    assertTrue(recent.first("notice-0"));
+  }
+
   private static JSONObject ev(String turn, String type, String payload) throws Exception {
     return new JSONObject().put("turn_id", turn).put("type", type).put("payload", new JSONObject(payload));
   }
