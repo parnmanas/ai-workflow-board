@@ -82,8 +82,10 @@ const appsResponse = (connections = [connection(), phone]) => ({
   ingest_url: 'https://awb.example/api/wellness/ingest', health_auto_export_url: 'https://awb.example/api/wellness/ingest/health-auto-export',
 });
 
-async function render(t, { entry = '/wellness', stubs = {}, owner = 'u1' } = {}) {
+async function render(t, { entry = '/wellness', stubs = {}, owner = 'u1', port = null } = {}) {
   const dom = setupDom();
+  // The AWB Android app's bridge (native/androidBridge.ts); absent in a browser.
+  if (port) dom.window.AwbAndroid = port;
   globalThis.localStorage = dom.window.localStorage;
   globalThis.sessionStorage = dom.window.sessionStorage;
   globalThis.MutationObserver = dom.window.MutationObserver;
@@ -311,7 +313,9 @@ test('connected apps: status, agent access, routes and how each app arrives', as
   shows(device, ui('Agents can read'));
   assert.equal(buttons(device, ui('Collect now')).length, 0, 'a phone connection updates when the phone sends');
   shows(device, ui('Apps: {apps}', { apps: 'Samsung Health · Garmin Connect' }), 'the apps behind a route');
-  shows(container.querySelector('[data-testid="wl-route-health_connect"]'), ui('Arrives with the next Android app update.'));
+  const phoneCard = container.querySelector('[data-testid="wl-route-health_connect"]');
+  shows(phoneCard, ui('Open this page in the AWB Android app on your phone to connect (Android 14 or later).'), 'a browser says where to connect');
+  assert.equal(buttons(phoneCard, ui('Connect')).length, 0, 'no Health Connect button outside the app');
   assert.equal(buttons(container.querySelector('[data-testid="wl-route-garmin"]'), ui('Replace key')).length, 1);
   const chips = name => [...[...container.querySelectorAll('.wl-app-row')].find(row => row.querySelector('strong').textContent === name).querySelectorAll('.wl-chip')].map(chip => chip.textContent);
   assert.deepEqual(chips('Strava'), [`Health Connect · ${ui('partial')}`, ui('File')], 'Strava has no API route');
@@ -394,6 +398,95 @@ test('Apple Health shows the receive token once, with the Health Auto Export add
   click(button(sheet(), ui('Done')));
   assert.equal(Boolean(sheet()), false, 'the sheet closes');
   assert.equal(document.body.innerHTML.includes(token), false, 'closing the sheet drops the token');
+});
+
+/** A synthetic AWB Android app: answers the Health Connect bridge calls and records what the page sent. */
+function fakePhone(patch = {}, answers = {}) {
+  let listener = null;
+  const sent = [];
+  let state = {
+    available: true, unavailable_reason: '', connected: false, connected_elsewhere: false, device_id: 'install-1', granted: [], missing: [],
+    background: false, history: false, syncing: false, last_sync_at: null, last_error: '', last_result: null, retry_at: null, ...patch,
+  };
+  const port = {
+    addEventListener(type, fn) { if (type === 'message') listener = fn; },
+    postMessage(raw) {
+      const msg = JSON.parse(raw);
+      sent.push(msg);
+      const reply = body => setTimeout(() => listener({ data: JSON.stringify({ id: msg.id, ...body }) }), 0);
+      if (answers[msg.type]) return reply(answers[msg.type]);
+      if (msg.type === 'health.status') return reply({ ok: true, result: state });
+      if (msg.type === 'health.connect') {
+        state = { ...state, connected: true, connected_elsewhere: false, granted: ['READ_STEPS', 'READ_SLEEP'], missing: ['READ_WEIGHT'], last_sync_at: new Date().toISOString() };
+        return reply({ ok: true, result: state });
+      }
+      if (msg.type === 'health.sync') return reply({ ok: true, result: { workouts: 2, sleep: 1, metrics: 40, skipped: 0, requests: 3, last_sync_at: new Date().toISOString() } });
+      if (msg.type === 'health.disconnect') { state = { ...state, connected: false }; return reply({ ok: true, result: state }); }
+      if (msg.type === 'health.settings') return reply({ ok: true, result: {} });
+      return reply({ ok: false, error: 'unknown_type' });
+    },
+  };
+  return { port, sent };
+}
+
+test('Health Connect: the page hands the receive token to the Android app and never shows it', async t => {
+  const token = 'awbh_synthetic-phone-token-0000000000000000000000';
+  const mine = { ...phone, device_id: 'install-1' };
+  let created = false;
+  const fake = fakePhone({ connected_elsewhere: true });
+  const { container, calls } = await render(t, {
+    entry: '/wellness/apps', port: fake.port,
+    stubs: {
+      apps: async () => appsResponse(created ? [connection(), mine] : [connection()]),
+      createReceiver: async () => { created = true; return { connection: { ...mine, status: 'pending' }, ingest_token: token }; },
+      disconnect: async () => ({ success: true, purged: false }),
+    },
+  });
+  const card = () => container.querySelector('[data-testid="wl-route-health_connect"]');
+  shows(card(), ui('This phone sends to another AWB server. Connecting here stops that.'));
+  click(button(card(), ui('Connect')));
+  await settle();
+  assert.deepEqual(calls.find(c => c[0] === 'createReceiver'), ['createReceiver', 'account-1', 'health_connect', { device_id: 'install-1' }]);
+  const handed = fake.sent.find(m => m.type === 'health.connect');
+  assert.deepEqual([handed.ingest_url, handed.token], [`${window.location.origin}/api/wellness/ingest`, token], 'this server\'s receive path, on the origin the app loaded');
+  assert.equal(document.body.innerHTML.includes(token), false, 'the token goes to the app, not the page');
+  shows(container, ui('Connected. This phone sends the last 30 days now, then new records whenever the app opens.'));
+  shows(card(), ui('This phone sends its records here.'));
+  shows(card(), ui('{n} kinds of data are not allowed yet.', { n: 1 }));
+  assert.equal(card().querySelectorAll('button').length, 2, 'two buttons, nothing more');
+
+  click(button(card(), ui('Send now')));
+  await settle();
+  shows(container, ui('Sent {w} workouts, {s} nights and {m} measurements.', { w: 2, s: 1, m: 40 }));
+  click(button(card(), ui('Permissions')));
+  await settle();
+  assert.ok(fake.sent.some(m => m.type === 'health.settings'), 'opens the Health Connect permissions');
+
+  click(button(container.querySelector('[data-testid="wl-connection-health_connect"]'), ui('Settings')));
+  click(button(sheet(), ui('Disconnect, keep records')));
+  await settle();
+  assert.deepEqual(calls.find(c => c[0] === 'disconnect'), ['disconnect', 'account-1', mine.id, false]);
+  assert.ok(fake.sent.some(m => m.type === 'health.disconnect'), 'the phone that was sending forgets the token too');
+});
+
+test('Health Connect: an older app asks for an update, and an app refusal is worded', async t => {
+  await t.test('older app', async t => {
+    const { container } = await render(t, { entry: '/wellness/apps', port: fakePhone({}, { 'health.status': { ok: false, error: 'unknown_type' } }).port });
+    const card = container.querySelector('[data-testid="wl-route-health_connect"]');
+    shows(card, ui('Update the AWB Android app to connect.'));
+    assert.equal(buttons(card, ui('Connect')).length, 0);
+  });
+  await t.test('refused address', async t => {
+    const fake = fakePhone({}, { 'health.connect': { ok: false, error: 'invalid_url' } });
+    const { container } = await render(t, {
+      entry: '/wellness/apps', port: fake.port,
+      stubs: { createReceiver: async () => ({ connection: { ...phone, device_id: 'install-1', status: 'pending' }, ingest_token: 'awbh_synthetic-refused-000000000000000000000000' }) },
+    });
+    click(button(container.querySelector('[data-testid="wl-route-health_connect"]'), ui('Connect')));
+    await settle();
+    shows(container.querySelector('[data-testid="wl-route-health_connect"]'), ui('The app sends only to an https address. Open AWB through its https address and try again.'));
+    assert.equal(document.body.innerHTML.includes('awbh_'), false);
+  });
 });
 
 // ─── Trends & workouts ────────────────────────────────────────────────────

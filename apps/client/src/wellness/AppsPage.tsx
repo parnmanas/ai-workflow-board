@@ -5,6 +5,7 @@ import { wellnessApi } from './api';
 import { appName, connectionError, connectionStatus, formatDay, formatNumber, intervalLabel, relativeAge, routeName, SYNC_INTERVALS } from './logic';
 import type { AppsResponse, IngestResult, WellnessApp, WellnessConnection, WellnessRoute } from './types';
 import { CopyField, Field, FormError, LoadError, PageHeader, Sheet, StateView, Switch, Tag, useLoad, useWellness } from './ui';
+import { forgetOnThisPhone, HealthConnectAction } from './HealthConnectCard';
 
 type ApiFailure = Error & { status?: number; code?: string };
 /** A fixed connection code becomes a sentence; anything else keeps the server's message. */
@@ -114,6 +115,8 @@ function SettingsSheet({ connection, route, onClose, onChanged }: { connection: 
     setBusy(true); setError('');
     try {
       await wellnessApi.disconnect(accountId, connection.id, purge);
+      // The server already refuses the token; tell this phone too when it was the one sending.
+      void forgetOnThisPhone(connection);
       onChanged(purge ? t('Disconnected and its records deleted.') : t('Disconnected. Its records stay until you delete them.'));
       onClose();
     } catch (failure) { setError(failureText(failure)); }
@@ -299,7 +302,7 @@ export default function AppsPage() {
         </RouteCard>}
         {route('health_connect') && <RouteCard route="health_connect" title={t('Health Connect (Android)')} data={route('health_connect')!.data}
           description={t('Samsung Health, Fitbit, Oura, Withings and other Android apps that write to Health Connect. The AWB Android app reads it on your phone.')}>
-          <p className="wl-route-status"><span aria-hidden="true">◌ </span>{t('Arrives with the next Android app update.')}</p>
+          <HealthConnectAction connections={data.connections} onChanged={changed} />
         </RouteCard>}
         {route('apple_health') && <RouteCard route="apple_health" title={t('Apple Health (iPhone)')} data={route('apple_health')!.data}
           description={t('Apple Watch, iPhone and apps that write to Apple Health, such as Nike Run Club, sent by the Health Auto Export app.')}>

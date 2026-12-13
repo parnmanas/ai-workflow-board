@@ -223,6 +223,10 @@
 .wl-route-card .wl-route-data { color: var(--wl-text-muted); font-size: 12px; }
 .wl-route-card-action { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .wl-route-status { color: var(--wl-text-secondary); font-size: 13px; font-weight: 600; }
+/* Health Connect on the phone: status, then at most two buttons. */
+.wl-hc { display: flex; flex-direction: column; gap: 8px; flex: 1 1 100%; min-width: 0; }
+.wl-route-card .wl-hc .wl-route-status { color: var(--wl-text); }
+.wl-route-card .wl-form-error { color: var(--wl-danger); }
 .wl-import-results { width: 100%; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .wl-import-results li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; }
 .wl-import-results li.is-ok > span:first-child { color: var(--wl-success); font-weight: 700; }

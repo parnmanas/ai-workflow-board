@@ -195,8 +195,9 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 서버** `POST /api/wellness/ingest`(`Authorization: Bearer awbh_…`)로 보낸다. 서버는 (연결, 기록 id)로 중복을 지우므로 같은
 기록을 다시 보내도 된다. Android 13 이하이거나 Health Connect 가 없으면 쓸 수 없음으로 답한다.
 
-1. 웹(건강 → 연결된 앱)이 소유자 세션으로 `POST /api/wellness/connections {provider:'health_connect', device_id, label}` 를
-   불러 `ingest_token` 을 받고 `health.connect {ingest_url, token}` 으로 넘긴다. 앱은 사용자의 로그인 세션을 쓰지 않는다.
+1. 웹(건강 → 연결된 앱의 Health Connect 카드, `wellness/HealthConnectCard.tsx`)이 소유자 세션으로
+   `POST /api/wellness/connections {provider:'health_connect', device_id}` 를 불러 `ingest_token` 을 받고, 화면에 띄우지 않고
+   `health.connect {ingest_url, token}` 으로 넘긴다. 앱은 사용자의 로그인 세션을 쓰지 않는다.
 2. 앱은 주소가 **지금 서버와 같은 오리진**의 `/api/wellness/ingest` 인지(https, http 는 단말 자신 `localhost` · `127.0.0.1` ·
    `[::1]` 만, 사용자 정보 · 쿼리 · 조각 없음), 토큰이 `awbh_…` 인지 본다. 아니면 `invalid_url` · `invalid_token`.
    웹은 `location.origin` 으로 만든 주소를 넘긴다 — 서버가 알려 준 공개 주소가 앱에 등록한 주소와 다르면 거절된다.
@@ -225,7 +226,8 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 동기화는 한 번에 하나이고, 도는 중에 온 요청은 그 결과를 같이 받는다. Health Connect 횟수 제한(`ERROR_RATE_LIMIT_EXCEEDED`)이면
 15분부터 두 배씩 최대 6시간 쉰다(`retry_at`).
 
-**끊기** — 서버가 401 이면 토큰이 회수된 것이다: 앱이 연결을 지우고 `last_error: revoked` 를 남긴다. 웹의 `health.disconnect` ·
+**끊기** — 서버가 401 이면 토큰이 회수된 것이다: 앱이 연결을 지우고 `last_error: revoked` 를 남긴다. 웹의 `health.disconnect`
+(연결 설정에서 이 폰이 보내던 연결을 끊을 때 화면이 부른다) ·
 그 서버에서 로그아웃 · 앱의 서버 목록에서 서버 삭제도 연결을 지운다(서버 쪽 연결 · 기록은 웹이 지운다). 값과 토큰은 로그에
 남기지 않는다(디버그 시드도 건수만).
 

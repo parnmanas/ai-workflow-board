@@ -109,10 +109,17 @@ Apple Health 에는 서버용 API 가 없다. iPhone 앱 Health Auto Export 의 
 
 ### Health Connect (Android)
 
-AWB Android 앱이 휴대폰의 Health Connect 에서 읽기 권한을 받아 기록을 `/api/wellness/ingest` 로 보낸다.
-수신 토큰은 앱이 연결할 때 받는다. 화면은 `POST /api/wellness/connections {provider:'health_connect', device_id}` 로
-연결을 만들고, 앱이 한 번 만든 설치 id(`device_id`)로 목록에서 "이 폰의 연결"을 찾는다. 같은 설치 id 로 다시 만들면
-같은 연결을 쓰고 토큰만 바뀐다. 이 길은 **다음 Android 앱 업데이트에 들어온다**. 그 전까지 화면은 안내만 한다.
+AWB Android 앱(Android 14 이상)이 휴대폰의 Health Connect 에서 읽기 권한을 받아 기록을 `/api/wellness/ingest` 로
+보낸다. 앱 안에서 연결된 앱 화면의 Health Connect 카드로 연결한다.
+
+1. 화면이 소유자 세션으로 `POST /api/wellness/connections {provider:'health_connect', device_id}` 를 만들고, 받은 수신
+   토큰을 화면에 띄우지 않고 앱에 바로 넘긴다(`health.connect`, 주소는 앱이 띄운 오리진의 `/api/wellness/ingest`).
+2. 앱은 그 서버의 수신 주소인지 확인하고 토큰을 Keystore 키로 암호화해 둔 뒤 Health Connect 권한을 묻고 지난 30일을 보낸다.
+   그 뒤에는 앱이 열릴 때, 카드의 "지금 보내기", 백그라운드 읽기를 허용했으면 6시간마다 최근 며칠을 다시 보낸다.
+3. 앱이 한 번 만든 설치 id(`device_id`)로 목록에서 "이 폰의 연결"을 찾는다. 같은 설치 id 로 다시 만들면 같은 연결을 쓰고
+   토큰만 바뀐다. 연결 설정에서 끊으면 그 폰의 앱도 토큰을 지운다(다른 기기에서 끊어도 다음 전송이 401 이라 앱이 지운다).
+
+브라우저나 옛 앱에서는 카드가 어디서 연결하는지만 알린다. 앱 쪽 세부는 [Android 앱](android-app.md#health-connect-건강-기록).
 
 ### 수신 공통
 

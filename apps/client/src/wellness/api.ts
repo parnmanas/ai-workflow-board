@@ -59,9 +59,12 @@ export const wellnessApi = {
   apps: (accountId: string) => call<AppsResponse>(accountId, '/apps'),
   connectKey: (accountId: string, provider: string, apiKey: string) =>
     send<{ connection: WellnessConnection }>(accountId, 'POST', '/connections', { provider, api_key: apiKey }),
-  /** Device or automation route: the response carries a receive token shown once. */
-  createReceiver: (accountId: string, provider: string) =>
-    send<{ connection: WellnessConnection; ingest_token: string }>(accountId, 'POST', '/connections', { provider }),
+  /**
+   * Device or automation route: the response carries a receive token shown once. Health Connect passes the install id
+   * the Android app made, so the same phone keeps one connection.
+   */
+  createReceiver: (accountId: string, provider: string, device: { device_id?: string } = {}) =>
+    send<{ connection: WellnessConnection; ingest_token: string }>(accountId, 'POST', '/connections', { provider, ...device }),
   update: (accountId: string, connectionId: string, patch: ConnectionUpdate) =>
     send<{ connection: WellnessConnection }>(accountId, 'PATCH', `/connections/${id(connectionId)}`, patch),
   sync: (accountId: string, connectionId: string) =>
