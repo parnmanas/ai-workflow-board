@@ -40,6 +40,7 @@
     "@nestjs/swagger": "^11.3.0",
     "@nestjs/typeorm": "^11.0.0",
     "@node-rs/xxhash": "^1.7.7",
+    "@swc/helpers": "0.5.15",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",
     "fast-xml-parser": "5.12.1",
