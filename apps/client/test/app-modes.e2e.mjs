@@ -200,8 +200,9 @@ test('mobile header: every control is at least 44px, nothing scrolls sideways, a
 
   await page.getByTestId('workspace-switcher').click();
   const options = page.locator('[data-workspace-option]');
-  await expect(options).toHaveCount(5);
-  for (let i = 0; i < 5; i += 1) {
+  // Assistant, Dev, Business, Inventory, Health, Automation & AI.
+  await expect(options).toHaveCount(6);
+  for (let i = 0; i < 6; i += 1) {
     const box = await options.nth(i).boundingBox();
     expect(box.height).toBeGreaterThanOrEqual(44);
     expect(box.x).toBeGreaterThanOrEqual(0);
