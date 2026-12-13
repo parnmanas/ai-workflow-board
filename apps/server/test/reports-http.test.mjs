@@ -159,6 +159,74 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   const agentChange = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_runtime: writer.runtime_spec } });
   assert.equal(agentChange.status, 403);
   assert.match(agentChange.body.error, /only the owner can change the agent/);
+
+  // ── 4b. 편집자는 작성자의 CLI · 모델 · effort 를 바꾼다(호스트 · 폴더 · 로그인은 소유자의 것). 선택지는 주제를 통해 받는다 ──
+  assert.equal((await api(viewer, `/topics/${topic.id}/agent-choices`)).status, 403, 'a viewer cannot pick for the writer');
+  assert.equal((await api(stranger, `/topics/${topic.id}/agent-choices`)).status, 404);
+  assert.equal((await api(viewer, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { effort: 'high' } } })).status, 403);
+  const choices = await api(editor, `/topics/${topic.id}/agent-choices`);
+  assert.equal(choices.status, 200, JSON.stringify(choices.body));
+  assert.equal(choices.body.host.id, hostId);
+  assert.deepEqual(choices.body.current, { cli: writer.runtime_spec.cli, model: writer.runtime_spec.model ?? null, effort: null });
+  assert.ok(choices.body.clis.includes(writer.runtime_spec.cli));
+  assert.equal(JSON.stringify(choices.body).includes(writer.runtime_spec.working_dir), false, 'no folder of the owner leaks');
+  const tuned = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { model: 'opus', effort: 'xhigh' } } });
+  assert.equal(tuned.status, 200, JSON.stringify(tuned.body));
+  assert.deepEqual([tuned.body.agent.model, tuned.body.agent.effort], ['opus', 'xhigh']);
+  assert.equal(tuned.body.agent_runtime, undefined);
+  const storedSpec = async () => {
+    const raw = (await ds.getRepository('ReportTopic').findOneBy({ id: topic.id })).agent_runtime;
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  };
+  let stored = await storedSpec();
+  assert.deepEqual([stored.manager_agent_id, stored.working_dir, stored.runtime_config.permission_mode, stored.runtime_config.extra.effort],
+    [hostId, writer.runtime_spec.working_dir, writer.runtime_spec.runtime_config.permission_mode, 'xhigh'], 'only the model and effort moved');
+  for (const [settings, error] of [
+    [{ working_dir: '/tmp' }, /cli, model and effort only/],
+    [{ model: '--dangerously-skip-permissions' }, /not a model id/],
+    [{ effort: '--max' }, /not an effort level/],
+    [{ cli: '' }, /cli must be/],
+  ]) {
+    const refused = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: settings } });
+    assert.equal(refused.status, 400, JSON.stringify(settings));
+    assert.match(refused.body.error, error);
+  }
+  // While the host is connected, an editor picks from what it offers.
+  const realHostModels = service.hostModels;
+  const realInstances = service.instances;
+  service.instances = { listForAgent: () => [{ mode: 'manager', cli_adapters: ['claude', 'codex'], last_seen_at: new Date().toISOString() }] };
+  service.hostModels = {
+    modelsFor: (_host, cli) => (cli === 'claude' ? ['default', 'opus', 'haiku'] : ['gpt-6']),
+    effortsFor: (_host, cli) => (cli === 'claude'
+      ? { config_id: 'effort', models: { default: ['low', 'high', 'xhigh', 'max'], opus: ['low', 'high', 'xhigh', 'max'], haiku: [] }, default_model: 'default', labels: {}, default_value: 'default', coverage: 'all_models' }
+      : null),
+  };
+  try {
+    const notOffered = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { model: 'sonnet-9' } } });
+    assert.equal(notOffered.status, 400);
+    assert.match(notOffered.body.error, /not offered/);
+    const noEffort = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { model: 'haiku' } } });
+    assert.equal(noEffort.status, 400, 'keeping xhigh on a model without effort is refused');
+    assert.match(noEffort.body.error, /takes no effort/);
+    const levels = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { model: 'opus', effort: 'medium' } } });
+    assert.equal(levels.status, 400);
+    assert.match(levels.body.error, /low, high, xhigh, max/);
+    assert.equal((await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { cli: 'gemini' } } })).status, 400, 'a CLI the host lacks');
+    const haiku = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { model: 'haiku', effort: null } } });
+    assert.equal(haiku.status, 200, JSON.stringify(haiku.body));
+    // A new CLI starts from its defaults: the old CLI's model, effort, login and backend do not carry over.
+    const codex = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_settings: { cli: 'codex' } } });
+    assert.equal(codex.status, 200, JSON.stringify(codex.body));
+    assert.deepEqual([codex.body.agent.cli, codex.body.agent.model, codex.body.agent.effort], ['codex', null, null]);
+    stored = await storedSpec();
+    assert.deepEqual([stored.credential_id, stored.cli_runtime_profile, stored.runtime_config.extra?.effort ?? null, stored.working_dir],
+      [null, null, null, writer.runtime_spec.working_dir]);
+  } finally {
+    service.hostModels = realHostModels;
+    service.instances = realInstances;
+  }
+  const restored = await api(owner, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_runtime: writer.runtime_spec } });
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.equal((await api(editor, `/topics/${topic.id}`, { method: 'DELETE' })).status, 403);
   assert.equal((await api(stranger, `/topics/${topic.id}`, { method: 'PATCH', body: { name: 'x' } })).status, 404);
   assert.equal((await api(stranger, `/topics/${topic.id}/run`, { method: 'POST' })).status, 404);

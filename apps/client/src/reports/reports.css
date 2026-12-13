@@ -59,6 +59,9 @@
 .rp-label { font-size: 12px; font-weight: 700; color: var(--awb-text-secondary); }
 .rp-mono { font-family: var(--awb-font-mono); }
 .rp-agent { display: grid; gap: 2px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.rp-agent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.rp-agent-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; align-items: start; }
+.rp-agent-fields > .ui-callout { grid-column: 1 / -1; }
 .rp-day { min-width: 48px; justify-content: center; }
 .rp-row > .ui-field.rp-time { flex: 0 1 150px; }
 .rp-more { padding: 8px 14px 10px; border-top: 1px solid var(--awb-border); text-align: center; }
@@ -82,4 +85,5 @@
   .rp-form { padding: 12px; }
   .rp-manage-row { flex-wrap: wrap; padding: 12px; }
   .rp-manage-row > .ui-btn { margin-left: auto; }
+  .rp-agent-head .ui-link { min-height: var(--awb-touch); }
 }

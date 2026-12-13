@@ -45,6 +45,7 @@ import {
   type CliInstallEntry,
 } from './instance-registry.service';
 import { SudoTicketService, type SudoTicketScope } from './sudo-ticket.service';
+import { sanitizeModelEfforts } from './host-effort-options';
 import { PrivilegedCommandService } from './privileged-command.service';
 import { PairingService } from './pairing.service';
 import { CommandLedgerService } from './command-ledger.service';
@@ -572,6 +573,8 @@ export class AgentManagerController {
       }
       if (Object.keys(out).length) available_models = out;
     }
+    // 같은 열거가 본 모델별 effort 단계(cliType → 모델 id → 단계). 모양이 어긋난 칸만 버린다.
+    const available_model_efforts = sanitizeModelEfforts(body?.available_model_efforts);
     const available_models_at =
       typeof body?.available_models_at === 'string' && !Number.isNaN(Date.parse(body.available_models_at))
         ? new Date(body.available_models_at).toISOString()
@@ -875,6 +878,7 @@ export class AgentManagerController {
       active_worktrees,
       active_run_workspaces,
       available_models,
+      available_model_efforts,
       available_models_at,
       cli_versions,
       cli_installs,

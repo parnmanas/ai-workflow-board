@@ -257,6 +257,43 @@ const MODEL_LIST_TIMEOUT_MS = 15_000;
  * caller can tell "opencode printed nothing" from "opencode is not runnable
  * here".
  */
+/** `opencode models --verbose` 의 모델 머리줄 — 들여쓰기 없는 `provider/model`(JSON 줄은 따옴표·괄호·공백을 품는다). */
+const OPENCODE_MODEL_HEADER = /^[^\s"{}[\],:]+\/[^\s"]+$/;
+
+/**
+ * `opencode models --verbose` 출력 → 모델 id → variants 이름(`default` 제외, 출력 순서). 출력은 모델마다
+ * `provider/model` 한 줄 뒤에 그 모델의 JSON 객체가 이어진다. 한 모델의 JSON 을 읽지 못하면 그 모델만 빠진다.
+ */
+export function parseOpencodeModelVariants(out: string): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  let current: string | null = null;
+  let body: string[] = [];
+  const flush = () => {
+    if (current && body.length) {
+      try {
+        const variants = JSON.parse(body.join('\n'))?.variants;
+        if (variants && typeof variants === 'object' && !Array.isArray(variants)) {
+          result[current] = Object.keys(variants).filter((name) => !!name && name !== 'default').slice(0, 32);
+        } else if (variants === undefined) {
+          result[current] = [];
+        }
+      } catch { /* 이 모델만 모름 */ }
+    }
+    current = null;
+    body = [];
+  };
+  for (const line of out.split(/\r?\n/)) {
+    if (!/^\s/.test(line) && OPENCODE_MODEL_HEADER.test(line.trim())) {
+      flush();
+      current = line.trim();
+      continue;
+    }
+    if (current) body.push(line);
+  }
+  flush();
+  return result;
+}
+
 function runOpencode(bin: string, args: string[], timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof crossSpawn>;
@@ -324,6 +361,22 @@ export class OpencodeCliAdapter extends CliAdapter {
    * 실패(미설치·네트워크·형식 변경)는 빈 배열 — 열거는 best-effort 라 한 CLI 의 실패가
    * 다른 CLI 의 목록까지 없애면 안 된다(gatherAvailableModels 계약).
    */
+  /**
+   * 모델마다 고를 수 있는 effort — opencode 의 model **variants** 다. ACP 세션의 Effort 선택지(`effort`,
+   * category `thought_level`)가 바로 지금 모델의 variants(+ `default`)이고, opencode ACP 는 세션 없이 선택지를
+   * 알려 주는 `session/options` 가 없어 지금 모델 것만 보인다. 그래서 같은 계산을 하는 CLI 에게
+   * `opencode models --verbose` 로 모델마다 묻는다. id 는 {@link listModels} 와 같은 `provider/model` 이다.
+   * variants 가 없는 모델은 빈 배열(effort 를 고를 수 없음)이고, 읽지 못한 모델은 빠진다(모름).
+   */
+  async listModelEfforts(): Promise<Record<string, string[]>> {
+    try {
+      const out = await runOpencode(this.resolveBin(), ['models', '--verbose'], MODEL_LIST_TIMEOUT_MS);
+      return out === null ? {} : parseOpencodeModelVariants(out);
+    } catch {
+      return {};
+    }
+  }
+
   async listModels(): Promise<string[]> {
     try {
       const out = await runOpencode(this.resolveBin(), ['models'], MODEL_LIST_TIMEOUT_MS);

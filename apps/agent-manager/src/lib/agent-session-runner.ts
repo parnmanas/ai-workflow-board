@@ -459,6 +459,27 @@ function boundedPayload(payload: Record<string, unknown>): Record<string, unknow
   return { truncated: true, preview: serialized.slice(0, 4_000) };
 }
 
+/** 한 모델이 받는 effort 단계 수의 상한 — 어댑터가 이상한 값을 보내도 패치가 커지지 않게. */
+const MODEL_EFFORTS_MAX = 32;
+
+/**
+ * ACP `model` 선택지의 `_meta.jetbrains.air.reasoningEfforts.values` — 그 모델로 연 세션이 받는 effort 단계
+ * (어댑터 순서 그대로, 낮은 것부터). claude-agent-acp 와 codex-acp 는 AIR 클라이언트에게만 싣는다 —
+ * 그래서 `#probeSessionOptions` 가 AIR 클라이언트로 묻는다. 모르는 모양이면 undefined.
+ */
+export function modelEffortsFromMeta(meta: unknown): string[] | undefined {
+  const jetbrains = meta && typeof meta === 'object' ? (meta as Record<string, any>).jetbrains : null;
+  const values = jetbrains && typeof jetbrains === 'object' ? jetbrains.air?.reasoningEfforts?.values : undefined;
+  if (!Array.isArray(values)) return undefined;
+  const out: string[] = [];
+  for (const value of values) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 64 || out.includes(value)) continue;
+    out.push(value);
+    if (out.length >= MODEL_EFFORTS_MAX) break;
+  }
+  return out;
+}
+
 /** ACP SessionConfigOption[] → 서버 패치 모양. 그룹(`{group, name, options}`)은 평탄화하고 group 라벨을 남긴다. */
 export function parseConfigOptions(raw: unknown): AgentSessionConfigOptionPatch[] {
   if (!Array.isArray(raw)) return [];
@@ -476,11 +497,13 @@ export function parseConfigOptions(raw: unknown): AgentSessionConfigOptionPatch[
       const opt = v as Record<string, unknown>;
       const value = typeof opt.value === 'string' ? opt.value : typeof opt.id === 'string' ? opt.id : '';
       if (!value) return;
+      const efforts = modelEffortsFromMeta(opt._meta);
       options.push({
         value,
         name: typeof opt.name === 'string' && opt.name ? opt.name : value,
         ...(typeof opt.description === 'string' && opt.description ? { description: opt.description } : {}),
         ...(group ? { group } : {}),
+        ...(efforts ? { efforts } : {}),
       });
     };
     if (Array.isArray(o.options)) {
@@ -1711,6 +1734,12 @@ export class AgentSessionRunner {
           elicitation: { form: {}, url: {} },
           session: { configOptions: { boolean: {} } },
           plan: {},
+          // 모델마다 받는 effort 단계를 한 번에 받는다: claude-agent-acp · codex-acp 는 `model` 선택지마다
+          // `_meta.jetbrains.air.reasoningEfforts` 를 AIR 클라이언트에게만 싣는다(그 밖에는 지금 모델의 effort 만
+          // 알려 준다). 이 연결은 `session/options` 하나만 묻고 닫으므로 AIR 전용 모양은 여기서만 쓰이고, 실제 세션
+          // (`#openSession`)은 그대로 일반 클라이언트다. capability 는 하나도 선언하지 않는다 — `recommendedValue`
+          // 를 선언하면 어댑터가 `default` 모델 행을 빼므로 모델 목록이 세션과 달라진다.
+          _meta: { jetbrains: { air: { version: 1, capabilities: [] } } },
         },
       });
       const caps = (initialized?.agentCapabilities ?? {}) as Record<string, unknown>;
@@ -1725,7 +1754,8 @@ export class AgentSessionRunner {
       const modes = this.#parseModes(answer?.modes);
       const configOptions = parseConfigOptions(answer?.configOptions);
       const coreKey = SESSION_CORE_ENV[cli];
-      log(`${tag} ${configOptions.find((o) => o.category === 'model')?.options.length ?? 0} models, auth=${auth.label}${coreKey && env[coreKey] ? ` core=${env[coreKey]}` : ''}`);
+      const modelChoices = configOptions.find((o) => o.category === 'model')?.options ?? [];
+      log(`${tag} ${modelChoices.length} models (${modelChoices.filter((c) => c.efforts?.length).length} with effort levels), auth=${auth.label}${coreKey && env[coreKey] ? ` core=${env[coreKey]}` : ''}`);
       return {
         config_options: configOptions,
         current_mode: modes.current,

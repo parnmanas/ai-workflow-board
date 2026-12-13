@@ -20,6 +20,7 @@ import { AgentConnectivityRegistry } from '../../services/agent-connectivity.reg
 import { LogService } from '../../services/log.service';
 import { InstanceRecord, InstanceRegistryService } from '../agent-manager/instance-registry.service';
 import { type CatalogAdapter, type CatalogProbeRequest, HostModelsService, type KnownConfigMeta, modelLabelsFromOptions, parseKnownConfigMeta } from '../agent-manager/host-models.service';
+import { cleanEffortLevels, effortOptionFor } from '../agent-manager/host-effort-options';
 import {
   ACP_SESSION_CLIS,
   AGENT_SESSION_COMMANDS_MAX,
@@ -369,12 +370,17 @@ function normalizeConfigOptions(input: unknown): AgentSessionConfigOption[] {
     const configId = str(r.config_id, CONFIG_ID_MAX);
     if (!configId) continue;
     const options = Array.isArray(r.options)
-      ? r.options.slice(0, AGENT_SESSION_CONFIG_OPTION_VALUES_MAX).map((o: any) => ({
-        value: str(o?.value, 256),
-        name: str(o?.name, 200) || str(o?.value, 256),
-        ...(typeof o?.description === 'string' ? { description: o.description.slice(0, 1000) } : {}),
-        ...(typeof o?.group === 'string' ? { group: o.group.slice(0, 200) } : {}),
-      })).filter((o: { value: string }) => o.value)
+      ? r.options.slice(0, AGENT_SESSION_CONFIG_OPTION_VALUES_MAX).map((o: any) => {
+        // 모델 선택지마다 그 모델의 effort(새 세션 probe 가 어댑터에 물은 것) — effort 피커의 출처라 버리지 않는다.
+        const efforts = cleanEffortLevels(o?.efforts);
+        return {
+          value: str(o?.value, 256),
+          name: str(o?.name, 200) || str(o?.value, 256),
+          ...(typeof o?.description === 'string' ? { description: o.description.slice(0, 1000) } : {}),
+          ...(typeof o?.group === 'string' ? { group: o.group.slice(0, 200) } : {}),
+          ...(efforts ? { efforts } : {}),
+        };
+      }).filter((o: { value: string }) => o.value)
       : [];
     out.push({
       config_id: configId,
@@ -1160,7 +1166,13 @@ export class AgentSessionsService implements OnModuleDestroy {
     const models = this.heartbeatModels(managerId, cli);
     if (!models.length) return options;
     const labels = this.hostModels.labelsFor(managerId, cli);
-    const choice = (value: string) => ({ value, name: labels[value] ?? value });
+    // 모델마다의 effort 도 같은 출처(HostModelsService.effortsFor)에서 싣는다 — 계정에 캐시된 옛 선택지의 것이 아니라.
+    const efforts = this.hostModels.effortsFor(managerId, cli)?.models ?? {};
+    const choice = (value: string) => ({
+      value,
+      name: labels[value] ?? value,
+      ...(Object.prototype.hasOwnProperty.call(efforts, value) ? { efforts: [...efforts[value]] } : {}),
+    });
     const idx = options.findIndex((o) => o.category === 'model');
     if (idx !== -1) {
       const existing = options[idx];
@@ -2080,7 +2092,7 @@ export class AgentSessionsService implements OnModuleDestroy {
    * (`rememberDefault: false`) — 사람이 고른 기본값을 에이전트가 몰래 바꾸지 않는다.
    */
   async setConfigOption(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, configIdInput: unknown, valueInput: unknown,
-    opts: { rememberDefault?: boolean } = {}): Promise<AgentSessionLiveSnapshot> {
+    opts: { rememberDefault?: boolean; checkedForModel?: boolean } = {}): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
     this.assertSessionId(sessionId);
     const configId = typeof configIdInput === 'string' ? configIdInput.trim() : '';
@@ -2088,7 +2100,9 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (typeof valueInput !== 'string' && typeof valueInput !== 'boolean') throw new AgentSessionError(400, 'config_value_invalid', 'value must be a string (select) or boolean');
     if (typeof valueInput === 'string' && valueInput.length > 256) throw new AgentSessionError(400, 'config_value_invalid');
     const known = this.live.get(liveKey(managerId, cli, sessionId));
-    const option = known?.config_options.find((o) => o.config_id === configId);
+    // checkedForModel: 같은 요청에서 모델을 바꾼 effort — 살아 있는 선택지는 아직 이전 모델의 것이라, 호출자가 새 모델의
+    // 목록(effort catalog)으로 이미 확인했다.
+    const option = opts.checkedForModel ? undefined : known?.config_options.find((o) => o.config_id === configId);
     if (option && option.type === 'select' && typeof valueInput === 'string' && option.options.length && !option.options.some((o) => o.value === valueInput)) {
       throw new AgentSessionError(400, 'config_value_invalid', `"${valueInput}" is not one of the offered values for ${option.name}.`);
     }
@@ -2125,16 +2139,60 @@ export class AgentSessionsService implements OnModuleDestroy {
       .map((setting) => ({ setting, raw: typeof input[setting] === 'string' ? input[setting]!.trim() : '' }))
       .filter((w) => w.raw);
     if (!wanted.length) throw new AgentSessionError(400, 'setting_required', 'Give a model, an effort, or both.');
+    // Every value is checked before any is applied — a refused effort must not leave the model half-changed.
+    const live = this.live.get(liveKey(managerId, cli, sessionId));
+    const options = live?.config_options.length ? live.config_options : (await this.getCliSettings(accountId, managerId, cli)).known_config_options;
+    const planned: Array<SessionSettingChange & { checkedForModel: boolean }> = [];
+    for (const { setting, raw } of wanted) {
+      let choices = options;
+      let checkedForModel = false;
+      if (setting === 'effort') {
+        const modelChange = planned.find((a) => a.setting === 'model');
+        const forModel = await this.effortChoicesForSession(accountId, managerId, cli, sessionId, options, modelChange?.value ?? null, !!live?.config_options.length);
+        if (forModel) {
+          choices = [...options.filter((o) => o.category !== 'thought_level'), forModel.option];
+          checkedForModel = !!modelChange;
+        }
+      }
+      planned.push({ setting, ...resolveSessionSetting(choices, setting, raw), checkedForModel });
+    }
     const applied: SessionSettingChange[] = [];
     let session: AgentSessionLiveSnapshot | null = null;
-    for (const { setting, raw } of wanted) {
-      const live = this.live.get(liveKey(managerId, cli, sessionId));
-      const options = live?.config_options.length ? live.config_options : (await this.getCliSettings(accountId, managerId, cli)).known_config_options;
-      const choice = resolveSessionSetting(options, setting, raw);
-      session = await this.setConfigOption(accountId, userId, managerId, cli, sessionId, choice.config_id, choice.value, { rememberDefault: false });
-      applied.push({ setting, ...choice });
+    for (const { checkedForModel, ...change } of planned) {
+      session = await this.setConfigOption(accountId, userId, managerId, cli, sessionId, change.config_id, change.value, { rememberDefault: false, checkedForModel });
+      applied.push(change);
     }
     return { applied, session: session! };
+  }
+
+  /**
+   * 이 세션이 effort 를 바꿀 때의 선택지 — 세션이 그때 쓰는 모델의 것이다(모델마다 다르다). 같은 요청이 모델을 바꿨으면 그
+   * 모델, 살아 있는 세션이면 null(그 세션의 선택지가 정확하다), 아니면 이 세션이 고정해 둔 모델 → 새 세션 기본 모델.
+   * 목록은 effort 피커와 같은 출처(HostModelsService.effortsFor)다. 그 출처가 그 모델을 모르면 null — 예전처럼 세션·저장된
+   * 선택지로 확인한다. 모델이 effort 를 받지 않으면 그렇다고 거절한다.
+   */
+  private async effortChoicesForSession(accountId: string, managerId: string, cli: string, sessionId: string,
+    options: AgentSessionConfigOption[], changedModel: string | null, live: boolean): Promise<{ option: AgentSessionConfigOption } | null> {
+    if (!changedModel && live) return null;
+    const catalog = this.hostModels.effortsFor(managerId, cli);
+    if (!catalog) return null;
+    let model = changedModel;
+    if (!model) {
+      const modelOption = options.find((o) => o.category === 'model');
+      const binding = await this.dataSource.getRepository(AgentSessionExecution).findOne({ where: { manager_id: managerId, cli, session_id: sessionId } });
+      const defaults = binding && binding.account_id === accountId
+        ? this.parseDefaults(binding.config_defaults)
+        : await this.configDefaultsFor(accountId, managerId, cli) || {};
+      const pinned = modelOption ? defaults[modelOption.config_id] : undefined;
+      model = typeof pinned === 'string' && pinned ? pinned : null;
+    }
+    const name = options.find((o) => o.category === 'thought_level')?.name;
+    const option = effortOptionFor(catalog, model, name);
+    if (!option) return null;
+    if (!option.options.length) {
+      throw new AgentSessionError(409, 'setting_unsupported', `${model ? `Model "${model}"` : 'This session\'s model'} offers no effort choice.`);
+    }
+    return { option };
   }
 
   async cancel(accountId: string, userId: string, managerId: string, cli: string, sessionId: string): Promise<AgentSessionLiveSnapshot> {

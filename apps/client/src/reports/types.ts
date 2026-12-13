@@ -1,5 +1,7 @@
 /** Reports (docs/reports.md) — shapes of /api/reports. */
 
+import type { HostModelsView } from '../cli/hostModels';
+
 export type ReportAccess = 'owner' | 'edit' | 'view';
 export type ReportScheduleKind = 'daily' | 'weekly' | 'monthly' | 'cron';
 export type ReportStatus = 'running' | 'succeeded' | 'failed';
@@ -23,8 +25,8 @@ export interface ReportTopic {
   schedule: ReportSchedule;
   /** Plain-English cadence from the server ("every Mon at 09:00 (Asia/Seoul)") — the screen builds its own. */
   schedule_label: string;
-  /** `<Host>/<label>`, CLI and model of the writer agent. */
-  agent: { label: string; cli: string; model: string | null } | null;
+  /** `<Host>/<label>`, CLI, model and effort of the writer agent. */
+  agent: { label: string; cli: string; model: string | null; effort?: string | null } | null;
   enabled: boolean;
   next_run_at: string | null;
   last_run_at: string | null;
@@ -90,7 +92,23 @@ export interface ReportTopicInput {
   instructions?: string;
   schedule?: ReportScheduleInput;
   agent_runtime?: Record<string, any>;
+  /** The writer's CLI, model and effort — what an editor (not only the owner) may change. */
+  agent_settings?: ReportAgentSettings;
   enabled?: boolean;
+}
+
+export interface ReportAgentSettings {
+  cli: string;
+  model: string | null;
+  effort: string | null;
+}
+
+/** `GET /api/reports/topics/:id/agent-choices` — the writer's Runtime Host lists, for editors. */
+export interface ReportAgentChoices {
+  host: { id: string; name: string; online: boolean };
+  clis: string[];
+  models: HostModelsView | null;
+  current: ReportAgentSettings;
 }
 
 /** `report_update` SSE — one per user who can read the topic. Success/failure carry the notification text. */

@@ -31,7 +31,10 @@ test('a saved template can be loaded and edited without changing the original', 
   const originalList = api.listAgentTemplates;
   const originalModels = api.getHostModels;
   api.listAgentTemplates = async () => [template];
-  api.getHostModels = async () => ({ models: { codex: ['saved-model', 'other-model'] }, effort_options: { codex: [{ model: 'saved-model', config_id: 'reasoning', options: [{ value: 'high', label: 'High' }, { value: 'medium', label: 'Medium' }] }, { model: 'other-model', config_id: 'reasoning', options: [{ value: 'low', label: 'Low' }] }] }, labels: {}, refreshed_at: new Date().toISOString() });
+  api.getHostModels = async () => ({ models: { codex: ['saved-model', 'other-model', 'third-model'] }, labels: {}, refreshed_at: new Date().toISOString(), efforts: {
+    codex: { config_id: 'reasoning', models: { 'saved-model': ['medium', 'high'], 'other-model': ['low'], 'third-model': ['low', 'medium'] },
+      default_model: 'saved-model', labels: { low: 'Low', medium: 'Medium', high: 'High' }, default_value: null, coverage: 'all_models' },
+  } });
   let latest;
   function Form() {
     const [value, setValue] = React.useState({ host_id: '', cli: '', model: null, effort: null, runtime_config: { strategy: 'single', permission_mode: 'approve' } });
@@ -61,9 +64,13 @@ test('a saved template can be loaded and edited without changing the original', 
   assert.equal(picker.value, '');
   assert.equal(latest.host_id, 'template-host');
   assert.equal(latest.effort, 'medium', 'clearing the template preserves edited execution settings');
+  assert.deepEqual([...effort.options].map(o => o.value), ['', 'medium', 'high'], 'the saved model lists its own levels');
   const model = [...document.querySelectorAll('select')].find((input) => input.value === 'saved-model');
+  act(() => { model.value = 'third-model'; model.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  assert.equal(latest.effort, 'medium', 'a level the new model also offers stays');
+  assert.deepEqual([...effort.options].map(o => o.value), ['', 'low', 'medium'], 'the list is the new model’s');
   act(() => { model.value = 'other-model'; model.dispatchEvent(new window.Event('change', { bubbles: true })); });
-  assert.equal(latest.effort, null, 'switching model clears effort from the previous model');
+  assert.equal(latest.effort, null, 'a level the new model lacks falls back to the CLI default');
   assert.deepEqual([...effort.options].map(o => o.value), ['', 'low']);
   assert.equal(document.querySelectorAll('input[aria-label="Effort"]').length, 0);
 });
@@ -107,13 +114,14 @@ test('Hosts registers a named Agent template and exposes it for editing', async 
   assert.equal(document.querySelector(`input[aria-label="${ui("템플릿 이름")}"]`).value, 'Code review');
 });
 
-test('unreported effort stays a dropdown with default and a disabled saved value, never guessed choices', () => {
+test('a saved effort the host does not list stays visible and selectable; no guessed choices', () => {
   const markup = renderToStaticMarkup(React.createElement(RuntimeSelectionFields, {
     value: { host_id: 'unknown-host', cli: 'codex', model: 'unknown-model', effort: 'old-effort', runtime_config: { strategy: 'single', permission_mode: 'approve' } },
     hosts: [{ id: 'unknown-host', name: 'Host', clis: ['codex'] }], onChange() {},
   }));
   assert.match(markup, /<select[^>]*aria-label="Effort"/);
-  assert.match(markup, /<option value="old-effort" disabled="" selected="">/);
-  assert.match(markup, uiPattern("이 Host·CLI·모델의 Effort 선택지가 아직 보고되지 않았습니다. 해당 모델로 세션을 연결한 뒤 새로고침하세요."));
+  assert.match(markup, /<option value="old-effort" selected="">/);
+  assert.doesNotMatch(markup, /<option value="old-effort" disabled/);
+  assert.match(markup, uiPattern('Effort 선택지를 불러오는 중…'));
   assert.doesNotMatch(markup, /<input[^>]*value="old-effort"/);
 });

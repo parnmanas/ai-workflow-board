@@ -721,6 +721,14 @@ export abstract class CliAdapter {
   }
 
   /**
+   * Model id → the effort levels a session on that model accepts, for CLIs that can list them without a
+   * session (opencode's model variants). Shipped as the heartbeat's `available_model_efforts`. Claude and
+   * codex leave it out: their per-model levels come from the new-session options probe (`session_options`).
+   * Same best-effort contract as {@link listModels}.
+   */
+  listModelEfforts?(): Promise<Record<string, string[]>>;
+
+  /**
    * Env-var name the underlying CLI consults to override its config home
    * directory. Manager uses this to point each managed agent at its own
    * `<MANAGER_HOME>/agents/<id>/cli-home/` so per-agent CLI state

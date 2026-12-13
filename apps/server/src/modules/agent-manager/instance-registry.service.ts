@@ -193,6 +193,9 @@ export interface InstanceRecord {
   // model ids), gathered via each adapter's listModels() at boot. Powers the
   // per-agent model selector in the admin UI. Older managers leave undefined.
   available_models?: Record<string, string[]>;
+  // cliType → (모델 id → effort 단계) — 세션 없이 그것을 알려 주는 CLI(opencode 의 variants)만. HostModelsService 가
+  // 그 host×cli 의 effort 선택지를 만들 때 쓴다. 구버전 매니저는 보내지 않는다.
+  available_model_efforts?: Record<string, Record<string, string[]>>;
   // 위 목록을 매니저가 마지막으로 재열거한 시각(ISO). 클라이언트가 오래된 목록을 자동
   // 갱신하는 근거. 구버전 매니저는 보내지 않는다(= 항상 오래된 것으로 취급).
   available_models_at?: string;

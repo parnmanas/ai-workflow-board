@@ -221,9 +221,9 @@ test('new sessions use model-specific effort dropdowns and persist the ACP confi
     { config_id: 'reasoning', category: 'thought_level', type: 'select', current_value: 'high', options: [{ value: 'high', name: 'High' }] },
   ] };
   const calls = stubSettingsApi(t, { settings });
-  api.getHostModels = async () => ({ models: { codex: ['gpt-a', 'gpt-b'] }, labels: {}, refreshed_at: new Date().toISOString(), effort_options: {
-    codex: [{ model: 'gpt-a', config_id: 'reasoning', options: [{ value: 'high', label: 'High' }] },
-      { model: 'gpt-b', config_id: 'reasoning', options: [{ value: 'low', label: 'Low' }] }],
+  api.getHostModels = async () => ({ models: { codex: ['gpt-a', 'gpt-b'] }, labels: {}, refreshed_at: new Date().toISOString(), efforts: {
+    codex: { config_id: 'reasoning', models: { 'gpt-a': ['high'], 'gpt-b': ['low'] }, default_model: 'gpt-a',
+      labels: { high: 'High', low: 'Low' }, default_value: null, coverage: 'all_models' },
   } });
   let view;
   t.after(() => { view?.unmount(); dom.cleanup(); });
@@ -243,13 +243,16 @@ test('new sessions use model-specific effort dropdowns and persist the ACP confi
   assert.equal(calls.open.length, 1);
 });
 
-test('switching to an unreported model clears remembered effort before starting the session', async (t) => {
+test('switching to a model without effort clears remembered effort before starting the session', async (t) => {
   const dom = setupDom();
   const settings = { ...SETTINGS, default_config: { model: 'gpt-a', reasoning: 'high' }, known_config_options: [
     ...SETTINGS.known_config_options,
     { config_id: 'reasoning', category: 'thought_level', type: 'select', current_value: 'high', options: [{ value: 'high', name: 'High' }] },
   ] };
   const calls = stubSettingsApi(t, { settings });
+  api.getHostModels = async () => ({ models: { codex: ['gpt-a', 'gpt-b'] }, labels: {}, refreshed_at: new Date().toISOString(), efforts: {
+    codex: { config_id: 'reasoning', models: { 'gpt-a': ['high'], 'gpt-b': [] }, default_model: 'gpt-a', labels: {}, default_value: null, coverage: 'all_models' },
+  } });
   let view;
   t.after(() => { view?.unmount(); dom.cleanup(); });
   view = mount(render({ hosts: fleet(), initialManagerId: 'm-rolf', initialCli: 'codex' }));

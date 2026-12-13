@@ -162,6 +162,31 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     assert.ok(!events.some(e => e.config_id === 'approval'));
   });
 
+  await t.test('an effort is checked against the model the same call switches to, and nothing is applied when it is refused', async () => {
+    // The host lists each model's levels (here on the heartbeat, as opencode does; claude/codex probes carry them per model).
+    const beat = await fetch(`${base}/api/agent/instance-heartbeat`, {
+      method: 'POST', headers: { 'X-Agent-Key': first.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instance_id: `inst-${first.id}`, agent_id: first.id, host_id: first.id, mode: 'manager',
+        hostname: 'first', plugin_version: 'test', cli: 'codex', cli_adapters: ['codex'], acp_session_clis: ['codex'],
+        pid: 4242, started_at: new Date().toISOString(),
+        available_model_efforts: { codex: { 'saved-model': ['low', 'medium', 'high'], 'fast-model': ['low', 'xhigh'] } } }),
+    });
+    assert.ok(beat.ok, await beat.text());
+    const settings = (args) => client.callTool('update_session_settings', { cli: 'codex', session_id: source.session_id, ...args });
+    const before = events.length;
+    // The live session still shows saved-model's levels (low/medium/high) — xhigh is fast-model's.
+    const changed = await settings({ model: 'fast-model', effort: 'xhigh' });
+    assert.deepEqual(changed.applied?.map((a) => [a.setting, a.value]), [['model', 'fast-model'], ['effort', 'xhigh']], JSON.stringify(changed));
+    assert.deepEqual(events.slice(before).map((e) => [e.op, e.config_id, e.config_value]), [
+      ['set_config_option', 'model', 'fast-model'], ['set_config_option', 'reasoning_effort', 'xhigh'],
+    ]);
+    const mid = events.length;
+    const refused = await settings({ model: 'fast-model', effort: 'medium' });
+    denied(refused, 'config_value_invalid');
+    assert.match(refused.error.error, /Choose one of: low \(Low\), xhigh\./, 'the choices of the model it would switch to');
+    assert.equal(events.length, mid, 'a refused effort leaves the model unchanged too');
+  });
+
   await t.test('open_session applies model and effort to the new session and still returns it when a value is refused', async () => {
     const opened = await open({ cwd: '/settings', model: 'fast-model', effort: 'low' });
     assert.equal(opened.status, 'ready', JSON.stringify(opened));

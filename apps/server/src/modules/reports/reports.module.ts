@@ -1,8 +1,9 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { SharedServicesModule } from '../../services/shared-services.module';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { ChatRoomsModule } from '../chat-rooms/chat-rooms.module';
+import { AgentManagerModule } from '../agent-manager/agent-manager.module';
 import { ReportsController } from './reports.controller';
 import { ReportService } from './report.service';
 
@@ -12,7 +13,8 @@ import { ReportService } from './report.service';
  * message through RoomMessagingService, the same dispatch as QA / Automation.
  */
 @Module({
-  imports: [SharedServicesModule, ChatRoomsModule],
+  // AgentManagerModule: the writer's model and effort lists (HostModelsService, the one source of every agent form).
+  imports: [SharedServicesModule, ChatRoomsModule, forwardRef(() => AgentManagerModule)],
   controllers: [ReportsController],
   providers: [AuthGuard, PermissionGuard, ReportService],
   exports: [ReportService],

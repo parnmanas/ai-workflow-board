@@ -1338,7 +1338,11 @@ export interface AgentSessionConfigOptionPatch {
   category: string;
   type: string;
   current_value: string | boolean | null;
-  options: Array<{ value: string; name: string; description?: string; group?: string }>;
+  /**
+   * `efforts`: on a `model` choice, the effort levels a session on that model accepts, as the adapter
+   * listed them (server host-models.service.ts builds every effort picker from these).
+   */
+  options: Array<{ value: string; name: string; description?: string; group?: string; efforts?: string[] }>;
 }
 
 export interface AgentSessionAuthPatch {

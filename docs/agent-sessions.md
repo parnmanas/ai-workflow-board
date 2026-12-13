@@ -54,7 +54,10 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
 - 값은 세션이 알려 준 선택지(category `model`·`thought_level`)에서 고른다. value 그대로, 대소문자를 무시한 value,
   표시 이름(공백·`-`·`_` 무시) 순으로 맞추고, 맞는 것이 없으면 고를 수 있는 값 목록을 오류로 돌려준다.
   세션이 살아 있지 않으면 그 Host×CLI 에 캐시된 선택지로 고르고, 화면처럼 세션을 띄워 적용한다.
-- 모델을 먼저 바꾼다(모델마다 effort 선택지가 다르다). 반환값의 `applied`가 실제로 고른 value·표시 이름이다.
+- 모델을 먼저 바꾼다(모델마다 effort 선택지가 다르다). effort 는 **그 세션이 쓸 모델**의 단계로 확인한다: 같은 호출이 바꾸는
+  모델 → 살아 있는 세션이면 그 세션의 선택지 → 아니면 세션에 고정된 모델(없으면 새 세션 기본 모델). 단계는 effort 피커와 같은
+  출처(`HostModelsService.effortsFor`, 아래 "Effort 선택지")다. 모든 값을 먼저 확인하고 적용한다 — effort 가 거절되면 모델도
+  바꾸지 않는다. 반환값의 `applied`가 실제로 고른 value·표시 이름이다.
 - 화면에서 고른 값은 그 Host×CLI 의 새 세션 기본값으로도 기억되지만, 에이전트가 바꾼 값은 그 세션의 실행
   snapshot에만 남는다 — 사람이 저장한 기본값을 에이전트가 바꾸지 않는다.
 - 권한 모드(category `mode`)·credential·프롬프트는 이 도구로 바꿀 수 없다. 경계는 `open_session`과 같다: full-scope
@@ -1089,6 +1092,31 @@ model 설정 id·현재값은 두고, 선택지와 이름만 호스트 목록으
 `useHostModels()` 훅 / `POST /api/agent-manager/hosts/:id/models/refresh`(Refresh 버튼은 `{ "force": true }`) 경로다.
 모델 선택기 아래에는 목록의 출처(어댑터·확인 시각)와 마지막 확인 실패 이유가 한 줄로 보인다. 자세한 규칙은
 `docs/cli-modules.md` → "모델 목록".
+
+## Effort 선택지
+
+Effort 가 보이는 모든 화면(새 세션, Agent 템플릿, 채팅 참여자·설정, 티켓 생성·담당자, 팀·로스터, 보고서 작성자, 자동화, Action,
+QA·보안 실행, 마케팅, 프로젝트, 스킬, 비즈니스 실행·메일)은 `EffortSelect`(`RuntimeSelectionFields` 안) **하나**로 그리고,
+MCP `open_session`·`update_session_settings` 도 같은 값을 본다. 세션 헤더의 Effort 는 그 세션 어댑터의 선택지(`config_options`)다.
+
+- **출처는 모델 목록과 같은 답이다**(`HostModelsView.efforts[cli]`, 서버 `host-effort-options.ts`). 모델마다 새 세션이 받는 단계:
+  - claude · codex: 매니저의 새 세션 probe(`session_options`)가 어댑터에 **AIR 클라이언트로** 묻는다
+    (`clientCapabilities._meta.jetbrains.air`). 그러면 claude-agent-acp · codex-acp 가 모델 선택지마다
+    `_meta.jetbrains.air.reasoningEfforts.values` 를 싣고, 매니저가 그것을 선택지의 `efforts` 로 옮긴다. effort 단계가 없는 모델은
+    `efforts` 가 없다(= 받지 않는다). capability `recommendedValue` 는 선언하지 않는다 — 선언하면 claude 의 `default` 행이 사라진다.
+  - opencode: ACP 에 `session/options` 가 없어 매니저가 `opencode models --verbose` 의 모델별 `variants` 를 하트비트
+    `available_model_efforts` 로 올린다(`default` 는 빼고). 설정 id 는 그 호스트의 세션 보고에서 안다.
+  - 구버전 매니저: 답이 있던 모델 하나의 단계만 안다(`coverage: current_model`) — 다른 모델은 "매니저를 업데이트하세요".
+  - 갱신 시점도 모델 목록과 같다: CLI·어댑터·로그인·backend 변경, 6시간, Refresh.
+- 피커: 첫 줄은 언제나 "CLI 기본값"(어댑터 자신의 `default` 단계도 이것으로 보인다), 그 아래 고른 모델의 단계. 모델 "CLI 기본값" 은
+  새 세션의 기본 모델 단계다. 모델을 바꾸면 목록이 그 모델의 것으로 바뀌고, 새 모델에도 있는 단계는 유지·없는 단계는 CLI 기본값으로
+  돌아간다. 저장된 값이 목록에 없으면 "(이 모델 목록에 없음)" 으로 보이고 그대로 고를 수 있다.
+- 고를 것이 없으면 이유를 한 줄로 보인다: 불러오는 중 / 이 CLI 실행은 Effort 를 받지 않음(세션이 아닌 실행에서 opencode 등) /
+  CLI 에 Effort 없음 / 모델이 Effort 를 받지 않음 / 모델을 고르면 나옴 / 호스트 목록에 없는 모델 / 매니저가 구버전 /
+  세션을 한 번 열어야 설정 id 를 안다.
+- 실행: 세션은 `config_defaults[<config_id>]` → `session/set_config_option`(어댑터가 내놓지 않은 값은 매니저가 건너뛴다).
+  세션이 아닌 실행(보고서·자동화·팀 …)은 RuntimeSpec `runtime_config.extra.effort` → claude `--effort`(CLI `--help` 가 나열한
+  단계만 넘긴다. 예전처럼 `xhigh` 를 `max` 로 바꾸지 않는다), codex `-c model_reasoning_effort=…`.
 
 
 ### OpenCode history query size and failures

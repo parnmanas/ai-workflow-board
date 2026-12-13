@@ -112,6 +112,9 @@ Runtime Hosts·MCP `open_session`)은 바꾸지 않는다 — 서버(`noteObserv
 
 하트비트의 `available_models`(어댑터 `listModels()` 열거, 부팅·15분마다·`refresh_available_models` 커맨드 때)는
 세션을 열 수 없는 CLI 와 구버전 매니저를 위한 마지막 출처다. 세션을 여는 CLI 는 probe 답이 있으면 쓰지 않는다.
+같은 열거가 어댑터 `listModelEfforts()` 로 모델별 effort 단계를 `available_model_efforts` 에 싣는다(지금은 opencode —
+`opencode models --verbose` 의 `variants`). claude · codex 의 단계는 probe 답의 모델 선택지마다 온다. effort 의 출처 전체는
+`docs/agent-sessions.md` → "Effort 선택지".
 
 claude 는 두 출처가 **같은 바이너리**를 본다: 하트비트 스캔도, 세션(ACP 어댑터)도 장비의 `claude` 다 —
 어댑터가 SDK 와 함께 번들한 claude 가 아니라(`clis/claude/session-executable.ts`, 장비의 것이 번들보다

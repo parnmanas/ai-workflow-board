@@ -154,7 +154,11 @@ export interface AgentSessionConfigOption {
   category: string;
   type: 'select' | 'boolean' | string;
   current_value: string | boolean | null;
-  options: Array<{ value: string; name: string; description?: string; group?: string }>;
+  /**
+   * `efforts`: on a `model` choice, the effort levels a session on that model accepts — the adapter lists them
+   * per model when the manager's new-session probe asks (host-effort-options.ts builds every effort picker from them).
+   */
+  options: Array<{ value: string; name: string; description?: string; group?: string; efforts?: string[] }>;
 }
 
 /** 어댑터가 `available_commands_update` 로 알려 준 slash command. 프롬프트 텍스트에 `/name …` 로 실어 보낸다. */

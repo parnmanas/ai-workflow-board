@@ -44,6 +44,12 @@ export class ReportsController {
     return this.reports.updateTopic(await this.principal(req), id, body && typeof body === 'object' ? body : {});
   }
 
+  /** CLIs, models and effort levels of the writer's Runtime Host — for anyone who may edit the topic. */
+  @Get('topics/:id/agent-choices') @Header('Cache-Control', 'no-store')
+  async agentChoices(@Param('id') id: string, @Req() req: any) {
+    return this.reports.agentChoices(await this.principal(req), id);
+  }
+
   @Delete('topics/:id')
   async deleteTopic(@Param('id') id: string, @Req() req: any) {
     return this.reports.deleteTopic(await this.principal(req), id);

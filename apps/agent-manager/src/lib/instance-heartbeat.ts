@@ -88,6 +88,9 @@ export interface InstanceMeta {
   // 배선되면 정적 값보다 우선하고, 다른 provider 들과 같은 best-effort 계약을
   // 따른다(throw 하면 정적 스냅샷으로 접고 하트비트는 계속 돈다).
   availableModelsProvider?: (() => Record<string, string[]> | null) | null;
+  // 같은 열거가 본 모델별 effort 단계(cliType → (모델 id → 단계)) — 세션 없이 그것을 알려 주는 CLI
+  // (opencode 의 variants)만 들어 있다. 서버 HostModelsService 가 effort 선택지를 만들 때 쓴다.
+  availableModelEffortsProvider?: (() => Record<string, Record<string, string[]>> | null) | null;
   // 위 목록을 마지막으로 재열거한 시각(ISO). 서버/클라이언트가 "오래된 목록" 을 판정해
   // 자동 갱신하는 근거. 없으면 필드를 싣지 않는다(구버전과 같은 모양).
   availableModelsAtProvider?: (() => string | null) | null;
@@ -336,6 +339,8 @@ export interface InstanceHeartbeatPayload {
   // cliType → model ids each installed CLI accepts. Gathered once at boot.
   // Older AWB servers ignore it; newer ones expose it for the model selector.
   available_models?: Record<string, string[]>;
+  // cliType → (model id → effort levels) for CLIs that list them without a session (opencode variants).
+  available_model_efforts?: Record<string, Record<string, string[]>>;
   // ST-4 — populated when InstanceMeta carries a managedAgents snapshot.
   agent_ids?: string[];
   working_dirs?: string[];
@@ -435,6 +440,7 @@ export class InstanceHeartbeat {
         ? meta.availableModels
         : null;
     const availableModelsProvider = meta?.availableModelsProvider ?? null;
+    const availableModelEffortsProvider = meta?.availableModelEffortsProvider ?? null;
     const availableModelsAtProvider = meta?.availableModelsAtProvider ?? null;
     const cliVersionsProvider = meta?.cliVersionsProvider ?? null;
     const cliLatestVersionsProvider = meta?.cliLatestVersionsProvider ?? null;
@@ -586,6 +592,14 @@ export class InstanceHeartbeat {
           models = availableModels;
         }
       }
+      let modelEfforts: Record<string, Record<string, string[]>> | null = null;
+      try {
+        const live = availableModelEffortsProvider?.() ?? null;
+        modelEfforts = live && typeof live === 'object' ? live : null;
+      } catch (err: any) {
+        log(`Instance heartbeat: model-efforts provider failed: ${err?.message ?? err}`);
+        modelEfforts = null;
+      }
       let modelsAt: string | null = null;
       try {
         modelsAt = availableModelsAtProvider?.() ?? null;
@@ -663,6 +677,7 @@ export class InstanceHeartbeat {
         ...(agentIds.length ? { agent_ids: agentIds } : {}),
         ...(workingDirs.length ? { working_dirs: workingDirs } : {}),
         ...(models && Object.keys(models).length ? { available_models: models } : {}),
+        ...(modelEfforts && Object.keys(modelEfforts).length ? { available_model_efforts: modelEfforts } : {}),
         ...(modelsAt ? { available_models_at: modelsAt } : {}),
         ...(cliVersions && Object.keys(cliVersions).length ? { cli_versions: cliVersions } : {}),
         ...(cliLatestVersions && Object.keys(cliLatestVersions).length

@@ -113,15 +113,37 @@ test('isHostModelsStale: 시각이 없거나 오래됐으면 stale', () => {
   assert.equal(isHostModelsStale(view(new Date(now - HOST_MODELS_STALE_MS - 1).toISOString()), now), true);
 });
 
-test('effort reports match only the selected CLI/model; missing, empty and CLI default stay distinct', async () => {
-  const { hostEffortReport } = await import('../src/cli/hostEfforts.ts');
-  const reported = { model: 'm1', config_id: 'thinking', options: [{ value: 'high', label: 'High' }] };
-  const absent = { model: 'm2', config_id: null, options: [] };
-  const view = { effort_options: { cli: [reported, absent] } };
-  assert.equal(hostEffortReport(view, 'cli', 'm1'), reported);
-  assert.equal(hostEffortReport(view, 'cli', 'm2'), absent);
-  assert.equal(hostEffortReport(view, 'cli', 'unknown'), null);
-  assert.equal(hostEffortReport(view, 'cli', null), null);
-  assert.equal(hostEffortReport(view, 'different-cli', 'm1'), null);
-  assert.equal(hostEffortReport(null, 'cli', 'm1'), null);
+test('effort choices are the chosen model’s levels; unknown, none and CLI default each say why', async () => {
+  const { hostEffortChoices } = await import('../src/cli/hostEfforts.ts');
+  const catalog = { config_id: 'effort', models: { m1: ['low', 'high'], m2: [] }, default_model: 'm1', labels: { high: 'High' }, default_value: 'default', coverage: 'all_models' };
+  const view = { efforts: { cli: catalog } };
+  const values = (choices) => choices.options.map((o) => o.value);
+  assert.deepEqual(values(hostEffortChoices(view, 'cli', 'm1')), ['low', 'high']);
+  assert.deepEqual(hostEffortChoices(view, 'cli', 'm1').options[1], { value: 'high', label: 'High' }, 'the adapter’s name when it gave one');
+  assert.deepEqual(values(hostEffortChoices(view, 'cli', null)), ['low', 'high'], 'CLI default model → its levels');
+  assert.equal(hostEffortChoices(view, 'cli', 'm2').note, 'model_none');
+  assert.equal(hostEffortChoices(view, 'cli', 'unknown').note, 'model_unknown');
+  assert.equal(hostEffortChoices(view, 'other', 'm1').note, 'cli_none');
+  assert.equal(hostEffortChoices(null, 'cli', 'm1').note, 'loading');
+  assert.equal(hostEffortChoices(view, 'cli', 'm1', { launch: false }).note, 'launch_unsupported');
+  assert.equal(hostEffortChoices({ efforts: { cli: { ...catalog, default_model: null } } }, 'cli', null).note, 'choose_model');
+  assert.equal(hostEffortChoices({ efforts: { cli: { ...catalog, coverage: 'current_model' } } }, 'cli', 'unknown').note, 'manager_old');
+  assert.equal(hostEffortChoices({ efforts: { cli: { ...catalog, config_id: null } } }, 'cli', 'm1', { session: true }).note, 'no_session_yet');
+  assert.deepEqual(values(hostEffortChoices({ efforts: { cli: { ...catalog, config_id: null } } }, 'cli', 'm1')), ['low', 'high'], 'a launch flag needs no setting id');
+  assert.deepEqual(values(hostEffortChoices({ efforts: { cli: { ...catalog, models: { m1: ['default', 'low'] } } } }, 'cli', 'm1')), ['low'], 'the adapter’s own “no pin” level is CLI default');
+});
+
+test('a model change keeps an effort the new model offers and drops one it lacks', async () => {
+  const { effortAfterModelChange, effortPickerValue } = await import('../src/cli/hostEfforts.ts');
+  const view = { efforts: { cli: { config_id: 'effort', models: { a: ['low', 'xhigh'], b: ['low'], c: [] }, default_model: 'a', labels: {}, default_value: 'default', coverage: 'all_models' } } };
+  assert.equal(effortAfterModelChange(view, 'cli', 'b', 'low'), 'low');
+  assert.equal(effortAfterModelChange(view, 'cli', 'b', 'xhigh'), null);
+  assert.equal(effortAfterModelChange(view, 'cli', 'c', 'low'), null);
+  assert.equal(effortAfterModelChange(view, 'cli', null, 'xhigh'), 'xhigh', 'CLI default model = the default model’s levels');
+  assert.equal(effortAfterModelChange(view, 'cli', 'unlisted', 'xhigh'), 'xhigh', 'nothing says it is wrong');
+  assert.equal(effortAfterModelChange(view, 'other', 'b', 'low'), null, 'the CLI takes no effort');
+  assert.equal(effortAfterModelChange(null, 'cli', 'b', 'xhigh'), 'xhigh', 'lists not loaded yet');
+  assert.equal(effortPickerValue('default', { default_value: 'default' }), '');
+  assert.equal(effortPickerValue('high', { default_value: 'default' }), 'high');
+  assert.equal(effortPickerValue(null, { default_value: null }), '');
 });

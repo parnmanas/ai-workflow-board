@@ -34,7 +34,10 @@ function firstVersionLine(output: string): string | null {
 export async function runCapturedCommand(
   command: string,
   args: string[],
+  options: { timeoutMs?: number; maxOutput?: number } = {},
 ): Promise<CapturedCommandResult> {
+  const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
+  const maxOutput = options.maxOutput ?? MAX_PROBE_OUTPUT;
   return new Promise((resolve) => {
     let settled = false;
     let output = '';
@@ -53,8 +56,8 @@ export async function runCapturedCommand(
       started = true;
     });
     const append = (chunk: Buffer | string) => {
-      if (output.length >= MAX_PROBE_OUTPUT) return;
-      output += String(chunk).slice(0, MAX_PROBE_OUTPUT - output.length);
+      if (output.length >= maxOutput) return;
+      output += String(chunk).slice(0, maxOutput - output.length);
     };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
@@ -82,7 +85,7 @@ export async function runCapturedCommand(
         reason: 'probe_timeout',
         output,
       });
-    }, PROBE_TIMEOUT_MS);
+    }, timeoutMs);
     timer.unref?.();
   });
 }

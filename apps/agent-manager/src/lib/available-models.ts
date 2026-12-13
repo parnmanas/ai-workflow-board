@@ -16,6 +16,19 @@ export const AVAILABLE_MODELS_REFRESH_MS = 15 * 60 * 1000;
 
 export interface ModelListingAdapter {
   listModels(): Promise<string[]>;
+  /**
+   * 모델 id → 그 모델로 연 세션이 받는 effort 단계. 세션 없이 그것을 알려 주는 CLI 만 구현한다(opencode 의
+   * variants). claude · codex 의 모델별 effort 는 새 세션 선택지 probe(`session_options`)가 어댑터에서 받는다.
+   */
+  listModelEfforts?(): Promise<Record<string, string[]>>;
+}
+
+/** 마지막 열거가 본 cli → (모델 id → effort 단계). 하트비트 `available_model_efforts` 로 실린다. */
+let gatheredEfforts: Record<string, Record<string, string[]>> = {};
+
+/** 마지막 {@link gatherAvailableModels} 가 모은 모델별 effort(없으면 빈 객체). */
+export function gatheredModelEfforts(): Record<string, Record<string, string[]>> {
+  return gatheredEfforts;
 }
 
 export interface GatherAvailableModelsDeps {
@@ -46,15 +59,35 @@ export async function gatherAvailableModels(
   const logger = deps.logger ?? log;
 
   const availableModels: Record<string, string[]> = {};
+  const efforts: Record<string, Record<string, string[]>> = {};
   await Promise.all(
     cliTypes.map(async (cli) => {
-      try {
-        const models = await adapterFor(cli).listModels();
-        if (Array.isArray(models) && models.length) availableModels[cli] = models;
-      } catch (err: any) {
-        logger(`listModels failed for cli=${cli}: ${err?.message ?? err}`);
+      const adapter = adapterFor(cli);
+      await Promise.all([
+        (async () => {
+          try {
+            const models = await adapter.listModels();
+            if (Array.isArray(models) && models.length) availableModels[cli] = models;
+          } catch (err: any) {
+            logger(`listModels failed for cli=${cli}: ${err?.message ?? err}`);
+          }
+        })(),
+        (async () => {
+          if (typeof adapter.listModelEfforts !== 'function') return;
+          try {
+            const byModel = await adapter.listModelEfforts();
+            if (byModel && typeof byModel === 'object' && Object.keys(byModel).length) efforts[cli] = byModel;
+          } catch (err: any) {
+            logger(`listModelEfforts failed for cli=${cli}: ${err?.message ?? err}`);
+          }
+        })(),
+      ]);
+      // 모델은 열거했는데 effort 를 못 읽었다 — 화면은 "모름" 으로 보이니 이유를 남긴다(미설치는 둘 다 비어 조용하다).
+      if (typeof adapter.listModelEfforts === 'function' && availableModels[cli] && !efforts[cli]) {
+        logger(`listModelEfforts listed no models for cli=${cli} although listModels found ${availableModels[cli].length}`);
       }
     }),
   );
+  gatheredEfforts = efforts;
   return availableModels;
 }

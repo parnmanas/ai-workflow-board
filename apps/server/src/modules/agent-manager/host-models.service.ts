@@ -1,4 +1,4 @@
-import { effortReportFromConfigOptions, type HostEffortReport } from './host-effort-options';
+import { effortCatalogFromConfigOptions, type HostEffortCatalog } from './host-effort-options';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -42,8 +42,6 @@ import { activityEvents } from '../../services/activity.service';
  * 쓴다. 살아 있는 세션의 선택지는 **그 세션의 것**이고(세션 화면 드롭다운), 호스트 목록을 바꾸지 않는다.
  */
 export interface HostModelsView {
-  /** ACP effort choices, scoped to the model that actually reported them. */
-  effort_options: Record<string, HostEffortReport[]>;
   manager_agent_id: string;
   manager_name: string;
   is_online: boolean;
@@ -59,6 +57,11 @@ export interface HostModelsView {
   labels: Record<string, Record<string, string>>;
   /** cli → 그 목록이 어디서 언제 왔는가. 목록이 왜 그런지 화면이 설명할 수 있게. */
   catalogs: Record<string, HostCatalogInfo>;
+  /**
+   * cli → 모델마다 고를 수 있는 effort(host-effort-options.ts). 모델 목록과 같은 답에서 만든다 — effort 피커와 MCP 가
+   * 모두 이 값을 본다. effort 를 아무도 알려 주지 않은 CLI 는 키가 없다.
+   */
+  efforts: Record<string, HostEffortCatalog>;
 }
 
 export interface HostCatalogInfo {
@@ -333,14 +336,13 @@ export class HostModelsService implements OnModuleInit, OnModuleDestroy {
         const at = meta.at ? Date.parse(meta.at) : NaN;
         return { row, meta, time: Number.isFinite(at) ? at : new Date(row.updated_at).getTime() || 0 };
       }).sort((a, b) => b.time - a.time);
-      const efforts = new Map<string, HostEffortReport>();
+      const effortConfigIds = new Map<string, string>();
       const byKey = new Map<string, ReportedCatalog>();
       for (const { row, meta } of rows) {
-        const report = effortReportFromConfigOptions(row.known_config_options);
-        if (report) {
-          const effortKey = JSON.stringify([row.manager_id, row.cli, report.model]);
-          if (!efforts.has(effortKey)) efforts.set(effortKey, report);
-        }
+        // 목록에 effort 설정이 없는 행(지금 모델이 effort 를 안 받는다)도 있다 — 그 CLI 의 config id 는 다른 행에서 안다.
+        const configId = effortCatalogFromConfigOptions(row.known_config_options)?.config_id;
+        const idKey = this.observedKey(row.manager_id, row.cli);
+        if (configId && !effortConfigIds.has(idKey)) effortConfigIds.set(idKey, configId);
         const models = modelIdsFromConfigOptions(row.known_config_options);
         if (!models.length) continue;
         const key = this.observedKey(row.manager_id, row.cli);
@@ -356,7 +358,7 @@ export class HostModelsService implements OnModuleInit, OnModuleDestroy {
         const key = this.observedKey(row.manager_id, row.cli);
         if (!attempts.has(key)) attempts.set(key, meta);
       }
-      this.#reportedEfforts = efforts;
+      this.#effortConfigIds = effortConfigIds;
       this.#reported = byKey;
       this.#attempts = attempts;
       this.#reportedAt = Date.now();
@@ -370,28 +372,42 @@ export class HostModelsService implements OnModuleInit, OnModuleDestroy {
   /** host×cli → 마지막 probe 시도의 meta(미지원 판정용). */
   #attempts = new Map<string, KnownConfigMeta>();
   #reportedAt = 0;
-  #reportedEfforts = new Map<string, HostEffortReport>();
-  #observedEfforts = new Map<string, { report: HostEffortReport; at: number }>();
+  /** host×cli → 어느 행에선가 본 effort 설정의 config id(하트비트로만 effort 를 아는 CLI 용). */
+  #effortConfigIds = new Map<string, string>();
+  /** host×cli → 구버전 매니저의 살아 있는 세션이 보고한 선택지 전체(effort 는 그 세션 모델의 것만 있다). */
+  #observedConfig = new Map<string, { options: unknown; at: number }>();
 
-  /** 구버전 매니저의 살아 있는 세션이 보고한 effort 선택지. */
+  /** 구버전 매니저의 살아 있는 세션이 보고한 선택지 — 모델 목록(noteObservedModels)과 같은 출처로 effort 를 만든다. */
   noteObservedConfigOptions(hostId: string, cli: string, options: unknown): void {
     if (this.listsFromProbes(hostId, cli)) return;
-    const report = effortReportFromConfigOptions(options);
-    if (!report) return;
-    this.#observedEfforts.set(JSON.stringify([hostId, cli, report.model]), { report, at: Date.now() });
+    if (!Array.isArray(options) || !options.length) return;
+    this.#observedConfig.set(this.observedKey(hostId, cli), { options, at: Date.now() });
   }
 
-  private effortsByCli(hostId: string): Record<string, HostEffortReport[]> {
-    const reports = new Map(this.#reportedEfforts);
-    for (const [key, entry] of this.#observedEfforts) {
-      const [host, cli] = JSON.parse(key);
-      if (Date.now() - entry.at > OBSERVED_MODELS_TTL_MS || this.listsFromProbes(host, cli)) this.#observedEfforts.delete(key);
-      else reports.set(key, entry.report);
-    }
-    const out: Record<string, HostEffortReport[]> = Object.create(null);
-    for (const [key, report] of reports) {
-      const [host, cli] = JSON.parse(key);
-      if (host === hostId) (out[cli] ??= []).push(report);
+  /**
+   * 이 host×cli 의 effort 선택지 — **effort 를 보여 주거나 검사하는 모든 곳이 이 값을 본다**(모든 effort 피커,
+   * MCP open_session · update_session_settings). 모델 목록(modelsFor)과 같은 답에서 만든다: 구버전 매니저의
+   * 살아 있는 세션 → 저장된 새 세션 선택지(probe) 순, 그 답이 모르는 모델은 하트비트의 CLI 열거(opencode variants).
+   */
+  effortsFor(managerAgentId: string, cli: string): HostEffortCatalog | null {
+    const key = this.observedKey(managerAgentId, cli);
+    const heartbeat = this.liveRecord(managerAgentId)?.available_model_efforts?.[cli] ?? null;
+    const observed = this.observedModels(managerAgentId, cli).length ? this.#observedConfig.get(key) : undefined;
+    if (observed && Date.now() - observed.at > OBSERVED_MODELS_TTL_MS) this.#observedConfig.delete(key);
+    const source = observed && Date.now() - observed.at <= OBSERVED_MODELS_TTL_MS
+      ? observed.options
+      : this.#reported.get(key)?.row.known_config_options ?? null;
+    const catalog = effortCatalogFromConfigOptions(source, heartbeat);
+    if (catalog && !catalog.config_id) catalog.config_id = this.#effortConfigIds.get(key) ?? null;
+    return catalog;
+  }
+
+  /** 이 호스트의 CLI 별 effort 선택지(화면 조회용). */
+  effortsByCli(managerAgentId: string, clis: Iterable<string>): Record<string, HostEffortCatalog> {
+    const out: Record<string, HostEffortCatalog> = {};
+    for (const cli of clis) {
+      const catalog = this.effortsFor(managerAgentId, cli);
+      if (catalog) out[cli] = catalog;
     }
     return out;
   }
@@ -629,8 +645,8 @@ export class HostModelsService implements OnModuleInit, OnModuleDestroy {
       if (Object.keys(picked).length) labels[cli] = picked;
       catalogs[cli] = this.catalogInfo(manager.id, cli, rec);
     }
+    const effortClis = new Set([...Object.keys(models), ...Object.keys(rec?.available_model_efforts ?? {})]);
     return {
-      effort_options: this.effortsByCli(manager.id),
       manager_agent_id: manager.id,
       manager_name: manager.name,
       is_online: !!rec,
@@ -639,6 +655,7 @@ export class HostModelsService implements OnModuleInit, OnModuleDestroy {
       models,
       labels,
       catalogs,
+      efforts: this.effortsByCli(manager.id, effortClis),
     };
   }
 }

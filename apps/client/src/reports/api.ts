@@ -1,7 +1,7 @@
 import { apiErrorMessage, type ApiError } from '../api';
 import { getApiBase } from '../serverConfig';
 import type {
-  ReportDetail, ReportShare, ReportShareCandidate, ReportSummary, ReportTopic, ReportTopicInput,
+  ReportAgentChoices, ReportDetail, ReportShare, ReportShareCandidate, ReportSummary, ReportTopic, ReportTopicInput,
 } from './types';
 
 /**
@@ -48,6 +48,8 @@ export const reportsApi = {
     call<ReportTopic>(accountId, `/topics/${id(topicId)}`, json('PATCH', input)),
   deleteTopic: (accountId: string | null, topicId: string) =>
     call<{ id: string; deleted: boolean }>(accountId, `/topics/${id(topicId)}`, json('DELETE')),
+  agentChoices: (accountId: string | null, topicId: string) =>
+    call<ReportAgentChoices>(accountId, `/topics/${id(topicId)}/agent-choices`),
   runNow: (accountId: string | null, topicId: string) =>
     call<ReportSummary>(accountId, `/topics/${id(topicId)}/run`, json('POST')),
   listReports: (accountId: string | null, topicId: string, options: { limit?: number; before?: string } = {}) => {

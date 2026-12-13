@@ -37,7 +37,8 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 | 메뉴에 보임 · 설정과 레포트 읽기 | ✓ | ✓ | ✓ | ✗ (404) |
 | 이름 · 지시 · 주기 바꾸기, 일시 중지 · 다시 시작 | ✓ | ✓ | ✗ (403) | ✗ |
 | 지금 실행 | ✓ | ✓ | ✗ | ✗ |
-| 작성 에이전트 바꾸기 | ✓ | ✗ | ✗ | ✗ |
+| 작성 에이전트의 CLI · 모델 · Effort 바꾸기 | ✓ | ✓ | ✗ | ✗ |
+| 작성 에이전트 전체 바꾸기(Runtime Host · 폴더 · 로그인 · 권한) | ✓ | ✗ | ✗ | ✗ |
 | 공유 관리 · 주제 삭제 | ✓ | ✗ | ✗ | ✗ |
 
 - **소유자** = 주제의 `account_id` 가 내 접근 가능 계정(`AccountAccessService.accessibleIds`)에 있는 사람. 관리자도 다른 계정의
@@ -45,10 +46,16 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 - **공유**는 주제마다 사용자 한 명씩(`report_topic_shares`, `view` | `edit`). 한 주체에 공유가 여럿이면(에이전트의 계정에 사용자가
   여럿일 때) 편집이 이긴다. 비활성 사용자에게는 새로 공유할 수 없고 알림도 가지 않는다. 이미 소유자인 사람(주제 계정의 소유자)에게는 공유하지 않는다.
   공유 대상 후보는 활성 사용자 전체(이름 · 아바타만, 이메일 없음)다 — 계정이 모두 개인 계정이라 계정 단위 후보가 없다.
-- **에이전트가 소유자 전용인 이유**: 작성 에이전트는 소유자의 Runtime Host · 작업 폴더 · 자격 증명으로 돈다. 편집 권한자는 지시를
-  바꾸고 지금 실행할 수 있으므로, 공유 탭은 “편집은 내 에이전트와 Runtime Host에서 실행된다”고 안내한다.
+- **에이전트의 어디까지 편집자가 바꾸나**: 작성 에이전트는 소유자의 Runtime Host · 작업 폴더 · 자격 증명 · 권한으로 돈다. 그것은
+  소유자만 바꾼다(`agent_runtime`). 편집자는 그 호스트에서 **CLI · 모델 · Effort** 만 바꾼다(`agent_settings`). 선택지는
+  `GET /topics/:id/agent-choices` 가 호스트의 목록(모델 화면과 같은 `HostModelsView`, 폴더 · 어댑터 경로 없음)으로 준다 — 다른
+  계정의 편집자는 그 호스트를 직접 읽을 수 없다. 호스트가 연결돼 있으면 그 호스트가 내놓은 CLI · 모델 · 단계만 받고(이미 저장된 값은
+  예외), 모델 id 는 플래그처럼 읽히는 값을 받지 않는다. CLI 를 바꾸면 이전 CLI 의 로그인 · backend · 모델 · Effort 는 넘어가지
+  않고, 권한은 소유자가 정한 그대로다. 공유 탭은 “편집은 내 에이전트와 Runtime Host에서 실행된다”고 안내한다.
+- 설정 탭의 작성 에이전트: 소유자는 “변경”을 누르면 그 자리에서 전체 편집기가 열리고 “설정 저장”이 저장한다(따로 적용 단계 없음,
+  서버가 `POST /runtime-specs/validate` 와 같은 검사를 한다). 편집자에게는 CLI · 모델 · Effort 칸이 보인다.
 - 읽는 사람에게 보내는 주제 · 레포트에는 소유자 전용 값(`account_id`, `agent_runtime` — 폴더 · 자격 증명 참조, `share_count`, 실행 방
-  `room_id`)이 빠진다. 에이전트는 서버가 만든 `<Host>/<이름>` · CLI · 모델만 보인다.
+  `room_id`)이 빠진다. 에이전트는 서버가 만든 `<Host>/<이름>` · CLI · 모델 · Effort 만 보인다.
 
 ## 주기
 
@@ -133,7 +140,8 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 | `GET /topics` | 로그인 | 내 주제 + 공유된 주제 `{ topics }` |
 | `POST /topics` | 로그인(사람만) | 주제 만들기. `X-Account-Id` 계정 소유 |
 | `GET /topics/:id` | 보기 | 주제 하나 |
-| `PATCH /topics/:id` | 편집(`agent_runtime` 은 소유자) | 이름 · 지시 · 주기 · `enabled` |
+| `PATCH /topics/:id` | 편집(`agent_runtime` 은 소유자) | 이름 · 지시 · 주기 · `enabled` · `agent_settings { cli?, model?, effort? }` |
+| `GET /topics/:id/agent-choices` | 편집 | 작성 에이전트 호스트의 CLI · 모델 · Effort 목록 `{ host, clis, models, current }` |
 | `DELETE /topics/:id` | 소유자 | 레포트 · 공유와 함께 삭제 |
 | `POST /topics/:id/run` | 편집 | 지금 실행 → `running` 레포트 |
 | `GET /topics/:id/reports?limit=&before=` | 보기 | 최신순, 본문 없음 `{ reports, has_more }`. `before` 는 `created_at` |

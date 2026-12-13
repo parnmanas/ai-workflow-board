@@ -3,13 +3,14 @@ import { useLocale } from '../../i18n/react';
 import React, { useEffect, useId, useState } from 'react';
 import { api } from '../../api';
 import type { AgentTemplate } from '../../types';
-import { hostEffortReport } from '../../cli/hostEfforts';
+import { effortAfterModelChange } from '../../cli/hostEfforts';
 import { cliEffortKeys, cliLabel, useCliCatalog } from '../../cli/catalog';
 import { describeHostCatalog, loadHostModels, useHostModels } from '../../cli/hostModels';
 import { Button, Select } from '../common';
 import { tokens } from '../../tokens';
 import RuntimeConfigFields, { buildRuntimeConfig, runtimeSelectionFromAgent, runtimeOptions } from '../admin/RuntimeConfigFields';
 import RuntimeModelSelect from './RuntimeModelSelect';
+import EffortSelect from './EffortSelect';
 
 export interface RuntimeSelectionValue {
   host_id: string;
@@ -56,9 +57,8 @@ export default function RuntimeSelectionFields({ value, onChange, hosts, disable
   const [error, setError] = useState('');
   const hostModels = useHostModels(value.host_id || null, value.cli || null);
   const catalogNote = describeHostCatalog(hostModels.catalog);
-  const effortReport = hostEffortReport(hostModels.view, value.cli, value.model);
+  // Sessions take every CLI's effort setting; other runs only a CLI with an effort flag (cli-catalog `effort.keys`).
   const supportsLaunchEffort = session || cliEffortKeys(value.cli).includes('effort');
-  const effortOptions = supportsLaunchEffort && effortReport?.config_id ? effortReport.options : [];
   useEffect(() => {
     // A session may have reported new options since another form cached this Host.
     if (value.host_id && value.cli) void loadHostModels(value.host_id);
@@ -134,7 +134,7 @@ export default function RuntimeSelectionFields({ value, onChange, hosts, disable
           <RuntimeModelSelect models={hostModels.models} labels={hostModels.labels}
             label={translate('Model')} data-config-id={modelConfigId} value={value.model}
             disabled={disabled || !value.cli || !value.host_id} style={{ width: '100%' }}
-            onChange={(model) => set({ model: model || null, effort: null })} />
+            onChange={(model) => set({ model: model || null, effort: effortAfterModelChange(hostModels.view, value.cli, model || null, value.effort) })} />
         </div>
         <Button variant="ghost" size="sm" disabled={disabled || !value.cli || !value.host_id || hostModels.refreshing} onClick={() => void hostModels.refresh()}>
           {hostModels.refreshing ? translate('새로고침 중…') : translate('새로고침')}
@@ -146,19 +146,9 @@ export default function RuntimeSelectionFields({ value, onChange, hosts, disable
           {catalogNote.text}
         </div>
       )}
-      <Select id={`${controlId}-effort`} aria-label={translate('Effort')} label={translate('Effort')} value={value.effort || ''}
-        disabled={disabled || !value.cli || !value.host_id} options={[
-          { value: '', label: translate('CLI 기본값') }, ...effortOptions,
-          ...(value.effort && !effortOptions.some((o) => o.value === value.effort)
-            ? [{ value: value.effort, label: translate('{0} (지원 여부 미확인)', { 0: value.effort }), disabled: true }] : []),
-        ]} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ effort: e.target.value || null })} />
-      {!effortOptions.length && value.cli && <div role="status" style={{ fontSize: 12 }}>
-        {hostModels.loading ? translate('Effort 선택지를 불러오는 중…')
-          : !supportsLaunchEffort ? translate('이 CLI는 실행 설정의 Effort 지정을 지원하지 않습니다. CLI 기본값을 사용하세요.')
-          : effortReport ? translate('이 모델의 ACP 보고에 Effort 선택지가 없습니다. CLI 기본값을 사용하세요.')
-          : !value.model ? translate('모델을 선택하면 해당 모델의 Effort 선택지를 표시합니다.')
-          : translate('이 Host·CLI·모델의 Effort 선택지가 아직 보고되지 않았습니다. 해당 모델로 세션을 연결한 뒤 새로고침하세요.')}
-      </div>}
+      <EffortSelect id={`${controlId}-effort`} view={hostModels.view} cli={value.cli} model={value.model} value={value.effort}
+        disabled={disabled || !value.host_id} session={session} launch={supportsLaunchEffort} loading={hostModels.loading}
+        onChange={(effort) => set({ effort })} />
       {hostModels.error && <div role="status">{hostModels.error}</div>}
     </div>
   );

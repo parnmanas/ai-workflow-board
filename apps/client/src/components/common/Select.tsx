@@ -17,6 +17,16 @@ interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>
 // Chevron SVG encoded as data URL using tokens.colors.textSecondary (#94a3b8)
 const CHEVRON_ICON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M2 4l4 4 4-4'/%3E%3C/svg%3E")`;
 
+/** The caption over a form picker — shared with fields that draw their own control (a typed model id). */
+export const fieldLabelStyle: React.CSSProperties = {
+  fontSize: tokens.typography.fontSizeXs,
+  fontWeight: tokens.typography.fontWeightSemibold,
+  color: tokens.colors.textMuted,
+  textTransform: 'uppercase',
+  display: 'block',
+  marginBottom: tokens.spacing.xs,
+};
+
 export function Select({
   label,
   options,
@@ -48,20 +58,7 @@ export function Select({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
-      {label && (
-        <label
-          style={{
-            fontSize: tokens.typography.fontSizeXs,
-            fontWeight: tokens.typography.fontWeightSemibold,
-            color: tokens.colors.textMuted,
-            textTransform: 'uppercase',
-            display: 'block',
-            marginBottom: tokens.spacing.xs,
-          }}
-        >
-          {label}
-        </label>
-      )}
+      {label && <label style={fieldLabelStyle}>{label}</label>}
       <select
         disabled={disabled}
         value={value}

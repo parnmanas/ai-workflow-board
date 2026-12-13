@@ -1,6 +1,6 @@
 import { t as translate } from '../i18n/core';
 import { relativeTime } from '../utils/time';
-import type { HostEffortReport } from './hostEfforts';
+import type { HostEffortCatalog } from './hostEfforts';
 // Runtime Host 별 CLI 모델 목록 — 모델이 보이는 모든 화면이 쓰는 하나의 스토어.
 //
 // 원칙: 모델 dropdown 은 **서버가 가진 호스트 목록 그대로**이고, 그 자리에서 새로고침할 수 있다.
@@ -20,7 +20,6 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { AgentSessionConfigOption } from '../types';
 
 export interface HostModelsView {
-  effort_options?: Record<string, HostEffortReport[]>;
   manager_agent_id: string;
   manager_name: string;
   is_online: boolean;
@@ -31,6 +30,8 @@ export interface HostModelsView {
   labels?: Record<string, Record<string, string>>;
   /** cli → 그 목록이 어디서 언제 왔는가. 구버전 서버는 없음. */
   catalogs?: Record<string, HostCatalogInfo>;
+  /** cli → 모델마다 고를 수 있는 Effort(hostEfforts.ts 가 화면의 선택지로 바꾼다). Effort 를 모르는 CLI 는 키가 없다. */
+  efforts?: Record<string, HostEffortCatalog>;
 }
 
 export interface HostCatalogInfo {
@@ -193,6 +194,11 @@ export function describeHostCatalog(info: HostCatalogInfo | null | undefined): {
     };
   }
   return null;
+}
+
+/** 지금 스토어에 있는 호스트 스냅샷(구독 없이 읽는다 — 이벤트 핸들러·effect 용). */
+export function peekHostModels(managerAgentId: string | null | undefined): HostModelsView | null {
+  return managerAgentId ? entries.get(managerAgentId)?.view ?? null : null;
 }
 
 /** 스토어의 현재 목록 출처(동기). */

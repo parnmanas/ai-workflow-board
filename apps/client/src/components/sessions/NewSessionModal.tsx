@@ -11,8 +11,8 @@ import RuntimeOptionControl from '../runtime/RuntimeOptionControl';
 import WorkingDirectoryField from '../runtime/WorkingDirectoryField';
 import { inheritedSessionValues, lastCwdStorageKey, sessionLaunchCwd, type NewSessionSource } from './sessionList.logic';
 import { runtimeLabel } from './sessionTranscript.logic';
-import { hostEffortReport } from '../../cli/hostEfforts';
-import { useHostModels, withHostModelOption } from '../../cli/hostModels';
+import { hostEffortCatalog } from '../../cli/hostEfforts';
+import { peekHostModels, useHostModels, withHostModelOption } from '../../cli/hostModels';
 
 /**
  * 새 Agent Session — Runtime Host 와 CLI 를 고르고 작업 폴더를 준다. Chat 의
@@ -166,10 +166,12 @@ export default function NewSessionModal({ open, onClose, hosts, initialManagerId
         }
         if (reset && !selectionEdited.current) {
           const model = settings.known_config_options?.find((o) => o.category === 'model');
-          const effort = settings.known_config_options?.find((o) => o.category === 'thought_level');
+          // The cached options lack an effort setting when their model takes none — the Host's catalog still names it.
+          const effortId = settings.known_config_options?.find((o) => o.category === 'thought_level')?.config_id
+            ?? hostEffortCatalog(peekHostModels(managerId), cli)?.config_id;
           setSelection((prev) => ({ ...prev,
             model: values ? values.model : model ? String(settings.default_config?.[model.config_id] || '') || null : null,
-            effort: values ? values.effort : effort ? String(settings.default_config?.[effort.config_id] || '') || null : null,
+            effort: values ? values.effort : effortId ? String(settings.default_config?.[effortId] || '') || null : null,
           }));
         }
       } catch (err: any) {
@@ -230,11 +232,13 @@ export default function NewSessionModal({ open, onClose, hosts, initialManagerId
         for (const option of knownOptions.filter((o) => o.category === 'mode')) changed[option.config_id] = null;
       }
       const modelOption = withHostModelOption(knownOptions, hostModels.models, hostModels.labels).find((o) => o.category === 'model');
-      const effortOption = hostEffortReport(hostModels.view, cli, selection.model);
-      if (selectionEdited.current && selection.effort && (!effortOption?.config_id || !effortOption.options.some((o) => o.value === selection.effort))) throw new Error(translate('선택한 모델의 Effort 지원 여부를 확인할 수 없습니다. CLI 기본값을 선택하거나 목록을 새로고침하세요.'));
+      // Effort is stored under the adapter's setting id — from the Host's catalog (the picker's source), else the cache.
+      const effortId = hostEffortCatalog(hostModels.view, cli)?.config_id
+        ?? knownOptions.find((o) => o.category === 'thought_level')?.config_id ?? null;
+      if (selection.effort && !effortId) throw new Error(translate('이 CLI로 세션을 한 번 열면 Effort를 고를 수 있습니다.'));
       if (selection.model && !modelOption) throw new Error(translate('이 CLI의 model 설정을 아직 확인할 수 없습니다.'));
       if (modelOption && (selection.model || selectionEdited.current)) changed[modelOption.config_id] = selection.model;
-      if (effortOption?.config_id && (selection.effort || selectionEdited.current)) changed[effortOption.config_id] = selection.effort;
+      if (effortId && (selection.effort || selectionEdited.current)) changed[effortId] = selection.effort;
       // Clear remembered effort on model changes even when the new model has no reported selector.
       if (!selection.effort && selectionEdited.current) {
         for (const option of knownOptions.filter((o) => o.category === 'thought_level')) changed[option.config_id] = null;

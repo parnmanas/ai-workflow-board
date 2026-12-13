@@ -307,29 +307,89 @@ test('ragnar: 어댑터 보고가 있으면 새 세션·팀 슬롯·Agent 다이
     .map((option) => [option.value, option.name]), changedReport, 'live removals and renaming replace cached choices');
 });
 
-test('effort enumeration isolates models and CLIs, reads persisted ACP reports and replaces live choices', async () => {
+test('effort catalog: every model’s levels from the adapter, CLI variants for opencode, one model for an older manager', async () => {
+  const { effortCatalogFromConfigOptions, effortLevelsFor, effortOptionFor, sanitizeModelEfforts } = await import('../dist/modules/agent-manager/host-effort-options.js');
+  const levelOption = (configId, values, current) => ({ config_id: configId, category: 'thought_level', type: 'select', current_value: current,
+    options: values.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) })) });
+  // claude-agent-acp asked as an AIR client: each model choice carries its levels; haiku has none.
+  const claude = [
+    { config_id: 'model', category: 'model', type: 'select', current_value: 'default', options: [
+      { value: 'default', name: 'Default', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'sonnet', name: 'Sonnet', efforts: ['low', 'medium', 'high', 'max'] },
+      { value: 'haiku', name: 'Haiku' }] },
+    levelOption('effort', ['default', 'low', 'medium', 'high', 'xhigh', 'max'], 'default'),
+  ];
+  const fromClaude = effortCatalogFromConfigOptions(JSON.stringify(claude));
+  assert.deepEqual(fromClaude.models, { default: ['low', 'medium', 'high', 'xhigh', 'max'], sonnet: ['low', 'medium', 'high', 'max'], haiku: [] });
+  assert.deepEqual([fromClaude.config_id, fromClaude.default_model, fromClaude.default_value, fromClaude.coverage], ['effort', 'default', 'default', 'all_models']);
+  assert.equal(fromClaude.labels.xhigh, 'Xhigh');
+  assert.deepEqual(effortLevelsFor(fromClaude, null), ['low', 'medium', 'high', 'xhigh', 'max'], 'CLI default = the default model');
+  assert.deepEqual(effortLevelsFor(fromClaude, 'sonnet'), ['low', 'medium', 'high', 'max']);
+  assert.equal(effortLevelsFor(fromClaude, 'opus-unknown'), null);
+  assert.deepEqual(effortOptionFor(fromClaude, 'sonnet', 'Effort').options.map((o) => o.value), ['default', 'low', 'medium', 'high', 'max']);
+  assert.deepEqual(effortOptionFor(fromClaude, 'haiku').options, [], 'a model without effort offers nothing');
+  assert.equal(effortOptionFor(fromClaude, 'nope'), null);
+
+  // codex-acp: per-model reasoning efforts, its own levels, no "default" row.
+  const codex = [
+    { config_id: 'model', category: 'model', type: 'select', current_value: 'gpt-6', options: [
+      { value: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high', 'xhigh', 'ultra'] }, { value: 'gpt-6-mini', name: 'mini', efforts: ['low', 'medium'] }] },
+    levelOption('reasoning_effort', ['low', 'medium', 'high', 'xhigh', 'ultra'], 'medium'),
+  ];
+  const fromCodex = effortCatalogFromConfigOptions(codex);
+  assert.deepEqual([fromCodex.config_id, fromCodex.default_value], ['reasoning_effort', null]);
+  assert.deepEqual(effortLevelsFor(fromCodex, 'gpt-6-mini'), ['low', 'medium']);
+
+  // opencode: no session/options — a session report knows its own model; the heartbeat lists every model's variants.
+  const opencode = [
+    { config_id: 'model', category: 'model', type: 'select', current_value: 'openai/gpt-6', options: [{ value: 'openai/gpt-6', name: 'GPT-6' }, { value: 'zen/big', name: 'Big' }] },
+    levelOption('effort', ['minimal', 'low', 'high', 'default'], 'default'),
+  ];
+  const fromOpencode = effortCatalogFromConfigOptions(opencode, { 'openai/gpt-6': ['low'], 'zen/big': ['fast', 'deep'], 'zen/none': [] });
+  assert.deepEqual(fromOpencode.models, { 'openai/gpt-6': ['minimal', 'low', 'high'], 'zen/big': ['fast', 'deep'], 'zen/none': [] }, 'the live answer wins for its model');
+  assert.deepEqual([fromOpencode.coverage, fromOpencode.default_value], ['all_models', 'default']);
+  const heartbeatOnly = effortCatalogFromConfigOptions(null, { 'zen/big': ['fast'] });
+  assert.deepEqual([heartbeatOnly.config_id, heartbeatOnly.default_model, heartbeatOnly.models], [null, null, { 'zen/big': ['fast'] }]);
+
+  // An older manager: only the levels of the model the answer was on.
+  const old = effortCatalogFromConfigOptions([codex[0] && { ...codex[0], options: codex[0].options.map(({ efforts, ...o }) => o) }, codex[1]]);
+  assert.deepEqual([old.coverage, old.models], ['current_model', { 'gpt-6': ['low', 'medium', 'high', 'xhigh', 'ultra'] }]);
+  assert.equal(effortLevelsFor(old, 'gpt-6-mini'), null);
+
+  // No effort anywhere (hermes) or a broken answer: nothing, not a made-up list.
+  assert.equal(effortCatalogFromConfigOptions([claude[0] && { ...claude[0], options: [{ value: 'm', name: 'm' }] }]), null);
+  for (const bad of ['{', '{}', '[]', null, 42]) assert.equal(effortCatalogFromConfigOptions(bad), null);
+
+  assert.deepEqual(sanitizeModelEfforts({ opencode: { a: ['x', 'x', 7, '', 'y'], b: 'nope', '': ['z'] }, bad: [], hermes: {} }), { opencode: { a: ['x', 'y'] } });
+  assert.deepEqual(sanitizeModelEfforts({ c: { m: Array.from({ length: 40 }, (_, i) => `l${i}`) } }).c.m.length, 32);
+  for (const bad of [null, [], 'x', { cli: [] }]) assert.equal(sanitizeModelEfforts(bad), undefined);
+});
+
+test('host view: effort follows the model list’s answer, the heartbeat fills opencode, the config id comes from any row', async () => {
   const { HostModelsService } = await import('../dist/modules/agent-manager/host-models.service.js');
-  const { effortReportFromConfigOptions } = await import('../dist/modules/agent-manager/host-effort-options.js');
-  const config = (model, levels) => [
-    { category: 'model', type: 'select', current_value: model, options: [{ value: model, name: model }] },
-    { category: 'thought_level', type: 'select', config_id: 'reasoning', options: levels.map(value => ({ value, name: value.toUpperCase() })) },
-  ];
+  const at = (minutes) => new Date(Date.UTC(2026, 11, 14, 0, minutes)).toISOString();
+  const row = (cli, options, minutes, account = 'a') => ({ manager_id: 'h', account_id: account, cli, known_config_options: JSON.stringify(options),
+    known_config_meta: JSON.stringify({ source: 'probe', at: at(minutes) }), updated_at: at(minutes) });
+  const claudeModel = (current, choices) => ({ config_id: 'model', category: 'model', type: 'select', current_value: current, options: choices });
+  const level = (configId, values) => ({ config_id: configId, category: 'thought_level', type: 'select', current_value: values[0], options: values.map((value) => ({ value, name: value })) });
   const rows = [
-    { manager_id: 'h', cli: 'cli', known_config_options: JSON.stringify(config('m1', ['high', 'medium', 'high'])) },
-    { manager_id: 'h', cli: 'cli', known_config_options: JSON.stringify(config('m1', ['old'])) },
-    { manager_id: 'h', cli: 'cli', known_config_options: JSON.stringify(config('m2', ['low'])) },
+    // An older probe of another account: superseded as a whole, never merged in.
+    row('claude', [claudeModel('default', [{ value: 'default', name: 'D', efforts: ['low'] }, { value: 'gone', name: 'G', efforts: ['old'] }]), level('effort', ['default', 'low'])], 1, 'b'),
+    row('claude', [claudeModel('default', [{ value: 'default', name: 'D', efforts: ['low', 'xhigh'] }, { value: 'haiku', name: 'H' }]), level('effort', ['default', 'low', 'xhigh'])], 5),
+    // opencode: this row's model takes no effort, so its own answer has no effort setting — another row names it.
+    row('opencode', [claudeModel('zen/free', [{ value: 'zen/free', name: 'Free' }])], 6),
+    row('opencode', [claudeModel('zen/big', [{ value: 'zen/big', name: 'Big' }]), level('effort', ['fast', 'default'])], 2, 'b'),
   ];
-  const service = new HostModelsService({ findOne: async () => ({ id: 'h', name: 'Host' }) }, {}, { find: async () => rows }, { list: () => [] }, {}, {});
+  const record = { mode: 'manager', agent_id: 'h', host_id: 'h', instance_id: 'i', last_seen_at: at(9), manager_capabilities: ['session_options'],
+    acp_session_clis: [], available_models: {}, available_model_efforts: { opencode: { 'zen/big': ['fast', 'deep'], 'zen/free': [] }, hermes: {} } };
+  const service = new HostModelsService({ findOne: async () => ({ id: 'h', name: 'Host' }) }, {}, { find: async () => rows }, { list: () => [record] }, {}, {});
   await service.onModuleInit();
-  const reports = (await service.snapshot('h')).effort_options.cli;
-  assert.deepEqual(reports.map(r => [r.model, r.options.map(o => o.value)]), [['m1', ['high', 'medium']], ['m2', ['low']]]);
-  assert.equal(reports[0].options[0].label, 'HIGH');
-  service.noteObservedConfigOptions('h', 'cli', config('m1', ['max']));
-  service.noteObservedConfigOptions('other-host', 'cli', config('m1', ['wrong-host']));
-  service.noteObservedConfigOptions('h', 'other-cli', config('m1', ['different-cli']));
-  assert.deepEqual((await service.snapshot('h')).effort_options.cli[0].options, [{ value: 'max', label: 'MAX' }]);
-  service.noteObservedConfigOptions('h', 'cli', [config('m1', [])[0]]);
-  assert.deepEqual((await service.snapshot('h')).effort_options.cli[0], { model: 'm1', config_id: null, options: [] });
-  for (const bad of ['{', '{}', '[]', null]) assert.equal(effortReportFromConfigOptions(bad), null);
-  assert.deepEqual(effortReportFromConfigOptions(config(null, ['low'])).model, null);
+  const view = await service.snapshot('h');
+  service.onModuleDestroy();
+  assert.deepEqual(view.efforts.claude.models, { default: ['low', 'xhigh'], haiku: [] }, 'the newest answer only — "gone" and its levels stay out');
+  assert.deepEqual(view.efforts.opencode.models, { 'zen/big': ['fast', 'deep'], 'zen/free': [] });
+  assert.equal(view.efforts.opencode.config_id, 'effort', 'the setting id from the row that had one');
+  assert.equal('hermes' in view.efforts, false);
+  assert.equal('effort_options' in view, false);
+  assert.deepEqual(service.effortsFor('h', 'claude'), view.efforts.claude, 'MCP reads the same catalog');
 });

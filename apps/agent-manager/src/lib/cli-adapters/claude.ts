@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCliBin } from '../cli-resolver.js';
 import { log } from '../logging.js';
+import { runCapturedCommand } from '../runtime/probe-command.js';
 import { scanBinaryStrings, latestPerFamily, dedupe } from './model-introspect.js';
 import {
   ADAPTER_CAPABILITIES,
@@ -182,28 +183,75 @@ function permissionArgs(
 export const CLAUDE_MODEL_SCAN_PATTERN =
   /claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?![\w-])/g;
 
-// Claude `--effort` accepts a fixed tier set that has shifted across CLI
-// releases — the top tier used to be `xhigh`, now it's `max`. Passing a value
-// the installed CLI no longer knows hard-fails the spawn outright
-// (`option '--effort <level>' argument 'xhigh' is invalid`), which is exactly
-// how a stale board preset took down every dispatch on a board (ticket
-// 3188fd1b). So clamp before emitting the flag: known levels pass through, the
-// retired `xhigh` remaps to its nearest live tier, and anything unrecognized is
-// omitted so the CLI keeps its default rather than crashing the process. This
-// mirrors the best-effort model handling — the CLI's option set is the moving
-// target, so its churn must never hard-fail a dispatch.
-const CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'max']);
-const CLAUDE_EFFORT_ALIASES: Record<string, string> = { xhigh: 'max' };
+// Claude `--effort` accepts a tier set that shifts across CLI releases: `xhigh`
+// was dropped once (ticket 3188fd1b — a stale preset then hard-failed every
+// dispatch with `option '--effort <level>' argument 'xhigh' is invalid`) and is
+// back in 2.1.3xx (`low, medium, high, xhigh, max`). A list written down here
+// rots either way — the old one folded a chosen `xhigh` into `max` for every
+// ticket, chat and report run once the CLI took `xhigh` again. So the accepted
+// set is read from the installed CLI itself (`claude --help`), refreshed with
+// the model list. A value it does not list is omitted (CLI default, never a
+// spawn hard-fail); before the help has been read, a level-shaped value passes
+// through — the pickers only offer what the session adapter reported.
+const EFFORT_SHAPE = /^[a-z][a-z0-9_-]{0,31}$/;
+let claudeEffortLevels: { bin: string; levels: string[] } | null = null;
+const loggedOmittedEfforts = new Set<string>();
 
-/** Clamp a preset effort onto what this claude CLI accepts, or null to omit
- *  `--effort` entirely (unknown/retired value → CLI default, never a spawn
- *  hard-fail). */
-function normalizeEffort(effort?: string | null): string | null {
+/**
+ * The levels listed after `--effort <level>` in `claude --help`, e.g.
+ * `(low, medium, high, xhigh, max)` on the option's wrapped description lines.
+ * Null when the help names no such option or list.
+ */
+export function parseClaudeEffortLevels(help: string): string[] | null {
+  const lines = help.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*--effort\b/.test(line));
+  if (start < 0) return null;
+  let block = lines[start];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*-/.test(line) || !line.trim()) break;
+    block += ` ${line.trim()}`;
+  }
+  const listed = /\(([^)]*)\)/.exec(block)?.[1];
+  if (!listed) return null;
+  const levels = listed.split(',').map((level) => level.trim().toLowerCase()).filter((level) => EFFORT_SHAPE.test(level));
+  return levels.length ? levels : null;
+}
+
+/** Read the installed CLI's `--effort` levels (cached per binary). Never throws. */
+export async function refreshClaudeEffortLevels(bin: string): Promise<string[] | null> {
+  try {
+    const result = await runCapturedCommand(bin, ['--help'], { timeoutMs: 10_000, maxOutput: 256 * 1024 });
+    const levels = result.healthy ? parseClaudeEffortLevels(result.output) : null;
+    if (levels) claudeEffortLevels = { bin, levels };
+    else log(`[claude] could not read the --effort levels from \`${bin} --help\` (${result.reason ?? 'no level list'}) — efforts pass through unchecked`);
+    return levels;
+  } catch (err: any) {
+    log(`[claude] \`${bin} --help\` failed: ${err?.message ?? err} — efforts pass through unchecked`);
+    return null;
+  }
+}
+
+/** Test seam: what the last `--help` read found. */
+export function setClaudeEffortLevelsForTest(value: { bin: string; levels: string[] } | null): void {
+  claudeEffortLevels = value;
+  loggedOmittedEfforts.clear();
+}
+
+/** The effort to pass as `--effort`, or null to omit the flag (CLI default). */
+export function normalizeEffort(effort?: string | null): string | null {
   if (!effort) return null;
   const v = String(effort).trim().toLowerCase();
-  if (!v) return null;
-  const mapped = CLAUDE_EFFORT_ALIASES[v] ?? v;
-  return CLAUDE_EFFORT_LEVELS.has(mapped) ? mapped : null;
+  // `default` is the session pickers' "no pin" row, not a CLI level.
+  if (!v || v === 'default' || !EFFORT_SHAPE.test(v)) return null;
+  const accepted = claudeEffortLevels?.levels;
+  if (accepted && !accepted.includes(v)) {
+    if (!loggedOmittedEfforts.has(v)) {
+      loggedOmittedEfforts.add(v);
+      log(`[claude] effort "${v}" is not one of this CLI's levels (${accepted.join(', ')}) — running with the CLI default`);
+    }
+    return null;
+  }
+  return v;
 }
 
 // cli_home_dir별 `.claude.json` read-modify-write 뮤텍스(아래 ensureWorkspaceTrust
@@ -477,6 +525,8 @@ export class ClaudeCliAdapter extends CliAdapter {
     let scanned: string | null = null;
     try {
       scanned = this.resolveBin();
+      // The accepted `--effort` levels move with the same binary — refresh them alongside.
+      void refreshClaudeEffortLevels(scanned);
       // Accept clean `family-major` and `family-major-minor` forms. Numeric
       // components are capped at 1-2 digits so dated build ids are rejected;
       // the trailing lookahead also drops -v1/-fast and compound variants.

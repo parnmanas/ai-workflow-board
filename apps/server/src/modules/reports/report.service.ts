@@ -8,7 +8,11 @@ import { RuntimeHost } from '../../entities/RuntimeHost';
 import { User } from '../../entities/User';
 import { ChatRoom } from '../../entities/ChatRoom';
 import { ChatRoomParticipant } from '../../entities/ChatRoomParticipant';
-import { normalizeRuntimeSpec, parseRuntimeSpec, runtimeIdentityKey, type RuntimeSpec } from '../../common/runtime-spec';
+import { mergeRuntimeSpec, normalizeRuntimeSpec, parseRuntimeSpec, runtimeIdentityKey, type RuntimeSpec } from '../../common/runtime-spec';
+import { workingDirLeaf } from '../../common/orchestration-member-spec';
+import { CLI_RUNTIME_NONE } from '../../common/cli-runtime-profiles';
+import { globalRuntimeProfiles } from '../../common/claude-backend-registry';
+import { Credential } from '../../entities/Credential';
 import { formatAgentDisplayName } from '../../utils/agent-name';
 import { publicBaseUrl } from '../../common/public-url';
 import { enforceRunBudget, RunBudgetExceededError } from '../../common/run-budget-guard';
@@ -21,6 +25,8 @@ import { LogService } from '../../services/log.service';
 import { UserChannelDispatcherService } from '../../services/notification-providers';
 import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
 import { InstanceRegistryService } from '../agent-manager/instance-registry.service';
+import { HostModelsService, type HostModelsView } from '../agent-manager/host-models.service';
+import { effortLevelsFor } from '../agent-manager/host-effort-options';
 import { resolveCallerAccountId } from '../mcp/shared/authz';
 import { callerHoldsId, type McpAgentContext } from '../mcp/shared/session-auth';
 import { buildReportPrompt } from './report-prompt';
@@ -73,11 +79,36 @@ export interface ReportTopicInput {
   instructions?: unknown;
   schedule?: ReportScheduleInput | null;
   agent_runtime?: unknown;
+  /**
+   * The writer's CLI, model and effort — the owner and editors may change these. The rest of the agent (Runtime
+   * Host, folder, login, permissions) is the owner's `agent_runtime`: it runs on their machine.
+   */
+  agent_settings?: unknown;
   enabled?: unknown;
 }
 
+/** What an editor may pick for the writer (`GET /api/reports/topics/:id/agent-choices`). */
+export interface ReportAgentChoices {
+  host: { id: string; name: string; online: boolean };
+  /** CLIs the writer's Runtime Host can run (the current one first when the host does not say). */
+  clis: string[];
+  /** The host's model and effort lists — the same view every agent form reads, without host internals. */
+  models: HostModelsView | null;
+  current: { cli: string; model: string | null; effort: string | null };
+}
+
+const AGENT_SETTING_KEYS = ['cli', 'model', 'effort'];
+/** A model id an editor may send: what CLIs name models, never something that reads as a flag. */
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]+-]{0,199}$/;
+const EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
+/** The writer's launch effort (`runtime_config.extra.effort`), or null for the CLI default. */
+const effortOf = (spec: RuntimeSpec): string | null => {
+  const effort = (spec.runtime_config?.extra as Record<string, unknown> | undefined)?.effort;
+  return typeof effort === 'string' && effort.trim() ? effort.trim() : null;
+};
 
 const NAME_MAX = 120;
 const INSTRUCTIONS_MAX = 20_000;
@@ -145,6 +176,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     private readonly instanceQuiesce: InstanceQuiesceService,
     @Optional() private readonly notifications?: UserChannelDispatcherService,
     @Optional() private readonly instances?: InstanceRegistryService,
+    @Optional() private readonly hostModels?: HostModelsService,
   ) {}
 
   private get topics() { return this.ds.getRepository(ReportTopic); }
@@ -240,6 +272,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
           label: formatAgentDisplayName({ name: spec.label, manager_name: hostNames.get(spec.manager_agent_id) || '' }),
           cli: spec.cli,
           model: spec.model || null,
+          effort: effortOf(spec),
         } : null,
         enabled: !!topic.enabled,
         next_run_at: iso(topic.next_run_at),
@@ -361,6 +394,9 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       topic.timezone = schedule.timezone;
     }
     if (input.agent_runtime !== undefined) topic.agent_runtime = { ...(await this.validateAgent(topic.account_id, input.agent_runtime)) };
+    if (input.agent_settings !== undefined && input.agent_settings !== null) {
+      topic.agent_runtime = { ...(await this.applyAgentSettings(topic, input.agent_settings)) };
+    }
     let enabledChanged = false;
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') throw new ReportError(400, 'enabled must be true or false');
@@ -399,6 +435,107 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * An editor's (or the owner's) change of the writer's CLI, model or effort, on the owner's Runtime Host. A new
+   * CLI drops what belonged to the old one (login, backend, CLI-specific settings) and keeps the owner's permission
+   * choice. Values come from the host's lists when it has them — an editor picks from what the host offers.
+   */
+  private async applyAgentSettings(topic: ReportTopic, raw: unknown): Promise<RuntimeSpec> {
+    const spec = parseRuntimeSpec(topic.agent_runtime);
+    if (!spec) throw new ReportError(409, 'this topic has no agent yet — its owner chooses one first');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ReportError(400, 'agent_settings must be an object of cli, model and effort');
+    const r = raw as Record<string, unknown>;
+    const unknown = Object.keys(r).filter((k) => !AGENT_SETTING_KEYS.includes(k));
+    if (unknown.length) throw new ReportError(400, `agent_settings takes cli, model and effort only (got ${unknown.join(', ')})`);
+    const cli = r.cli === undefined ? spec.cli : typeof r.cli === 'string' ? r.cli.trim().toLowerCase() : '';
+    if (!cli) throw new ReportError(400, 'cli must be a CLI of the Runtime Host');
+    const cliChanged = cli !== spec.cli;
+    // Left out: unchanged (a new CLI starts from its defaults). null or '': the CLI default.
+    const pick = (key: 'model' | 'effort', current: string | null): string | null => {
+      if (r[key] === undefined) return cliChanged ? null : current;
+      if (r[key] === null) return null;
+      if (typeof r[key] !== 'string') throw new ReportError(400, `${key} must be a string or null`);
+      return (r[key] as string).trim() || null;
+    };
+    const model = pick('model', spec.model ?? null);
+    const effort = pick('effort', effortOf(spec));
+    if (model !== null && model !== spec.model && !MODEL_ID_RE.test(model)) throw new ReportError(400, `"${model}" is not a model id`);
+    if (effort !== null && effort !== effortOf(spec) && !EFFORT_RE.test(effort)) throw new ReportError(400, `"${effort}" is not an effort level`);
+
+    const hostId = spec.manager_agent_id;
+    if (cliChanged) {
+      const clis = this.hostClis(hostId);
+      if (clis && !clis.includes(cli)) throw new ReportError(400, `${cli} is not installed on the writer's Runtime Host`);
+    }
+    // A value the host does not offer is refused — unless it is what the topic already had.
+    const offered = this.hostModels?.modelsFor(hostId, cli) ?? [];
+    if (model !== null && (cliChanged || model !== spec.model) && offered.length && !offered.includes(model)) {
+      throw new ReportError(400, `${model} is not offered for ${cli} on the writer's Runtime Host`);
+    }
+    if (effort !== null && (cliChanged || effort !== effortOf(spec) || model !== spec.model)) {
+      const levels = effortLevelsFor(this.hostModels?.effortsFor(hostId, cli), model);
+      if (levels && !levels.includes(effort)) {
+        throw new ReportError(400, levels.length
+          ? `${effort} is not an effort level of ${model || 'the CLI default model'} (choose one of ${levels.join(', ')})`
+          : `${model || 'the CLI default model'} takes no effort setting`);
+      }
+    }
+
+    let merged: RuntimeSpec;
+    try {
+      // Launch settings of the old CLI (its effort, …) do not carry over to another CLI; nor does a name made from it.
+      const { extra: _oldExtra, ...ownConfig } = spec.runtime_config;
+      const base = cliChanged ? { ...spec, runtime_config: ownConfig } : spec;
+      const autoLabel = spec.label === `${workingDirLeaf(spec.working_dir)}/${spec.cli}`;
+      merged = mergeRuntimeSpec(base, cliChanged
+        ? { cli, model, credential_id: null, cli_runtime_profile: null, ...(autoLabel ? { label: '' } : {}) }
+        : { model }, 'agent_settings');
+    } catch (e: any) {
+      throw new ReportError(400, e?.message || 'invalid agent settings');
+    }
+    const extra = { ...(merged.runtime_config.extra ?? {}) } as Record<string, unknown>;
+    if (effort) extra.effort = effort; else delete extra.effort;
+    const { extra: _old, ...config } = merged.runtime_config;
+    return this.validateAgent(topic.account_id, { ...merged, runtime_config: { ...config, ...(Object.keys(extra).length ? { extra } : {}) } });
+  }
+
+  /** The CLIs the live manager of this host reports, or null when it is offline / does not say. */
+  private hostClis(hostId: string): string[] | null {
+    const reported = (this.instances?.listForAgent(hostId) ?? [])
+      .filter((i) => i.mode === 'manager' && Array.isArray(i.cli_adapters))
+      .sort((a, b) => (b.last_seen_at > a.last_seen_at ? 1 : -1))[0];
+    return reported ? reported.cli_adapters.filter((c) => typeof c === 'string' && !!c) : null;
+  }
+
+  /**
+   * The writer's choices for someone who may edit the topic: the CLIs, models and effort levels of its Runtime Host.
+   * An editor from another Account cannot read the host directly; this answers with the lists only — no folders,
+   * logins or adapter paths.
+   */
+  async agentChoices(p: ReportPrincipal, id: string): Promise<ReportAgentChoices> {
+    const { topic } = await this.requireTopic(p, id, 'edit');
+    const spec = parseRuntimeSpec(topic.agent_runtime);
+    if (!spec) throw new ReportError(409, 'this topic has no agent yet — its owner chooses one first');
+    const host = isUuid(spec.manager_agent_id)
+      ? await this.ds.getRepository(RuntimeHost).findOne({ where: { id: spec.manager_agent_id }, select: ['id', 'name', 'account_id', 'is_active'] })
+      : null;
+    if (!host?.is_active || host.account_id !== topic.account_id) {
+      throw new ReportError(409, "the writer's Runtime Host is no longer available — the owner chooses another");
+    }
+    const view = this.hostModels ? await this.hostModels.snapshot(host.id).catch(() => null) : null;
+    const clis = this.hostClis(host.id) ?? [];
+    return {
+      host: { id: host.id, name: host.name, online: !!view?.is_online },
+      clis: clis.includes(spec.cli) ? clis : [spec.cli, ...clis],
+      models: view ? {
+        ...view,
+        instance_id: null,
+        catalogs: Object.fromEntries(Object.entries(view.catalogs).map(([cli, info]) => [cli, { ...info, adapter: null, error: null }])),
+      } : null,
+      current: { cli: spec.cli, model: spec.model ?? null, effort: effortOf(spec) },
+    };
+  }
+
   /** The writer agent must be a RuntimeSpec on an active Runtime Host of the topic's Account. */
   private async validateAgent(accountId: string, raw: unknown): Promise<RuntimeSpec> {
     if (raw === undefined || raw === null || raw === '') throw new ReportError(400, 'choose the agent that writes the report');
@@ -411,6 +548,19 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     const host = isUuid(spec.manager_agent_id) ? await this.ds.getRepository(RuntimeHost).findOne({ where: { id: spec.manager_agent_id } }) : null;
     if (!host?.is_active || host.account_id !== accountId) {
       throw new ReportError(400, "the agent must run on one of the topic owner's Runtime Hosts");
+    }
+    // Same checks as POST /api/runtime-specs/validate — the form sends its draft straight here.
+    if (spec.credential_id) {
+      const credential = await this.ds.getRepository(Credential).findOne({ where: { id: spec.credential_id }, select: ['id', 'account_id'] });
+      if (!credential || (credential.account_id !== null && credential.account_id !== accountId)) {
+        throw new ReportError(400, 'the chosen login is not available to the topic owner');
+      }
+    }
+    if (spec.cli_runtime_profile && spec.cli_runtime_profile !== CLI_RUNTIME_NONE) {
+      const profiles = await globalRuntimeProfiles(this.ds);
+      if (!profiles.some((profile) => profile.id === spec.cli_runtime_profile)) {
+        throw new ReportError(400, `backend profile "${spec.cli_runtime_profile}" does not exist`);
+      }
     }
     const noMcp = this.mcpProblem(spec);
     if (noMcp) throw new ReportError(400, noMcp, 'agent_without_mcp');

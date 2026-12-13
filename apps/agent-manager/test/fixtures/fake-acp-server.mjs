@@ -337,11 +337,23 @@ rl.on('line', (line) => {
           params: message.params, pid: process.pid,
           CODEX_HOME: process.env.CODEX_HOME ?? null, CODEX_PATH: process.env.CODEX_PATH ?? null,
           AWB_SESSION_ID: process.env.AWB_SESSION_ID ?? null,
+          clientCapabilities,
         })}\n`);
       }
-      const options = process.env.FAKE_ACP_OPTIONS_MODELS
+      let options = process.env.FAKE_ACP_OPTIONS_MODELS
         ? [{ ...configOptions[0], options: process.env.FAKE_ACP_OPTIONS_MODELS.split(',').map((value) => ({ value, name: value })) }, ...configOptions.slice(1)]
         : configOptions;
+      // claude-agent-acp 0.117 · codex-acp 2.14 처럼: AIR 클라이언트(`_meta.jetbrains.air`)에게만 model 선택지마다
+      // 그 모델의 effort 단계(`_meta.jetbrains.air.reasoningEfforts`)를 싣는다. 단계가 없는 모델은 meta 가 없다.
+      const efforts = process.env.FAKE_ACP_OPTIONS_EFFORTS ? JSON.parse(process.env.FAKE_ACP_OPTIONS_EFFORTS) : null;
+      if (efforts && clientCapabilities?._meta?.jetbrains?.air && typeof clientCapabilities._meta.jetbrains.air === 'object') {
+        options = options.map((option) => option.category !== 'model' ? option : {
+          ...option,
+          options: option.options.map((choice) => efforts[choice.value]?.length
+            ? { ...choice, _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: efforts[choice.value], recommended: efforts[choice.value][0] } } } } }
+            : choice),
+        });
+      }
       result(message.id, { configOptions: options, modes: { currentModeId: 'agent', availableModes: [{ id: 'agent', name: 'Agent' }, { id: 'read-only', name: 'Read only' }] } });
       break;
     }

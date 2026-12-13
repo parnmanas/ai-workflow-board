@@ -57,7 +57,7 @@ import { createAdapter, KNOWN_ADAPTER_CLI_TYPES } from './lib/cli-adapters/index
 import { cliDispatch, cliModulesWith, findCliModule } from './lib/clis/index.js';
 // ticket 40110b64 — CLI별 모델 열거. main.ts 는 자기 자신을 즉시 실행하는
 // 진입점이라 테스트에서 import 할 수 없어서, 재사용·검증 가능하도록 lib 로 뺐다.
-import { AVAILABLE_MODELS_REFRESH_MS, gatherAvailableModels } from './lib/available-models.js';
+import { AVAILABLE_MODELS_REFRESH_MS, gatherAvailableModels, gatheredModelEfforts } from './lib/available-models.js';
 import { candidateKeyFor, listCliInstalls, npmLatestApplies, runCliUpdate } from './lib/cli-update.js';
 import { CLI_LATEST_REFRESH_MS, fetchCliLatestVersions, fetchLatestVersionsForSpecs } from './lib/cli-latest.js';
 import { acpAdapterClis, acpAdapterPackages, acpAdapterSpec, collectAcpAdapters } from './lib/clis/acp-adapter-info.js';
@@ -1728,6 +1728,8 @@ async function runRuntime(
       // 캡처해 버려서, `refresh_available_models` 로 교체한 목록이 매니저를
       // 재시작하기 전까지 하트비트에 영원히 실리지 않는다.
       availableModelsProvider: () => availableModels,
+      // 같은 열거가 모은 모델별 effort(opencode variants) — 열거마다 바뀌므로 매 tick 읽는다.
+      availableModelEffortsProvider: () => gatheredModelEfforts(),
       availableModelsAtProvider: () => availableModelsAt,
       cliVersionsProvider: () => cliVersions,
       cliLatestVersionsProvider: () => cliLatestVersions,
