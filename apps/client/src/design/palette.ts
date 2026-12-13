@@ -8,7 +8,7 @@
  */
 
 export type ThemeName = 'light' | 'dark';
-export type AccentWorkspace = 'assistant' | 'dev' | 'business' | 'inventory' | 'automation';
+export type AccentWorkspace = 'assistant' | 'dev' | 'business' | 'inventory' | 'wellness' | 'automation';
 
 /**
  * Semantic colour roles. Keys match `tokens.colors` and become `--awb-<kebab>`.
@@ -169,6 +169,11 @@ export const WORKSPACE_ACCENTS: Record<AccentWorkspace, Record<ThemeName, Accent
   inventory: {
     light: { accent: '#9a5400', accentText: '#8a4b00', focusRing: '#9a5400' },
     dark: { accent: '#9a5400', accentText: '#f2b86a', focusRing: '#f2b86a' },
+  },
+  // Health: raspberry. Far from the danger red in hue; never a status colour.
+  wellness: {
+    light: { accent: '#a3287c', accentText: '#92246f', focusRing: '#a3287c' },
+    dark: { accent: '#a3287c', accentText: '#f29ad0', focusRing: '#f29ad0' },
   },
   automation: {
     light: { accent: '#5a46be', accentText: '#5341b0', focusRing: '#5a46be' },

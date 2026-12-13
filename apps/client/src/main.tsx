@@ -1,6 +1,7 @@
 import React from 'react';
 import './components/business/business.css';
 import './inventory/inventory.css';
+import './wellness/wellness.css';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';

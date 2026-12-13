@@ -20,7 +20,7 @@ import { join } from 'path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolContext } from './context';
 import { installToolAuthzGate } from '../shared/tool-authz-gate';
-import { installToolProfileGate, type ToolProfile } from '../shared/tool-profiles';
+import { ACCOUNT_APP_HIDDEN_DOMAINS, installToolProfileGate, type ToolProfile } from '../shared/tool-profiles';
 
 export type { ToolContext } from './context';
 export { createStandaloneContext } from './context';
@@ -91,6 +91,7 @@ export function registerAllTools(server: McpServer, ctx: ToolContext, profile: T
   // handler runs. See shared/tool-authz-gate.ts for the rationale.
   const registerTool = server.tool;
   for (const mod of discoverToolModules()) {
+    if (profile === 'account-app' && ACCOUNT_APP_HIDDEN_DOMAINS.has(mod.domain)) continue;
     server.tool = registerTool;
     installToolAuthzGate(server, ctx.dataSource, mod.domain, profile);
     mod.register(server, ctx);

@@ -379,6 +379,15 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   return_inventory_unit: 'full',
   reserve_inventory: 'full',
   update_inventory_reservation: 'full',
+  // Health(docs/wellness.md) — 읽기 도구뿐이다. 핸들러(shared/wellness-access.ts)가 DB-backed 키 · 키의 계정 ·
+  // 활성 소유자를 직접 확인하고, 외부 앱 연결(OAuth)은 account-app-access.ts 의 기본 거부로 닿지 못한다.
+  get_wellness_summary: 'caller',
+  get_wellness_trends: 'caller',
+  list_wellness_workouts: 'caller',
+  get_wellness_workout: 'caller',
+  list_wellness_sleep: 'caller',
+  get_wellness_metric: 'caller',
+  list_wellness_sources: 'caller',
 };
 
 /**

@@ -343,5 +343,7 @@ test/voice-phone.test.mjs
 test/voice-speakable.test.mjs
 test/voice-support-switch.test.mjs
 test/voice-wake-match.test.mjs
+test/wellness-http.test.mjs
+test/wellness-parsers.test.mjs
 test/workspace-folder-traversal-guard.test.mjs
 npm run test:qa

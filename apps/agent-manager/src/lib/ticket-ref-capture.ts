@@ -344,6 +344,14 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   return_inventory_unit: 'non-ticket',
   reserve_inventory: 'non-ticket',
   update_inventory_reservation: 'non-ticket',
+  // Health (docs/wellness.md) — read-only summaries of connected health apps; never a Ticket.
+  get_wellness_summary: 'read',
+  get_wellness_trends: 'read',
+  list_wellness_workouts: 'read',
+  get_wellness_workout: 'read',
+  list_wellness_sleep: 'read',
+  get_wellness_metric: 'read',
+  list_wellness_sources: 'read',
   // Business records/actions never mutate a Ticket; explicit ticket creation is classified above.
   list_business_mail_connections: 'read',
   configure_business_mail_connection: 'non-ticket',

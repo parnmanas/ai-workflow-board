@@ -7,8 +7,8 @@ contracts from dated implementation plans and research.
 ## Current model
 
 - Screens are grouped into workspaces — Assistant, Dev, Business, Inventory
-  (hidden until released) and Automation & AI — plus common chat/voice and
-  settings, on one login and domain. `/` opens the remembered workspace's home
+  (hidden until released), Health and Automation & AI — plus common chat/voice
+  and settings, on one login and domain. `/` opens the remembered workspace's home
   (the Assistant on a first visit); `/sessions`, `/tickets`, `/projects`,
   `/teams`, `/missions` and `/chat` keep their addresses. Accessible accounts
   are combined; there is no account selector. See [Workspaces](app-modes.md).
@@ -38,6 +38,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Business](business.md) | Company workflows, connectors, and the responsive header shared with marketing. |
 | [Marketing](marketing.md) | Campaigns, consent, approvals for external sends, and spending limits. |
 | [Inventory](inventory.md) | Account-owned parts and equipment: stock ledger, project reservations and loans, permissions, REST/MCP, and Sheets/XLSX export. |
+| [Health](wellness.md) | Records gathered from health and fitness apps (Garmin, Health Connect, Apple Health, files): owner-only access, encrypted keys, merge rules, read-only MCP with per-connection agent access, and the Strava policy. Plan: [wellness-plan.md](wellness-plan.md). |
 | [Catalog scopes](catalog-scopes.md) | Global/Account definitions, shadowing, scope changes, and credential visibility. |
 | [Entity references](entity-references.md) | Canonical `#[type:id|name]` references in comments/chat and MCP results. |
 

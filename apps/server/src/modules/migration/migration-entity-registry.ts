@@ -157,6 +157,9 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'InventoryItem', 'InventoryLocation', 'InventoryBalance', 'InventoryUnit',
   'InventoryReservation', 'InventoryOperation', 'InventoryLedgerEntry',
 
+  // Health(docs/wellness.md) — 평문 varchar 참조뿐. 연결이 부모이고 운동·수면·지표가 connection_id 로 붙는다.
+  'WellnessConnection', 'WellnessWorkout', 'WellnessSleep', 'WellnessMetric',
+
   // 완전 다형적(polymorphic)/미강제 — 어디에 있어도 안전, 맨 뒤에 배치
   'ActivityLog',
 ];

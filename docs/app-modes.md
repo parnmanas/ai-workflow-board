@@ -1,4 +1,4 @@
-# 작업 공간: 비서 · 개발 · 회사 운영 · 물품 관리 · 자동화·AI
+# 작업 공간: 비서 · 개발 · 회사 운영 · 물품 관리 · 건강 · 자동화·AI
 
 AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업무 목적별 **작업 공간(workspace, 모드)** 으로 나눈다.
 작업 공간은 틀(홈·제목·메뉴·강조색)만 바꾼다. 계정·권한·소유권을 바꾸지 않으며 REST·MCP·내보내기의 권한 검사는 그대로다.
@@ -10,7 +10,8 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지 | 모든 사용자 |
 | 2 | 회사 운영 (`business`) | `/business/home` | 회사·전체 흐름, 운영 워크플로, 비즈니스 메일, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
-| 4 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
+| 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
+| 5 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
 
 **공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
 **설정(공통)**: 계정·기본값 / 보안(개인 비밀번호 · 계정·팀·프로젝트 자격 증명 · API 키) / 연결(채널 · MCP · Claude 프로필) / 관리 시스템.
@@ -55,6 +56,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/marketing/contacts` | 연락처 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
 | `/marketing/:campaignId` (`?tab=`) | 캠페인 상세 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
 | `/inventory`, `/inventory/*` | (신규) | 물품 관리 소유 | 계정 접근, 기록은 `inventory.manage` | 신규 |
+| `/wellness`, `/wellness/*` | (신규) | 건강 소유 | 계정 소유자만(서버가 요청마다 확인) | 신규 |
 | `/automation` | (신규) | 자동화·AI 홈 = 실행 목록 | 각 목록 API 권한 | 신규 |
 | `/actions`, `/functions`, `/schedules` | Actions · Functions · Schedules | 자동화·AI 소유 | 기존 | 변경 없음 |
 | `/teams` (`?team=`), `/missions`, `/missions/:missionId` (`?step=&tab=`) | 팀·미션 | 자동화·AI 소유 | 기존 | 변경 없음 |

@@ -38,6 +38,7 @@ import { OutreachModule } from './modules/outreach/outreach.module';
 import { MarketingModule } from './modules/marketing/marketing.module';
 import { BusinessModule } from './modules/business/business.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
+import { WellnessModule } from './modules/wellness/wellness.module';
 import { OrchestrationModule } from './modules/orchestration/orchestration.module';
 import { OntologyModule } from './modules/ontology/ontology.module';
 import { MigrationModule } from './modules/migration/migration.module';
@@ -121,6 +122,7 @@ import { VoiceModule } from './modules/voice/voice.module';
     MarketingModule,
     BusinessModule,
     InventoryModule,
+    WellnessModule,
     OrchestrationModule,
     OntologyModule,
     MigrationModule,

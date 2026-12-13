@@ -60,9 +60,14 @@ export class AccountAccessService {
     const business = path.match(/\/api\/business\/companies\/([^/]+)/);
     // docs/inventory.md — 상세 · 쓰기 경로는 저장된 소유 계정으로 해석한다.
     const inventory = path.match(/\/api\/inventory\/(items|locations|units|reservations)\/([^/]+)/);
+    // docs/wellness.md — 연결 · 운동 상세는 저장된 소유 계정으로 해석한다.
+    const wellness = path.match(/\/api\/wellness\/(connections|workouts)\/([^/]+)/);
     if (inventory) {
       entity = ({ items: 'InventoryItem', locations: 'InventoryLocation', units: 'InventoryUnit', reservations: 'InventoryReservation' } as Record<string, string>)[inventory[1]];
       resourceId = inventory[2];
+    } else if (wellness) {
+      entity = wellness[1] === 'connections' ? 'WellnessConnection' : 'WellnessWorkout';
+      resourceId = wellness[2];
     } else if (business) {
       entity = 'BusinessCompany';
       resourceId = business[1];

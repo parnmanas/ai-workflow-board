@@ -258,7 +258,7 @@ test('the URL picks the workspace: header label, <html data-workspace>, title an
 test('the switcher offers released workspaces in order; Business needs a business permission', async (t) => {
   const member = await mountShell(t, { entry: '/assistant' });
   click($(member.view, '[data-testid="workspace-switcher"]'));
-  assert.deepEqual([...member.view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'inventory', 'automation']);
+  assert.deepEqual([...member.view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'inventory', 'wellness', 'automation']);
   const current = $(member.view, '[data-workspace-option="assistant"]');
   assert.equal(current.getAttribute('role'), 'menuitemradio');
   assert.equal(current.getAttribute('aria-checked'), 'true');
@@ -267,7 +267,7 @@ test('the switcher offers released workspaces in order; Business needs a busines
 test('a business user also gets Business; Inventory is offered to every member (reading needs account access only)', async (t) => {
   const { view } = await mountShell(t, { entry: '/assistant', permissions: ['business.manage'] });
   click($(view, '[data-testid="workspace-switcher"]'));
-  assert.deepEqual([...view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'business', 'inventory', 'automation']);
+  assert.deepEqual([...view.container.querySelectorAll('[data-workspace-option]')].map((o) => o.getAttribute('data-workspace-option')), ['assistant', 'dev', 'business', 'inventory', 'wellness', 'automation']);
 });
 
 test('switching returns to the last place in a workspace; common and settings keep the frame; Back restores it', async (t) => {

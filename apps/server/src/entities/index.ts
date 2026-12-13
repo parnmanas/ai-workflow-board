@@ -203,3 +203,10 @@ export { InventoryUnit } from './InventoryUnit';
 export { InventoryReservation } from './InventoryReservation';
 export { InventoryOperation } from './InventoryOperation';
 export { InventoryLedgerEntry } from './InventoryLedgerEntry';
+
+// Health(건강, docs/wellness.md) — 외부 건강·운동 앱 연결과 거기서 모은 운동·수면·지표.
+// 계정 소유자만 본다. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
+export { WellnessConnection } from './WellnessConnection';
+export { WellnessWorkout } from './WellnessWorkout';
+export { WellnessSleep } from './WellnessSleep';
+export { WellnessMetric } from './WellnessMetric';

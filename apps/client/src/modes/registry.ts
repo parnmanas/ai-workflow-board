@@ -17,7 +17,7 @@ import { t } from '../i18n/core';
  * (released, nav) and its ROUTES rows here, then add the routes in App.tsx.
  */
 
-export type WorkspaceId = 'assistant' | 'dev' | 'business' | 'inventory' | 'automation';
+export type WorkspaceId = 'assistant' | 'dev' | 'business' | 'inventory' | 'wellness' | 'automation';
 
 export interface WorkspaceNavItem {
   key: string;
@@ -119,6 +119,24 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     ],
   },
   {
+    // docs/wellness.md — gathers records from the apps the user already uses. Health data opens to the
+    // account owner only (checked by the server on every request), so no workspace permission.
+    id: 'wellness',
+    released: true,
+    title: () => t('Health'),
+    shortTitle: () => t('Health'),
+    description: () => t('Workouts, sleep and body data gathered from your health apps'),
+    icon: '♥',
+    home: '/wellness',
+    // WellnessApp shows the same rows as tabs on phones.
+    nav: [
+      { key: 'wellness-home', path: '/wellness', label: () => t('Summary'), icon: '♥', exact: true },
+      { key: 'wellness-trends', path: '/wellness/trends', label: () => t('Trends'), icon: '∿' },
+      { key: 'wellness-workouts', path: '/wellness/workouts', label: () => t('Workouts'), icon: '↗' },
+      { key: 'wellness-apps', path: '/wellness/apps', label: () => t('Connected apps'), icon: '⇄' },
+    ],
+  },
+  {
     id: 'automation',
     released: true,
     title: () => t('Automation & AI'),
@@ -217,6 +235,9 @@ export const ROUTES: RouteEntry[] = [
 
   // Inventory — one App.tsx route; InventoryApp routes its own pages
   { path: 'inventory/*', cls: ws('inventory') },
+
+  // Health — one App.tsx route; WellnessApp routes its own pages
+  { path: 'wellness/*', cls: ws('wellness') },
 
   // Automation & AI
   { path: 'automation', cls: ws('automation') },

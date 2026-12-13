@@ -131,14 +131,16 @@ test('작업 공간 accent 는 흰 라벨 · 링크 텍스트 AA 일반, 포커�
   }
 });
 
-test('요청된 작업 공간 accent 값을 그대로 쓴다 (Dev cobalt · Business teal · Inventory amber · Automation indigo)', () => {
+test('요청된 작업 공간 accent 값을 그대로 쓴다 (Dev cobalt · Business teal · Inventory amber · Health raspberry · Automation indigo)', () => {
   assert.equal(WORKSPACE_ACCENTS.dev.light.accent.toLowerCase(), '#2457d6');
   assert.equal(WORKSPACE_ACCENTS.business.light.accent.toLowerCase(), '#08796b');
   assert.equal(WORKSPACE_ACCENTS.inventory.light.accent.toLowerCase(), '#9a5400');
   assert.equal(WORKSPACE_ACCENTS.automation.light.accent.toLowerCase(), '#5a46be');
-  // Inventory amber is an accent, never the warning colour.
+  assert.equal(WORKSPACE_ACCENTS.wellness.light.accent.toLowerCase(), '#a3287c');
+  // Inventory amber is an accent, never the warning colour; Health raspberry is never the danger colour.
   for (const theme of THEMES) {
     assert.notEqual(WORKSPACE_ACCENTS.inventory[theme].accent.toLowerCase(), PALETTES[theme].warning.toLowerCase());
+    for (const key of ['danger', 'dangerMid', 'dangerLight']) assert.notEqual(WORKSPACE_ACCENTS.wellness[theme].accent.toLowerCase(), PALETTES[theme][key].toLowerCase());
   }
 });
 

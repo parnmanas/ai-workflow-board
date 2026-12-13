@@ -46,6 +46,18 @@ export function applyHttpBodyParsers(app: INestApplication): void {
     (String(req.path || '').endsWith('/inbound') ? emailInboundRaw : emailEventsRaw)(req, res, next));
   app.use('/api/business-integrations/webhooks', raw({ type: () => true, limit: '1mb' }));
 
+  // 운동 파일 가져오기(docs/wellness.md) — GPX · TCX · FIT 한 개를 바이트 그대로 받는다. 상한은
+  // modules/wellness/import/files.ts 의 MAX_IMPORT_BYTES 와 같다.
+  app.use('/api/wellness/import', raw({ type: () => true, limit: '30mb' }));
+  // 휴대폰이 보내는 건강 기록(Health Connect · Health Auto Export) — 몇 주치 운동 경로가 한 번에 오면 10MB 를
+  // 넘는다. 세션 없이 들어오는 경로라 수신 토큰 모양이 아닌 요청은 본문을 읽기 전에 돌려보낸다(토큰 확인은 서비스).
+  const parseWellnessIngest = json({ limit: '50mb' });
+  app.use('/api/wellness/ingest', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!/^Bearer awbh_[A-Za-z0-9_-]{20,100}$/.test(String(req.headers.authorization || ''))) return res.status(401).json({ error: '수신 토큰을 확인하세요.' });
+    return parseWellnessIngest(req, res, next);
+  });
+
   // 매니저의 세션 RPC 응답(docs/agent-sessions.md) — 아래 10MB 보다 큰 답이 정상이다. 이미지 한 장의
   // 상한이 8MiB(매니저 MAX_IMAGE_BYTES · LOCAL_IMAGE_MAX_BYTES)라 base64 로 10.7MiB 가 되고, 기록은 6MiB 까지
   // 온다. 10MB 로 받으면 큰 이미지의 응답이 413 으로 버려져 화면은 타임아웃만 봤다. 매니저는 큰 응답을

@@ -61,6 +61,8 @@ const MarketingCampaignPage = lazy(() => import('./components/marketing/Marketin
 const MarketingContactsPage = lazy(() => import('./components/marketing/MarketingContactsPage'));
 // Inventory — 계정 소유 물품 · 위치 · 프로젝트 예약 · 재고 원장(docs/inventory.md). /inventory/* 를 스스로 라우팅한다.
 const InventoryApp = lazy(() => import('./inventory/InventoryApp'));
+// Health — 이미 쓰는 건강 · 운동 앱의 기록을 모아 보여 준다(docs/wellness.md). /wellness/* 를 스스로 라우팅한다.
+const WellnessApp = lazy(() => import('./wellness/WellnessApp'));
 
 // 지연 로드되는 라우트 청크를 가져오는 동안 보여줄 폴백.
 function RouteFallback() {
@@ -252,6 +254,8 @@ function AppContent() {
             </Route>
             {/* Inventory workspace routes — added by feat/inventory-mvp (docs/app-modes.md "물품 관리 연결") */}
             <Route path="inventory/*" element={<InventoryApp />} />
+            {/* Health workspace (docs/wellness.md) */}
+            <Route path="wellness/*" element={<WellnessApp />} />
             {/* Automation & AI (자동화·AI) */}
             <Route path="automation" element={<AutomationHome />} />
             <Route path="actions" element={<AccountManagementPage kind="actions" />} />

@@ -95,6 +95,7 @@ code, kbd, pre, samp, .ui-mono { font-family: var(--awb-font-mono); }
 .awb-ws-option .awb-ws-glyph[data-ws="dev"] { background: #2457d6; }
 .awb-ws-option .awb-ws-glyph[data-ws="business"] { background: #08796b; }
 .awb-ws-option .awb-ws-glyph[data-ws="inventory"] { background: #9a5400; }
+.awb-ws-option .awb-ws-glyph[data-ws="wellness"] { background: #a3287c; }
 .awb-ws-option .awb-ws-glyph[data-ws="automation"] { background: #5a46be; }
 
 /* Command / search button */

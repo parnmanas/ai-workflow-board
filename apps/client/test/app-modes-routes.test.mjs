@@ -127,9 +127,14 @@ test('resolveWorkspace: keepFrame (operator links) keeps the entry or remembered
 });
 
 test('workspace order and homes are fixed', () => {
-  assert.deepEqual(WORKSPACES.map((w) => w.id), ['assistant', 'dev', 'business', 'inventory', 'automation']);
-  assert.deepEqual(WORKSPACES.map((w) => w.home), ['/assistant', '/dev', '/business/home', '/inventory', '/automation']);
+  assert.deepEqual(WORKSPACES.map((w) => w.id), ['assistant', 'dev', 'business', 'inventory', 'wellness', 'automation']);
+  assert.deepEqual(WORKSPACES.map((w) => w.home), ['/assistant', '/dev', '/business/home', '/inventory', '/wellness', '/automation']);
   assert.equal(WORKSPACES.find((w) => w.id === 'inventory').released, true, 'inventory ships with its own pages');
+  // docs/wellness.md — Health is offered to everyone; the server opens health data to the account owner only.
+  const wellness = WORKSPACES.find((w) => w.id === 'wellness');
+  assert.deepEqual([wellness.released, wellness.anyPermission], [true, undefined]);
+  assert.deepEqual(wellness.nav.map((item) => item.path), ['/wellness', '/wellness/trends', '/wellness/workouts', '/wellness/apps']);
+  assert.equal(workspaceForPath('/wellness/workouts/w1'), 'wellness');
   for (const w of WORKSPACES.filter((x) => x.released)) {
     assert.equal(workspaceForPath(w.home), w.id, `${w.id} home belongs to it`);
     for (const item of w.nav) assert.equal(workspaceForPath(item.path.split('?')[0]), w.id, `${w.id} menu item ${item.path} belongs to it`);
