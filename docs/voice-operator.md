@@ -85,14 +85,14 @@ AWB 통화 내역은 전화번호, 요청 목적·조건, 상태와 결과 요�
 [AWB 서버] → toSpeakable() → TTS → [웹 / 앱] 재생
 
 [서버 이벤트: 세션 턴 종료 · 미션 종료 · 확인 필요 · notify_user]
-   → announcer → 말할 문장 → 클립 1회 합성 → SSE / FCM / Telegram
+   → announcer → SSE voice_announcement → 단말 알림음 또는 수신자가 요청한 답변 클립
 ```
 
 ### agent-manager 를 오디오 경로에 넣지 않는 이유
 
-1. **알림은 서버 이벤트에서 시작한다.** 앱이 꺼져 있거나 호스트가 꺼져 있어도 서버가 클립을 만들어 보내야 한다.
+1. **알림은 서버 이벤트에서 시작한다.** 수신 단말이 operator 답변을 요청하면 서버가 클립을 합성한다.
 2. **마이크와 스피커는 단말에 있고, 단말은 서버와만 통신한다.** reverse RPC(SSE↓ + base64 JSON POST↑,
-   본문 10MB, op 별 타임아웃)는 제어용이고, AWB 에는 WebSocket 도 없다. 오디오를 매니저로 돌리면 홉만 늘어난다.
+   본문 10MB, op 별 타임아웃)는 제어용이다. 음성 공급자 WebSocket 은 AWB 서버에서 직접 연다.
 3. **음성은 사용자 단위, 매니저는 호스트 단위다.** CLI 가 텍스트만 다루면 agent-manager 코드도, SSE contract 도,
    매니저 재배포도 필요 없다 — "AWB 는 Agent 내부 구현에 의존하지 않는다" 와 같은 방향이다.
 4. **선례가 있다.** `services/embedding.service.ts` 가 이미 OpenAI 를 서버에서 직접 부른다(키는 암호화된 SystemSettings).
@@ -107,11 +107,64 @@ agent-manager 가 맡는 것은 **operator 세션의 실행**뿐이다(아래 Op
 - STT — `transcribe({ audio, mimeType, model, languages, terms }) → text`(발화 하나). 실시간 직결(v2)을 붙일 때
   공급자가 임시 토큰 발급을 추가로 구현한다.
 - TTS — `synthesize({ text, voice, model }) → 오디오 바이트`, 그리고 목소리 고르기를 돕는 `listVoices()`(목록 API 가 있는 공급자만).
-- 공급자: `soniox`(STT) · `elevenlabs`(STT·TTS) · `typecast`(TTS) · `azure`(TTS) · `google`(TTS) · `openai`(STT·TTS — OpenAI
-  본가와 OpenAI 호환 셀프호스팅(ragnar 의 vLLM 등)을 `base_url` 하나로 함께 받는다).
+- 공급자는 `soniox`(STT), `elevenlabs`·`local`·`openai`(STT·TTS), `typecast`·`azure`·`google`·`openai-realtime`(TTS)이다.
 - 키는 SystemSettings `voice.<provider>.*`(암호화 — `embedding.*` 와 같은 방식), 활성 공급자는 `voice.stt.provider` /
   `voice.tts.provider`. 공급자마다 키를 따로 두므로 바꿀 때 키를 다시 넣지 않고, Voice lab 이 등록된 공급자를
   나란히 비교할 수 있다.
+
+### OpenAI Speech 종료와 TTS 전환 (2026-12-12 확인)
+
+[OpenAI 종료 목록](https://developers.openai.com/api/docs/deprecations)은 2026-10-01 발표, **2027-01-06 종료**로
+`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`와 2025-03-20·2025-12-15 스냅샷을 명시한다.
+[공식 TTS 안내](https://developers.openai.com/api/docs/guides/text-to-speech)에 따른 대체 모델은
+`gpt-realtime-2.1-mini`이며 Realtime API를 사용한다. 기존 `/v1/audio/speech`는 이 모델을 지원하지 않는다.
+
+**배포만으로 저장된 설정이나 라우팅은 바뀌지 않는다.** 먼저 Admin → Voice에서 활성 TTS 공급자, 주소가 공식인지 호환인지,
+모델·목소리와 키의 등록 여부만 확인한다. 키나 인증 헤더를 기록하지 않는다. 설치 기본값은 `none`이며 아래 값은 공급자를 선택하고
+모델·목소리 칸을 비웠을 때의 기본값이다.
+
+| `voice.tts.provider` | 경로 | 설정 |
+|---|---|---|
+| `openai` | `voice.openai.base_url` + `/audio/speech` (HTTP MP3) | `voice.tts.model`과 `voice.tts.voice`의 기본값은 `gpt-4o-mini-tts`와 `marin`. 호환 서버 고유 모델·주소·키는 그대로 둔다. 공식 API에서 기존 모델은 종료 전 비교용이다. |
+| `openai-realtime` | 서버에서 `wss://api.openai.com/v1/realtime?model=…` | `voice.openai_realtime.model`과 `voice.openai_realtime.voice`의 기본값은 `gpt-realtime-2.1-mini`와 `marin`. 암호화한 전용 `voice.openai_realtime.api_key`가 우선한다. 비었으면 정규화한 주소가 정확히 `https://api.openai.com/v1`일 때만 기존 OpenAI 오디오 키를 쓴다. |
+| `local` | `voice.local.base_url` + `/audio/speech` | [Ragnar 게이트웨이](../services/voice-server/README.md)의 Qwen3-TTS-12Hz-1.7B-CustomVoice, `sohee`. 실제 모델은 게이트웨이의 `TTS_MODEL`과 vLLM-Omni의 제공 이름 `qwen3-tts`로 정한다. 기존 PCM 스트리밍도 유지한다. |
+
+Realtime 낭독은 STT·실시간 대화·전화와 독립적이다. 대화나 전화의 전용 키는 사용하지 않는다.
+[WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?voice-api=realtime)의 `session.created` 이후
+요청당 [`response.create`](https://developers.openai.com/api/reference/resources/realtime/client-events)를 한 번 보낸다.
+히스토리를 공유하지 않으며(`conversation: "none"`) 낭독 지시와 읽을 원문을 분리한다.
+[`response.created`의 ID와 일치하는 이벤트](https://developers.openai.com/api/reference/resources/realtime/server-events)에서
+`response.output_audio.delta`를 모은다. `response.output_audio.done`과 `response.done`의 `completed`를 모두 확인한 뒤
+24 kHz 모노 PCM16LE를 서버에서 96 kbps MP3로 인코딩한다. 최대 오디오 길이는 180초다. 중단·오류·잘린 응답은 폐기한다.
+30초 제한이나 직접 합성 요청의 연결 종료 시 활성 응답에 `response.cancel`을 보내고 소켓을 닫는다.
+인증·권한 설정 오류는 409, 공급자 장애는 502, 시간 초과는 504다. 다른 공급자로 자동 전송하지 않는다.
+
+#### 비용과 비교 방법
+
+- [Realtime 2.1 mini 요금](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)은 100만 토큰당
+  입력·캐시 입력·출력 순으로 텍스트 $0.60 / $0.06 / $2.40, 오디오 $10 / $0.30 / $20이다. 낭독 입력은 텍스트다.
+  [출력 오디오 약 50ms당 1토큰](https://developers.openai.com/api/docs/guides/voice-latency-cost?voice-api=realtime)으로 계산하면
+  오디오 출력만 분당 약 $0.024이다. Lab의 추정액은 이 모델의 `response.done.usage`에서 확인한 텍스트와 오디오 합계다.
+- [gpt-4o-mini-tts](https://developers.openai.com/api/docs/models/gpt-4o-mini-tts)는 100만 토큰당 텍스트 입력 $0.60, 오디오 출력 $12다.
+  [tts-1](https://developers.openai.com/api/docs/models/tts-1)과 [tts-1-hd](https://developers.openai.com/api/docs/models/tts-1-hd)는
+  100만 문자당 각각 $15, $30이다. 사용량이 없는 표본은 미집계로 둔다. 실제 비용은 실험 시간대의 프로젝트 청구 내역으로 확인한다.
+  로컬은 같은 LLM 부하의 기준 전력 대비 추가 전력량과 전력 단가, GPU 점유 시간을 기록한다.
+
+1. Admin → Voice의 **음성 합성 블라인드 테스트**에서 [평가 문장 100개](../apps/client/src/components/admin/voiceLab.corpus.ts)를 불러온다.
+   한국어 20, 영어 10, 혼용 15, 숫자 15, 날짜 15, 고유명사 10, 알림 15개다. 공식 OpenAI 주소와 세 후보가 설정돼 있으면
+   Qwen·Speech·Realtime 비교 버튼이 나온다. 기존 주소가 호환 서버라면 운영 주소를 덮어쓰지 말고 별도 평가 환경을 쓴다.
+2. **합성 직후 재생**을 켠다. 동일한 단말·네트워크에서 GPU 유휴와 LLM 실행 중을 각각 한 번씩 선택하고 실제 사용률·메모리와
+   실행 시각을 따로 기록한다. 부하 표시는 수동이다. 회당 300건을 순차 실행하며 이 중 200건은 외부 유료 요청이 될 수 있다.
+   비교는 모두 버퍼 방식 MP3로 한다. 로컬의 실시간 PCM 경로 지연은 별도로 잰다.
+3. 문장마다 섞인 후보를 듣고 이름 공개 전에 자연스러움 1~5점, 원문 일치·추가·요약·기타 오류, 숫자와 날짜의 정확성을 표시한다.
+   공개하면 점수가 잠긴다. JSON에는 원문, 표본별 요청 시각(UTC)과 결과가 들어간다. 두 조건의 내보내기 파일을 구분해 보관한다.
+4. MOS는 청취 점수의 평균이다. 재생 시작 p50·p95는 요청 직전부터 브라우저의 첫 `playing`까지의 시간이다.
+   클립 수동 재생과 HTTP 수신 완료는 제외한다. 스피커에서 실제 소리가 나는 시각은 단말에서 별도 검증한다.
+   RTF는 서버 합성 시간 합계 ÷ 재생 길이 합계다. 성공 건수와 시도 건수, 채점·비용 집계 표본 수도 함께 확인한다.
+5. 두 조건에서 원문 임의 추가·요약 0건, 중요 숫자·날짜 100%, 첫 재생 p50 1.5초·p95 3초 이내를 목표로 한다.
+   실패·미평가·기타 누락을 검토하고 조건을 충족하는 지원 모델 중 MOS가 가장 높은 후보를 우선한다.
+   실측 전에는 기본값을 유지한다. 공식 Speech를 쓰는 경우 종료 전에 결과를 확인해 **Use this voice → Save**으로 전환하고
+   웹과 Android에서 재생을 확인한다. 복구도 관리자가 검증된 공급자를 직접 선택한다. 종료된 모델은 복구 대상으로 삼지 않는다.
 
 ### 선정 절차 (bake-off)
 
@@ -120,7 +173,7 @@ agent-manager 가 맡는 것은 **operator 세션의 실행**뿐이다(아래 Op
 | | 후보 | 공개 근거 | 직접 잴 것 |
 |---|---|---|---|
 | STT | Soniox `stt-rt-v5` · ElevenLabs Scribe v2 · OpenAI 전사 | FLEURS-ko 실시간 CER 4.4 / 4.6 / 6.7(gpt-4o-transcribe) | 명령형 문장 15~20개(영어 용어·rolf/ralf/ragnar 포함), 같은 용어집으로 전사해 비교 |
-| TTS | ElevenLabs v4 Turbo · Typecast · Azure ko-KR DragonHD · Google Chirp 3 HD | 한국어 자연스러움 독립 벤치마크 없음 | 같은 문장 20개를 무작위 순서로 듣는 블라인드 테스트 |
+| TTS | Qwen3-TTS · OpenAI Speech(종료 전 기준) · OpenAI Realtime | 한국어 자연스러움은 직접 청취 | 위 100문장 블라인드 평가 |
 
 - 지연이 상관없는 알림 낭독은 한국어 발음 평판이 좋은 CLOVA Voice 를 따로 볼 수 있다(스트리밍 없음).
 - 제외: Supertone(API 2026-08-31 종료), Kokoro(한국어 없음).
@@ -742,27 +795,25 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 
 ### 전달
 
-| 단말 상태 | 경로 |
+| 단말 상태 | 동작 |
 |---|---|
-| 웹/앱 화면이 켜져 있음 | SSE `voice_announcement`(user-only UI 이벤트 — agent-manager 무관) → 리더 탭이 클립 재생 |
-| Android 앱 백그라운드·잠금 | FCM high-priority data → 네이티브 `FirebaseMessagingService` → foreground service(mediaPlayback)가 서명된 클립 URL 을 받아 재생 + 일반 알림 |
-| iOS (나중) | APNs `mutable-content` → NSE 가 클립(30초 미만, wav/caf)을 App Group `Library/Sounds` 에 두고 알림음으로 지정 |
-| Telegram 연결 사용자 | 기존 UserChannel 경로로 텍스트(선택: 음성 메시지) — AirPods·CarPlay 에서는 Siri 가 읽는다 |
+| 웹·Android 앱 전경 | 수신자 전용 SSE `voice_announcement`를 받는다. 한 웹 탭 또는 WebView에서 처리한다. |
+| Android 앱 백그라운드·잠금 | 실행 중인 포그라운드 서비스 `VoiceService`가 SSE로 수신한다. 작업 알림은 짧은 효과음, `operator_reply`는 인증된 클립을 재생한다. |
+| 브라우저와 서비스 모두 종료 | 현재 음성 푸시는 지원하지 않는다. Android 앱에 FCM 수신 서비스가 없다. |
 
-- **클립**: 서버가 한 번 합성해 `AWB_DATA_DIR/voice-clips/` 에 TTL(24h)로 둔다. `GET /api/voice/clips/:id` 는
-  사용자 세션 또는 서명 토큰(만료·클립 바인딩 — 로그인 세션이 없는 네이티브 서비스용)으로 연다.
-- **중복 억제**: announcement id 하나는 단말당 한 번. 화면이 켜진 단말이 있으면(최근 30초 내 visible 하트비트)
-  푸시는 소리 없이 보낸다.
-- **사용자 설정**: 카테고리별 on/off · 조용한 시간 · 말하기 속도. 푸시 판단이 서버에서 일어나므로 서버에 둔다.
-
-### Android 주의
-
-- targetSdk 36 에서 FCM → foreground service 재생은 허용된다(high-priority 메시지가 시작을 허가한다. 우선순위가
-  강등되면 시작이 던지므로 `getPriority()` 를 먼저 본다).
-- Android 17 의 백그라운드 오디오 강화는 targetSdk 37 부터 FCM 이 띄운 서비스의 재생을 묵음 처리할 수 있다(미검증) —
-  Play 가 37 을 요구하기 전에 대안을 검증한다.
-- 알림 채널의 소리는 채널을 만든 뒤 고정된다 → 메시지별 음성을 채널 소리로 실을 수 없다.
-- 오디오 포커스는 transient-may-duck 으로 잡는다(음악을 줄였다가 되돌린다).
+- `GET /api/voice/announcements/:id/audio`는 세션과 `voice.use` 권한을 확인한다. 다른 수신자·만료·없는 ID에는 404를 반환한다.
+  Android는 401에서 단말 자격으로 세션을 갱신한 뒤 한 번 재요청한다.
+- 서버는 메모리에 최대 500건을 2시간 보관한다. 첫 요청에서 합성하고 동시 요청은 같은 작업을 기다린다.
+  한 단말의 연결 종료로 다른 단말의 합성을 취소하지 않는다. 실패한 작업은 캐시에서 제거하고 다음 명시적 요청에서 다시 합성한다.
+- 웹은 탭 간 재생을 조율한다. Android 서비스는 서버에 연결된 동안 최근 500개 ID를 기억해 전경에서 처리한 이벤트나 재수신한 이벤트의 중복을 억제한다.
+- 웹 회귀는 `PLAYWRIGHT_TEST_MATCH=voice-assistant.e2e.mjs npm run test:e2e -w client`와
+  `VOICE_TEST_WAV=/절대경로/발화와무음.wav PLAYWRIGHT_TEST_MATCH=voice-notification.e2e.mjs npm run test:e2e -w client`로 실행한다.
+  알림 테스트는 마이크 입력용 WAV를 지정하지 않으면 건너뛴다. Chromium에서 재생과 음성 감지는 실제로 동작하며 외부 공급자는 모의 응답을 사용한다.
+- Android 회귀는 폐기 가능한 Android 36 에뮬레이터에 디버그 APK를 설치하고 저장소 루트에서
+  `AWB_ANDROID_TEST_SERIAL=emulator-5576 node --import tsx apps/android/app/src/androidTest/voice.e2e.mjs`로 실행한다.
+  `ANDROID_HOME`과 대상 에뮬레이터의 일련번호를 지정한다. **대상 앱의 데이터가 초기화된다.** 가상 Wi-Fi(`AndroidWifi`)와 이동통신을
+  지원하는 이미지를 쓴다. 호스트의 모의 SSE와 시험 MP3로 전경 위임, 백그라운드·잠금 재생, 인증 갱신, Wi-Fi에서 이동통신으로
+  전환한 뒤 재연결, 중복과 장애를 확인한다. 통신사 망에서의 전환과 스피커 출력은 실기기로 확인한다.
 
 ## 앱 (Android)
 
@@ -787,7 +838,7 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 | 층 | 무엇 | 위치 |
 |---|---|---|
 | 설정 | SystemSettings `voice.*` — 활성 공급자(`voice.stt.provider` / `voice.tts.provider`), 모델·목소리·언어·용어집, 공급자별 키(암호화). 정의는 voice 모듈이 갖고 Admin Settings 가 펼친다. 저장하면 설정 캐시를 즉시 버린다 | `modules/voice/voice-config.ts` |
-| 공급자 | STT: soniox(실시간 WebSocket 에 발화 하나를 흘린다) · elevenlabs(Scribe) · openai(호환 서버 포함). TTS: elevenlabs · typecast · azure · google · openai | `modules/voice/providers/*` |
+| 공급자 | STT: soniox(실시간 WebSocket 에 발화 하나를 흘린다) · elevenlabs(Scribe) · openai(호환 서버 포함) · local. TTS: elevenlabs · typecast · azure · google · openai · openai-realtime · local | `modules/voice/providers/*` |
 | 낭독 정리 | `toSpeakable()`(코드·표·URL·식별자 제거, 경로는 마지막 조각) + `splitSpeakable()`(문장 경계 조각, 첫 조각은 짧게) | `modules/voice/speakable.ts` |
 | REST (`voice.use`, 기본 admin) | `GET /api/voice/config` · `POST /api/voice/transcribe`(raw 오디오 본문) · `POST /api/voice/speakable` · `POST /api/voice/speech` | `modules/voice/voice.controller.ts` |
 | REST (admin) | Voice lab — `POST /api/voice/lab/transcribe?provider=` · `POST /api/voice/lab/speech` · `GET /api/voice/lab/voices?provider=` | 같은 파일 |
@@ -843,7 +894,7 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
   `apps/client/test/voice-turn-answer.test.mjs` 가 두 구현을 같은 입력으로 돌린다.
 - 회귀: `apps/server/test/voice-announcer.test.mjs`, `voice-http.test.mjs`(SSE 전달 · 소리 소유권),
   `apps/client/test/voice-announcements.test.mjs`.
-- 남은 것: 브라우저가 꺼져 있으면 들을 곳이 없다 → Android 앱(P4)의 푸시. Telegram 전달은 그 전에 필요해지면 붙인다.
+- 남은 것: 서비스가 종료된 단말의 푸시와 Telegram 음성 전달은 미구현이다.
 
 ## 셀프호스팅 엔진 (ragnar, 2026-10-04)
 
