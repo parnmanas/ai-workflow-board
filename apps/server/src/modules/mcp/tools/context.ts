@@ -66,6 +66,7 @@ import { BusinessTrademarkService } from '../../business/business-trademark.serv
 import { BusinessTrademarkIntegrationsService } from '../../business/business-trademark-integrations.service';
 import type { MarketingAgentService } from '../../marketing/marketing-agent.service';
 import type { MarketingCycleService } from '../../marketing/marketing-cycle.service';
+import type { ReportService } from '../../reports/report.service';
 import { TicketPrerequisitesService } from '../../tickets/ticket-prerequisites.service';
 import { CiWaitService } from '../../tickets/ci-wait.service';
 import { TicketService } from '../../tickets/ticket.service';
@@ -278,6 +279,9 @@ export interface ToolContext {
   businessTrademarkIntegrationsService?: BusinessTrademarkIntegrationsService;
   marketingAgentService?: MarketingAgentService;
   marketingCycleService?: MarketingCycleService;
+  // Reports(docs/reports.md) — 주제 · 레포트 조회와 작성 에이전트의 제출(report-tools.ts). 스케줄러 · 알림이
+  // NestJS 프로세스에 있으므로 standalone context 에는 없다 — 도구가 그 사유로 거절한다.
+  reportService?: ReportService;
   // Session-scoped bridge from successful create/update tools to the final
   // send_chat_room_message call. Initialized by createMcpServerForContext.
   pendingTicketRefs?: PendingTicketRefAccumulator;

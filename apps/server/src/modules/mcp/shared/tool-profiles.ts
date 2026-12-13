@@ -91,6 +91,9 @@ export const COMPACT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   // 일반 채팅 세션의 최종 응답 경로다. 이 도구가 없으면 Claude CLI가
   // 정상 종료해도 웹 채팅에는 답변이 전달되지 않고 무응답으로 판정된다.
   'send_chat_room_message',
+  // Reports(docs/reports.md) 실행의 유일한 전달 경로 — 소형 컨텍스트 백엔드가 작성 에이전트여도 레포트를 낼 수 있다.
+  'submit_report',
+  'fail_report',
   'send_session_message',
   'get_session_messages',
   'continue_unfinished_session',

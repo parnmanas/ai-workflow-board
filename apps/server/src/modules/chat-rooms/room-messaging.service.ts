@@ -811,8 +811,9 @@ export class RoomMessagingService {
       // so it reuses the exact same marker: the responding subagent must be told
       // to DO the work rather than to file a ticket. Keeping it on the existing
       // flag (instead of a new payload field) means the agent-manager needs no
-      // change and the SSE contract is untouched.
-      is_action_room: !!roomForName?.action_id || !!roomForName?.orchestration_mission_id || ['mail', 'business'].includes(roomForName?.run_kind || ''),
+      // change and the SSE contract is untouched. A Reports run (docs/reports.md) is
+      // the same: the writer agent does the research and submits the report.
+      is_action_room: !!roomForName?.action_id || !!roomForName?.orchestration_mission_id || ['mail', 'business', 'report'].includes(roomForName?.run_kind || ''),
       // 실행 승인(docs/orchestration.md "실행 승인") — 미션의 CLI 는 approve 등급에서 권한 요청을
       // 오케스트레이터/사용자에게 올릴 수 있다. 그 밖의 방에는 키 자체가 없다.
       ...(roomForName?.orchestration_mission_id ? { approval_route: 'orchestration' as const } : {}),
@@ -983,7 +984,7 @@ export class RoomMessagingService {
       // ticket e6d32e9d: keep the Action-room signal consistent across both
       // chat_room_message emits. A system alert posted into an Action room
       // still carries the action_id so any responder gets the right prompt.
-      is_action_room: !!room.action_id || !!room.orchestration_mission_id || ['mail', 'business'].includes(room.run_kind || ''),
+      is_action_room: !!room.action_id || !!room.orchestration_mission_id || ['mail', 'business', 'report'].includes(room.run_kind || ''),
       ...(room.orchestration_mission_id ? { approval_route: 'orchestration' as const } : {}),
     });
 

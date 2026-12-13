@@ -1,0 +1,867 @@
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, In, IsNull, LessThan, LessThanOrEqual, Not } from 'typeorm';
+import { ReportTopic } from '../../entities/ReportTopic';
+import { ReportTopicShare } from '../../entities/ReportTopicShare';
+import { Report } from '../../entities/Report';
+import { RuntimeHost } from '../../entities/RuntimeHost';
+import { User } from '../../entities/User';
+import { ChatRoom } from '../../entities/ChatRoom';
+import { ChatRoomParticipant } from '../../entities/ChatRoomParticipant';
+import { normalizeRuntimeSpec, parseRuntimeSpec, runtimeIdentityKey, type RuntimeSpec } from '../../common/runtime-spec';
+import { formatAgentDisplayName } from '../../utils/agent-name';
+import { publicBaseUrl } from '../../common/public-url';
+import { enforceRunBudget, RunBudgetExceededError } from '../../common/run-budget-guard';
+import { flushSqljs } from '../../db';
+import { AccountAccessService } from '../../services/account-access.service';
+import { activityEvents } from '../../services/activity.service';
+import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
+import { InstanceQuiesceService } from '../../services/instance-quiesce.service';
+import { LogService } from '../../services/log.service';
+import { UserChannelDispatcherService } from '../../services/notification-providers';
+import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
+import { InstanceRegistryService } from '../agent-manager/instance-registry.service';
+import { resolveCallerAccountId } from '../mcp/shared/authz';
+import { callerHoldsId, type McpAgentContext } from '../mcp/shared/session-auth';
+import { buildReportPrompt } from './report-prompt';
+import {
+  compileReportSchedule, describeReportSchedule, formatLocal, nextReportRun, reportScheduleFields,
+  ReportScheduleError, type ReportSchedule, type ReportScheduleInput, type ReportScheduleKind,
+} from './report-schedule';
+
+/**
+ * Reports (docs/reports.md) — a person's recurring reports, written by an agent
+ * on a schedule and stored in the database.
+ *
+ * One service behind REST (reports.controller.ts) and MCP (mcp/tools/report-tools.ts),
+ * so both apply the same permission rule (`accessOf`):
+ *   - owner — the caller can access the topic's Account (today: owns it);
+ *   - edit / view — an explicit ReportTopicShare for the caller's user. MCP
+ *     callers act for the users of their Account.
+ * Delete and sharing are owner-only; the agent is owner-only too because it
+ * names a Runtime Host of the owner's Account.
+ *
+ * A run: a `running` Report row first, then a fresh chat room with the topic's
+ * agent seated and the prompt sent — the dispatch path of AutomationSchedule /
+ * QA / Security / Marketing. The agent hands the report back through
+ * `submit_report` (or `fail_report`); a guarded `status = 'running'` update
+ * closes it exactly once. Runs that never report back time out in the sweep.
+ */
+
+export type ReportAccess = 'owner' | 'edit' | 'view';
+
+export interface ReportPrincipal {
+  kind: 'user' | 'agent';
+  /** User id (REST) or the agent's runtime/host id (MCP) — written to created_by / triggered_by. */
+  actorId: string;
+  /** Login users this caller acts for. */
+  userIds: string[];
+  /** Accounts whose topics this caller owns. */
+  accountIds: string[];
+  /** Account a new topic goes to. */
+  defaultAccountId: string | null;
+}
+
+export class ReportError extends Error {
+  constructor(readonly status: number, message: string, readonly code?: string) {
+    super(message);
+  }
+}
+
+export interface ReportTopicInput {
+  name?: unknown;
+  instructions?: unknown;
+  schedule?: ReportScheduleInput | null;
+  agent_runtime?: unknown;
+  enabled?: unknown;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
+
+const NAME_MAX = 120;
+const INSTRUCTIONS_MAX = 20_000;
+const TITLE_MAX = 200;
+const SUMMARY_MAX = 2_000;
+const BODY_MAX = 500_000;
+const REASON_MAX = 2_000;
+const LIST_DEFAULT = 30;
+const LIST_MAX = 100;
+const DEFAULT_TICK_MS = 30_000;
+/** A run that has not reported back by then is closed as failed (env REPORT_RUN_TIMEOUT_MS). */
+const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000;
+/** A scheduled run waits this long for an offline host (a manager restart) before failing. */
+const DEFAULT_OFFLINE_GRACE_MS = 10 * 60_000;
+const TICK_BATCH = 50;
+const NOTIFY_TIMEOUT_MS = 15_000;
+
+function envMs(name: string, def: number, min: number, max: number): number {
+  const raw = Number.parseInt(process.env[name] || '', 10);
+  if (!Number.isFinite(raw) || raw <= 0) return def;
+  return Math.min(max, Math.max(min, raw));
+}
+
+function iso(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function text(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ms); });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** App path of a topic (and one of its reports) — notifications and MCP results link here. */
+export function reportTopicPath(topicId: string, reportId?: string | null): string {
+  const base = `/assistant/reports/${encodeURIComponent(topicId)}`;
+  return reportId ? `${base}?report=${encodeURIComponent(reportId)}` : base;
+}
+
+function scheduleOf(topic: ReportTopic): ReportSchedule {
+  return { kind: topic.schedule_kind as ReportScheduleKind, cron: topic.cron, timezone: topic.timezone };
+}
+
+@Injectable()
+export class ReportService implements OnModuleInit, OnModuleDestroy {
+  private tickHandle: NodeJS.Timeout | null = null;
+  private ticking = false;
+  private readonly tickMs = envMs('REPORT_SCHEDULER_TICK_MS', DEFAULT_TICK_MS, 5_000, 60 * 60_000);
+  private readonly enabled = (process.env.REPORT_SCHEDULER_ENABLED || 'true').toLowerCase() !== 'false';
+  readonly runTimeoutMs = envMs('REPORT_RUN_TIMEOUT_MS', DEFAULT_RUN_TIMEOUT_MS, 60_000, 24 * 60 * 60_000);
+  readonly offlineGraceMs = envMs('REPORT_OFFLINE_GRACE_MS', DEFAULT_OFFLINE_GRACE_MS, 0, 6 * 60 * 60_000);
+
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly accountAccess: AccountAccessService,
+    private readonly messaging: RoomMessagingService,
+    private readonly connectivity: AgentConnectivityRegistry,
+    private readonly logService: LogService,
+    private readonly instanceQuiesce: InstanceQuiesceService,
+    @Optional() private readonly notifications?: UserChannelDispatcherService,
+    @Optional() private readonly instances?: InstanceRegistryService,
+  ) {}
+
+  private get topics() { return this.ds.getRepository(ReportTopic); }
+  private get shares() { return this.ds.getRepository(ReportTopicShare); }
+  private get reports() { return this.ds.getRepository(Report); }
+  private get rooms() { return this.ds.getRepository(ChatRoom); }
+  private get participants() { return this.ds.getRepository(ChatRoomParticipant); }
+
+  onModuleInit(): void {
+    if (!this.enabled) {
+      this.logService.info('Reports', 'scheduler disabled via REPORT_SCHEDULER_ENABLED=false');
+      return;
+    }
+    this.tickHandle = setInterval(() => {
+      this.runOnce().catch((e: unknown) => this.logService.error('Reports', 'tick failed', { err: String(e) }));
+    }, this.tickMs);
+    this.tickHandle.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.tickHandle) clearInterval(this.tickHandle);
+    this.tickHandle = null;
+  }
+
+  // ─── Principals and access ────────────────────────────────────────────────
+
+  async principalForUser(user: { id?: string; role?: string } | undefined, preferredAccountId?: string | null): Promise<ReportPrincipal> {
+    if (!user?.id) throw new ReportError(401, 'sign in required');
+    const accountIds = await this.accountAccess.accessibleIds({ id: user.id, role: user.role || 'user' });
+    if (!accountIds.length) throw new ReportError(403, 'account_access_denied');
+    const defaultAccountId = preferredAccountId && accountIds.includes(preferredAccountId) ? preferredAccountId : accountIds[0];
+    return { kind: 'user', actorId: user.id, userIds: [user.id], accountIds, defaultAccountId };
+  }
+
+  /** An MCP caller acts for its Account: owner of that Account's topics, and holder of its users' shares. */
+  async principalForAgent(caller: McpAgentContext | undefined): Promise<ReportPrincipal> {
+    if (!caller) throw new ReportError(401, 'this tool requires an authenticated MCP caller');
+    const accountId = await resolveCallerAccountId(this.ds, caller);
+    if (!accountId) throw new ReportError(403, 'the caller is not bound to an account');
+    const users = await this.accountAccess.usersWithAccess(accountId);
+    // An app connection is one person's delegation — only while that person owns the Account.
+    if (caller.source === 'oauth' && !users.some(u => u.id === caller.userId)) throw new ReportError(403, 'the app connection needs the account owner');
+    return {
+      kind: 'agent', actorId: caller.runtimeKey || caller.agentId || '', userIds: users.map(u => u.id),
+      accountIds: [accountId], defaultAccountId: accountId,
+    };
+  }
+
+  /** The caller's access to a topic, or null when it may not even know the topic exists. */
+  async accessOf(topic: Pick<ReportTopic, 'id' | 'account_id'>, p: ReportPrincipal): Promise<ReportAccess | null> {
+    if (p.accountIds.includes(topic.account_id)) return 'owner';
+    const userIds = p.userIds.filter(isUuid);
+    if (!userIds.length) return null;
+    const rows = await this.shares.find({ where: { topic_id: topic.id, user_id: In(userIds) } });
+    if (!rows.length) return null;
+    return rows.some(r => r.permission === 'edit') ? 'edit' : 'view';
+  }
+
+  private async requireTopic(p: ReportPrincipal, id: string, need: 'view' | 'edit' | 'owner'): Promise<{ topic: ReportTopic; access: ReportAccess }> {
+    const topic = isUuid(id) ? await this.topics.findOne({ where: { id } }) : null;
+    const access = topic ? await this.accessOf(topic, p) : null;
+    if (!topic || !access) throw new ReportError(404, 'report topic not found');
+    if (need === 'edit' && access === 'view') throw new ReportError(403, 'you can read this topic but not change it');
+    if (need === 'owner' && access !== 'owner') throw new ReportError(403, 'only the topic owner can do this');
+    return { topic, access };
+  }
+
+  // ─── Views ───────────────────────────────────────────────────────────────
+
+  private async topicViews(rows: Array<{ topic: ReportTopic; access: ReportAccess }>) {
+    const ownerIds = [...new Set(rows.map(r => r.topic.owner_user_id).filter(isUuid))];
+    const owners = ownerIds.length ? await this.ds.getRepository(User).find({ where: { id: In(ownerIds) }, select: ['id', 'name'] }) : [];
+    const ownerNames = new Map(owners.map(u => [u.id, u.name]));
+    const hostIds = [...new Set(rows.map(r => parseRuntimeSpec(r.topic.agent_runtime)?.manager_agent_id).filter(isUuid))];
+    const hosts = hostIds.length ? await this.ds.getRepository(RuntimeHost).find({ where: { id: In(hostIds) }, select: ['id', 'name'] }) : [];
+    const hostNames = new Map(hosts.map(h => [h.id, h.name]));
+    const ownedIds = rows.filter(r => r.access === 'owner').map(r => r.topic.id);
+    const shareRows = ownedIds.length ? await this.shares.find({ where: { topic_id: In(ownedIds) }, select: ['id', 'topic_id'] }) : [];
+    const shareCounts = new Map<string, number>();
+    for (const s of shareRows) shareCounts.set(s.topic_id, (shareCounts.get(s.topic_id) || 0) + 1);
+
+    return rows.map(({ topic, access }) => {
+      const schedule = scheduleOf(topic);
+      const spec = parseRuntimeSpec(topic.agent_runtime);
+      const owner = access === 'owner';
+      return {
+        id: topic.id,
+        name: topic.name,
+        instructions: topic.instructions,
+        schedule: reportScheduleFields(schedule),
+        schedule_label: describeReportSchedule(schedule),
+        agent: spec ? {
+          label: formatAgentDisplayName({ name: spec.label, manager_name: hostNames.get(spec.manager_agent_id) || '' }),
+          cli: spec.cli,
+          model: spec.model || null,
+        } : null,
+        enabled: !!topic.enabled,
+        next_run_at: iso(topic.next_run_at),
+        last_run_at: iso(topic.last_run_at),
+        last_status: topic.last_status,
+        last_report_id: topic.last_report_id,
+        owner: { id: topic.owner_user_id, name: ownerNames.get(topic.owner_user_id) || '' },
+        access,
+        link: reportTopicPath(topic.id),
+        created_at: iso(topic.created_at),
+        updated_at: iso(topic.updated_at),
+        // Owner only: the agent's full spec (folder, credential) and the Account it runs in.
+        ...(owner ? { account_id: topic.account_id, agent_runtime: spec ? { ...spec } : null, share_count: shareCounts.get(topic.id) || 0 } : {}),
+      };
+    });
+  }
+
+  private async topicView(topic: ReportTopic, access: ReportAccess) {
+    return (await this.topicViews([{ topic, access }]))[0];
+  }
+
+  reportView(r: Report, access: ReportAccess, withBody: boolean) {
+    return {
+      id: r.id,
+      topic_id: r.topic_id,
+      status: r.status,
+      trigger_type: r.trigger_type,
+      title: r.title,
+      summary: r.summary,
+      error: r.error,
+      agent_label: r.agent_label,
+      model: r.model,
+      started_at: iso(r.started_at),
+      finished_at: iso(r.finished_at),
+      created_at: iso(r.created_at),
+      link: reportTopicPath(r.topic_id, r.id),
+      ...(withBody ? { body: r.body } : {}),
+      ...(access === 'owner' ? { room_id: r.room_id } : {}),
+    };
+  }
+
+  // ─── Topics ──────────────────────────────────────────────────────────────
+
+  /** Topics the caller owns, then topics shared with them — the Assistant's Reports menu. */
+  async listTopics(p: ReportPrincipal) {
+    const owned = p.accountIds.length ? await this.topics.find({ where: { account_id: In(p.accountIds) } }) : [];
+    const userIds = p.userIds.filter(isUuid);
+    const shareRows = userIds.length ? await this.shares.find({ where: { user_id: In(userIds) } }) : [];
+    const ownedIds = new Set(owned.map(t => t.id));
+    const sharedIds = [...new Set(shareRows.map(s => s.topic_id))].filter(id => !ownedIds.has(id) && isUuid(id));
+    const shared = sharedIds.length ? await this.topics.find({ where: { id: In(sharedIds) } }) : [];
+    const byName = (a: ReportTopic, b: ReportTopic) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+    const rows = [
+      ...owned.sort(byName).map(topic => ({ topic, access: 'owner' as ReportAccess })),
+      ...shared.sort(byName).map(topic => ({
+        topic,
+        access: (shareRows.some(s => s.topic_id === topic.id && s.permission === 'edit') ? 'edit' : 'view') as ReportAccess,
+      })),
+    ];
+    return this.topicViews(rows);
+  }
+
+  async getTopic(p: ReportPrincipal, id: string) {
+    const { topic, access } = await this.requireTopic(p, id, 'view');
+    return this.topicView(topic, access);
+  }
+
+  async createTopic(p: ReportPrincipal, input: ReportTopicInput, accountId?: string | null) {
+    if (p.kind !== 'user') throw new ReportError(403, 'report topics are created by people in the AWB app');
+    const account = accountId ? (p.accountIds.includes(accountId) ? accountId : null) : p.defaultAccountId;
+    if (!account) throw new ReportError(403, 'account_access_denied');
+    const name = text(input.name, NAME_MAX);
+    if (!name) throw new ReportError(400, 'name is required');
+    const instructions = text(input.instructions, INSTRUCTIONS_MAX);
+    if (!instructions) throw new ReportError(400, 'instructions are required — say what to research and how to write it');
+    const schedule = this.compile(input.schedule ?? {});
+    const spec = await this.validateAgent(account, input.agent_runtime);
+    const enabled = input.enabled === undefined ? true : input.enabled === true;
+    const now = new Date();
+    const topic = await this.topics.save(this.topics.create({
+      account_id: account,
+      owner_user_id: p.actorId,
+      name,
+      instructions,
+      schedule_kind: schedule.kind,
+      cron: schedule.cron,
+      timezone: schedule.timezone,
+      agent_runtime: { ...spec },
+      enabled,
+      next_run_at: enabled ? nextReportRun(schedule, now) : null,
+      created_by: p.actorId,
+      updated_by: p.actorId,
+    }));
+    this.emitTopicChange(topic, 'topic_created', [p.actorId]);
+    return this.topicView(topic, 'owner');
+  }
+
+  async updateTopic(p: ReportPrincipal, id: string, input: ReportTopicInput) {
+    const { topic, access } = await this.requireTopic(p, id, 'edit');
+    if (input.agent_runtime !== undefined && access !== 'owner') {
+      throw new ReportError(403, 'only the owner can change the agent — it runs on their Runtime Host');
+    }
+    if (input.name !== undefined) {
+      const name = text(input.name, NAME_MAX);
+      if (!name) throw new ReportError(400, 'name cannot be empty');
+      topic.name = name;
+    }
+    if (input.instructions !== undefined) {
+      const instructions = text(input.instructions, INSTRUCTIONS_MAX);
+      if (!instructions) throw new ReportError(400, 'instructions cannot be empty');
+      topic.instructions = instructions;
+    }
+    let cadenceChanged = false;
+    if (input.schedule !== undefined && input.schedule !== null) {
+      const schedule = this.compile(input.schedule);
+      cadenceChanged = schedule.cron !== topic.cron || schedule.timezone !== topic.timezone || schedule.kind !== topic.schedule_kind;
+      topic.schedule_kind = schedule.kind;
+      topic.cron = schedule.cron;
+      topic.timezone = schedule.timezone;
+    }
+    if (input.agent_runtime !== undefined) topic.agent_runtime = { ...(await this.validateAgent(topic.account_id, input.agent_runtime)) };
+    let enabledChanged = false;
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== 'boolean') throw new ReportError(400, 'enabled must be true or false');
+      enabledChanged = input.enabled !== !!topic.enabled;
+      topic.enabled = input.enabled;
+    }
+    // Resuming or changing the cadence moves the cursor forward from now — never an immediate catch-up run.
+    if (cadenceChanged || enabledChanged || (topic.enabled && !topic.next_run_at)) {
+      topic.next_run_at = topic.enabled ? nextReportRun(scheduleOf(topic), new Date()) : null;
+    }
+    topic.updated_by = p.actorId;
+    const saved = await this.topics.save(topic);
+    void this.emitToReaders(saved, { action: 'topic_updated' });
+    return this.topicView(saved, access);
+  }
+
+  async deleteTopic(p: ReportPrincipal, id: string) {
+    const { topic } = await this.requireTopic(p, id, 'owner');
+    const readers = await this.readerIds(topic, true);
+    await this.ds.transaction(async manager => {
+      await manager.getRepository(Report).delete({ topic_id: topic.id });
+      await manager.getRepository(ReportTopicShare).delete({ topic_id: topic.id });
+      await manager.getRepository(ReportTopic).delete({ id: topic.id });
+    });
+    await this.flush();
+    this.emitTopicChange(topic, 'topic_deleted', readers);
+    return { id: topic.id, deleted: true };
+  }
+
+  private compile(input: ReportScheduleInput): ReportSchedule {
+    try {
+      return compileReportSchedule(input);
+    } catch (e: any) {
+      if (e instanceof ReportScheduleError) throw new ReportError(400, e.message);
+      throw e;
+    }
+  }
+
+  /** The writer agent must be a RuntimeSpec on an active Runtime Host of the topic's Account. */
+  private async validateAgent(accountId: string, raw: unknown): Promise<RuntimeSpec> {
+    if (raw === undefined || raw === null || raw === '') throw new ReportError(400, 'choose the agent that writes the report');
+    let spec: RuntimeSpec;
+    try {
+      spec = normalizeRuntimeSpec(raw, 'agent_runtime');
+    } catch (e: any) {
+      throw new ReportError(400, e?.message || 'invalid agent');
+    }
+    const host = isUuid(spec.manager_agent_id) ? await this.ds.getRepository(RuntimeHost).findOne({ where: { id: spec.manager_agent_id } }) : null;
+    if (!host?.is_active || host.account_id !== accountId) {
+      throw new ReportError(400, "the agent must run on one of the topic owner's Runtime Hosts");
+    }
+    const noMcp = this.mcpProblem(spec);
+    if (noMcp) throw new ReportError(400, noMcp, 'agent_without_mcp');
+    return spec;
+  }
+
+  /**
+   * The writer hands the report in through AWB MCP (`submit_report`). When the host's live manager reports
+   * this CLI and no report says it has native MCP, a run could only end in a timeout — say so now. Unknown
+   * (host offline, an older manager that reports no capabilities) is not a "no".
+   */
+  private mcpProblem(spec: RuntimeSpec): string | null {
+    const cli = String(spec.cli || '').trim().toLowerCase();
+    const reported = (this.instances?.listForAgent(String(spec.manager_agent_id || '')) ?? [])
+      .map((instance) => instance.runtime_capabilities?.[cli]?.capabilities)
+      .filter((capabilities): capabilities is NonNullable<typeof capabilities> => !!capabilities);
+    if (reported.length === 0 || reported.some((capabilities) => capabilities.native_mcp === true)) return null;
+    return `${cli} on this Runtime Host has no AWB MCP connection, so it cannot hand in a report — choose a CLI that has one`;
+  }
+
+  // ─── Sharing ─────────────────────────────────────────────────────────────
+
+  async listShares(p: ReportPrincipal, topicId: string) {
+    const { topic } = await this.requireTopic(p, topicId, 'owner');
+    const rows = await this.shares.find({ where: { topic_id: topic.id }, order: { created_at: 'ASC' } });
+    const ids = rows.map(r => r.user_id).filter(isUuid);
+    const users = ids.length ? await this.ds.getRepository(User).find({ where: { id: In(ids) }, select: ['id', 'name', 'avatar_url', 'status'] }) : [];
+    const byId = new Map(users.map(u => [u.id, u]));
+    return rows.map(r => ({
+      user_id: r.user_id,
+      name: byId.get(r.user_id)?.name || '',
+      avatar_url: byId.get(r.user_id)?.avatar_url || null,
+      active: byId.get(r.user_id)?.status === 'active',
+      permission: r.permission === 'edit' ? 'edit' : 'view',
+      created_at: iso(r.created_at),
+    }));
+  }
+
+  /**
+   * People a topic can be shared with: the other active login users of this AWB.
+   * Names only — no email, role or account. Every Account is personal today, so
+   * "users of the same account" would be the owner alone.
+   */
+  async shareCandidates(p: ReportPrincipal) {
+    if (p.kind !== 'user') throw new ReportError(403, 'sharing is managed in the AWB app');
+    const users = await this.ds.getRepository(User).find({ where: { status: 'active' }, select: ['id', 'name', 'avatar_url'], order: { name: 'ASC' } });
+    return users.filter(u => !p.userIds.includes(u.id)).map(u => ({ id: u.id, name: u.name, avatar_url: u.avatar_url || null }));
+  }
+
+  async setShare(p: ReportPrincipal, topicId: string, userId: string, permission: unknown) {
+    if (p.kind !== 'user') throw new ReportError(403, 'sharing is managed in the AWB app');
+    const { topic } = await this.requireTopic(p, topicId, 'owner');
+    if (permission !== 'view' && permission !== 'edit') throw new ReportError(400, 'permission must be view or edit');
+    const user = isUuid(userId) ? await this.ds.getRepository(User).findOne({ where: { id: userId, status: 'active' }, select: ['id', 'name'] }) : null;
+    if (!user) throw new ReportError(404, 'user not found');
+    const owners = await this.accountAccess.usersWithAccess(topic.account_id);
+    if (owners.some(o => o.id === user.id)) throw new ReportError(400, 'this user already owns the topic');
+    const existing = await this.shares.findOne({ where: { topic_id: topic.id, user_id: user.id } });
+    if (existing) {
+      existing.permission = permission;
+      await this.shares.save(existing);
+    } else {
+      await this.shares.save(this.shares.create({ topic_id: topic.id, account_id: topic.account_id, user_id: user.id, permission, created_by: p.actorId }));
+    }
+    this.emitTopicChange(topic, existing ? 'share_updated' : 'share_added', [user.id, p.actorId]);
+    return this.listShares(p, topic.id);
+  }
+
+  async removeShare(p: ReportPrincipal, topicId: string, userId: string) {
+    if (p.kind !== 'user') throw new ReportError(403, 'sharing is managed in the AWB app');
+    const { topic } = await this.requireTopic(p, topicId, 'owner');
+    if (isUuid(userId)) await this.shares.delete({ topic_id: topic.id, user_id: userId });
+    this.emitTopicChange(topic, 'share_removed', [userId, p.actorId].filter(isUuid));
+    return this.listShares(p, topic.id);
+  }
+
+  // ─── Reports ─────────────────────────────────────────────────────────────
+
+  async listReports(p: ReportPrincipal, topicId: string, options: { limit?: unknown; before?: unknown } = {}) {
+    const { topic, access } = await this.requireTopic(p, topicId, 'view');
+    const limit = Math.min(LIST_MAX, Math.max(1, Number.parseInt(String(options.limit ?? LIST_DEFAULT), 10) || LIST_DEFAULT));
+    const before = typeof options.before === 'string' && options.before ? new Date(options.before) : null;
+    const rows = await this.reports.find({
+      where: { topic_id: topic.id, ...(before && Number.isFinite(before.getTime()) ? { created_at: LessThan(before) } : {}) },
+      order: { created_at: 'DESC', id: 'DESC' },
+      take: limit + 1,
+    });
+    return {
+      reports: rows.slice(0, limit).map(r => this.reportView(r, access, false)),
+      has_more: rows.length > limit,
+    };
+  }
+
+  /** One report with its body. `topicId`, when given (the REST path), must be the report's topic. */
+  async getReport(p: ReportPrincipal, reportId: string, topicId?: string) {
+    const report = isUuid(reportId) ? await this.reports.findOne({ where: { id: reportId } }) : null;
+    if (!report || (topicId !== undefined && report.topic_id !== topicId)) throw new ReportError(404, 'report not found');
+    const topic = await this.topics.findOne({ where: { id: report.topic_id } });
+    const access = topic ? await this.accessOf(topic, p) : null;
+    if (!topic || !access) throw new ReportError(404, 'report not found');
+    return this.reportView(report, access, true);
+  }
+
+  /** "Run now" — owner or editor. Runs even while paused (explicit intent); never moves the schedule. */
+  async runNow(p: ReportPrincipal, topicId: string) {
+    const { topic, access } = await this.requireTopic(p, topicId, 'edit');
+    const spec = parseRuntimeSpec(topic.agent_runtime);
+    if (!spec) throw new ReportError(409, 'this topic has no agent — the owner must choose one');
+    if (!this.connectivity.isReachable(spec.manager_agent_id)) {
+      throw new ReportError(409, `the agent's Runtime Host is offline — try again when it is connected`, 'host_offline');
+    }
+    const noMcp = this.mcpProblem(spec);
+    if (noMcp) throw new ReportError(409, noMcp, 'agent_without_mcp');
+    const report = await this.startRun(topic, 'manual', p.actorId, new Date());
+    return this.reportView(report, access, false);
+  }
+
+  // ─── Runs ────────────────────────────────────────────────────────────────
+
+  /**
+   * Start one run. The budget check comes before any write; the `running` row
+   * comes before the room so a run that never reports back stays visible.
+   * A dispatch failure closes the row as failed (and returns it).
+   */
+  private async startRun(topic: ReportTopic, trigger: 'schedule' | 'manual', triggeredBy: string, now: Date): Promise<Report> {
+    try {
+      await enforceRunBudget({ dataSource: this.ds, roomMessagingService: this.messaging, logger: this.logService }, 'report', topic.account_id);
+    } catch (e) {
+      if (e instanceof RunBudgetExceededError) throw new ReportError(429, e.message, 'run_budget_exceeded');
+      throw e;
+    }
+    const running = await this.reports.findOne({ where: { topic_id: topic.id, status: 'running' }, order: { started_at: 'DESC' } });
+    if (running) {
+      const started = new Date(running.started_at ?? running.created_at).getTime();
+      if (now.getTime() - started < this.runTimeoutMs) {
+        throw new ReportError(409, 'a report for this topic is still being written', 'already_running');
+      }
+      await this.closeRun(running.id, 'failed', { error: this.timeoutMessage() });
+    }
+    const { report, spec, host } = await this.openRun(topic, trigger, triggeredBy, now);
+    void this.emitToReaders(topic, { action: 'run_started', report_id: report.id });
+
+    try {
+      if (!spec) throw new Error('this topic has no agent — the owner must choose one');
+      if (!host?.is_active || host.account_id !== topic.account_id) throw new Error("the agent's Runtime Host is no longer available in the owner's account");
+      const noMcp = this.mcpProblem(spec);
+      if (noMcp) throw new Error(noMcp);
+      const prompt = await this.prompt(topic, report, trigger, now);
+      const room = await this.rooms.save(this.rooms.create({
+        account_id: topic.account_id,
+        type: 'group',
+        // System-managed run room: kept out of the chat list and the chat folder fallback (ChatRoom.run_kind).
+        run_kind: 'report',
+        name: `Report: ${topic.name}`.slice(0, 200),
+        last_message_at: null,
+      }));
+      const joinedAt = new Date();
+      await this.participants.save([
+        this.participants.create({
+          room_id: room.id, participant_type: 'agent', participant_id: report.agent_id, runtime_spec: { ...spec }, last_read_at: joinedAt, left_at: null,
+        }),
+        this.participants.create({
+          room_id: room.id, participant_type: 'user', participant_id: 'system', last_read_at: joinedAt, left_at: null,
+        }),
+      ]);
+      await this.reports.update({ id: report.id }, { room_id: room.id });
+      await this.messaging.sendMessage(room.id, topic.account_id, 'user', 'system', 'Reports', prompt, undefined, undefined, 'message', { bypassContentLimit: true });
+      this.logService.info('Reports', 'report run dispatched', { topic_id: topic.id, report_id: report.id, room_id: room.id, trigger });
+    } catch (e: any) {
+      const message = String(e?.message || e).slice(0, REASON_MAX);
+      this.logService.warn('Reports', 'report run dispatch failed', { topic_id: topic.id, report_id: report.id, err: message });
+      await this.closeRun(report.id, 'failed', { error: `Could not start the agent: ${message}` });
+    }
+    return (await this.reports.findOne({ where: { id: report.id } }))!;
+  }
+
+  /** The `running` row of a new run, with the agent it goes to; the topic points at it as its latest run. */
+  private async openRun(topic: ReportTopic, trigger: 'schedule' | 'manual', triggeredBy: string, now: Date) {
+    const spec = parseRuntimeSpec(topic.agent_runtime);
+    const host = spec && isUuid(spec.manager_agent_id) ? await this.ds.getRepository(RuntimeHost).findOne({ where: { id: spec.manager_agent_id } }) : null;
+    const report = await this.reports.save(this.reports.create({
+      topic_id: topic.id,
+      account_id: topic.account_id,
+      status: 'running',
+      trigger_type: trigger,
+      triggered_by: triggeredBy || 'system',
+      title: '',
+      agent_label: spec ? formatAgentDisplayName({ name: spec.label, manager_name: host?.name || '' }) : '',
+      agent_runtime: spec ? { ...spec } : null,
+      agent_id: spec ? runtimeIdentityKey(spec) : '',
+      model: spec?.model || '',
+      started_at: now,
+    }));
+    await this.topics.update({ id: topic.id }, { last_run_at: now, last_report_id: report.id, last_status: 'running' });
+    return { report, spec, host };
+  }
+
+  private async prompt(topic: ReportTopic, report: Report, trigger: 'schedule' | 'manual', now: Date): Promise<string> {
+    const previous = await this.reports.find({
+      where: { topic_id: topic.id, status: 'succeeded', id: Not(report.id) },
+      order: { finished_at: 'DESC' },
+      take: 6,
+    });
+    const owner = isUuid(topic.owner_user_id) ? await this.ds.getRepository(User).findOne({ where: { id: topic.owner_user_id }, select: ['id', 'name'] }) : null;
+    return buildReportPrompt({
+      reportId: report.id,
+      topicId: topic.id,
+      topicName: topic.name,
+      instructions: topic.instructions,
+      trigger,
+      localNow: formatLocal(now, topic.timezone),
+      timezone: topic.timezone,
+      cadence: describeReportSchedule(scheduleOf(topic)),
+      ownerName: owner?.name || '',
+      previous: previous[0] ? { id: previous[0].id, title: previous[0].title, summary: previous[0].summary, body: previous[0].body, finished_at: previous[0].finished_at } : null,
+      earlier: previous.slice(1).map(r => ({ title: r.title, finished_at: r.finished_at })),
+    });
+  }
+
+  private timeoutMessage(): string {
+    const hours = Math.round((this.runTimeoutMs / 3_600_000) * 10) / 10;
+    return `Timed out: the agent did not submit the report within ${hours} hour${hours === 1 ? '' : 's'}.`;
+  }
+
+  /**
+   * Close a running report exactly once (guarded on status = 'running'). Returns
+   * the closed row, or null when it was already closed by someone else. The
+   * winner updates the topic's latest outcome and notifies.
+   */
+  private async closeRun(
+    reportId: string,
+    status: 'succeeded' | 'failed',
+    fields: { title?: string; summary?: string; body?: string; model?: string; error?: string },
+  ): Promise<Report | null> {
+    const finishedAt = new Date();
+    const result = await this.reports.update(
+      { id: reportId, status: 'running' },
+      { status, finished_at: finishedAt, ...fields, ...(status === 'failed' ? { error: (fields.error || 'failed').slice(0, REASON_MAX) } : { error: null }) },
+    );
+    if (!result.affected) return null;
+    const report = await this.reports.findOne({ where: { id: reportId } });
+    if (!report) return null;
+    await this.topics.update({ id: report.topic_id, last_report_id: report.id }, { last_status: status });
+    await this.flush();
+    const topic = await this.topics.findOne({ where: { id: report.topic_id } });
+    if (topic) await this.notifyOutcome(topic, report);
+    return report;
+  }
+
+  /** The writer agent hands the report back (MCP submit_report). */
+  async submitReport(caller: McpAgentContext | undefined, reportId: string, input: { title?: unknown; summary?: unknown; body_markdown?: unknown; model?: unknown }) {
+    const report = await this.requireWriter(caller, reportId);
+    const body = typeof input.body_markdown === 'string' ? input.body_markdown.trim() : '';
+    if (!body) throw new ReportError(400, 'body_markdown is required — the full report in Markdown');
+    if (body.length > BODY_MAX) throw new ReportError(400, `body_markdown is too long (${body.length} characters, at most ${BODY_MAX})`);
+    const topic = await this.topics.findOne({ where: { id: report.topic_id } });
+    const title = text(input.title, TITLE_MAX) || `${topic?.name || 'Report'} — ${formatLocal(report.started_at ?? report.created_at, topic?.timezone || 'Asia/Seoul').slice(0, 10)}`;
+    const closed = await this.closeRun(report.id, 'succeeded', {
+      title,
+      summary: text(input.summary, SUMMARY_MAX),
+      body,
+      model: text(input.model, 120) || report.model,
+    });
+    if (!closed) throw new ReportError(409, 'this report was already closed');
+    return this.reportView(closed, 'owner', false);
+  }
+
+  /** The writer agent cannot produce the report (MCP fail_report). */
+  async failReport(caller: McpAgentContext | undefined, reportId: string, reason: unknown) {
+    const report = await this.requireWriter(caller, reportId);
+    const why = text(reason, REASON_MAX);
+    if (!why) throw new ReportError(400, 'reason is required');
+    const closed = await this.closeRun(report.id, 'failed', { error: why });
+    if (!closed) throw new ReportError(409, 'this report was already closed');
+    return this.reportView(closed, 'owner', false);
+  }
+
+  /**
+   * Only the agent the run was dispatched to may close it: a native agent session
+   * (not an app connection) of the report's Account holding the run's runtime key —
+   * the room participant id — like complete_marketing_cycle.
+   */
+  private async requireWriter(caller: McpAgentContext | undefined, reportId: string): Promise<Report> {
+    if (!caller) throw new ReportError(401, 'this tool requires an authenticated MCP caller');
+    const report = isUuid(reportId) ? await this.reports.findOne({ where: { id: reportId } }) : null;
+    if (!report) throw new ReportError(404, 'report not found');
+    const accountId = caller.source === 'oauth' ? null : await resolveCallerAccountId(this.ds, caller);
+    if (accountId !== report.account_id || !callerHoldsId(caller, report.agent_id)) {
+      throw new ReportError(403, 'only the agent that was asked to write this report can submit it');
+    }
+    if (report.status !== 'running') throw new ReportError(409, `this report is already ${report.status}`);
+    return report;
+  }
+
+  // ─── Scheduler ───────────────────────────────────────────────────────────
+
+  /**
+   * One sweep: close timed-out runs, then start due topics. Public so tests and
+   * operators can drive it. The cursor moves (guarded on its old value) before
+   * the dispatch, so overlapping sweeps start a run once; a server that was down
+   * runs a missed topic once and moves on — no catch-up storm.
+   */
+  async runOnce(now: Date = new Date()): Promise<{ started: string[]; timed_out: string[]; deferred: string[] }> {
+    const out = { started: [] as string[], timed_out: [] as string[], deferred: [] as string[] };
+    if (this.ticking) return out;
+    this.ticking = true;
+    try {
+      if (await this.instanceQuiesce.isQuiesced()) return out;
+
+      const stale = await this.reports.find({
+        where: { status: 'running', started_at: LessThan(new Date(now.getTime() - this.runTimeoutMs)) },
+        take: TICK_BATCH,
+      });
+      for (const report of stale) {
+        if (await this.closeRun(report.id, 'failed', { error: this.timeoutMessage() })) out.timed_out.push(report.id);
+      }
+
+      // An enabled topic without a cursor (legacy row, resumed while the cursor was cleared) gets one — without running.
+      for (const topic of await this.topics.find({ where: { enabled: true, next_run_at: IsNull() }, take: TICK_BATCH })) {
+        await this.topics.update({ id: topic.id }, { next_run_at: nextReportRun(scheduleOf(topic), now) });
+      }
+
+      const due = await this.topics.find({
+        where: { enabled: true, next_run_at: LessThanOrEqual(now) },
+        order: { next_run_at: 'ASC' },
+        take: TICK_BATCH,
+      });
+      for (const topic of due) {
+        try {
+          const dueAt = topic.next_run_at!;
+          const spec = parseRuntimeSpec(topic.agent_runtime);
+          // A manager restart takes about a minute: wait a little for an offline host before failing the run.
+          if (spec && !this.connectivity.isReachable(spec.manager_agent_id) && now.getTime() - new Date(dueAt).getTime() < this.offlineGraceMs) {
+            out.deferred.push(topic.id);
+            continue;
+          }
+          const moved = await this.topics.update(
+            { id: topic.id, next_run_at: dueAt },
+            { next_run_at: nextReportRun(scheduleOf(topic), now) },
+          );
+          if (!moved.affected) continue;
+          if (spec && !this.connectivity.isReachable(spec.manager_agent_id)) {
+            const report = await this.failedRun(topic, now, "The agent's Runtime Host was offline at the scheduled time. The next scheduled run will try again.");
+            out.started.push(report.id);
+            continue;
+          }
+          try {
+            const report = await this.startRun(topic, 'schedule', 'system', now);
+            out.started.push(report.id);
+          } catch (e) {
+            // The account's run budget is spent: the owner sees a failed report; the next occurrence tries again.
+            if (!(e instanceof ReportError) || e.code !== 'run_budget_exceeded') throw e;
+            const report = await this.failedRun(topic, now, `Skipped: ${e.message}`);
+            out.started.push(report.id);
+          }
+        } catch (e: any) {
+          // Still being written, …: this occurrence is skipped; the cursor already moved on.
+          this.logService.warn('Reports', 'scheduled report skipped', { topic_id: topic.id, err: e?.message || String(e) });
+        }
+      }
+      return out;
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  /** A scheduled run that could not start: recorded as a failed report so the owner sees why. */
+  private async failedRun(topic: ReportTopic, now: Date, reason: string): Promise<Report> {
+    const { report } = await this.openRun(topic, 'schedule', 'system', now);
+    return (await this.closeRun(report.id, 'failed', { error: reason })) ?? report;
+  }
+
+  // ─── Notifications and live updates ──────────────────────────────────────
+
+  /** Owner users of the topic's Account, plus (optionally) the active users it is shared with. */
+  private async readerIds(topic: ReportTopic, includeShared: boolean): Promise<string[]> {
+    const owners = (await this.accountAccess.usersWithAccess(topic.account_id)).map(u => u.id);
+    if (!includeShared) return owners;
+    const shareRows = await this.shares.find({ where: { topic_id: topic.id }, select: ['id', 'user_id'] });
+    const ids = shareRows.map(s => s.user_id).filter(isUuid);
+    const active = ids.length ? await this.ds.getRepository(User).find({ where: { id: In(ids), status: 'active' }, select: ['id'] }) : [];
+    return [...new Set([...owners, ...active.map(u => u.id)])];
+  }
+
+  /**
+   * Live list/menu refresh for everyone who can read the topic. Per-user events
+   * without account_id: a shared reader cannot access the owner's Account, and
+   * the stream drops account-scoped events for accounts the subscriber lacks.
+   */
+  private async emitToReaders(topic: ReportTopic, event: { action: string; report_id?: string }) {
+    try {
+      this.emitTopicChange(topic, event.action, await this.readerIds(topic, true), event.report_id);
+    } catch (e) {
+      this.logService.warn('Reports', 'live update failed', { topic_id: topic.id, err: String(e) });
+    }
+  }
+
+  private emitTopicChange(topic: Pick<ReportTopic, 'id' | 'name'>, action: string, userIds: string[], reportId?: string) {
+    const timestamp = new Date().toISOString();
+    for (const userId of new Set(userIds.filter(isUuid))) {
+      activityEvents.emit('report_update', { user_id: userId, topic_id: topic.id, topic_name: topic.name, report_id: reportId || null, action, timestamp });
+    }
+  }
+
+  /**
+   * A finished run tells its readers: a new report goes to the owner and every
+   * user it is shared with; a failure goes to the owner only (they fix the agent
+   * or the host). In the app: toast / OS notification (the `report_update`
+   * stream event). Outside: the user's notification channels (`notify_mention`,
+   * like mission and marketing notices).
+   */
+  private async notifyOutcome(topic: ReportTopic, report: Report) {
+    const succeeded = report.status === 'succeeded';
+    let recipients: string[] = [];
+    let readers: string[] = [];
+    try {
+      readers = await this.readerIds(topic, true);
+      recipients = succeeded ? readers : await this.readerIds(topic, false);
+    } catch (e) {
+      this.logService.warn('Reports', 'could not resolve report readers', { topic_id: topic.id, err: String(e) });
+      return;
+    }
+    // Shared readers of a failed run are not notified, but their open lists still refresh.
+    const quiet = readers.filter(id => !recipients.includes(id));
+    if (quiet.length) this.emitTopicChange(topic, 'report_finished', quiet, report.id);
+    const path = reportTopicPath(topic.id, report.id);
+    const title = succeeded ? `새 레포트 · ${topic.name}` : `레포트 실패 · ${topic.name}`;
+    const body = succeeded
+      ? [report.title, report.summary].filter(Boolean).join('\n').slice(0, 600)
+      : (report.error || '').slice(0, 600);
+    const action = succeeded ? 'report_succeeded' : 'report_failed';
+    const timestamp = new Date().toISOString();
+    for (const userId of recipients) {
+      activityEvents.emit('report_update', {
+        user_id: userId, topic_id: topic.id, topic_name: topic.name, report_id: report.id, action,
+        report_title: report.title, title, body, notification_id: `${report.id}:${report.status}`, timestamp,
+      });
+    }
+    if (!this.notifications) return;
+    const base = publicBaseUrl();
+    await Promise.all(recipients.map(async userId => {
+      try {
+        await withTimeout(this.notifications!.dispatchForUser(userId, 'notify_mention', { title, body, ...(base ? { url: `${base}${path}` } : {}) }), NOTIFY_TIMEOUT_MS);
+      } catch (e) {
+        this.logService.warn('Reports', 'report notification failed', { topic_id: topic.id, user_id: userId, err: String(e) });
+      }
+    }));
+  }
+
+  /** sql.js keeps the database in memory — write the file after a multi-row change (a no-op on Postgres). */
+  private async flush() {
+    await flushSqljs(this.ds).catch(() => undefined);
+  }
+}

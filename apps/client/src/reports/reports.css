@@ -1,0 +1,85 @@
+/* Reports (docs/reports.md) — Assistant workspace. Built on design/ui.css; only what the report screens add. */
+
+.rp-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--awb-border); overflow-x: auto; }
+.rp-tab {
+  min-height: 40px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent;
+  color: var(--awb-text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.rp-tab[aria-selected="true"] { color: var(--awb-text-primary); border-bottom-color: var(--awb-accent); }
+.rp-tab:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: -2px; }
+
+.rp-split { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.rp-split .ui-section { min-width: 0; }
+.rp-list-item { display: grid; gap: 2px; width: 100%; min-height: 52px; padding: 8px 14px; border: 0; border-top: 1px solid var(--awb-border); border-left: 3px solid transparent; background: transparent; color: var(--awb-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.ui-list > li:first-child > .rp-list-item { border-top: 0; }
+.rp-list-item:hover, .rp-list-item:focus-visible { background: var(--awb-surface-hover); }
+.rp-list-item[aria-current="true"] { border-left-color: var(--awb-accent); background: var(--awb-surface-hover); }
+.rp-list-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-list-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11.5px; color: var(--awb-text-muted); }
+
+.rp-reader { padding: 16px 20px 20px; min-width: 0; }
+.rp-reader h2.rp-reader-title { margin: 0 0 4px; font-size: 18px; font-weight: 750; line-height: 1.3; overflow-wrap: anywhere; }
+.rp-reader-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; font-size: 12px; color: var(--awb-text-muted); }
+/* Reports are long reading: break between words (Korean words stay whole), and let a wide table scroll in its
+   own wrapper instead of squeezing every cell to one syllable (the shared Markdown breaks anywhere). */
+.rp-reader .awb-markdown { font-size: 14px; line-height: 1.65; overflow-wrap: break-word; word-break: keep-all; }
+.rp-reader .awb-markdown th, .rp-reader .awb-markdown td { min-width: 3.5em; }
+.rp-back { display: none; }
+
+.rp-meta-line { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--awb-text-secondary); }
+.rp-meta-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-chip-quiet { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid var(--awb-border); border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 20px; color: var(--awb-text-muted); white-space: nowrap; }
+
+.rp-form { display: grid; gap: 16px; padding: 16px; }
+.rp-form .ui-field > .rp-hint, .rp-hint { font-size: 12px; color: var(--awb-text-muted); line-height: 1.5; }
+.rp-segment { display: flex; flex-wrap: wrap; gap: 6px; }
+.rp-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.rp-row > .ui-field { flex: 1 1 160px; min-width: 0; }
+.rp-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.rp-danger { color: var(--awb-danger); border-color: var(--awb-danger); }
+
+.rp-detail { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; padding: 16px; margin: 0; font-size: 13px; }
+.rp-detail dt { color: var(--awb-text-muted); font-weight: 600; }
+.rp-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.rp-instructions { white-space: pre-wrap; line-height: 1.55; }
+
+.rp-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 16px; border-top: 1px solid var(--awb-border); }
+.ui-list > li:first-child > .rp-share-row { border-top: 0; }
+.rp-share-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.rp-share-add { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: end; padding: 12px 16px 16px; }
+.rp-share-row .ui-select, .rp-share-add .ui-select { min-height: 36px; padding: 6px 8px; font-size: 13px; }
+.rp-select-compact { width: auto; }
+
+/* A status beside the header buttons keeps its own height instead of stretching to theirs. */
+[data-testid="report-topic"] .ui-page-actions { align-items: center; }
+.rp-crumb { color: inherit; text-decoration: none; }
+.rp-crumb:hover, .rp-crumb:focus-visible { text-decoration: underline; }
+.ui-page-eyebrow .rp-chip-quiet { margin-left: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.rp-panel { display: grid; gap: 16px; min-width: 0; }
+.rp-label { font-size: 12px; font-weight: 700; color: var(--awb-text-secondary); }
+.rp-mono { font-family: var(--awb-font-mono); }
+.rp-agent { display: grid; gap: 2px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.rp-day { min-width: 48px; justify-content: center; }
+.rp-row > .ui-field.rp-time { flex: 0 1 150px; }
+.rp-more { padding: 8px 14px 10px; border-top: 1px solid var(--awb-border); text-align: center; }
+.rp-summary { margin: 0 0 12px; font-size: 13.5px; line-height: 1.55; color: var(--awb-text-secondary); }
+.rp-manage-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-top: 1px solid var(--awb-border); }
+.rp-manage-row:first-child { border-top: 0; }
+.rp-manage-row > div { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
+
+@media (max-width: 900px) {
+  .rp-split { grid-template-columns: minmax(0, 1fr); }
+  .rp-split[data-reading="true"] > .rp-list-pane { display: none; }
+  .rp-split[data-reading="false"] > .rp-reader-pane { display: none; }
+  .rp-back { display: inline-flex; margin-bottom: 8px; }
+}
+@media (max-width: 767px) {
+  .rp-reader { padding: 12px 14px 16px; }
+  .rp-detail { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .rp-detail dd { margin-bottom: 10px; }
+  .rp-share-row, .rp-share-add { gap: 6px; padding-left: 12px; padding-right: 12px; }
+  .rp-share-row .ui-select, .rp-share-add .ui-select { min-height: var(--awb-touch); }
+  .rp-form { padding: 12px; }
+  .rp-manage-row { flex-wrap: wrap; padding: 12px; }
+  .rp-manage-row > .ui-btn { margin-left: auto; }
+}

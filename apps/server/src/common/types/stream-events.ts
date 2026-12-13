@@ -59,7 +59,8 @@ export type StreamEventType =
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed — owner only.
   | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed — owner only.
-  | 'marketing_update';      // Marketing: 캠페인이나 그 하위 객체(채널·게시물·지출 …)가 바뀌었다 — UI 전용, 계정 스코프
+  | 'marketing_update'      // Marketing: 캠페인이나 그 하위 객체(채널·게시물·지출 …)가 바뀌었다 — UI 전용, 계정 스코프
+  | 'report_update';        // Reports: 주제 · 공유 · 실행이 바뀌었거나 레포트가 끝났다 — UI 전용, 읽을 수 있는 사용자마다(account_id 없음)
 
 export interface StreamEventScope {
   /** Legacy scope key — only `__trigger__`-style sentinels on flattened events still carry it. */
@@ -1290,6 +1291,24 @@ export interface BusinessMailUpdatePayload {
   message_id: string;
   task_id: string;
   action: string;
+  title?: string;
+  body?: string;
+  notification_id?: string;
+}
+
+/**
+ * Reports (docs/reports.md): a topic, its sharing or one of its runs changed. One event per
+ * user who can read the topic — the owner and the users it is shared with. No account_id:
+ * a shared reader cannot access the owner's Account, and the stream would drop the event.
+ * `report_succeeded` / `report_failed` carry the notification text; the rest only refresh.
+ */
+export interface ReportUpdatePayload {
+  topic_id: string;
+  topic_name: string;
+  report_id: string | null;
+  /** topic_created | topic_updated | topic_deleted | share_added | share_updated | share_removed | run_started | report_succeeded | report_failed | report_finished */
+  action: string;
+  report_title?: string;
   title?: string;
   body?: string;
   notification_id?: string;

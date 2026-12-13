@@ -31,6 +31,7 @@ import { OrchestrationMission } from '../entities/OrchestrationMission';
 import { QaRun } from '../entities/QaRun';
 import { ActionRun } from '../entities/ActionRun';
 import { MarketingCycle } from '../entities/MarketingCycle';
+import { Report } from '../entities/Report';
 import { Account } from '../entities/Account';
 import { ChatRoom } from '../entities/ChatRoom';
 import type { RoomMessagingService } from '../modules/chat-rooms/room-messaging.service';
@@ -38,7 +39,8 @@ import { ResolvedHardBudget, hardBudgetDefaultsFromEnv, resolveHardBudgetConfig 
 import { sinceBoundaryParam } from './created-at-since-param';
 
 // 'marketing' — 마케팅 사이클(docs/marketing.md "루프"). MarketingCycleService.dispatch 가 방 · 사이클 행보다 먼저 부른다.
-export type RunBudgetKind = 'qa' | 'action' | 'orchestration' | 'marketing';
+// 'report' — Reports 실행(docs/reports.md). ReportService.startRun 이 레포트 행 · 방보다 먼저 부른다.
+export type RunBudgetKind = 'qa' | 'action' | 'orchestration' | 'marketing' | 'report';
 
 export interface RunBudgetLogger {
   warn(category: string, message: string, meta?: Record<string, unknown>): void;
@@ -64,6 +66,7 @@ function runRepo(dataSource: DataSource, kind: RunBudgetKind): Repository<RunRow
     case 'action': return dataSource.getRepository(ActionRun) as unknown as Repository<RunRow>;
     case 'orchestration': return dataSource.getRepository(OrchestrationMission) as unknown as Repository<RunRow>;
     case 'marketing': return dataSource.getRepository(MarketingCycle) as unknown as Repository<RunRow>;
+    case 'report': return dataSource.getRepository(Report) as unknown as Repository<RunRow>;
   }
 }
 

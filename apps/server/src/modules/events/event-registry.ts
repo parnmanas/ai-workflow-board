@@ -36,6 +36,7 @@ import {
   ConsensusUpdatePayload,
   OrchestrationUpdatePayload,
   MarketingUpdatePayload,
+  ReportUpdatePayload,
   BusinessMailUpdatePayload,
   VaultHandoffPayload,
   VaultOtpProposalPayload,
@@ -1697,6 +1698,30 @@ export const EVENT_TYPES: EventDefinition[] = [
     },
     filter: (_env, identity) => identity.type === 'user',
     flatten: (env) => ({ event_type: 'marketing_update', ...(env.payload as object), timestamp: env.timestamp }),
+  },
+
+  // ───────── report_update ─────────
+  // Reports(docs/reports.md) — 주제를 읽을 수 있는 사용자(소유자 + 공유받은 사용자)마다 한 건씩 보낸다. 공유받은
+  // 사용자는 소유자의 계정에 접근하지 못하므로 account 스코프를 싣지 않고 user_id 로만 거른다. 성공 · 실패 알림만
+  // title/body 를 싣고, 나머지는 화면이 REST 로 다시 읽는다. agent-manager 는 구독하지 않는다 — SSE contract 무관.
+  {
+    eventType: 'report_update',
+    emitterEvent: 'report_update',
+    map(event: any) {
+      const payload: ReportUpdatePayload = {
+        topic_id: event.topic_id || '',
+        topic_name: event.topic_name || '',
+        report_id: event.report_id || null,
+        action: event.action || '',
+        ...(event.report_title !== undefined ? { report_title: event.report_title } : {}),
+        ...(event.title !== undefined ? { title: event.title } : {}),
+        ...(event.body !== undefined ? { body: event.body } : {}),
+        ...(event.notification_id !== undefined ? { notification_id: event.notification_id } : {}),
+      };
+      return { payload, scope: { user_id: event.user_id }, timestamp: event.timestamp };
+    },
+    filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
+    flatten: (env) => ({ event_type: 'report_update', ...(env.payload as object), timestamp: env.timestamp }),
   },
 
 ];

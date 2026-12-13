@@ -119,6 +119,20 @@ test('marketing-cycle.service.ts dispatch calls enforceRunBudget exactly once, b
   assert.match(code('modules/marketing/marketing-cycle.service.ts'), /enforceRunBudget\(\s*\{[\s\S]*?\},\s*'marketing',/);
 });
 
+// Reports(docs/reports.md) — 실행 하나 = 방 하나 + 에이전트 spawn 한 번. 예산 검사가 레포트 행 · 방 저장보다 먼저여야 한다.
+// 행은 openRun 이 만든다 — startRun 안에서 그 호출과 방 저장이 예산 검사 뒤에 와야 한다.
+test('report.service.ts startRun calls enforceRunBudget exactly once, before the report row and ChatRoom saves', () => {
+  assertGuardedChokepoint({
+    file: 'modules/reports/report.service.ts',
+    methodOpenRe: /private async startRun\(topic: ReportTopic[\s\S]*?\r?\n  \}\r?\n/,
+    sideEffectMarkers: ['this.openRun(', 'this.rooms.save('],
+    methodLabel: 'ReportService.startRun',
+  });
+  assert.match(code('modules/reports/report.service.ts'), /enforceRunBudget\(\s*\{[\s\S]*?\},\s*'report',/);
+  const openRun = code('modules/reports/report.service.ts').match(/private async openRun\([\s\S]*?\r?\n  \}\r?\n/);
+  assert.ok(openRun && openRun[0].includes('this.reports.save('), 'openRun saves the running report row');
+});
+
 test('each chokepoint passes its own kind: "qa" / "action" / "orchestration"', () => {
   const qaSrc = code('modules/qa/qa-run.service.ts');
   assert.match(

@@ -159,6 +159,8 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
 
   // Health(docs/wellness.md) — 평문 varchar 참조뿐. 연결이 부모이고 운동·수면·지표가 connection_id 로 붙는다.
   'WellnessConnection', 'WellnessWorkout', 'WellnessSleep', 'WellnessMetric',
+  // Reports(docs/reports.md) — 평문 varchar 참조뿐(실FK 없음). 주제가 부모, 공유와 레포트가 topic_id 로 붙는다.
+  'ReportTopic', 'ReportTopicShare', 'Report',
 
   // 완전 다형적(polymorphic)/미강제 — 어디에 있어도 안전, 맨 뒤에 배치
   'ActivityLog',

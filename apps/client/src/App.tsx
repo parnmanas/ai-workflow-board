@@ -32,6 +32,9 @@ const SettingsOverviewPage = lazy(() => import('./components/SettingsOverviewPag
 const PersonalPasswordManager = lazy(() => import('./components/PersonalPasswordManager'));
 // Workspace homes (docs/app-modes.md). The Assistant is the default home on a first visit.
 const AssistantHome = lazy(() => import('./components/assistant/AssistantHome'));
+const ReportsHome = lazy(() => import('./reports/ReportsHome'));
+const ReportTopicNew = lazy(() => import('./reports/ReportTopicNew'));
+const ReportTopicPage = lazy(() => import('./reports/ReportTopicPage'));
 const DevHome = lazy(() => import('./components/workspace/DevHome'));
 const BusinessHome = lazy(() => import('./components/workspace/BusinessHome'));
 const AutomationHome = lazy(() => import('./components/workspace/AutomationHome'));
@@ -223,6 +226,10 @@ function AppContent() {
             <Route path="dashboard" element={<GlobalRedirect to="sessions" />} />
             {/* Assistant (비서) */}
             <Route path="assistant" element={<AssistantHome />} />
+            {/* Reports (docs/reports.md) — topics a person set up, their reports, settings and sharing */}
+            <Route path="assistant/reports" element={<ReportsHome />} />
+            <Route path="assistant/reports/new" element={<ReportTopicNew />} />
+            <Route path="assistant/reports/:topicId" element={<ReportTopicPage />} />
             {/* Common in every workspace */}
             <Route path="voice" element={<VoiceAssistantPage />} />
             {/* Dev (개발) */}

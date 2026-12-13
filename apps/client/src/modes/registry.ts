@@ -29,7 +29,7 @@ export interface WorkspaceNavItem {
   /** Shown when the user has any of these permissions. Omitted = everyone. */
   anyPermission?: string[];
   /** Sidebar widget rendered in this place instead of a plain row. */
-  widget?: 'teams' | 'missions';
+  widget?: 'teams' | 'missions' | 'reports';
 }
 
 export interface WorkspaceDefinition {
@@ -62,6 +62,8 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     home: '/assistant',
     nav: [
       { key: 'assistant-home', path: '/assistant', label: () => t('Requests'), icon: '✦', exact: true },
+      // docs/reports.md — the user's report topics and the ones shared with them; the menu differs per user.
+      { key: 'reports', path: '/assistant/reports', label: () => t('Reports'), icon: 'R', widget: 'reports' },
     ],
   },
   {
@@ -207,6 +209,9 @@ export const ROUTES: RouteEntry[] = [
 
   // Assistant
   { path: 'assistant', cls: ws('assistant') },
+  { path: 'assistant/reports', cls: ws('assistant') },
+  { path: 'assistant/reports/new', cls: ws('assistant') },
+  { path: 'assistant/reports/:topicId', cls: ws('assistant') },
 
   // Dev
   { path: 'dev', cls: ws('dev') },

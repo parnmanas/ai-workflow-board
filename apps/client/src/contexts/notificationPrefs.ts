@@ -25,6 +25,8 @@ export interface NotificationPrefs {
   chat: boolean;
   tickets: boolean;
   admin: boolean;
+  /** A new report on a topic I own or that is shared with me, or my topic's run failed (docs/reports.md). */
+  reports: boolean;
   /** Audio cue toggle. Mirrors the legacy `chat_notify_muted` key inverted. */
   audio: boolean;
   /**
@@ -43,6 +45,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   chat: true,
   tickets: true,
   admin: true,
+  reports: true,
   audio: true,
   voice: true,
   workSound: 'chime',

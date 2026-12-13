@@ -1,0 +1,108 @@
+/** Reports (docs/reports.md) — shapes of /api/reports. */
+
+export type ReportAccess = 'owner' | 'edit' | 'view';
+export type ReportScheduleKind = 'daily' | 'weekly' | 'monthly' | 'cron';
+export type ReportStatus = 'running' | 'succeeded' | 'failed';
+
+export interface ReportSchedule {
+  kind: ReportScheduleKind;
+  cron: string;
+  timezone: string;
+  /** `HH:MM` for daily / weekly / monthly. */
+  time: string | null;
+  /** 0 (Sun) … 6 (Sat), weekly only. */
+  weekdays: number[] | null;
+  /** 1 … 28, monthly only. */
+  month_day: number | null;
+}
+
+export interface ReportTopic {
+  id: string;
+  name: string;
+  instructions: string;
+  schedule: ReportSchedule;
+  /** Plain-English cadence from the server ("every Mon at 09:00 (Asia/Seoul)") — the screen builds its own. */
+  schedule_label: string;
+  /** `<Host>/<label>`, CLI and model of the writer agent. */
+  agent: { label: string; cli: string; model: string | null } | null;
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: ReportStatus | null;
+  last_report_id: string | null;
+  owner: { id: string; name: string };
+  access: ReportAccess;
+  link: string;
+  created_at: string | null;
+  updated_at: string | null;
+  /** Owner only. */
+  account_id?: string;
+  agent_runtime?: Record<string, any> | null;
+  share_count?: number;
+}
+
+export interface ReportSummary {
+  id: string;
+  topic_id: string;
+  status: ReportStatus;
+  trigger_type: 'schedule' | 'manual';
+  title: string;
+  summary: string;
+  error: string | null;
+  agent_label: string;
+  model: string;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string | null;
+  link: string;
+}
+
+export interface ReportDetail extends ReportSummary {
+  body: string;
+}
+
+export interface ReportShare {
+  user_id: string;
+  name: string;
+  avatar_url: string | null;
+  active: boolean;
+  permission: 'view' | 'edit';
+  created_at: string | null;
+}
+
+export interface ReportShareCandidate {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+}
+
+export interface ReportScheduleInput {
+  kind: ReportScheduleKind;
+  time?: string;
+  weekdays?: number[];
+  month_day?: number;
+  cron?: string;
+  timezone: string;
+}
+
+export interface ReportTopicInput {
+  name?: string;
+  instructions?: string;
+  schedule?: ReportScheduleInput;
+  agent_runtime?: Record<string, any>;
+  enabled?: boolean;
+}
+
+/** `report_update` SSE — one per user who can read the topic. Success/failure carry the notification text. */
+export interface ReportUpdateEvent {
+  event_type: 'report_update';
+  topic_id: string;
+  topic_name: string;
+  report_id: string | null;
+  action: string;
+  report_title?: string;
+  title?: string;
+  body?: string;
+  notification_id?: string;
+  timestamp: string;
+}

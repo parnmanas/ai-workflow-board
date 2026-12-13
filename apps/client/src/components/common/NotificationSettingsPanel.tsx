@@ -185,6 +185,7 @@ export function NotificationSettingsPanel() {
           <Toggle label={translate('Mentions')} checked={prefs.mentions} onChange={(v) => setPref('mentions', v)} rowStyle={rowStyle} />
           <Toggle label={translate('Chat messages')} checked={prefs.chat} onChange={(v) => setPref('chat', v)} rowStyle={rowStyle} />
           <Toggle label={translate('Ticket comments')} checked={prefs.tickets} onChange={(v) => setPref('tickets', v)} rowStyle={rowStyle} />
+          <Toggle label={translate('Reports')} checked={prefs.reports} onChange={(v) => setPref('reports', v)} rowStyle={rowStyle} />
           <Toggle label={translate('Admin (pending users, agent errors)')} checked={prefs.admin} onChange={(v) => setPref('admin', v)} rowStyle={rowStyle} />
           <div style={{ borderTop: `1px solid ${tokens.colors.border}`, margin: '6px 0' }} />
           <Toggle label={translate('Audio cue')} checked={prefs.audio} onChange={(v) => setPref('audio', v)} rowStyle={rowStyle} />

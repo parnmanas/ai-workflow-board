@@ -210,3 +210,8 @@ export { WellnessConnection } from './WellnessConnection';
 export { WellnessWorkout } from './WellnessWorkout';
 export { WellnessSleep } from './WellnessSleep';
 export { WellnessMetric } from './WellnessMetric';
+// Reports(레포트, docs/reports.md) — 사용자별 레포트 주제 · 주제 공유 · 실행마다 한 줄인 레포트.
+// Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
+export { ReportTopic } from './ReportTopic';
+export { ReportTopicShare } from './ReportTopicShare';
+export { Report } from './Report';

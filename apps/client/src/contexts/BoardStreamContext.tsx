@@ -59,7 +59,8 @@ type StreamNamedEventType =
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed (owner only).
   | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed (owner only).
-  | 'marketing_update';      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
+  | 'marketing_update'      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
+  | 'report_update';        // Reports — 읽을 수 있는 주제나 그 실행이 바뀌었다(사용자마다, 성공 · 실패는 알림 문구를 싣는다)
 
 interface BoardStreamContextValue {
   /** Subscribe to a named SSE event (board_update/agent_typing/agent_trigger). */
@@ -301,6 +302,10 @@ export function BoardStreamProvider({ children }: ProviderProps) {
       });
       eventSource.addEventListener('marketing_update', (event: MessageEvent) => {
         dispatch('marketing_update', event.data);
+      });
+      // Reports(docs/reports.md): the Assistant menu re-reads its topics; a finished run raises a notification.
+      eventSource.addEventListener('report_update', (event: MessageEvent) => {
+        dispatch('report_update', event.data);
       });
 
       eventSource.onerror = () => {

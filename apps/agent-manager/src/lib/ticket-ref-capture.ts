@@ -352,6 +352,13 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   list_wellness_sleep: 'read',
   get_wellness_metric: 'read',
   list_wellness_sources: 'read',
+  // Reports (docs/reports.md) — topics and the reports an agent writes; never a Ticket.
+  list_report_topics: 'read',
+  get_report_topic: 'read',
+  list_reports: 'read',
+  get_report: 'read',
+  submit_report: 'non-ticket',
+  fail_report: 'non-ticket',
   // Business records/actions never mutate a Ticket; explicit ticket creation is classified above.
   list_business_mail_connections: 'read',
   configure_business_mail_connection: 'non-ticket',

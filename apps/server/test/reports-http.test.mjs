@@ -1,0 +1,359 @@
+// Reports — docs/reports.md.
+//
+// 고정하는 것:
+//   1. 메뉴: 주제 목록은 사용자마다 다르다 — 내 주제(owner)와 나에게 공유된 주제(edit/view)만, 관리자도 남의 주제는 못 본다.
+//   2. 권한: 보기 = 설정 · 레포트 읽기, 편집 = 설정 변경 · 지금 실행(에이전트 변경은 소유자만), 삭제 · 공유 관리는 소유자만.
+//      공유받지 않은 사용자에게 주제는 "없음"(404)이다. MCP 도 같은 규칙이다(호출 키의 계정 = 그 계정 소유자).
+//   3. 실행: 레포트 행(running) → run_kind 'report' 방 + 작성 에이전트 + 지시문. 실행 중이면 다시 시작하지 않는다.
+//      submit_report / fail_report 는 그 실행을 받은 에이전트만, 한 번만. 본문은 DB 에 남는다.
+//   4. 알림: 새 레포트는 소유자와 공유받은 사용자에게(앱 이벤트 + 외부 채널, 앱 링크), 실패는 소유자에게만.
+//   5. 스케줄: 커서를 먼저 옮겨 겹친 tick 은 no-op, 오래 돌면 timed out, Host 가 꺼져 있으면 잠시 기다렸다 실패로 남기고
+//      다음 주기에 다시 한다. 일시정지한 주제는 돌지 않는다.
+//
+// 실행: node --test --test-force-exit test/reports-http.test.mjs (dist 필요)
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { bootApp, closeTestApp } from './helpers/boot.mjs';
+import { createAccount, createAgent, createApiKey, createUser } from './helpers/fixtures.mjs';
+import { McpClient } from './helpers/mcp-client.mjs';
+import { ReportService } from '../dist/modules/reports/report.service.js';
+import { AgentConnectivityRegistry } from '../dist/services/agent-connectivity.registry.js';
+import { InstanceRegistryService } from '../dist/modules/agent-manager/instance-registry.service.js';
+import { UserChannelDispatcherService } from '../dist/services/notification-providers/index.js';
+import { activityEvents } from '../dist/services/activity.service.js';
+import { TOOL_AUTHZ_TABLE } from '../dist/modules/mcp/shared/tool-authz-gate.js';
+
+process.env.PORT = process.env.TEST_SERVER_PORT || '0';
+process.env.AGENT_DEV_MODE = 'false';
+process.env.REPORT_SCHEDULER_ENABLED = 'false';
+process.env.AWB_PUBLIC_URL = 'https://awb.example.test';
+
+const REPORT_TOOLS = ['list_report_topics', 'get_report_topic', 'list_reports', 'get_report', 'submit_report', 'fail_report'];
+
+test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, notifications and the schedule', { timeout: 240000 }, async (t) => {
+  const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });
+  t.after(() => closeTestApp(app));
+  const token = modules.getDataSourceToken;
+  const ds = app.get(token());
+  const service = app.get(ReportService);
+  const registry = app.get(AgentConnectivityRegistry);
+  const base = `http://127.0.0.1:${port}`;
+
+  const pushed = [];
+  const dispatcher = app.get(UserChannelDispatcherService);
+  dispatcher.dispatchForUser = async (userId, key, payload) => { pushed.push({ userId, key, payload }); return { sent: 1, failed: 0 }; };
+  const events = [];
+  const onEvent = (e) => events.push(e);
+  activityEvents.on('report_update', onEvent);
+  t.after(() => activityEvents.off('report_update', onEvent));
+
+  const owner = await createUser(app, token, { name: 'rep-owner', role: 'user' });
+  const editor = await createUser(app, token, { name: 'rep-editor', role: 'user' });
+  const viewer = await createUser(app, token, { name: 'rep-viewer', role: 'user' });
+  const stranger = await createUser(app, token, { name: 'rep-stranger', role: 'user' });
+  const admin = await createUser(app, token, { name: 'rep-admin', role: 'admin' });
+  const ownerAcc = await createAccount(app, token, 'rep-owner', { ownerUserId: owner.id });
+  const editorAcc = await createAccount(app, token, 'rep-editor', { ownerUserId: editor.id });
+  const viewerAcc = await createAccount(app, token, 'rep-viewer', { ownerUserId: viewer.id });
+  const strangerAcc = await createAccount(app, token, 'rep-stranger', { ownerUserId: stranger.id });
+  const accountOf = new Map([[owner.id, ownerAcc.id], [editor.id, editorAcc.id], [viewer.id, viewerAcc.id], [stranger.id, strangerAcc.id], [admin.id, null]]);
+  const auth = app.get(modules.AuthService);
+  const sessions = new Map([owner, editor, viewer, stranger, admin].map((u) => [u.id, auth.createSession(u.id)]));
+
+  const api = async (user, path, { method = 'GET', body } = {}) => {
+    const account = accountOf.get(user.id);
+    const res = await fetch(`${base}/api/reports${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${sessions.get(user.id)}`, 'Content-Type': 'application/json', ...(account ? { 'X-Account-Id': account } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    let parsed = null; try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+    return { status: res.status, body: parsed };
+  };
+  const names = async (user) => (await api(user, '/topics')).body.topics.map((x) => `${x.name}:${x.access}`);
+
+  const writer = await createAgent(app, token, ownerAcc.id, { name: 'rep-writer', type: 'claude', runtime: true });
+  const hostId = writer.runtime_spec.manager_agent_id;
+  const foreignAgent = await createAgent(app, token, strangerAcc.id, { name: 'rep-foreign', type: 'claude', runtime: true });
+
+  // ── 1. 만들기 · 검증 ──
+  const draft = { name: 'AI 뉴스', instructions: '지난 주기 이후의 AI 업계 소식을 요약해 줘. 출처 링크 포함.', schedule: { kind: 'daily', time: '09:00' }, agent_runtime: writer.runtime_spec };
+  assert.equal((await api(owner, '/topics', { method: 'POST', body: { ...draft, name: '' } })).status, 400);
+  assert.equal((await api(owner, '/topics', { method: 'POST', body: { ...draft, instructions: ' ' } })).status, 400);
+  const foreignHost = await api(owner, '/topics', { method: 'POST', body: { ...draft, agent_runtime: foreignAgent.runtime_spec } });
+  assert.equal(foreignHost.status, 400);
+  assert.match(foreignHost.body.error, /owner's Runtime Hosts/);
+  const tooOften = await api(owner, '/topics', { method: 'POST', body: { ...draft, schedule: { kind: 'cron', cron: '*/10 * * * *' } } });
+  assert.equal(tooOften.status, 400);
+  assert.match(tooOften.body.error, /at most once an hour/);
+  // The writer hands the report in through AWB MCP: a CLI its host reports without it is refused up front.
+  const instances = app.get(InstanceRegistryService);
+  const capabilityReport = (nativeMcp) => [{ runtime_capabilities: { claude: { installed: true, healthy: true, version: null, reason: null, capabilities: { native_mcp: nativeMcp } } } }];
+  const reportedMcp = t.mock.method(instances, 'listForAgent', (id) => (id === hostId ? capabilityReport(false) : []));
+  const withoutMcp = await api(owner, '/topics', { method: 'POST', body: draft });
+  assert.equal(withoutMcp.status, 400);
+  assert.match(withoutMcp.body.error, /no AWB MCP connection/);
+  assert.equal(withoutMcp.body.code, 'agent_without_mcp');
+  reportedMcp.mock.restore();
+  const created = await api(owner, '/topics', { method: 'POST', body: draft });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const topic = created.body;
+  assert.equal(topic.access, 'owner');
+  assert.equal(topic.schedule.timezone, 'Asia/Seoul', 'Asia/Seoul by default');
+  assert.equal(topic.schedule.time, '09:00');
+  assert.equal(topic.account_id, ownerAcc.id);
+  assert.equal(topic.agent_runtime.manager_agent_id, hostId);
+  assert.match(topic.agent.label, /rep-writer/);
+  const next = new Date(topic.next_run_at);
+  assert.ok(next.getTime() > Date.now() && next.getUTCHours() === 0 && next.getUTCMinutes() === 0, `next run is 09:00 KST: ${topic.next_run_at}`);
+  assert.equal(topic.link, `/assistant/reports/${topic.id}`);
+
+  // ── 2. 메뉴는 사용자마다 ──
+  assert.deepEqual(await names(owner), ['AI 뉴스:owner']);
+  for (const u of [editor, viewer, stranger, admin]) assert.deepEqual(await names(u), [], `${u.name} sees nothing before sharing`);
+  assert.equal((await api(admin, `/topics/${topic.id}`)).status, 404, 'an admin cannot open another person\'s topic');
+  assert.equal((await api(stranger, `/topics/${topic.id}`)).status, 404);
+  assert.equal((await api(stranger, `/topics/not-a-uuid`)).status, 404);
+
+  // ── 3. 공유(소유자만) ──
+  const candidates = (await api(owner, '/share-candidates')).body.users;
+  assert.ok(candidates.some((u) => u.id === editor.id) && candidates.some((u) => u.id === viewer.id));
+  assert.ok(!candidates.some((u) => u.id === owner.id), 'not yourself');
+  assert.deepEqual(Object.keys(candidates[0]).sort(), ['avatar_url', 'id', 'name'], 'names only — no email or role');
+  assert.equal((await api(owner, `/topics/${topic.id}/shares/${editor.id}`, { method: 'PUT', body: { permission: 'admin' } })).status, 400);
+  assert.equal((await api(owner, `/topics/${topic.id}/shares/${owner.id}`, { method: 'PUT', body: { permission: 'view' } })).status, 400);
+  assert.equal((await api(owner, `/topics/${topic.id}/shares/${randomUUID()}`, { method: 'PUT', body: { permission: 'view' } })).status, 404);
+  assert.equal((await api(owner, `/topics/${topic.id}/shares/${editor.id}`, { method: 'PUT', body: { permission: 'view' } })).status, 200);
+  const shared = await api(owner, `/topics/${topic.id}/shares/${editor.id}`, { method: 'PUT', body: { permission: 'edit' } });
+  assert.deepEqual(shared.body.shares.map((s) => `${s.user_id}:${s.permission}`), [`${editor.id}:edit`], 'a second PUT changes the permission');
+  await api(owner, `/topics/${topic.id}/shares/${viewer.id}`, { method: 'PUT', body: { permission: 'view' } });
+  assert.equal((await api(editor, `/topics/${topic.id}/shares/${stranger.id}`, { method: 'PUT', body: { permission: 'view' } })).status, 403, 'editors cannot share');
+  assert.equal((await api(viewer, `/topics/${topic.id}/shares/${stranger.id}`, { method: 'PUT', body: { permission: 'view' } })).status, 403);
+  assert.equal((await api(stranger, `/topics/${topic.id}/shares/${stranger.id}`, { method: 'PUT', body: { permission: 'edit' } })).status, 404);
+  assert.equal((await api(editor, `/topics/${topic.id}/shares`)).status, 403);
+  assert.ok(events.some((e) => e.action === 'share_added' && e.user_id === viewer.id), 'the new reader\'s menu refreshes');
+
+  assert.deepEqual(await names(editor), ['AI 뉴스:edit']);
+  assert.deepEqual(await names(viewer), ['AI 뉴스:view']);
+  assert.deepEqual(await names(stranger), []);
+  assert.deepEqual(await names(admin), []);
+  assert.equal((await api(owner, '/topics')).body.topics[0].share_count, 2);
+  const asEditor = (await api(editor, `/topics/${topic.id}`)).body;
+  assert.equal(asEditor.owner.id, owner.id);
+  assert.equal(asEditor.agent_runtime, undefined, 'the agent spec (folder, credential) is the owner\'s');
+  assert.equal(asEditor.account_id, undefined);
+
+  // ── 4. 보기 / 편집 권한 ──
+  assert.equal((await api(viewer, `/topics/${topic.id}`, { method: 'PATCH', body: { name: 'x' } })).status, 403);
+  assert.equal((await api(viewer, `/topics/${topic.id}/run`, { method: 'POST' })).status, 403);
+  assert.equal((await api(viewer, `/topics/${topic.id}`, { method: 'DELETE' })).status, 403);
+  assert.equal((await api(viewer, `/topics/${topic.id}/reports`)).status, 200);
+  const edited = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { name: 'AI 뉴스 주간', schedule: { kind: 'weekly', time: '08:00', weekdays: [1] } } });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.name, 'AI 뉴스 주간');
+  assert.equal(edited.body.schedule.kind, 'weekly');
+  assert.equal(edited.body.schedule_label, 'every Mon at 08:00 (Asia/Seoul)');
+  const agentChange = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { agent_runtime: writer.runtime_spec } });
+  assert.equal(agentChange.status, 403);
+  assert.match(agentChange.body.error, /only the owner can change the agent/);
+  assert.equal((await api(editor, `/topics/${topic.id}`, { method: 'DELETE' })).status, 403);
+  assert.equal((await api(stranger, `/topics/${topic.id}`, { method: 'PATCH', body: { name: 'x' } })).status, 404);
+  assert.equal((await api(stranger, `/topics/${topic.id}/run`, { method: 'POST' })).status, 404);
+
+  // ── 5. 지금 실행 ──
+  const offline = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
+  assert.equal(offline.status, 409);
+  assert.match(offline.body.error, /offline/);
+  assert.equal(offline.body.code, 'host_offline', 'the app says it in the reader\'s language by code');
+  assert.equal(await ds.getRepository('Report').count(), 0, 'an offline host leaves no row');
+  registry.noteConnected('reports-test-session', hostId);
+  const run1 = await api(editor, `/topics/${topic.id}/run`, { method: 'POST' });
+  assert.equal(run1.status, 201, JSON.stringify(run1.body));
+  assert.equal(run1.body.status, 'running');
+  assert.equal(run1.body.trigger_type, 'manual');
+  assert.equal(run1.body.room_id, undefined, 'the run room is the owner\'s');
+  const row1 = await ds.getRepository('Report').findOneBy({ id: run1.body.id });
+  assert.equal(row1.agent_id, writer.id, 'the run is addressed to the writer runtime');
+  assert.equal(row1.triggered_by, editor.id);
+  const room = await ds.getRepository('ChatRoom').findOneBy({ id: row1.room_id });
+  assert.equal(room.run_kind, 'report');
+  assert.equal(room.account_id, ownerAcc.id);
+  const seated = (await ds.getRepository('ChatRoomParticipant').find({ where: { room_id: room.id } })).find((p) => p.participant_type === 'agent');
+  assert.equal(seated.participant_id, writer.id);
+  assert.equal(seated.runtime_spec.manager_agent_id, hostId);
+  const prompt = (await ds.getRepository('ChatRoomMessage').find({ where: { room_id: room.id } })).find((m) => m.sender_type === 'user').content;
+  assert.ok(prompt.includes(run1.body.id), 'the prompt carries the report id');
+  assert.ok(prompt.includes('지난 주기 이후의 AI 업계 소식'), 'and the owner\'s instructions');
+  assert.match(prompt, /submit_report/);
+  assert.match(prompt, /first report on this topic/);
+  const busy = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
+  assert.equal(busy.status, 409);
+  assert.match(busy.body.error, /still being written/);
+  assert.equal(busy.body.code, 'already_running');
+  for (const u of [owner, editor, viewer]) assert.ok(events.some((e) => e.action === 'run_started' && e.user_id === u.id), `run_started reaches ${u.name}`);
+  assert.ok(!events.some((e) => e.user_id === stranger.id));
+
+  // ── 6. MCP: 제출은 그 실행의 에이전트만, 한 번만 ──
+  const mcpFor = async (agent, accountId, label) => {
+    const key = await createApiKey(app, token, agent.id, { accountId, label });
+    const client = new McpClient({ baseUrl: base, apiKey: key.raw_key });
+    t.after(() => client.close().catch(() => {}));
+    return client;
+  };
+  const writerMcp = await mcpFor(writer, ownerAcc.id, 'rep-writer');
+  const colleague = await createAgent(app, token, ownerAcc.id, { name: 'rep-colleague', type: 'codex', runtime: true });
+  const colleagueMcp = await mcpFor(colleague, ownerAcc.id, 'rep-colleague');
+  const foreignMcp = await mcpFor(foreignAgent, strangerAcc.id, 'rep-foreign');
+  const body1 = '# AI 뉴스\n\n- 소식 하나 ([출처](https://example.com/a))\n- 소식 둘';
+  const notMine = await colleagueMcp.callTool('submit_report', { report_id: run1.body.id, body_markdown: 'hijack' });
+  assert.equal(notMine.isError, true);
+  assert.match(JSON.stringify(notMine.error), /only the agent that was asked/);
+  assert.equal((await foreignMcp.callTool('submit_report', { report_id: run1.body.id, body_markdown: 'hijack' })).isError, true);
+  assert.equal((await writerMcp.callTool('submit_report', { report_id: run1.body.id, body_markdown: '   ' })).isError, true, 'an empty body is refused');
+  pushed.length = 0;
+  const submitted = await writerMcp.callTool('submit_report', { report_id: run1.body.id, title: '12월 둘째 주 AI 뉴스', summary: '두 가지 소식.', body_markdown: body1, model: 'claude-test' });
+  assert.equal(submitted.status, 'succeeded', JSON.stringify(submitted));
+  const again = await writerMcp.callTool('submit_report', { report_id: run1.body.id, body_markdown: 'again' });
+  assert.equal(again.isError, true);
+  assert.match(JSON.stringify(again.error), /already succeeded/);
+
+  // ── 7. 저장 · 조회 ──
+  const listed = (await api(viewer, `/topics/${topic.id}/reports`)).body;
+  assert.equal(listed.reports.length, 1);
+  assert.equal(listed.reports[0].title, '12월 둘째 주 AI 뉴스');
+  assert.equal(listed.reports[0].model, 'claude-test');
+  assert.equal(listed.reports[0].body, undefined, 'lists carry no body');
+  const read = (await api(viewer, `/topics/${topic.id}/reports/${run1.body.id}`)).body;
+  assert.equal(read.body, body1);
+  assert.equal(read.status, 'succeeded');
+  assert.ok(read.finished_at);
+  assert.equal((await api(stranger, `/topics/${topic.id}/reports/${run1.body.id}`)).status, 404);
+  const afterRun = (await api(owner, `/topics/${topic.id}`)).body;
+  assert.equal(afterRun.last_status, 'succeeded');
+  assert.equal(afterRun.last_report_id, run1.body.id);
+
+  // ── 8. 알림: 소유자 + 공유받은 사용자, 앱 링크 ──
+  const link = `https://awb.example.test/assistant/reports/${topic.id}?report=${run1.body.id}`;
+  assert.deepEqual(pushed.map((p) => p.userId).sort(), [owner.id, editor.id, viewer.id].sort());
+  for (const p of pushed) {
+    assert.equal(p.key, 'notify_mention');
+    assert.equal(p.payload.url, link);
+    assert.match(p.payload.title, /AI 뉴스 주간/);
+    assert.match(p.payload.body, /12월 둘째 주 AI 뉴스/);
+  }
+  const succeededEvents = events.filter((e) => e.action === 'report_succeeded');
+  assert.deepEqual(succeededEvents.map((e) => e.user_id).sort(), [owner.id, editor.id, viewer.id].sort());
+  assert.ok(succeededEvents.every((e) => e.report_id === run1.body.id && e.title && e.notification_id && e.account_id === undefined));
+
+  // ── 9. MCP 읽기도 같은 규칙 ──
+  const viewerAgent = await createAgent(app, token, viewerAcc.id, { name: 'rep-viewer-agent', type: 'claude', runtime: true });
+  const viewerMcp = await mcpFor(viewerAgent, viewerAcc.id, 'rep-viewer-agent');
+  const viaViewer = await viewerMcp.callTool('list_report_topics', {});
+  assert.deepEqual(viaViewer.topics.map((x) => `${x.id}:${x.access}`), [`${topic.id}:view`]);
+  assert.equal((await viewerMcp.callTool('get_report', { report_id: run1.body.id })).body, body1);
+  assert.equal((await viewerMcp.callTool('list_reports', { topic_id: topic.id })).reports.length, 1);
+  assert.equal((await writerMcp.callTool('get_report_topic', { topic_id: topic.id })).access, 'owner');
+  assert.deepEqual((await foreignMcp.callTool('list_report_topics', {})).topics, []);
+  assert.equal((await foreignMcp.callTool('get_report_topic', { topic_id: topic.id })).isError, true);
+  assert.equal((await foreignMcp.callTool('get_report', { report_id: run1.body.id })).isError, true);
+  for (const name of REPORT_TOOLS) assert.equal(TOOL_AUTHZ_TABLE[name], 'caller', name);
+
+  // ── 10. 실패: 소유자에게만 알리고, 읽는 사람의 목록은 갱신 ──
+  const run2 = (await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).body;
+  const prompt2 = (await ds.getRepository('ChatRoomMessage').find({ where: { room_id: (await ds.getRepository('Report').findOneBy({ id: run2.id })).room_id } })).find((m) => m.sender_type === 'user').content;
+  assert.match(prompt2, /## Previous report/);
+  assert.ok(prompt2.includes('두 가지 소식.'), 'the previous summary is carried over');
+  pushed.length = 0;
+  events.length = 0;
+  const failed = await writerMcp.callTool('fail_report', { report_id: run2.id, reason: '뉴스 사이트에 접근할 수 없음' });
+  assert.equal(failed.status, 'failed', JSON.stringify(failed));
+  assert.deepEqual(pushed.map((p) => p.userId), [owner.id]);
+  assert.match(pushed[0].payload.body, /접근할 수 없음/);
+  assert.deepEqual(events.filter((e) => e.action === 'report_failed').map((e) => e.user_id), [owner.id]);
+  assert.deepEqual(events.filter((e) => e.action === 'report_finished').map((e) => e.user_id).sort(), [editor.id, viewer.id].sort());
+  assert.ok(events.filter((e) => e.action === 'report_finished').every((e) => e.title === undefined));
+  assert.equal((await api(viewer, `/topics/${topic.id}/reports/${run2.id}`)).body.error, '뉴스 사이트에 접근할 수 없음');
+
+  // A host that later reports the CLI without AWB MCP: "Run now" says so before writing anything, and a
+  // scheduled run is recorded as failed at once instead of waiting for the timeout.
+  const lostMcp = t.mock.method(instances, 'listForAgent', (id) => (id === hostId ? capabilityReport(false) : []));
+  const reportsBefore = await ds.getRepository('Report').count();
+  const refused = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /no AWB MCP connection/);
+  assert.equal(refused.body.code, 'agent_without_mcp');
+  assert.equal(await ds.getRepository('Report').count(), reportsBefore, 'no row for a run that could not deliver');
+  lostMcp.mock.restore();
+
+  // ── 11. 스케줄 ──
+  const topicRepo = ds.getRepository('ReportTopic');
+  const now = new Date();
+  await topicRepo.update({ id: topic.id }, { next_run_at: new Date(now.getTime() - 60_000) });
+  const tick1 = await service.runOnce(now);
+  assert.equal(tick1.started.length, 1);
+  assert.deepEqual((await service.runOnce(now)).started, [], 'an overlapping tick is a no-op (the cursor moved first)');
+  const scheduled = await ds.getRepository('Report').findOneBy({ id: tick1.started[0] });
+  assert.equal(scheduled.trigger_type, 'schedule');
+  assert.equal(scheduled.status, 'running');
+  const cursor = (await topicRepo.findOneBy({ id: topic.id })).next_run_at;
+  assert.ok(new Date(cursor).getTime() > now.getTime(), 'next occurrence is in the future');
+  assert.equal(new Date(cursor).getUTCDay(), 0, 'Mon 08:00 KST is Sunday 23:00 UTC');
+  // 리스가 지나면 실패로 닫힌다.
+  await ds.getRepository('Report').update({ id: scheduled.id }, { started_at: new Date(now.getTime() - 3 * 3600_000) });
+  const tick2 = await service.runOnce(now);
+  assert.deepEqual(tick2.timed_out, [scheduled.id]);
+  const timedOut = await ds.getRepository('Report').findOneBy({ id: scheduled.id });
+  assert.equal(timedOut.status, 'failed');
+  assert.match(timedOut.error, /Timed out/);
+  // Host 가 꺼져 있으면 잠시 기다렸다가 실패로 남기고, 다음 주기로 넘어간다.
+  registry.noteDisconnected('reports-test-session');
+  await topicRepo.update({ id: topic.id }, { next_run_at: new Date(now.getTime() - 60_000) });
+  const tick3 = await service.runOnce(now);
+  assert.deepEqual(tick3.deferred, [topic.id]);
+  assert.deepEqual(tick3.started, []);
+  const later = new Date(now.getTime() + 11 * 60_000);
+  const tick4 = await service.runOnce(later);
+  assert.equal(tick4.started.length, 1);
+  const offlineRun = await ds.getRepository('Report').findOneBy({ id: tick4.started[0] });
+  assert.equal(offlineRun.status, 'failed');
+  assert.match(offlineRun.error, /offline/);
+  assert.ok(new Date((await topicRepo.findOneBy({ id: topic.id })).next_run_at).getTime() > later.getTime(), 'the next occurrence tries again');
+  registry.noteConnected('reports-test-session', hostId);
+  // A scheduled run whose CLI the host reports without AWB MCP fails at once, with the reason, not after the timeout.
+  const noMcpTick = t.mock.method(instances, 'listForAgent', (id) => (id === hostId ? capabilityReport(false) : []));
+  await topicRepo.update({ id: topic.id }, { next_run_at: new Date(later.getTime() - 60_000) });
+  const tick5 = await service.runOnce(later);
+  assert.equal(tick5.started.length, 1);
+  const noMcpRun = await ds.getRepository('Report').findOneBy({ id: tick5.started[0] });
+  assert.equal(noMcpRun.status, 'failed');
+  assert.match(noMcpRun.error, /Could not start the agent: claude on this Runtime Host has no AWB MCP connection/);
+  noMcpTick.mock.restore();
+
+  // 일시정지(편집 권한) → 스케줄러가 건너뛴다. 다시 켜면 앞으로의 다음 시각부터.
+  const paused = await api(editor, `/topics/${topic.id}`, { method: 'PATCH', body: { enabled: false } });
+  assert.equal(paused.body.enabled, false);
+  assert.equal(paused.body.next_run_at, null);
+  assert.deepEqual((await service.runOnce(new Date(now.getTime() + 8 * 86400_000))).started, []);
+  const resumed = await api(owner, `/topics/${topic.id}`, { method: 'PATCH', body: { enabled: true } });
+  assert.ok(new Date(resumed.body.next_run_at).getTime() > Date.now());
+  assert.equal((await api(owner, `/topics/${topic.id}`, { method: 'PATCH', body: { enabled: 'yes' } })).status, 400);
+
+  // 목록 페이지
+  const page = (await api(owner, `/topics/${topic.id}/reports?limit=2`)).body;
+  assert.equal(page.reports.length, 2);
+  assert.equal(page.has_more, true);
+
+  // ── 12. 공유 해제 · 삭제 ──
+  await api(owner, `/topics/${topic.id}/shares/${viewer.id}`, { method: 'DELETE' });
+  assert.deepEqual(await names(viewer), []);
+  assert.equal((await api(viewer, `/topics/${topic.id}`)).status, 404);
+  events.length = 0;
+  assert.equal((await api(owner, `/topics/${topic.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal(await ds.getRepository('Report').countBy({ topic_id: topic.id }), 0);
+  assert.equal(await ds.getRepository('ReportTopicShare').countBy({ topic_id: topic.id }), 0);
+  assert.deepEqual(await names(editor), []);
+  assert.ok(events.some((e) => e.action === 'topic_deleted' && e.user_id === editor.id));
+});

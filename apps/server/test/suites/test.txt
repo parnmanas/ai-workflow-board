@@ -278,6 +278,8 @@ test/qa-scenario-scope.test.mjs
 test/qa-schedule-behavior.test.mjs
 test/qa-schedule-scope.test.mjs
 test/qa-warm-build-freshness.test.mjs
+test/report-schedule.test.mjs
+test/reports-http.test.mjs
 test/resources-scope.test.mjs
 test/room-messaging-chat-runtime-profile.test.mjs
 test/room-messaging-chat-workspace-folder-opt-in.test.mjs

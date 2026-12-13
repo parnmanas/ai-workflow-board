@@ -388,6 +388,16 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   list_wellness_sleep: 'caller',
   get_wellness_metric: 'caller',
   list_wellness_sources: 'caller',
+
+  // Reports(docs/reports.md) — 전부 'caller': 핸들러(ReportService)가 직접 인가한다(런북 (d)). 읽기는 호출자 계정이
+  // 소유한 주제와 그 계정 소유자에게 공유된 주제만 보인다(REST 와 같은 accessOf). submit/fail 은 그 실행을 받은
+  // 에이전트(같은 계정 + 실행 키)만 닫을 수 있다. 주제 · 공유 관리는 화면 전용이라 쓰기 도구가 없다.
+  list_report_topics: 'caller',
+  get_report_topic: 'caller',
+  list_reports: 'caller',
+  get_report: 'caller',
+  submit_report: 'caller',
+  fail_report: 'caller',
 };
 
 /**

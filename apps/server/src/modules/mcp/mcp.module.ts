@@ -23,6 +23,7 @@ import { VoiceModule } from '../voice/voice.module';
 import { AgentSessionsModule } from '../agent-sessions/agent-sessions.module';
 import { BusinessModule } from '../business/business.module';
 import { MarketingModule } from '../marketing/marketing.module';
+import { ReportsModule } from '../reports/reports.module';
 import { SessionOpenService } from '../agent-sessions/session-open.service';
 import { SessionMessagesService } from '../agent-sessions/session-messages.service';
 import { SessionDirectoryService } from '../agent-sessions/session-directory.service';
@@ -72,6 +73,8 @@ import { McpOAuthModule } from '../mcp-oauth/mcp-oauth.module';
     // MarketingAgentService — marketing-tools.ts(docs/marketing.md).
     MarketingModule,
     BusinessModule,
+    // ReportService — report-tools.ts(docs/reports.md).
+    ReportsModule,
   ],
   controllers: [McpController],
   providers: [EventSubscriptionsService, SessionMessagesService, SessionOpenService, SessionDirectoryService],

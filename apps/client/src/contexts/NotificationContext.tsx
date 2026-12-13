@@ -480,7 +480,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       tag: string;
       navigateTo?: string;
     }) => {
-      if (!notiArmed.current && opts.source !== 'mail') return;
+      // Mail and reports are pushed one by one as they happen — there is no backlog to hold back.
+      if (!notiArmed.current && opts.source !== 'mail' && opts.source !== 'reports') return;
       if (!prefsRef.current[opts.source]) return;
       const go = opts.navigateTo ? () => navigate(opts.navigateTo!) : undefined;
       if (document.hidden) {
@@ -504,6 +505,26 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     if (mailNotices.current.size > 500) mailNotices.current.delete(mailNotices.current.values().next().value!);
     announce({ source: 'mail', title: event.title || translate('메일 알림'), body: event.body || '', tag: `mail:${event.notification_id}`,
       navigateTo: `/business/mail?message=${encodeURIComponent(event.message_id)}` });
+  });
+  // Reports (docs/reports.md): a new report on a topic I read, or my topic's run failed. The server
+  // sends one event per reader; only these two actions carry a notification.
+  const reportNotices = useRef(new Set<string>());
+  useBoardStreamEvent('report_update', (frame: any) => {
+    const event = unwrapStreamEvent(frame);
+    if (!user || !event?.notification_id || !event.topic_id || reportNotices.current.has(event.notification_id)) return;
+    if (event.action !== 'report_succeeded' && event.action !== 'report_failed') return;
+    reportNotices.current.add(event.notification_id);
+    if (reportNotices.current.size > 500) reportNotices.current.delete(reportNotices.current.values().next().value!);
+    const failed = event.action === 'report_failed';
+    announce({
+      source: 'reports',
+      title: failed
+        ? translate('Report failed · {0}', { 0: event.topic_name || '' })
+        : translate('New report · {0}', { 0: event.topic_name || '' }),
+      body: failed ? (event.body || '') : (event.report_title || event.body || ''),
+      tag: `report:${event.notification_id}`,
+      navigateTo: `/assistant/reports/${encodeURIComponent(event.topic_id)}${event.report_id ? `?report=${encodeURIComponent(event.report_id)}` : ''}`,
+    });
   });
   // An agent is waiting for its owner to finish a sign-in (password manager).
   useBoardStreamEvent('vault_handoff', (frame: any) => {

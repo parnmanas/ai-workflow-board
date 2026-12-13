@@ -28,6 +28,8 @@ import {
 import { useWorkNavLists } from '../hooks/useWorkNavLists';
 import { useAgentSessionsNav } from '../hooks/useAgentSessionsNav';
 import { useMarketingInbox } from '../hooks/useMarketingInbox';
+import { useReportTopics } from '../reports/useReportTopics';
+import { buildReportNavGroup, NEW_REPORT_TOPIC_PATH } from '../reports/logic';
 import LanguageSelect from './LanguageSelect';
 import { useRoomActivity } from '../hooks/useRoomActivity';
 import { sessionActivity } from '../activity';
@@ -83,6 +85,8 @@ interface NavItem {
   state?: unknown;
   /** 이 행이 지금 돌고 있나 — 공용 진행 점(src/activity.ts). */
   activity?: ActivityView;
+  /** A quiet word after the label (a shared report topic says "Shared"). */
+  tag?: string;
 }
 
 function roomDisplayName(room: ChatRoomListItem): string {
@@ -226,6 +230,9 @@ export default function Sidebar({
   // 자기 권한 검사를 그대로 한다.
   const { workspace } = useWorkspace();
   const workspaceItems = workspace.nav.filter((item) => navItemVisible(item, hasPermission));
+  // Reports (docs/reports.md): the user's own topics and those shared with them — read only in the Assistant.
+  const reportTopicsNav = useReportTopics(accountId, workspace.id === 'assistant');
+  const [visibleReportCount, setVisibleReportCount] = React.useState(SIDEBAR_ROOMS_BASE_COUNT);
   // 공통 설정 — 어느 작업 공간에서나 같은 자리. 지금 보고 있는 묶음만 하위 화면을 편다.
   const settingsGroups = visibleSettingsGroups(hasPermission);
   const activeSettingsGroup = settingsGroupForPath(location.pathname);
@@ -526,6 +533,11 @@ export default function Sidebar({
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {item.label}
         </span>
+        {item.tag && (
+          <span style={{ flexShrink: 0, padding: '0 6px', border: `1px solid ${tokens.colors.border}`, borderRadius: 999, fontSize: 10, fontWeight: 600, lineHeight: '16px', color: tokens.colors.textMuted }}>
+            {item.tag}
+          </span>
+        )}
         {item.activity && <ActivityDot view={item.activity} size={6} />}
         {!!item.badge && item.badge > 0 && <NavBadge count={item.badge} label={item.badgeLabel} />}
       </button>
@@ -727,6 +739,86 @@ export default function Sidebar({
     );
   };
 
+  const reportGroup = buildReportNavGroup({ pathname: location.pathname, topics: reportTopicsNav.topics, loading: reportTopicsNav.loading });
+  // Moving into a report screen unfolds the group (a reload keeps the saved fold), like Teams/Missions.
+  React.useEffect(() => {
+    if (!reportGroup.active || location.pathname === mountedPathRef.current) return;
+    setCollapsedGroups((prev) => (prev.reports ? { ...prev, reports: false } : prev));
+  }, [reportGroup.active, location.pathname]);
+
+  /** Assistant › Reports: "All reports", then my topics, then topics shared with me (marked "Shared"). */
+  const renderReportsGroup = () => {
+    const group = reportGroup;
+    const expanded = !collapsedGroups.reports;
+    const controls = 'sidebar-group-reports';
+    const activeChildId = group.children.find((child) => child.active)?.id ?? null;
+    const { visibleItems, hiddenItems } = paginateSidebarItems(group.children, visibleReportCount, activeChildId);
+    return (
+      <React.Fragment key="reports">
+        {renderGroupRow({
+          icon: group.icon,
+          label: group.label,
+          expanded,
+          onToggle: () => setCollapsedGroups((prev) => ({ ...prev, reports: expanded })),
+          controls,
+          containsActive: group.active,
+          actions: (
+            <button
+              type="button"
+              aria-label={translate('New report topic')}
+              title={translate('New report topic')}
+              onClick={() => handleNavClick(NEW_REPORT_TOPIC_PATH)}
+              style={addButtonStyle}
+            >
+              +
+            </button>
+          ),
+        })}
+        {expanded && (
+          <div id={controls}>
+            {renderNavItem({
+              key: 'reports-all',
+              path: group.path,
+              icon: '\u2261',
+              label: translate('All reports'),
+              active: location.pathname === group.path,
+            }, true)}
+            <div aria-label={translate('{0} list', { 0: group.label })}>
+              {group.loading && group.children.length === 0 ? (
+                <div style={subListTextStyle}>{translate('Loading {0}...', { 0: group.label.toLowerCase() })}</div>
+              ) : group.children.length === 0 ? (
+                <div style={subListTextStyle}>{group.emptyLabel}</div>
+              ) : (
+                visibleItems.map((child) => renderNavItem({
+                  key: `reports-${child.id}`,
+                  path: child.path,
+                  icon: nameInitials(child.label),
+                  label: child.label,
+                  title: child.title,
+                  active: child.active,
+                  activity: child.activity,
+                  tag: child.shared ? translate('Shared') : undefined,
+                }, true))
+              )}
+              {group.children.length > SIDEBAR_ROOMS_BASE_COUNT && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleReportCount((count) => nextVisibleCount(count, group.children.length, hiddenItems.length > 0))}
+                  aria-expanded={hiddenItems.length === 0}
+                  style={navRowStyle(false, true)}
+                >
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    {hiddenItems.length > 0 ? translate('더보기 ({0})', { 0: hiddenItems.length }) : translate('접기')}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </React.Fragment>
+    );
+  };
+
   // 왼쪽 프레임의 채팅 행이 "지금 이 방에서 에이전트가 일하고 있다"를 말한다.
   const roomActivity = useRoomActivity();
 
@@ -822,6 +914,7 @@ export default function Sidebar({
             )}
           </div>
           {workspaceItems.map((item) => {
+            if (item.widget === 'reports') return renderReportsGroup();
             if (item.widget) {
               const group = workGroups.find((g) => g.key === (item.widget === 'missions' ? 'orchestrations' : 'teams'));
               return group ? renderWorkGroup(group) : null;

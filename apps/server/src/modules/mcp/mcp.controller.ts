@@ -49,6 +49,7 @@ import { BusinessTrademarkService } from '../business/business-trademark.service
 import { BusinessTrademarkIntegrationsService } from '../business/business-trademark-integrations.service';
 import { MarketingAgentService } from '../marketing/marketing-agent.service';
 import { MarketingCycleService } from '../marketing/marketing-cycle.service';
+import { ReportService } from '../reports/report.service';
 import { TicketPrerequisitesService } from '../tickets/ticket-prerequisites.service';
 import { CiWaitService } from '../tickets/ci-wait.service';
 import { TicketService } from '../tickets/ticket.service';
@@ -218,6 +219,8 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     // Marketing(docs/marketing.md) — marketing-tools.ts 의 캠페인 에이전트 표면.
     private readonly marketingAgentService: MarketingAgentService,
     private readonly marketingCycleService: MarketingCycleService,
+    // Reports(docs/reports.md) — report-tools.ts 의 조회와 작성 에이전트의 제출.
+    private readonly reportService: ReportService,
     // 실행 승인(docs/orchestration.md) — 신뢰된 오케스트레이터가 멤버의 도구 사용 요청에 답한다.
     private readonly orchestrationApprovalService: OrchestrationApprovalService,
     private readonly voicePhoneService: VoicePhoneService,
@@ -345,6 +348,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       businessTrademarkIntegrationsService: this.businessTrademarkIntegrationsService,
       marketingAgentService: this.marketingAgentService,
       marketingCycleService: this.marketingCycleService,
+      reportService: this.reportService,
     };
   }
 

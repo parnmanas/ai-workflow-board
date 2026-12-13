@@ -14,6 +14,8 @@ interface DeclareRuntimeSectionProps {
   accountId: string;
   initialValue?: Record<string, any> | null;
   onResolved(spec: Record<string, any>): void;
+  /** Start with the editor open — for forms where the runtime is required and not chosen yet. */
+  defaultOpen?: boolean;
 }
 
 /**
@@ -22,10 +24,10 @@ interface DeclareRuntimeSectionProps {
  * Runtime 선언 → validate → 정규화 spec 을 호출자에게 돌려준다 (spec-direct,
  * Agent 행 없음). Host 후보는 runtime-hosts 카탈로그에서 직접 읽는다.
  */
-export default function DeclareRuntimeSection({ accountId, onResolved, initialValue }: DeclareRuntimeSectionProps) {
+export default function DeclareRuntimeSection({ accountId, onResolved, initialValue, defaultOpen = false }: DeclareRuntimeSectionProps) {
   useLocale();
   const { showToast } = useToast();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [draft, setDraft] = useState<RuntimeSpecDraft>(() => ({ ...emptyRuntimeSpec(), ...initialValue }));
   const [resolving, setResolving] = useState(false);
   const { hosts, loading: hostsLoading, error: hostError } = useRuntimeHosts(open && !!accountId, accountId);
