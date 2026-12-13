@@ -67,6 +67,25 @@ test('gatherAvailableModels: 어댑터 하나가 throw 해도 나머지 CLI 는 
   assert.match(logged[0], /listModels failed for cli=codex/);
 });
 
+// 2026-12-14 v1.6.380: hermes 처럼 어댑터를 만들 수 없는 CLI 가 adapterFor 에서 동기로 throw 하자 열거 전체가
+// reject 됐고, 부팅 경로가 그 열거를 기다린 뒤에 인스턴스 하트비트를 만들기 때문에 호스트가 offline 이 됐다.
+test('gatherAvailableModels: 어댑터를 만들 수 없는 CLI 도 열거 전체를 실패시키지 않는다', async () => {
+  const logged = [];
+  const models = await gatherAvailableModels({
+    cliTypes: ['claude', 'hermes', 'opencode'],
+    adapterFor: (cli) => {
+      if (cli === 'hermes') throw new Error('Runtime hermes does not use a CLI adapter');
+      return {
+        async listModels() { return cli === 'claude' ? ['opus'] : ['openai/gpt-6']; },
+        ...(cli === 'opencode' ? { async listModelEfforts() { return { 'openai/gpt-6': ['low', 'high'] }; } } : {}),
+      };
+    },
+    logger: (message) => logged.push(message),
+  });
+  assert.deepEqual(models, { claude: ['opus'], opencode: ['openai/gpt-6'] });
+  assert.deepEqual(logged, ['listModels failed for cli=hermes: Runtime hermes does not use a CLI adapter']);
+});
+
 test('gatherAvailableModels: 모든 어댑터가 실패해도 throw 하지 않고 빈 맵을 돌려준다', async () => {
   const models = await gatherAvailableModels({
     cliTypes: ['claude', 'codex'],

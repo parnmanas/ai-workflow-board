@@ -1690,7 +1690,12 @@ async function runRuntime(
     };
     // 설치된 CLI 별 모델 목록을 부팅 시 한 번 채운다. 이후 갱신은
     // `refresh_available_models` 커맨드가 같은 열거를 다시 돌려 통째로 교체한다.
-    availableModels = await gatherAvailableModels();
+    // 열거가 실패해도 아래 인스턴스 하트비트는 반드시 시작한다 — 하트비트가 없으면 호스트가 offline 이 되고
+    // 자기 업데이트의 부팅 확인도 끝나지 않는다(2026-12-14 v1.6.380).
+    availableModels = await gatherAvailableModels().catch((err: any) => {
+      log(`[available-models] boot enumeration failed: ${err?.message ?? err} — heartbeat starts without model lists`);
+      return {};
+    });
     availableModelsAt = new Date().toISOString();
     // P4 (manager identity → RuntimeHost): pairing-time Host id 를 하트비트에
     // 동봉 — 서버가 runtime_hosts 에서 정체성을 host-first 로 해소한다.

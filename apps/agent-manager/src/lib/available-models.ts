@@ -62,7 +62,15 @@ export async function gatherAvailableModels(
   const efforts: Record<string, Record<string, string[]>> = {};
   await Promise.all(
     cliTypes.map(async (cli) => {
-      const adapter = adapterFor(cli);
+      // Resolving the adapter can throw too (hermes has none) — one CLI must never reject the whole enumeration:
+      // the boot path awaits this before it starts the instance heartbeat.
+      let adapter: ModelListingAdapter;
+      try {
+        adapter = adapterFor(cli);
+      } catch (err: any) {
+        logger(`listModels failed for cli=${cli}: ${err?.message ?? err}`);
+        return;
+      }
       await Promise.all([
         (async () => {
           try {
