@@ -60,6 +60,7 @@ import android.window.OnBackInvokedDispatcher;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import com.parnmanas.awb.health.HealthSync;
 import com.parnmanas.awb.voice.VoiceService;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,6 +88,8 @@ public class MainActivity extends Activity {
   private static final int REQ_VOICE_PERMS = 11;
   private static final int REQ_WEB_MIC = 12;
   private static final int REQ_STORAGE = 13;
+  private static final int REQ_HEALTH = 14;
+  private static final int REQ_HEALTH_EXTRA = 15;
   private static final String BATTERY_ASKED = "battery_asked";
   /** 웹에서 사용자가 직접 고른 테마(light · dark). "시스템" 이면 지운다 — 다음 실행의 첫 화면부터 그 색으로. */
   private static final String SCREEN_THEME = "screen_theme";
@@ -139,6 +142,8 @@ public class MainActivity extends Activity {
   private PermissionRequest pendingWebMic;
   private final List<Runnable> pendingVoiceDone = new ArrayList<>();
   private String pendingVoiceServer = "";
+  /** Health Connect 권한을 묻는 동안 기다리는 브릿지 답 — 같은 결과로 모두 답한다. */
+  private final List<Runnable> pendingHealthDone = new ArrayList<>();
   private final Handler main = new Handler(Looper.getMainLooper());
   // 응답 없는 서버 하나(로그아웃 · 삭제 알림)가 다른 일을 붙잡지 않게 줄을 하나로 세우지 않는다.
   private final ExecutorService io = Executors.newCachedThreadPool();
@@ -150,6 +155,11 @@ public class MainActivity extends Activity {
     Server s = bridgedServer();
     if (s != null) bridge.emit(Http.obj("event", "voice-status", "status", VoiceService.statusJson(this, s.id)));
   };
+  /** Health Connect 동기화가 시작 · 끝났다 — 지금 화면의 서버 기준 상태를 알린다(`health-status`). */
+  private final HealthSync.Listener healthListener = () -> main.post(() -> {
+    Server s = bridgedServer();
+    if (s != null) bridge.emit(Http.obj("event", "health-status", "status", HealthSync.status(this, s.id)));
+  });
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -187,6 +197,7 @@ public class MainActivity extends Activity {
     setupWebView();
     registerBack();
     VoiceService.addStatusListener(voiceListener);
+    HealthSync.addListener(healthListener);
 
     primaryButton.setOnClickListener(v -> {
       if (panelMode == Panel.SERVERS) showAddServer();
@@ -255,6 +266,9 @@ public class MainActivity extends Activity {
     // 상시 음성은 켜 둔 동안 늘 살아 있어야 한다 — OS 가 죽였거나 재부팅 뒤라면 여기서 되살린다
     // (마이크를 쓰는 포그라운드 서비스는 앱이 보이는 동안에만 시작할 수 있다).
     VoiceService.sync(this);
+    // Health Connect 는 앱이 보일 때 읽는다(15분에 한 번) — 백그라운드 읽기 권한이 없으면 이때만 읽을 수 있다.
+    // 권한 화면에서 돌아온 것이면 건너뛴다 — 연결 흐름이 권한을 다 물은 뒤 첫 동기화를 한 번 시작한다.
+    if (pendingHealthDone.isEmpty()) HealthSync.onForeground(this);
   }
 
   @Override
@@ -274,6 +288,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     VoiceService.removeStatusListener(voiceListener);
+    HealthSync.removeListener(healthListener);
     bridge.shutdown();
     io.shutdownNow();
     pings.shutdownNow();
@@ -1115,6 +1130,8 @@ public class MainActivity extends Activity {
     boolean current = active != null && active.id.equals(id);
     if (current) VoiceService.stop(this);
     io.execute(() -> {
+      // 이 서버로 보내던 Health Connect 기록도 멈춘다 — 로그아웃한 단말이 그 계정으로 건강 기록을 계속 보내지 않게.
+      HealthSync.disconnect(this, id);
       Auth.signOut(this, id);
       main.post(() -> {
         // 화면은 아직 끝난 세션을 들고 있다 — 다음에 열 때 새로 읽어 로그인 화면이 되게 한다.
@@ -1146,8 +1163,11 @@ public class MainActivity extends Activity {
     if (gone == null) return;
     lastPaths.remove(id);
     reachable.remove(id);
-    // 자격은 서버에 돌려주고(세션 끝 · 단말 회수), 이 오리진의 웹 저장소도 비운다.
-    io.execute(() -> Auth.forget(gone));
+    // 자격은 서버에 돌려주고(세션 끝 · 단말 회수), 이 오리진의 웹 저장소도 비운다. Health Connect 연결도 끊는다.
+    io.execute(() -> {
+      HealthSync.disconnect(this, id);
+      Auth.forget(gone);
+    });
     WebStorage.getInstance().deleteOrigin(gone.origin());
     ShortcutManager sm = getSystemService(ShortcutManager.class);
     if (sm != null) {
@@ -1460,6 +1480,53 @@ public class MainActivity extends Activity {
     return checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
   }
 
+  // ─── Health Connect ─────────────────────────────────────────────────────
+
+  /**
+   * Health Connect 권한을 묻는다(Android 14+ 에서는 런타임 권한 — 시스템이 Health Connect 권한 화면을 띄운다).
+   * 데이터 종류를 먼저 한 번에 묻고, 하나라도 받았으면 선택 권한(30일 이전 기록 · 백그라운드 읽기)을 따로 묻는다 —
+   * 다른 권한과 한 요청에 섞지 않는다. 사용자가 고른 뒤(또는 물을 것이 없으면 바로) done 을 부른다.
+   */
+  void requestHealthPermissions(Runnable done) {
+    pendingHealthDone.add(done);
+    if (pendingHealthDone.size() > 1) return; // 이미 묻는 중 — 같은 결과로 답한다
+    String[] data = HealthSync.missingData(this);
+    if (data.length > 0) requestPermissions(data, REQ_HEALTH);
+    else askHealthExtra();
+  }
+
+  private void askHealthExtra() {
+    String[] extra = HealthSync.missingExtra(this);
+    if (extra.length > 0 && HealthSync.hasAnyData(this)) requestPermissions(extra, REQ_HEALTH_EXTRA);
+    else finishHealthRequest();
+  }
+
+  private void finishHealthRequest() {
+    List<Runnable> done = new ArrayList<>(pendingHealthDone);
+    pendingHealthDone.clear();
+    for (Runnable r : done) r.run();
+  }
+
+  /**
+   * Health Connect 설정(앱 권한 → AWB 에서 권한을 다시 주거나 거둔다, 없으면 앱 정보). 이 앱만의 권한 화면을 바로 여는
+   * ACTION_MANAGE_HEALTH_PERMISSIONS 는 시스템 권한(GRANT_RUNTIME_PERMISSIONS)이 있어야 열려서 쓰지 않는다 — Jetpack 의
+   * HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS 가 Android 14+ 에서 여는 것과 같은 공개 화면(SDK 에는 상수가 없다).
+   */
+  void openHealthSettings() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      try {
+        startActivity(new Intent("android.health.connect.action.HEALTH_HOME_SETTINGS"));
+        return;
+      } catch (ActivityNotFoundException | SecurityException ignored) {
+        // 아래로
+      }
+    }
+    try {
+      startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+    } catch (ActivityNotFoundException ignored) {
+    }
+  }
+
   private void onWebPermission(PermissionRequest request) {
     boolean audio = false;
     for (String r : request.getResources()) {
@@ -1481,6 +1548,14 @@ public class MainActivity extends Activity {
   @Override
   public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    if (requestCode == REQ_HEALTH) {
+      askHealthExtra();
+      return;
+    }
+    if (requestCode == REQ_HEALTH_EXTRA) {
+      finishHealthRequest();
+      return;
+    }
     boolean mic = hasPermission(Manifest.permission.RECORD_AUDIO);
     if (requestCode == REQ_WEB_MIC && pendingWebMic != null) {
       if (mic) pendingWebMic.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });

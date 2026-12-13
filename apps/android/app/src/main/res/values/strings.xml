@@ -37,6 +37,9 @@
     <string name="refresh">새로고침</string>
     <string name="page_empty">대시보드 등 자주 쓰는 URL을 추가하세요.</string>
     <string name="server_empty">AWB 서버를 추가해 로그인하세요.</string>
+    <!-- Health Connect 권한 화면의 개인정보처리방침(HealthPrivacyActivity) -->
+    <string name="health_privacy_title">AWB 건강 기록 사용 안내</string>
+    <string name="health_privacy_body">AWB 앱은 AWB 웹의 건강 화면에서 Health Connect 를 연결했을 때만 기록을 읽습니다.\n\n<b>읽는 기록</b>\n운동(종류 · 시작과 끝 · 거리 · 걸음 · 소모 열량 · 평균과 최고 심박), 걸음 수, 이동 거리, 활동 · 총 소모 열량, 오른 층수, 수면(구간과 단계), 안정 시 심박, 심박 변이(HRV), 체중, 체지방, 산소포화도, 호흡수, VO2 max. 심박 기록은 운동의 평균 · 최고 심박을 계산하는 데만 씁니다. 운동 경로(위치)는 읽지 않습니다. Health Connect 에 기록을 쓰지 않습니다.\n\n<b>보내는 곳</b>\n읽은 기록은 연결한 사람 본인의 AWB 서버(연결을 만든 그 서버 주소)로만 보냅니다. 광고 · 분석 회사나 앱 개발자를 포함한 다른 곳으로 보내거나 팔지 않습니다. 기록마다 그 기록을 만든 앱 이름을 함께 보냅니다.\n\n<b>언제 읽나</b>\n앱을 열 때(15분에 한 번)와 웹에서 지금 동기화를 누를 때 읽습니다. 처음에는 최근 30일, 그다음부터는 최근 며칠을 다시 읽습니다. 백그라운드 읽기 권한을 주면 앱을 열지 않아도 몇 시간마다 읽습니다.\n\n<b>끄는 법</b>\nAWB 웹의 건강 → 연결된 앱에서 연결을 끊으면 이 단말에 저장한 수신 토큰을 지우고 더 보내지 않습니다. 이 서버에서 로그아웃하거나 앱의 서버 목록에서 서버를 지워도 같습니다. 권한은 Health Connect 설정에서 언제든 거둘 수 있습니다. 서버에 저장된 기록은 AWB 웹에서 지울 수 있습니다.</string>
     <string name="navigation_menu_icon" translatable="false">☰</string>
     <string name="navigation_refresh_icon" translatable="false">↻</string>
     <string name="navigation_more_icon" translatable="false">⋯</string>

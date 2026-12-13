@@ -9,6 +9,7 @@ AWB Android 앱은 **서버가 서빙하는 AWB 웹 화면 전체를 앱 안의 
 | 끊기지 않는 로그인(단말 자격) | 사용자 세션은 서버 메모리에만 있어 24시간 · 배포 재시작마다 끊긴다 |
 | 구글 로그인 왕복 | Google 은 WebView 안의 로그인을 막는다(disallowed_useragent) |
 | 다른 사이트 링크 · 내려받기 · 이미지 복사 · 파일 고르기 · 마이크 권한 | WebView 기본값으로는 아무 일도 일어나지 않는다 |
+| Health Connect 기록 읽기(건강) | Health Connect 는 단말의 앱만 읽을 수 있다 — 웹 · 서버에는 API 가 없다 |
 
 예전 Capacitor 껍데기(`apps/client/android`)는 웹 빌드를 묶어 `https://localhost` 에서 돌았다 — 서버와 오리진이 달라
 CORS 설정이 필요했고, 구글 로그인은 페이지째 이동이라 시스템 브라우저로 빠져나가 앱으로 돌아오지 않았다. 그래서 버렸다.
@@ -29,6 +30,10 @@ Downloads         화면이 든 바이트(blob: · data:)를 다운로드 폴더
 ClipboardImages   이미지 한 장을 클립보드에(clipboard.image) — 캐시 파일 + FileProvider URI
 voice/VoiceService  상시 음성 포그라운드 서비스(microphone|mediaPlayback)
 voice/Vad · VoiceApi · EventStream · Speaker · VoiceRules
+health/HealthSync   Health Connect → 서버 수신 주소(언제 · 묶음 · 실패 처리) · HealthJobService(주기 작업)
+health/HealthReader · HealthMapping  기록 읽기(프레임워크 API) · 수신 형식(순수 함수, JVM 단위 테스트)
+health/HealthStore · HealthLink · HealthAccess  암호화한 연결 · 수신 주소 검사 · 권한 목록
+health/HealthPrivacyActivity  Health Connect 권한 화면의 "개인정보처리방침" 링크가 여는 안내
 ```
 
 웹 쪽 짝: `apps/client/src/native/androidBridge.ts`(요청/응답 · 이벤트), `native/AndroidAppBridge.tsx`(이동 · 스위치 맞추기 ·
@@ -184,12 +189,88 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 - http 서버는 쓸 수 있지만, 서버 CSP 의 `upgrade-insecure-requests` 와 WebView 의 보안 컨텍스트 규칙 때문에 화면과
   음성은 **https 서버**에서만 제대로 돈다.
 
+## Health Connect (건강 기록)
+
+앱이 Health Connect(Android 14+ 프레임워크 API `android.health.connect`, Jetpack 없음)에서 기록을 읽어 **사용자 본인의 AWB
+서버** `POST /api/wellness/ingest`(`Authorization: Bearer awbh_…`)로 보낸다. 서버는 (연결, 기록 id)로 중복을 지우므로 같은
+기록을 다시 보내도 된다. Android 13 이하이거나 Health Connect 가 없으면 쓸 수 없음으로 답한다.
+
+1. 웹(건강 → 연결된 앱)이 소유자 세션으로 `POST /api/wellness/connections {provider:'health_connect', device_id, label}` 를
+   불러 `ingest_token` 을 받고 `health.connect {ingest_url, token}` 으로 넘긴다. 앱은 사용자의 로그인 세션을 쓰지 않는다.
+2. 앱은 주소가 **지금 서버와 같은 오리진**의 `/api/wellness/ingest` 인지(https, http 는 단말 자신 `localhost` · `127.0.0.1` ·
+   `[::1]` 만, 사용자 정보 · 쿼리 · 조각 없음), 토큰이 `awbh_…` 인지 본다. 아니면 `invalid_url` · `invalid_token`.
+   웹은 `location.origin` 으로 만든 주소를 넘긴다 — 서버가 알려 준 공개 주소가 앱에 등록한 주소와 다르면 거절된다.
+3. 주소와 토큰은 Android Keystore 의 AES-GCM 키(`awb_health_link`)로 암호화해 `awb_health` 설정에 둔다. 단말의 연결은 하나다
+   — 다른 서버에서 연결하면 그쪽은 멈춘다(`connected_elsewhere`).
+4. Health Connect 권한을 묻는다 — 데이터 종류 15개를 먼저, 하나라도 받았으면 선택 권한(30일 이전 기록
+   `READ_HEALTH_DATA_HISTORY` · 백그라운드 읽기 `READ_HEALTH_DATA_IN_BACKGROUND`)을 따로 묻는다. 고른 뒤 첫 동기화를 시작하고
+   상태로 답한다. 권한 화면에서 돌아올 때의 "앱이 보일 때" 동기화는 건너뛴다(첫 동기화가 두 번 돌지 않게).
+
+**읽는 것** — 운동(경로 제외) · 걸음 · 거리 · 활동/총 소모 열량 · 오른 층 · 수면(단계 포함) · 심박(운동의 평균 · 최고에만) ·
+안정 시 심박 · HRV(RMSSD) · 체중 · 체지방 · 산소포화도 · 호흡수 · VO2 max. 받은 권한의 종류만 읽고, 쓰지 않는다.
+
+| 수신 항목 | 만드는 법 |
+|---|---|
+| `workouts[]` | 운동 한 건. `type` 은 `EXERCISE_SESSION_TYPE_*` 상수 이름(리플렉션), 걸음 · 거리 · 활동 열량 · 심박은 **그 운동을 기록한 앱의 기록만** 운동 시간 안에서 집계(`addDataOriginsFilter`). 활동 열량이 없으면 운동 시간보다 길지 않은 총 소모 열량 기록만 겹친 만큼 더한다(하루 전체 기록을 나눠 넣지 않는다) |
+| `sleep[]` | 수면 한 건과 단계(`STAGE_TYPE_*` 상수 이름) |
+| `metrics[]` 쌓이는 값 | `steps · distance · active_kcal · total_kcal · floors` — 원본 기록을 **현지 날짜 · 출처 앱(`app`)별**로 더한다. 날짜는 기록 자신의 오프셋, 자정을 넘는 기록은 시간 비율로 나눈다. 총 소모 열량은 집계 API 를 쓰지 않는다(기록이 없는 시간을 기초대사량으로 채운다) |
+| `metrics[]` 측정값 | `resting_hr · hrv · weight · body_fat · spo2 · respiratory_rate · vo2max` 한 건씩(`at`, 원본 `id`) |
+
+단위: kcal = `Energy.getInCalories()/1000`, kg = `Mass.getInGrams()/1000`, m = `Length.getInMeters()`, % = `Percentage.getValue()`.
+시각은 기록의 오프셋을 붙인 ISO, `app` 은 기록의 `DataOrigin` 패키지 이름이다(이름 목록을 코드에 두지 않는다). 한 요청에 운동
+2,000 · 수면 2,000 · 측정 20,000건 · 약 2MB 를 넘으면 나눠 보내고, 묶음마다 `{utc_offset_minutes, device:{name}}` 를 싣는다.
+
+**언제** — 처음(또는 다시 연결)에는 30일, 그다음부터는 마지막 성공 이틀 전부터(최근 3일) 다시 읽는다. 앱이 보일 때(15분에 한 번) ·
+웹의 `health.sync` · 백그라운드 읽기 권한이 있으면 6시간마다(유연 2시간, 네트워크 필요, `HealthJobService` — 최선 시도).
+동기화는 한 번에 하나이고, 도는 중에 온 요청은 그 결과를 같이 받는다. Health Connect 횟수 제한(`ERROR_RATE_LIMIT_EXCEEDED`)이면
+15분부터 두 배씩 최대 6시간 쉰다(`retry_at`).
+
+**끊기** — 서버가 401 이면 토큰이 회수된 것이다: 앱이 연결을 지우고 `last_error: revoked` 를 남긴다. 웹의 `health.disconnect` ·
+그 서버에서 로그아웃 · 앱의 서버 목록에서 서버 삭제도 연결을 지운다(서버 쪽 연결 · 기록은 웹이 지운다). 값과 토큰은 로그에
+남기지 않는다(디버그 시드도 건수만).
+
+| 브릿지 | 답 |
+|---|---|
+| `health.status` | `{available, unavailable_reason('' · android_version · health_connect_missing), connected, connected_elsewhere, device_id, granted[], missing[](READ_* 짧은 이름), background, history, syncing, last_sync_at, last_error, last_result{workouts, sleep, metrics, skipped, requests, from}, retry_at}` — 던지지 않는다 |
+| `health.connect {ingest_url, token}` | 권한을 고른 뒤 상태. 실패: `unavailable` · `invalid_url` · `invalid_token` · `storage` |
+| `health.sync` | `{workouts, sleep, metrics, skipped, requests, from, last_sync_at}`. 실패: `not_connected` · `unavailable` · `permission_denied` · `rate_limited` · `health_connect` · `network` · `rejected`(4xx) · `server_error` · `revoked` · `internal` |
+| `health.disconnect` | 상태(토큰을 지운 뒤) |
+| `health.settings` | `{}` — Health Connect 설정(앱 권한 → AWB)을 연다 |
+| 알림 `health-status` | `{event, status}` — 연결 · 동기화 시작 · 끝마다 |
+
+웹 쪽 짝은 `androidBridge.ts` 의 `nativeHealthStatus` · `connectNativeHealth` · `syncNativeHealth` · `disconnectNativeHealth` ·
+`openNativeHealthSettings` · `onNativeHealthStatus` 다. 웹(앱 밖)과 이 요청들을 모르는 옛 앱에서는 `available:false` 와
+`unavailable_reason`(`not_android_app` · `app_update_required`)을 돌려준다.
+
+- **개인정보 안내** — Health Connect 권한 화면의 "privacy policy" 링크는 `ViewPermissionUsageActivity` 별칭
+  (`VIEW_PERMISSION_USAGE` + `HEALTH_PERMISSIONS`, `START_VIEW_PERMISSION_USAGE` 로 보호)을 열고, 별칭은 `HealthPrivacyActivity`
+  (무엇을 · 어디로 · 언제 · 끄는 법)를 띄운다. Health Connect 지침상 이 안내가 있어야 권한을 요청할 수 있다.
+- **설정 화면** — 이 앱만의 권한 화면(`ACTION_MANAGE_HEALTH_PERMISSIONS`)은 `GRANT_RUNTIME_PERMISSIONS` 를 가진 시스템만 열 수
+  있다. 그래서 Health Connect 첫 화면(`android.health.connect.action.HEALTH_HOME_SETTINGS`, Jetpack 이 여는 것과 같다)을 연다.
+- 단위 테스트: `HealthMappingTest`(날짜 · 오프셋 · 단계 이름 · 단위 · 앱별 하루 합계 · 묶음 나누기) · `HealthLinkTest` · `HealthAccessTest`
+  (매니페스트의 권한 · 별칭 · `<queries>`). 웹 쪽은 `apps/client/test/android-bridge.test.mjs`.
+
+### 에뮬레이터에서 확인
+
+Play 스토어가 없는 API 36 Google APIs 에뮬레이터(`awb36`)에서도 사이드로드한 디버그 APK 가 Health Connect 권한을 받는다 —
+처음 한 번 "Get started with Health Connect" 안내 뒤 권한 화면(모두 허용 → 허용), 이어서 선택 권한 화면이 뜬다.
+
+- 합성 기록: 디버그 빌드에만 있는 `adb shell am start -n com.parnmanas.awb/.health.DebugHealthActivity --es op seed`
+  (쓰기 권한을 한 번 묻는다, 최근 5일의 걸음 · 거리 · 열량 · 층 · 운동 둘 · 수면 두 밤 · 측정값, 68건). `--es op clear` 는 이
+  앱이 쓴 기록만 지운다. 출처 앱별 합계는 `applicationId` 만 바꾼 두 번째 디버그 APK(임시 폴더에서 빌드)로
+  `--ef scale 2` 를 넣어 같은 시간대에 두 배 값을 만들고 앱마다 따로 더해지는지 본다.
+- 서버: `adb reverse tcp:<port> tcp:<port>` 로 `http://localhost:<port>` 에 가짜 서버(화면 한 장, `/api/health` · `/api/auth/*`
+  응답, 수신 주소는 토큰을 검사하고 본문을 파일로)를 붙인다. 브릿지는 CDP 로 부른다(`navigation.e2e.mjs` 의 `native()`).
+  권한 화면은 사용자가 고를 때까지 답이 오지 않으므로 요청을 보내 두고 답을 나중에 읽는다.
+- 백그라운드 작업은 `adb shell cmd jobscheduler run -f com.parnmanas.awb 1096237640` 으로 바로 돌린다(마지막 시도 뒤 15분이
+  지나야 읽는다).
+
 ## 빌드 · 배포
 
 ```
 cd apps/android
 JAVA_HOME=<jdk 17+> ./gradlew assembleRelease      # local.properties 의 awb.keystore.* 로 서명
-JAVA_HOME=<jdk 17+> ./gradlew testDebugUnitTest    # ServerUrls · VoiceRules · Vad · Downloads 단위 테스트
+JAVA_HOME=<jdk 17+> ./gradlew testDebugUnitTest    # ServerUrls · VoiceRules · Vad · Downloads · Health* 단위 테스트
 ```
 
 전환·인증 분리·커스텀 URL·수정/삭제·재실행·320dp/태블릿/가로 배치는 debug APK와 Chrome이 설치된 **일회용 에뮬레이터**에서
@@ -208,6 +289,7 @@ AWB_ANDROID_TEST_SERIAL=emulator-5580 ANDROID_HOME=<sdk> \
 - 배포는 GitHub release 의 `awb-android.apk` 자산이다 — 설정 · 자료실의 "Android 앱 받기" 가 `releases/latest` 를 본다
   (`apps/client/src/githubRelease.ts`).
 - **서버를 먼저 배포한다.** 앱의 로그인 유지 · 구글 로그인은 서버의 `/api/auth/devices*` · `oauth/app/exchange` 가 있어야 한다.
+  Health Connect 는 서버의 `/api/wellness/connections` · `/api/wellness/ingest` 와 그 연결을 만드는 웹 화면이 있어야 쓸 수 있다.
 
 ### 하루 한 번 변경 확인 · 자동 게시
 

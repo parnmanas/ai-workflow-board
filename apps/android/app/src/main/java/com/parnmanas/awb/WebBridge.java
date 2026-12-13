@@ -10,6 +10,8 @@ import android.widget.Toast;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
+import com.parnmanas.awb.health.HealthLink;
+import com.parnmanas.awb.health.HealthSync;
 import com.parnmanas.awb.voice.VoiceService;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -39,6 +41,8 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
   private final Map<String, ExecutorService> io = new ConcurrentHashMap<>();
   /** 내려받기 · 클립보드 — 한 줄로 돈다: 조각은 온 순서대로 이어 써야 한다. */
   private final ExecutorService files = Executors.newSingleThreadExecutor();
+  /** Health Connect 연결 저장 · 해제(Keystore) — 세션 요청 줄과 따로. 동기화 자체는 HealthSync 가 돌린다. */
+  private final ExecutorService health = Executors.newSingleThreadExecutor();
   private final Downloads downloads = new Downloads();
   private JavaScriptReplyProxy proxy;
   private String origin = "";
@@ -116,6 +120,8 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
       case "session.loggedOut":
         VoiceService.stop(activity);
         run(s, () -> {
+          // 로그아웃한 단말은 그 계정으로 건강 기록을 더 보내지 않는다.
+          HealthSync.disconnect(activity, s.id);
           Auth.onLoggedOut(activity, s.id);
           reply(to, id, new JSONObject());
         });
@@ -148,6 +154,33 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
       case "oauth.google":
         reply(to, id, new JSONObject());
         main.post(() -> GoogleLogin.start(activity, s));
+        break;
+      // ─── Health Connect → 이 서버(health/HealthSync) ───
+      case "health.status":
+        reply(to, id, HealthSync.status(activity, s.id));
+        break;
+      case "health.connect":
+        connectHealth(to, id, s, req);
+        break;
+      case "health.sync":
+        if (!HealthSync.connectedTo(activity, s.id)) {
+          replyError(to, id, HealthSync.available(activity) ? "not_connected" : "unavailable");
+          break;
+        }
+        HealthSync.request(activity, HealthSync.Trigger.MANUAL, result -> {
+          if (result.ok()) reply(to, id, result.json(activity));
+          else replyError(to, id, result.error);
+        });
+        break;
+      case "health.disconnect":
+        onHealth(to, id, () -> {
+          HealthSync.disconnect(activity, s.id);
+          reply(to, id, HealthSync.status(activity, s.id));
+        });
+        break;
+      case "health.settings":
+        reply(to, id, new JSONObject());
+        main.post(activity::openHealthSettings);
         break;
       // ─── 내려받기 · 클립보드 — 웹이 들고 있는 바이트(blob:)를 받는다 ───
       case "file.begin":
@@ -192,6 +225,49 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
         break;
       default:
         replyError(to, id, "unknown_type");
+    }
+  }
+
+  /**
+   * `health.connect {ingest_url, token}` — 화면이 소유자 세션으로 만든 연결의 수신 주소 · 토큰을 받는다. 주소는 이 서버의
+   * `/api/wellness/ingest` 여야 한다. 암호화해 저장하고, Health Connect 권한을 묻고(사용자가 고를 때까지 기다린다),
+   * 첫 동기화(30일)를 시작한 뒤 상태로 답한다 — 동기화가 끝나면 `health-status` 알림이 간다.
+   */
+  private void connectHealth(JavaScriptReplyProxy to, String id, Server s, JSONObject req) {
+    if (!HealthSync.available(activity)) {
+      replyError(to, id, "unavailable");
+      return;
+    }
+    String url = HealthLink.ingestUrl(s.url, req.optString("ingest_url", ""));
+    if (url == null) {
+      replyError(to, id, "invalid_url");
+      return;
+    }
+    String token = req.optString("token", "");
+    if (!HealthLink.validToken(token)) {
+      replyError(to, id, "invalid_token");
+      return;
+    }
+    onHealth(to, id, () -> {
+      try {
+        HealthSync.connect(activity, s.id, url, token);
+      } catch (Exception e) {
+        replyError(to, id, "storage");
+        return;
+      }
+      main.post(() -> activity.requestHealthPermissions(() -> {
+        HealthSync.updateJob(activity);
+        HealthSync.request(activity, HealthSync.Trigger.CONNECT, null);
+        reply(to, id, HealthSync.status(activity, s.id));
+      }));
+    });
+  }
+
+  private void onHealth(JavaScriptReplyProxy to, String id, Runnable task) {
+    try {
+      health.execute(task);
+    } catch (RejectedExecutionException e) {
+      replyError(to, id, "closing");
     }
   }
 
@@ -257,6 +333,7 @@ public final class WebBridge implements WebViewCompat.WebMessageListener {
 
   void shutdown() {
     for (ExecutorService e : io.values()) e.shutdownNow();
+    health.shutdown();
     // 쓰다 만 내려받기는 남기지 않는다 — 줄에 남은 일을 마친 뒤 지운다.
     try {
       files.execute(() -> downloads.abortAll(activity));

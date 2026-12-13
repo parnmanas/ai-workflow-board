@@ -10,6 +10,8 @@
 //   6. 서버 여러 개: 머리줄 계정 메뉴가 지금 서버를 보이고 앱의 서버 목록을 열며, 알림 링크는 어느 서버의 소식인지 싣는다.
 //   7. 내려받기 · 클립보드: 화면의 바이트(blob: · data:)는 조각으로 앱에 넘겨 다운로드 폴더에, http(s) 는 앱의
 //      DownloadManager 로, 이미지는 앱의 클립보드로. 앱 안의 `<a download>` 는 전부 이 길을 탄다.
+//   8. Health Connect: 웹 · 옛 앱에서는 "쓸 수 없음"(까닭과 함께)이고 던지지 않는다. 앱 안에서는 수신 주소 · 토큰을
+//      넘기고, 실패 코드를 그대로 돌려주며, 앱의 상태 알림(health-status)을 받는다.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,6 +32,13 @@ import {
   NATIVE_FILE_CHUNK_BYTES,
   copyImageToNativeClipboard,
   saveBlobToNativeDownloads,
+  NATIVE_HEALTH_OFF,
+  connectNativeHealth,
+  disconnectNativeHealth,
+  nativeHealthStatus,
+  onNativeHealthStatus,
+  openNativeHealthSettings,
+  syncNativeHealth,
 } from '../src/native/androidBridge.ts';
 import {
   canCopyImage,
@@ -101,7 +110,7 @@ test('웹이 부르는 요청 이름은 앱 WebBridge 에 모두 있다', () => 
     assert.ok(java.includes(`case "${type}":`), `WebBridge.java has no case for "${type}"`);
   }
   // 앱이 먼저 보내는 알림 이름도 같다.
-  for (const event of ['voice-status', 'navigate']) {
+  for (const event of ['voice-status', 'navigate', 'health-status']) {
     assert.ok(read('apps/android/app/src/main/java/com/parnmanas/awb/MainActivity.java').includes(`"${event}"`));
   }
 });
@@ -399,6 +408,101 @@ test('이미지 복사: 앱이면 앱의 클립보드, 브라우저면 Clipboard
   await copyImage(pngDataUrl);
   assert.deepEqual(sent.map((m) => [m.type, m.mime]), [['clipboard.image', 'image/png']]);
   assert.equal(written.length, 1, '앱에서는 브라우저 클립보드를 쓰지 않는다');
+});
+
+// ─── Health Connect ──────────────────────────────────────────────────────
+
+test('Health Connect: 웹에서는 쓸 수 없음이고 던지지 않는다 — 동작 요청만 not_android_app 으로 거절된다', async (t) => {
+  // 앞 테스트의 jsdom 창(앱 포트가 달린)이 전역에 남는다 — 앱 밖을 직접 만든다.
+  const previous = globalThis.window;
+  delete globalThis.window;
+  t.after(() => { if (previous !== undefined) globalThis.window = previous; });
+  assert.equal(isAndroidApp(), false);
+  assert.deepEqual(await nativeHealthStatus(), NATIVE_HEALTH_OFF);
+  assert.equal(NATIVE_HEALTH_OFF.available, false);
+  assert.equal(NATIVE_HEALTH_OFF.unavailable_reason, 'not_android_app');
+  await assert.rejects(connectNativeHealth('https://a.example/api/wellness/ingest', 'awbh_x'), /not_android_app/);
+  await assert.rejects(syncNativeHealth(), /not_android_app/);
+  await assert.rejects(disconnectNativeHealth(), /not_android_app/);
+  assert.doesNotThrow(() => openNativeHealthSettings());
+  const off = onNativeHealthStatus(() => assert.fail('no app, no events'));
+  assert.equal(typeof off, 'function');
+  off();
+});
+
+test('Health Connect: 앱 안에서는 주소 · 토큰을 넘기고, 빈 칸은 기본값으로 채우며, 실패 코드를 그대로 돌려준다', async (t) => {
+  const token = `awbh_${'A'.repeat(43)}`;
+  let syncError = '';
+  const sent = fakeApp(t, (msg) => {
+    if (msg.type === 'health.status') return { available: true, connected: false, device_id: 'dev-1', missing: ['READ_STEPS'] };
+    if (msg.type === 'health.connect') return { available: true, connected: true, syncing: true, device_id: 'dev-1' };
+    if (msg.type === 'health.sync') {
+      if (syncError) throw new Error(syncError);
+      return { workouts: 2, sleep: 2, metrics: 40, skipped: 0, requests: 1, from: '2026-12-10', last_sync_at: '2026-12-13T01:02:03Z' };
+    }
+    if (msg.type === 'health.disconnect') return { available: true, connected: false, device_id: 'dev-1' };
+    return {};
+  });
+
+  const status = await nativeHealthStatus();
+  assert.deepEqual(status, {
+    ...NATIVE_HEALTH_OFF, unavailable_reason: '', available: true, device_id: 'dev-1', missing: ['READ_STEPS'],
+  }, '앱이 답한 칸만 덮고, 쓸 수 있으면 까닭은 비운다');
+
+  const connected = await connectNativeHealth('https://a.example/api/wellness/ingest', token);
+  assert.equal(connected.connected, true);
+  assert.equal(connected.syncing, true);
+  const connect = sent.find((m) => m.type === 'health.connect');
+  assert.deepEqual([connect.ingest_url, connect.token], ['https://a.example/api/wellness/ingest', token]);
+
+  assert.deepEqual(await syncNativeHealth(), {
+    workouts: 2, sleep: 2, metrics: 40, skipped: 0, requests: 1, from: '2026-12-10', last_sync_at: '2026-12-13T01:02:03Z',
+  });
+  syncError = 'revoked';
+  await assert.rejects(syncNativeHealth(), /revoked/, '서버가 토큰을 거절했다 — 화면이 다시 연결하게 한다');
+
+  assert.equal((await disconnectNativeHealth()).connected, false);
+  openNativeHealthSettings();
+  await settle();
+  assert.deepEqual(sent.map((m) => m.type), [
+    'health.status', 'health.connect', 'health.sync', 'health.sync', 'health.disconnect', 'health.settings',
+  ]);
+});
+
+test('Health Connect: 옛 앱(unknown_type)은 업데이트가 필요하다고, 앱 오류는 app_error 로 — 상태는 던지지 않는다', async (t) => {
+  let error = 'unknown_type';
+  fakeApp(t, () => { throw new Error(error); });
+  assert.deepEqual(await nativeHealthStatus(), { ...NATIVE_HEALTH_OFF, unavailable_reason: 'app_update_required' });
+  error = 'no_server';
+  assert.deepEqual(await nativeHealthStatus(), { ...NATIVE_HEALTH_OFF, unavailable_reason: 'app_error' });
+});
+
+test('Health Connect: 앱의 상태 알림(health-status)을 기본값을 채워 구독자에게 준다', (t) => {
+  let listener = null;
+  globalThis.window = {
+    AwbAndroid: {
+      onmessage: null,
+      addEventListener(type, fn) { if (type === 'message') listener = fn; },
+      postMessage() {},
+    },
+  };
+  t.after(() => { delete globalThis.window; });
+  const got = [];
+  const off = onNativeHealthStatus((s) => got.push(s));
+  listener({ data: JSON.stringify({ event: 'health-status', status: { available: true, connected: true, syncing: false, last_error: 'network' } }) });
+  listener({ data: JSON.stringify({ event: 'voice-status', status: { state: 'awake' } }) });
+  off();
+  listener({ data: JSON.stringify({ event: 'health-status', status: { available: true, connected: false } }) });
+  assert.deepEqual(got, [{ ...NATIVE_HEALTH_OFF, unavailable_reason: '', available: true, connected: true, last_error: 'network' }]);
+});
+
+test('Health Connect: 앱은 수신 주소를 이 서버의 /api/wellness/ingest 로만 받고, 토큰을 암호화해 둔다', () => {
+  const java = read('apps/android/app/src/main/java/com/parnmanas/awb/WebBridge.java');
+  assert.match(java, /HealthLink\.ingestUrl\(s\.url, req\.optString\("ingest_url"/, '화면의 서버 주소와 견준다');
+  assert.match(java, /HealthLink\.validToken\(token\)/);
+  assert.match(read('apps/android/app/src/main/java/com/parnmanas/awb/health/HealthLink.java'),
+    /INGEST_PATH = "\/api\/wellness\/ingest"/);
+  assert.match(read('apps/android/app/src/main/java/com/parnmanas/awb/health/HealthStore.java'), /AndroidKeyStore/);
 });
 
 test('실패 사유를 사람이 읽는 말로', () => {
