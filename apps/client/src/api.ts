@@ -2163,11 +2163,16 @@ export const api = {
   },
   voiceLabVoices: (provider: string) =>
     request<{ voices: VoiceOptionView[] }>(`/voice/lab/voices?provider=${encodeURIComponent(provider)}`),
-  voiceLabSpeech: async (input: { provider: string; text: string; voice?: string; model?: string }): Promise<{ blob: Blob; latencyMs: number }> => {
+  voiceLabSpeech: async (input: { provider: string; text: string; voice?: string; model?: string }, signal?: AbortSignal) => {
     const startedAt = performance.now();
-    const res = await fetchOk('/voice/lab/speech', { method: 'POST', body: JSON.stringify(input), contentType: 'application/json' });
+    const res = await fetchOk('/voice/lab/speech', { method: 'POST', body: JSON.stringify(input), contentType: 'application/json', signal });
     const blob = await res.blob();
-    return { blob, latencyMs: Math.round(performance.now() - startedAt) };
+    const header = (name: string) => {
+      const value = res.headers.get(name);
+      return value && Number.isFinite(Number(value)) ? Number(value) : null;
+    };
+    return { blob, latencyMs: Math.round(performance.now() - startedAt),
+      synthesisMs: header('X-Voice-Synthesis-Ms'), estimatedUsd: header('X-Voice-Estimated-Usd') };
   },
 
   // ─── CLI Memory (LLM CLI 메모리 파일) ──────────────────────────────────

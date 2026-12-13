@@ -21,14 +21,17 @@ import { KEEP_FRAME } from '../../modes/registry';
 import { runtimeLabel } from '../sessions/sessionTranscript.logic';
 import { startVoiceRecording, voiceRecordingSupported, type ActiveRecording } from '../../voice/recorder';
 import { Button, Card, Input, Select, Textarea } from '../common';
+import { triggerBlobDownload } from '../chat/utils/attachments';
 import {
-  DEFAULT_BLIND_SENTENCES,
+  DEFAULT_BLIND_SENTENCES, TTS_COMPARISON, labMetrics, ttsPrefix,
   characterErrorRate,
   planBlindClips,
   summarizeBlindTest,
   type BlindClip,
   type TtsCandidate,
 } from './voiceLab.logic';
+import { TTS_SENTENCES } from './voiceLab.corpus';
+import { inspectLabAudio } from './voiceLabAudio';
 
 /**
  * Admin → Voice. 음성 엔진 설정과 엔진 고르기(Voice lab)를 한 화면에 둔다 — docs/voice-operator.md.
@@ -51,6 +54,7 @@ const TTS_OPTIONS = [
   { value: 'typecast', get label() { return translate('Typecast'); } },
   { value: 'azure', get label() { return translate('Azure Speech'); } },
   { value: 'google', get label() { return translate('Google Cloud TTS'); } },
+  { value: 'openai-realtime', label: 'OpenAI Realtime TTS' },
   { value: 'openai', get label() { return translate('OpenAI / OpenAI-compatible'); } },
   { value: 'local', get label() { return translate('Self-hosted (ragnar)'); } },
 ];
@@ -61,6 +65,7 @@ const PROVIDER_KEYS: Array<{ key: string; label: string }> = [
   { key: 'voice.azure.api_key', get label() { return translate('Azure Speech key'); } },
   { key: 'voice.azure.region', get label() { return translate('Azure region'); } },
   { key: 'voice.google.api_key', get label() { return translate('Google Cloud API key'); } },
+  { key: 'voice.openai_realtime.api_key', get label() { return translate('OpenAI Realtime TTS API key'); } },
   { key: 'voice.openai.api_key', get label() { return translate('OpenAI API key'); } },
   { key: 'voice.openai.base_url', get label() { return translate('OpenAI base URL'); } },
   { key: 'voice.local.base_url', get label() { return translate('Self-hosted server URL'); } },
@@ -252,12 +257,12 @@ function CandidateRow({ candidate, providers, onChange, onRemove }: {
   };
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr 140px auto auto', gap: 8, alignItems: 'end' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))', gap: 8, alignItems: 'end' }}>
       <Select
         label={translate('Provider')}
         value={candidate.provider}
         options={providers.map((p) => ({ value: p, label: p }))}
-        onChange={(e) => { setVoices(null); onChange({ ...candidate, provider: e.target.value, voice: '' }); }}
+        onChange={(e) => { setVoices(null); onChange({ ...candidate, provider: e.target.value, voice: '', model: '' }); }}
       />
       {voices && voices.length > 0 ? (
         <Select
@@ -277,9 +282,10 @@ function CandidateRow({ candidate, providers, onChange, onRemove }: {
   );
 }
 
-function TtsBlindTest({ providers, configured, onAdopt }: {
+function TtsBlindTest({ providers, configured, official, onAdopt }: {
   providers: string[];
   configured: { provider: string; voice: string; model: string };
+  official: boolean;
   onAdopt: (candidate: TtsCandidate) => void;
 }) {
   useLocale();
@@ -288,12 +294,17 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
   const [sentences, setSentences] = useState(DEFAULT_BLIND_SENTENCES);
   const [clips, setClips] = useState<BlindClip[]>([]);
   const [running, setRunning] = useState(false);
+  const [measure, setMeasure] = useState(false);
+  const [load, setLoad] = useState('unknown');
+  const operation = useRef<AbortController | null>(null);
+  const urls = useRef(new Set<string>());
   const [revealed, setRevealed] = useState(false);
   const playingRef = useRef<HTMLAudioElement | null>(null);
 
-  // 처음 열 때 키가 있는 공급자마다 후보 하나 — 지금 설정된 목소리는 그 공급자 줄에 채워 둔다.
+  // Sharing the official API key should not silently add a second paid request to an existing comparison.
   useEffect(() => {
-    setCandidates((prev) => (prev.length ? prev : providers.map((provider) => ({
+    const initial = providers.filter(id => id !== 'openai-realtime' || configured.provider === id || providers.length === 1);
+    setCandidates((prev) => (prev.length ? prev : initial.map((provider) => ({
       key: newCandidateKey(),
       provider,
       voice: provider === configured.provider ? configured.voice : '',
@@ -301,38 +312,60 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
     }))));
   }, [providers, configured.provider, configured.voice, configured.model]);
 
-  useEffect(() => () => {
+  const release = useCallback(() => {
+    operation.current?.abort();
+    operation.current = null;
     playingRef.current?.pause();
-    for (const clip of clips) if (clip.url) URL.revokeObjectURL(clip.url);
-  }, [clips]);
+    for (const url of urls.current) URL.revokeObjectURL(url);
+    urls.current.clear();
+  }, []);
+  useEffect(() => release, [release]);
 
-  const lines = useMemo(() => sentences.split('\n').map((s) => s.trim()).filter(Boolean), [sentences, getLocale()]);
+  const lines = useMemo(() => sentences.split('\n').map((s) => s.trim()).filter(Boolean), [sentences]);
+  const update = (index: number, patch: Partial<BlindClip>) =>
+    setClips(prev => prev.map((c, i) => i === index ? { ...c, ...patch } : c));
 
   const generate = async () => {
-    const usable = candidates.filter((c) => c.provider);
-    if (!usable.length || !lines.length) return;
+    if (operation.current || !candidates.length || !lines.length) return;
+    release();
+    const controller = new AbortController();
+    operation.current = controller;
+    const { signal } = controller;
+    const plan = planBlindClips(lines.length, candidates);
     setRevealed(false);
-    const plan = planBlindClips(lines.length, usable);
     setClips(plan);
     setRunning(true);
-    // 공급자 쿼터(Azure F0 = 분당 20건)를 넘지 않게 하나씩.
-    for (let i = 0; i < plan.length; i++) {
-      const clip = plan[i];
-      const candidate = usable.find((c) => c.key === clip.candidateKey)!;
+    // Keep provider load comparable. No retry or substitution on failure.
+    for (const [i, clip] of plan.entries()) {
+      const candidate = candidates.find(c => c.key === clip.candidateKey)!;
+      const requestedAt = new Date().toISOString();
+      const startedAt = performance.now();
       try {
-        const { blob, latencyMs } = await api.voiceLabSpeech({
-          provider: candidate.provider,
-          text: lines[clip.sentenceIndex],
-          voice: candidate.voice || undefined,
-          model: candidate.model || undefined,
-        });
+        const { blob, ...metrics } = await api.voiceLabSpeech({
+          provider: candidate.provider, text: lines[clip.sentenceIndex],
+          voice: candidate.voice || undefined, model: candidate.model || undefined,
+        }, signal);
+        signal.throwIfAborted();
         const url = URL.createObjectURL(blob);
-        setClips((prev) => prev.map((c, j) => (j === i ? { ...c, url, latencyMs } : c)));
+        urls.current.add(url);
+        const audio = await inspectLabAudio(url, startedAt, measure, signal);
+        signal.throwIfAborted();
+        update(i, { requestedAt, ...metrics, ...audio, url });
       } catch (err: any) {
-        setClips((prev) => prev.map((c, j) => (j === i ? { ...c, error: err?.message || 'failed' } : c)));
+        if (signal.aborted) break;
+        update(i, { requestedAt, error: err?.message || 'failed' });
+        if (err?.status === 401 || err?.status === 403) break;
+        if (err?.name === 'NotAllowedError') {
+          showToast(translate('Playback failed'), 'error');
+          break;
+        }
       }
     }
-    setRunning(false);
+    if (operation.current === controller) {
+      operation.current = null;
+      setRunning(false);
+      setClips(prev => prev.filter(c => c.url || c.error));
+    }
   };
 
   const play = (url: string) => {
@@ -342,8 +375,24 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
     el.play().catch((err) => showToast(err?.message || translate('Playback failed'), 'error'));
   };
 
-  const rate = (index: number, rating: number | null) => setClips((prev) => prev.map((c, i) => (i === index ? { ...c, rating } : c)));
-  const summary = useMemo(() => summarizeBlindTest(clips, candidates), [clips, candidates, getLocale()]);
+  const bySentence = useMemo(() => {
+    const groups = new Map<number, { c: BlindClip; i: number }[]>();
+    if (!running) clips.forEach((c, i) => {
+      const group = groups.get(c.sentenceIndex) ?? [];
+      group.push({ c, i });
+      groups.set(c.sentenceIndex, group);
+    });
+    return groups;
+  }, [clips, running]);
+  const summary = useMemo(() => !revealed ? [] : summarizeBlindTest(clips, candidates).map(row => ({
+    ...row, ...labMetrics(clips.filter(c => c.candidateKey === row.candidateKey)),
+  })), [clips, candidates, revealed]);
+  const exportResults = () => {
+    const samples = clips.map(({ url, error, ...sample }) => ({ ...sample, success: !!url && !error }));
+    const file = new Blob([JSON.stringify({ load, measure, candidates, lines, samples, summary }, null, 2)], { type: 'application/json' });
+    triggerBlobDownload(file, 'voice-lab-' + load + '.json');
+  };
+  const canCompare = official && TTS_COMPARISON.every(c => providers.includes(c.provider));
   const describe = (key: string) => {
     const c = candidates.find((x) => x.key === key);
     return c ? `${c.provider}${c.voice ? ` · ${c.voice}` : ''}${c.model ? ` · ${c.model}` : ''}` : key;
@@ -358,50 +407,87 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
         <div style={{ fontSize: 12.5, color: tokens.colors.textMuted }}>{translate('Add at least one text-to-speech API key above, save, and come back.')}</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {candidates.map((c) => (
-            <CandidateRow
-              key={c.key}
-              candidate={c}
-              providers={providers}
-              onChange={(next) => setCandidates((prev) => prev.map((x) => (x.key === c.key ? next : x)))}
-              onRemove={() => setCandidates((prev) => prev.filter((x) => x.key !== c.key))}
-            />
-          ))}
-          <div>
-            <Button variant="ghost" size="sm" onClick={() => setCandidates((prev) => [...prev, { key: newCandidateKey(), provider: providers[0], voice: '', model: '' }])}>
-              {translate('+ Candidate')}</Button>
-          </div>
-          <Textarea label={translate('Sentences (one per line)')} value={sentences} onChange={(e) => setSentences(e.target.value)} rows={5} />
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Button variant="primary" size="sm" onClick={() => void generate()} disabled={running || !candidates.length || !lines.length}>
-              {running ? translate('Synthesising…') : translate('Generate clips')}
-            </Button>
-            {clips.length > 0 && (
-              <Button variant="secondary" size="sm" onClick={() => setRevealed((r) => !r)}>{revealed ? translate('Hide') : translate('Reveal')}</Button>
-            )}
+          <fieldset disabled={running || clips.length > 0} style={{ display: 'grid', gap: 10, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+            {candidates.map((c) => (
+              <CandidateRow
+                key={c.key}
+                candidate={c}
+                providers={providers}
+                onChange={(next) => setCandidates((prev) => prev.map((x) => (x.key === c.key ? next : x)))}
+                onRemove={() => setCandidates((prev) => prev.filter((x) => x.key !== c.key))}
+              />
+            ))}
+            <div>
+              <Button variant="ghost" size="sm" onClick={() => setCandidates((prev) => [...prev, { key: newCandidateKey(), provider: providers[0], voice: '', model: '' }])}>
+                {translate('+ Candidate')}</Button>
+            </div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <Button size="sm" variant="secondary" onClick={() => setSentences(TTS_SENTENCES)}>{translate('Load 100 test sentences')}</Button>
+              {canCompare && <Button size="sm" variant="secondary" onClick={() =>
+                setCandidates(TTS_COMPARISON.map(c => ({ ...c, key: newCandidateKey() })))
+              }>{translate('Compare Qwen, OpenAI Speech and Realtime')}</Button>}
+            </div>
+            <Textarea label={translate('Sentences (one per line)')} value={sentences} onChange={(e) => setSentences(e.target.value)} rows={5} />
+            <Select label={translate('GPU load during test')} aria-label={translate('GPU load during test')} value={load} onChange={e => setLoad(e.target.value)}
+              options={[{ value: 'unknown', label: translate('Unknown') }, { value: 'idle', label: translate('Idle') },
+                { value: 'llm', label: translate('LLM active') }]} />
+            <label><input type="checkbox" checked={measure} onChange={e => setMeasure(e.target.checked)} /> {translate('Play each clip immediately to measure playback start')}</label>
+            <div style={sectionHint}>{translate('{0} requests. Text goes to each selected provider and may incur charges.', { 0: candidates.length * lines.length })}</div>
+          </fieldset>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            {!running && !clips.length && <Button variant="primary" size="sm" onClick={() => void generate()} disabled={!candidates.length || !lines.length}>
+              {translate('Generate clips')}
+            </Button>}
+            {running && <>
+              <span>{translate('Synthesising…')} {clips.filter(c => c.url || c.error).length} / {clips.length}</span>
+              <Button variant="secondary" size="sm" onClick={() => operation.current?.abort()}>{translate('Stop')}</Button>
+            </>}
+            {clips.length > 0 && !running && <>
+              {!revealed && <Button variant="secondary" size="sm" onClick={() => setRevealed(true)}>{translate('Reveal')}</Button>}
+              {revealed && <Button variant="secondary" size="sm" onClick={exportResults}>{translate('Export results')}</Button>}
+              <Button variant="ghost" size="sm" onClick={() => { release(); setClips([]); setRevealed(false); }}>{translate('Clear clips and scores')}</Button>
+            </>}
           </div>
 
           {lines.map((line, s) => {
-            const mine = clips.map((c, i) => ({ c, i })).filter(({ c }) => c.sentenceIndex === s);
-            if (!mine.length) return null;
+            const mine = bySentence.get(s);
+            if (!mine) return null;
             return (
               <div key={s} style={{ borderTop: `1px solid ${tokens.colors.border}`, paddingTop: 10 }}>
                 <div style={{ fontSize: 12.5, color: tokens.colors.textPrimary, marginBottom: 8 }}>{line}</div>
                 <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                   {mine.map(({ c, i }) => (
-                    <div key={`${c.sentenceIndex}-${c.label}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Button variant="secondary" size="sm" disabled={!c.url} onClick={() => c.url && play(c.url)} title={c.error || undefined}>
+                    <div key={`${c.sentenceIndex}-${c.label}`} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Button variant="secondary" size="sm" disabled={!c.url || running} onClick={() => c.url && play(c.url)} title={revealed && c.error || undefined}>
                         ▶ {c.label}{c.error ? ' ⚠' : !c.url ? ' …' : ''}
                       </Button>
                       <select
                         aria-label={translate('Rating for {0}', { 0: c.label })}
+                        disabled={!c.url || revealed}
                         value={c.rating ?? ''}
-                        onChange={(e) => rate(i, e.target.value ? Number(e.target.value) : null)}
+                        onChange={(e) => update(i, { rating: e.target.value ? Number(e.target.value) : null })}
                         style={{ padding: '3px 6px', borderRadius: tokens.radii.sm, border: `1px solid ${tokens.colors.border}`, background: tokens.colors.surface, color: tokens.colors.textPrimary, fontSize: 12 }}
                       >
                         <option value="">–</option>
                         {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n}</option>)}
                       </select>
+                      {c.url && <>
+                        <select aria-label={translate('Fidelity') + ' ' + c.label} disabled={revealed} value={c.fidelity || ''}
+                          onChange={e => update(i, { fidelity: (e.target.value || undefined) as BlindClip['fidelity'] })}>
+                          <option value="">{translate('Fidelity')}</option>
+                          <option value="exact">{translate('Exact')}</option>
+                          <option value="added">{translate('Added words')}</option>
+                          <option value="summarized">{translate('Summarized')}</option>
+                          <option value="other">{translate('Other error')}</option>
+                        </select>
+                        {/\d/.test(line) && <select aria-label={translate('Numbers and dates') + ' ' + c.label} disabled={revealed}
+                          value={c.criticalCorrect == null ? '' : String(c.criticalCorrect)}
+                          onChange={e => update(i, { criticalCorrect: e.target.value === '' ? undefined : e.target.value === 'true' })}>
+                          <option value="">{translate('Numbers and dates')}</option>
+                          <option value="true">{translate('Correct')}</option>
+                          <option value="false">{translate('Incorrect')}</option>
+                        </select>}
+                      </>}
                       {revealed && <span style={{ fontSize: 11.5, color: tokens.colors.textMuted }}>{describe(c.candidateKey)}{c.latencyMs ? translate(' · {0} ms', { 0: c.latencyMs }) : ''}</span>}
                     </div>
                   ))}
@@ -411,13 +497,14 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
           })}
 
           {revealed && summary.length > 0 && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, marginTop: 6 }}>
+            <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, marginTop: 6 }}>
               <thead>
                 <tr style={{ color: tokens.colors.textMuted, textAlign: 'left' }}>
                   <th style={{ padding: '6px 8px' }}>{translate('Candidate')}</th>
-                  <th style={{ padding: '6px 8px' }}>{translate('Avg rating')}</th>
-                  <th style={{ padding: '6px 8px' }}>{translate('Avg latency')}</th>
-                  <th style={{ padding: '6px 8px' }}>{translate('Failures')}</th>
+                  <th>MOS</th><th>{translate('Successful')}</th>
+                  <th>{translate('Playback start')} p50 / p95 (ms)</th><th>RTF</th>
+                  <th>{translate('Exact')}</th><th>{translate('Added words')} / {translate('Summarized')}</th>
+                  <th>{translate('Numbers and dates')}</th><th>{translate('Estimated cost')} (USD)</th>
                   <th />
                 </tr>
               </thead>
@@ -426,10 +513,15 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
                   <tr key={row.candidateKey} style={{ borderTop: `1px solid ${tokens.colors.border}` }}>
                     <td style={{ padding: '6px 8px', color: tokens.colors.textPrimary }}>{describe(row.candidateKey)}</td>
                     <td style={{ padding: '6px 8px' }}>{row.averageRating === null ? '—' : `${row.averageRating.toFixed(2)} (${row.rated})`}</td>
-                    <td style={{ padding: '6px 8px' }}>{row.averageLatencyMs === null ? '—' : translate('{0} ms', { 0: Math.round(row.averageLatencyMs) })}</td>
-                    <td style={{ padding: '6px 8px' }}>{row.failures}</td>
+                    <td>{row.attempted ? `${row.succeeded}/${row.attempted}` : '—'}</td>
+                    <td>{row.played ? `${row.p50} / ${row.p95} (${row.played})` : '—'}</td>
+                    <td>{row.rtf?.toFixed(2) ?? '—'}</td>
+                    <td>{row.checked ? `${row.exact}/${row.checked}` : '—'}</td>
+                    <td>{row.checked ? `${row.additions} / ${row.summaries}` : '—'}</td>
+                    <td>{row.criticalChecked ? `${row.criticalCorrect}/${row.criticalChecked}` : '—'}</td>
+                    <td>{row.estimatedUsd == null ? '—' : `${row.estimatedUsd.toFixed(5)} (${row.costed})`}</td>
                     <td style={{ padding: '6px 8px', textAlign: 'right' }}>
-                      <Button variant="ghost" size="sm" onClick={() => {
+                      <Button variant="ghost" size="sm" disabled={!row.succeeded} onClick={() => {
                         const c = candidates.find((x) => x.key === row.candidateKey);
                         if (c) onAdopt(c);
                       }}>{translate('Use this voice')}</Button>
@@ -437,7 +529,7 @@ function TtsBlindTest({ providers, configured, onAdopt }: {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </div>
       )}
@@ -510,6 +602,8 @@ export default function VoicePage() {
   const [saved, setSaved] = useState<Record<string, string>>({});
   const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== saved[key]));
   const dirty = Object.keys(changes).length > 0;
+  const prefix = ttsPrefix(values['voice.tts.provider']);
+  const official = (saved['voice.openai.base_url']?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '') === 'https://api.openai.com/v1';
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -630,11 +724,16 @@ export default function VoicePage() {
         <div style={grid2}>
           <Select label={translate('Speech-to-text provider')} value={values['voice.stt.provider'] || 'none'} options={STT_OPTIONS} onChange={(e) => set('voice.stt.provider', e.target.value)} />
           {field('voice.stt.model', translate('STT model'), { placeholder: translate('provider default') })}
-          <Select label={translate('Text-to-speech provider')} value={values['voice.tts.provider'] || 'none'} options={TTS_OPTIONS} onChange={(e) => set('voice.tts.provider', e.target.value)} />
-          {field('voice.tts.voice', translate('TTS voice'))}
-          {field('voice.tts.model', translate('TTS model'), { placeholder: translate('provider default') })}
+          <Select label={translate('Text-to-speech provider')} aria-label={translate('Text-to-speech provider')} value={values['voice.tts.provider'] || 'none'} options={TTS_OPTIONS} onChange={(e) => set('voice.tts.provider', e.target.value)} />
+          {field(prefix + '.voice', translate('TTS voice'))}
+          {field(prefix + '.model', translate('TTS model'), { placeholder: prefix === 'voice.tts' ? translate('provider default') : 'gpt-realtime-2.1-mini' })}
           {field('voice.stt.languages', translate('Languages'))}
         </div>
+        {values['voice.tts.provider'] === 'openai' && official && (
+          <div style={{ ...sectionHint, marginTop: 12, color: tokens.colors.warning }}>
+            {translate('OpenAI Speech models retire on January 6, 2027. Test Realtime TTS in the lab before switching.')}
+          </div>
+        )}
         <div style={{ marginTop: 12 }}>{field('voice.stt.terms', translate('Vocabulary (comma-separated)'))}</div>
         <div style={{ ...sectionTitle, fontSize: 13, marginTop: 20 }}>{translate('Provider keys')}</div>
         <div style={grid2}>
@@ -668,11 +767,12 @@ export default function VoicePage() {
 
       <TtsBlindTest
         providers={status?.lab?.tts ?? []}
-        configured={{ provider: values['voice.tts.provider'] || '', voice: values['voice.tts.voice'] || '', model: values['voice.tts.model'] || '' }}
+        official={official}
+        configured={{ provider: values['voice.tts.provider'] || '', voice: values[prefix + '.voice'] || '', model: values[prefix + '.model'] || '' }}
         onAdopt={(c) => {
           set('voice.tts.provider', c.provider);
-          set('voice.tts.voice', c.voice);
-          set('voice.tts.model', c.model);
+          set(ttsPrefix(c.provider) + '.voice', c.voice);
+          set(ttsPrefix(c.provider) + '.model', c.model);
           showToast(translate('Filled in the engine settings — Save to apply.'), 'info');
         }}
       />

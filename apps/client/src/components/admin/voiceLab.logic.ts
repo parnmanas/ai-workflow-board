@@ -47,6 +47,13 @@ export interface BlindClip {
   latencyMs: number | null;
   error: string | null;
   rating: number | null;
+  requestedAt?: string;
+  synthesisMs?: number | null;
+  durationMs?: number;
+  firstPlayingMs?: number;
+  estimatedUsd?: number | null;
+  fidelity?: 'exact' | 'added' | 'summarized' | 'other';
+  criticalCorrect?: boolean;
 }
 
 /** 0 이상 1 미만 난수. 테스트가 고정 시드를 넣는다. */
@@ -83,6 +90,36 @@ export interface CandidateSummary {
   averageLatencyMs: number | null;
   failures: number;
 }
+
+export function labMetrics(clips: BlindClip[]) {
+  const successful = clips.filter(c => c.url && !c.error);
+  const starts = successful.flatMap(c => c.firstPlayingMs == null ? [] : [c.firstPlayingMs]).sort((a, b) => a - b);
+  const percentile = (p: number) => starts[Math.ceil(starts.length * p) - 1] ?? null;
+  const timed = successful.filter(c => c.synthesisMs != null && c.durationMs);
+  const costed = successful.filter(c => c.estimatedUsd != null);
+  return {
+    attempted: clips.filter(c => c.url || c.error).length,
+    succeeded: successful.length,
+    played: starts.length, p50: percentile(0.5), p95: percentile(0.95),
+    rtf: timed.length ? timed.reduce((sum, c) => sum + c.synthesisMs!, 0) / timed.reduce((sum, c) => sum + c.durationMs!, 0) : null,
+    estimatedUsd: costed.length ? costed.reduce((sum, c) => sum + c.estimatedUsd!, 0) : null,
+    costed: costed.length,
+    checked: successful.filter(c => c.fidelity).length,
+    exact: successful.filter(c => c.fidelity === 'exact').length,
+    additions: successful.filter(c => c.fidelity === 'added').length,
+    summaries: successful.filter(c => c.fidelity === 'summarized').length,
+    criticalChecked: successful.filter(c => c.criticalCorrect != null).length,
+    criticalCorrect: successful.filter(c => c.criticalCorrect).length,
+  };
+}
+
+export const ttsPrefix = (id: string) => id === 'openai-realtime' ? 'voice.openai_realtime' : 'voice.tts';
+
+export const TTS_COMPARISON = [
+  { provider: 'local', model: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', voice: 'sohee' },
+  { provider: 'openai', model: 'gpt-4o-mini-tts', voice: 'marin' },
+  { provider: 'openai-realtime', model: 'gpt-realtime-2.1-mini', voice: 'marin' },
+];
 
 export function summarizeBlindTest(clips: BlindClip[], candidates: TtsCandidate[]): CandidateSummary[] {
   return candidates

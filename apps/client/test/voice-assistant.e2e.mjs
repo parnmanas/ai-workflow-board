@@ -1,20 +1,23 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { testSpeechMp3 } from '../../server/test/helpers/voice-mp3.mjs';
 import { cliCatalog } from '../src/cli/catalog.ts';
 
 const account = { id: 'a1', name: 'Personal' };
 test.use({ launchOptions: { executablePath: process.env.CHROME_PATH || undefined,
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
-async function voiceFixture(page, { talk = true, phone = true, admin = false, settingsSaveDelay = 0 } = {}) {
+async function voiceFixture(page, { talk = true, phone = true, admin = false, settingsSaveDelay = 0, lab = false } = {}) {
   const providers = { openai: true, gemini: true, elevenlabs: true };
   const calls = [];
   const submissions = [];
   const updates = [];
   const settings = { 'voice.live.provider': 'openai', 'voice.phone.enabled': 'true', 'voice.elevenlabs.api_key': '••••1234' };
-  await page.addInitScript(() => {
+  if (lab) Object.assign(settings, { 'voice.tts.provider': 'openai', 'voice.tts.model': 'tts-1', 'voice.tts.voice': 'nova' });
+  await page.addInitScript(lab => {
     localStorage.setItem('auth_token', 'mock-login');
-    localStorage.setItem('awb.locale', 'ko');
+    localStorage.setItem('awb.locale', lab ? 'en' : 'ko');
     window.EventSource = class extends EventTarget { readyState = 1; close() {} };
-  });
+  }, lab);
   await page.route('**/api/**', async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname.slice(4);
@@ -35,7 +38,7 @@ async function voiceFixture(page, { talk = true, phone = true, admin = false, se
     }
     if (path === '/voice/phone/options') body = { enabled: true, default_provider: 'gemini', providers, monthly_call_limit: 100 };
     if (path === '/voice/config') body = { stt: { ready: false, provider: 'none' }, tts: { ready: false, provider: 'none' },
-      wake: { ready: false }, live: { provider: settings['voice.live.provider'], providers }, lab: { stt: [], tts: [] } };
+      wake: { ready: false }, live: { provider: settings['voice.live.provider'], providers }, lab: { stt: [], tts: lab ? ['openai', 'openai-realtime', 'local'] : [] } };
     if (path === '/voice/phone/calls' && req.method() === 'GET') body = { calls };
     if (path === '/voice/phone/calls' && req.method() === 'POST') {
       expect(req.headers()['x-account-id']).toBe(account.id);
@@ -155,4 +158,101 @@ test.describe('live microphone', () => {
     await page.getByRole('button', { name: '대화 종료' }).click();
     await expect.poll(() => page.evaluate(() => window.testMic.getTracks()[0].readyState)).toBe('ended');
   });
+});
+
+test('Voice Lab decodes the server MP3, measures actual playing, replays earlier clips and keeps the HTTP settings', async ({ page }) => {
+  test.setTimeout(60000);
+  const { updates } = await voiceFixture(page, { admin: true, lab: true });
+  const audio = await testSpeechMp3(0.15);
+  const requests = [];
+  await page.route('**/api/voice/lab/speech', async route => {
+    const request = route.request().postDataJSON();
+    requests.push(request);
+    if (request.provider === 'local') return route.fulfill({ status: 502, json: { message: 'local unavailable' } });
+    return route.fulfill({ body: audio, contentType: 'audio/mpeg',
+      headers: { 'X-Voice-Synthesis-Ms': '100', ...(request.provider === 'openai-realtime' ? { 'X-Voice-Estimated-Usd': '0.002' } : {}) } });
+  });
+  await page.addInitScript(() => {
+    window.labStarts = 0;
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      this.addEventListener('playing', () => { if (this.src.startsWith('blob:')) window.labStarts++; }, { once: true });
+      return play.call(this);
+    };
+  });
+  await page.goto('/admin/voice');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('Load 100 test sentences').click();
+  await button('Compare Qwen, OpenAI Speech and Realtime').click();
+  await expect(page.getByText(/300 requests/)).toBeVisible();
+  await page.locator('fieldset textarea').fill('2027년 1월 6일입니다.');
+  await page.getByLabel('GPU load during test').selectOption('idle');
+  await page.getByLabel('Play each clip immediately to measure playback start').check();
+  await button('Generate clips').click();
+  await expect(button('Reveal')).toBeVisible({ timeout: 15000 });
+  expect(requests.map(r => r.provider).sort()).toEqual(['local','openai','openai-realtime']);
+  expect(await page.evaluate(() => window.labStarts)).toEqual(2);
+  await expect(page.getByText('local unavailable')).toHaveCount(0);
+  const available = page.locator('select[aria-label^="Rating for"]:enabled');
+  await available.first().selectOption('5');
+  await page.locator('select[aria-label^="Fidelity"]').first().selectOption('exact');
+  await page.locator('select[aria-label^="Numbers and dates"]').first().selectOption('true');
+  await page.getByRole('button', { name: /^▶ [ABC]$/ }).first().click();
+  await expect.poll(() => page.evaluate(() => window.labStarts)).toBe(3);
+  await button('Reveal').click();
+  const download = page.waitForEvent('download');
+  await button('Export results').click();
+  const report = JSON.parse(await readFile(await (await download).path(), 'utf8'));
+  expect(report.load).toBe('idle');
+  expect(report.samples.every(s => Number.isFinite(Date.parse(s.requestedAt)))).toBe(true);
+  expect(report.samples.filter(s => s.firstPlayingMs > 0)).toHaveLength(2);
+  expect(report.summary.filter(s => s.rtf > 0)).toHaveLength(2);
+  expect(report.summary[0]).toMatchObject({ averageRating: 5, exact: 1, criticalCorrect: 1 });
+  expect(JSON.stringify(report)).not.toMatch(/blob:|local unavailable|mock-login/);
+  await page.getByRole('row').filter({ hasText: 'gpt-realtime-2.1-mini' }).getByRole('button').click();
+  await expect(page.getByLabel('TTS model', { exact: true })).toHaveValue('gpt-realtime-2.1-mini');
+  await page.getByLabel('Text-to-speech provider').selectOption('openai');
+  await expect(page.getByLabel('TTS model', { exact: true })).toHaveValue('tts-1');
+  expect(updates).toHaveLength(0);
+});
+
+test('stopping the Lab aborts the active request and sends no remaining sentences', async ({ page }) => {
+  await voiceFixture(page, { admin: true, lab: true });
+  await page.addInitScript(() => {
+    const realFetch = window.fetch;
+    window.labCalls = [];
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith('/api/voice/lab/speech')) return realFetch(input, init);
+      window.labCalls.push('requested');
+      return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => {
+        window.labCalls.push('cancelled');
+        reject(init.signal.reason);
+      }, { once: true }));
+    };
+  });
+  await page.goto('/admin/voice');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('Compare Qwen, OpenAI Speech and Realtime').click();
+  await button('Generate clips').click();
+  await expect.poll(() => page.evaluate(() => window.labCalls)).toEqual(['requested']);
+  await button('Stop').click();
+  await expect(button('Generate clips')).toBeEnabled();
+  expect(await page.evaluate(() => window.labCalls)).toEqual(['requested', 'cancelled']);
+  await expect(button('Reveal')).toHaveCount(0);
+});
+
+test('losing Lab permission stops the batch after a single denied request', async ({ page }) => {
+  await voiceFixture(page, { admin: true, lab: true });
+  let attempts = 0;
+  await page.route('**/api/voice/lab/speech', route => {
+    attempts++;
+    return route.fulfill({ status: 403, json: { error: 'forbidden' } });
+  });
+  await page.goto('/admin/voice');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('Generate clips').click();
+  await button('Reveal').click();
+  expect(attempts).toBe(1);
+  await expect(page.getByText('0/1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Use this voice' }).first()).toBeDisabled();
 });

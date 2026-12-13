@@ -61,3 +61,30 @@ test('summary ranks by average rating and keeps failures apart', () => {
   assert.deepEqual(summary[0], { candidateKey: 'b', rated: 1, averageRating: 5, averageLatencyMs: 900, failures: 1 });
   assert.deepEqual(summary[1], { candidateKey: 'a', rated: 2, averageRating: 3.5, averageLatencyMs: 500, failures: 0 });
 });
+
+import { TTS_CORPUS, TTS_SENTENCES } from '../src/components/admin/voiceLab.corpus.ts';
+import { TTS_COMPARISON, labMetrics, ttsPrefix } from '../src/components/admin/voiceLab.logic.ts';
+
+test('the 100-sentence preset creates balanced comparisons without sharing Realtime and HTTP settings', () => {
+  assert.deepEqual(Object.values(TTS_CORPUS).map(rows => rows.length), [20, 10, 15, 15, 15, 10, 15]);
+  assert.equal(new Set(TTS_SENTENCES.split('\n')).size, 100);
+  const candidates = TTS_COMPARISON.map(c => ({ ...c, key: c.provider }));
+  const clips = planBlindClips(100, candidates);
+  assert.equal(clips.length, 300);
+  for (const c of candidates) assert.equal(clips.filter(clip => clip.candidateKey === c.key).length, 100);
+  assert.equal(ttsPrefix('openai'), 'voice.tts');
+  assert.equal(ttsPrefix('openai-realtime'), 'voice.openai_realtime');
+});
+
+test('playback percentiles, weighted RTF, fidelity, cost and successes use only measured samples', () => {
+  const clips = Array.from({ length: 20 }, (_, i) => ({
+    url: 'blob', firstPlayingMs: (20 - i) * 100, durationMs: i ? 1000 : 2000,
+    synthesisMs: 525, latencyMs: 9000, rating: 5, fidelity: i ? 'exact' : 'added',
+  }));
+  const m = labMetrics([...clips, { url: 'ok', estimatedUsd: 0.004, criticalCorrect: true, fidelity: 'summarized' },
+    { url: 'ok', criticalCorrect: false }, { url: null, error: 'failed' }, { url: null, error: null }]);
+  assert.deepEqual(m, { attempted: 23, succeeded: 22, played: 20, p50: 1000, p95: 1900, rtf: 0.5,
+    estimatedUsd: 0.004, costed: 1, checked: 21, exact: 19, additions: 1, summaries: 1, criticalChecked: 2, criticalCorrect: 1 });
+  const empty = labMetrics([{ url: null, error: 'unavailable' }]);
+  for (const value of [empty.p50, empty.p95, empty.estimatedUsd, empty.rtf]) assert.equal(value, null);
+});
