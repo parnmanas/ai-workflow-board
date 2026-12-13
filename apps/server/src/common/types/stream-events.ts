@@ -1288,6 +1288,7 @@ export interface VaultOtpProposalPayload {
 
 /** Private mail metadata; only the current account owner's user SSE connection may receive this. */
 export interface BusinessMailUpdatePayload {
+  company_id?: string | null;
   account_id: string;
   message_id: string;
   task_id: string;

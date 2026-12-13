@@ -1,4 +1,5 @@
 import { In, MoreThanOrEqual, Not, type EntityManager } from 'typeorm';
+import { mailRecordWhere, type MailScope } from '../company-scope';
 import { BusinessMailMessage } from '../../../entities/BusinessMailMessage';
 import { decryptStrict, keyedDigest } from '../../../services/encryption.service';
 import { mailIds, mailParticipants, mailReferenceChain, mailSubjectBase } from './mail-headers';
@@ -34,9 +35,10 @@ export function mailReferences(parent: Pick<MailContent, 'message_id' | 'referen
 }
 
 export async function assignMailThread(manager: EntityManager, input: {
-  accountId: string; rowId: string; content: MailContent; own: Set<string>; at: Date; parentThread?: string;
+  scope: MailScope; rowId: string; content: MailContent; own: Set<string>; at: Date; parentThread?: string;
 }): Promise<MailThreadKeys> {
-  const { accountId, content } = input;
+  const { scope, content } = input;
+  const accountId = scope.accounts[0];
   const repo = manager.getRepository(BusinessMailMessage);
   const self = mailIds(content.message_id)[0] || '';
   const references = mailIds(content.references);
@@ -46,12 +48,12 @@ export async function assignMailThread(manager: EntityManager, input: {
   let thread = input.parentThread || '';
   if (!thread && parents.length) {
     const parentKeys = parents.map(id => mailMessageKey(accountId, id));
-    const known = await repo.find({ where: { account_id: accountId, message_key: In(parentKeys), thread_key: Not('') }, select: ['id', 'message_key', 'thread_key'] });
+    const known = await repo.find({ where: { ...mailRecordWhere(scope), message_key: In(parentKeys), thread_key: Not('') }, select: ['id', 'message_key', 'thread_key'] });
     thread = parentKeys.map(k => known.find(row => row.message_key === k)?.thread_key).find(Boolean) || '';
   }
   if (!thread && references.length) thread = anchor(accountId, references[0]);
   if (!thread && keys.subject_key && (prefixed || parents.length)) {
-    const recent = await repo.find({ where: { account_id: accountId, subject_key: keys.subject_key, thread_key: Not(''),
+    const recent = await repo.find({ where: { ...mailRecordWhere(scope), subject_key: keys.subject_key, thread_key: Not(''),
       created_at: MoreThanOrEqual(new Date(input.at.getTime() - MAIL_THREAD_SUBJECT_WINDOW_MS)) }, order: { created_at: 'DESC' }, take: SUBJECT_CANDIDATES });
     const mine = mailParticipants(content, input.own);
     const body = (content.text || '').slice(0, 200_000).toLowerCase();
@@ -60,7 +62,7 @@ export async function assignMailThread(manager: EntityManager, input: {
   }
   thread ||= anchor(accountId, parents[0] || self || `row:${input.rowId}`);
   // Replies that arrived first anchored on this Message-ID; they belong wherever this message went.
-  if (self && anchor(accountId, self) !== thread) await repo.update({ account_id: accountId, thread_key: anchor(accountId, self) }, { thread_key: thread });
+  if (self && anchor(accountId, self) !== thread) await repo.update({ ...mailRecordWhere(scope), thread_key: anchor(accountId, self) }, { thread_key: thread });
   return { ...keys, thread_key: thread };
 }
 

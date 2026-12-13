@@ -1,11 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
+import { DataSource, In, IsNull, LessThanOrEqual } from 'typeorm';
 import { createHash, randomUUID } from 'node:crypto';
 import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
 import { BusinessMailMessage } from '../../entities/BusinessMailMessage';
 import { BusinessMailTask } from '../../entities/BusinessMailTask';
-import { findBusinessCompany } from './business.service';
+import { connectionScope, mailboxScope, mailboxWhere, mailRecordWhere, requireCompany, resolveMailScope, type MailAccess, type MailScope } from './company-scope';
 import { Credential } from '../../entities/Credential';
 import { Account } from '../../entities/Account';
 import { User } from '../../entities/User';
@@ -43,8 +43,12 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); if (this.backfillTimer) clearTimeout(this.backfillTimer); }
 
-  async connection(id: string, accountIds: string[]) {
-    const row = accountIds.length ? await this.ds.getRepository(BusinessMailConnection).findOneBy({ id, account_id: In(accountIds) }) : null;
+  scope(accounts: string[], userId: string, companyId?: unknown) {
+    return resolveMailScope(this.ds, accounts, userId, companyId);
+  }
+
+  async connection(id: string, access: MailAccess) {
+    const row = mailboxScope(access).accounts.length ? await this.ds.getRepository(BusinessMailConnection).findOneBy({ id, ...mailboxWhere(access) }) : null;
     if (!row) throw new NotFoundException('메일 연결을 찾을 수 없습니다.');
     return row;
   }
@@ -74,18 +78,40 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       ...content, ...(full ? { text } : { preview: text.slice(0, 180) }) };
   }
 
-  async connections(accountIds: string[]) {
-    const [rows, credentials] = accountIds.length ? await Promise.all([
-      this.ds.getRepository(BusinessMailConnection).find({ where: { account_id: In(accountIds) }, order: { created_at: 'ASC' } }),
-      this.ds.getRepository(Credential).find({ where: { account_id: In(accountIds), provider: 'mail', agent_env: false }, select: ['id', 'name', 'account_id'] }),
-    ]) : [[], []];
-    return { connectors: MAIL_CONNECTORS.map(c => c.descriptor), connections: rows.map(r => this.publicConnection(r)), credentials };
+  async connections(access: MailAccess, includeUnassigned = false) {
+    const { accounts, companyId } = mailboxScope(access);
+    const repo = this.ds.getRepository(BusinessMailConnection);
+    const [rows, credentials, legacy] = await Promise.all([
+      repo.find({ where: mailboxWhere(access), order: { created_at: 'ASC' } }),
+      this.ds.getRepository(Credential).find({ where: { account_id: In(accounts), provider: 'mail', agent_env: false }, select: ['id', 'name', 'account_id'] }),
+      includeUnassigned && companyId ? repo.find({ where: { account_id: In(accounts), company_id: IsNull() }, order: { created_at: 'ASC' } }) : [],
+    ]);
+    // Migration inventory never returns message content, login, automation objectives or secrets.
+    const unassigned = legacy.map(({ id, name, provider, encrypted_data, revision }) => ({
+      id, name, provider, revision, addresses: read<MailData>(encrypted_data).config.addresses,
+    }));
+    return { connectors: MAIL_CONNECTORS.map(c => c.descriptor), connections: rows.map(r => this.publicConnection(r)), credentials, unassigned };
   }
 
-  async configure(accountIds: string[], body: unknown) {
+  async assign(accounts: string[], id: string, companyId: unknown, revision: unknown) {
+    if (!Number.isSafeInteger(revision)) throw new BadRequestException('메일 연결 버전을 확인하세요.');
+    await this.ds.transaction(async manager => {
+      const company = await requireCompany(manager, companyId, accounts, true);
+      const result = await manager.update(BusinessMailConnection, {
+        id, account_id: company.account_id, company_id: IsNull(), revision: Number(revision), lease_until: LessThanOrEqual(now()),
+      }, { company_id: company.id, revision: Number(revision) + 1 });
+      if (!result.affected) throw new ConflictException('미지정 연결이 변경되었거나 사용 중입니다. 다시 확인하세요.');
+    });
+    await flushSqljs(this.ds);
+    return { id, company_id: companyId };
+  }
+
+  async configure(access: MailAccess, body: unknown) {
     const input = parseMail(mailConnectionSchema, body);
-    const previous = input.id ? await this.connection(input.id, accountIds) : null;
-    const credential = accountIds.length ? await this.ds.getRepository(Credential).findOneBy({ id: input.credential_id, account_id: In(accountIds), provider: 'mail', agent_env: false }) : null;
+    const { accounts, companyId } = mailboxScope(access);
+    if (!Array.isArray(access) && companyId !== input.company_id) throw new BadRequestException('메일을 등록할 회사를 확인하세요.');
+    const previous = input.id ? await this.connection(input.id, { accounts, companyId: input.company_id }) : null;
+    const credential = await this.ds.getRepository(Credential).findOneBy({ id: input.credential_id, account_id: In(accounts), provider: 'mail', agent_env: false });
     if (!credential || (previous && previous.account_id !== credential.account_id)) throw new BadRequestException('소유한 서버 전용 Mail credential을 선택하세요.');
     const accountId = credential.account_id!;
     if (input.provider === 'jmap') {
@@ -104,9 +130,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       if (!input.config.addresses.some(a => a.toLowerCase() === automation.from!.toLowerCase())) throw new BadRequestException('등록된 자동 답장 발신 주소를 선택하세요.');
     }
     return this.ds.transaction(async manager => {
-      if (input.company_id && !await findBusinessCompany(manager, input.company_id, accountId, true)) {
-        throw new BadRequestException('메일 연결과 같은 소유 계정의 회사를 선택하세요.');
-      }
+      if (input.company_id) await requireCompany(manager, input.company_id, [accountId], true);
       const repo = manager.getRepository(BusinessMailConnection);
       let current = previous;
       let data: MailData = { config: input.config };
@@ -159,8 +183,8 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Every connected address of the Account: conversation matching compares the other parties only. */
-  private async ownAddresses(accountId: string, manager: EntityManager = this.ds.manager) {
-    const rows = await manager.getRepository(BusinessMailConnection).find({ where: { account_id: accountId }, select: ['id', 'encrypted_data'] });
+  private async ownAddresses(scope: MailScope) {
+    const rows = await this.ds.getRepository(BusinessMailConnection).find({ where: mailboxWhere(scope), select: ['id', 'encrypted_data'] });
     // An unreadable connection only loses its addresses here; it must not stop collecting or grouping other mail.
     return new Set(rows.flatMap(r => { try { return read<MailData>(r.encrypted_data).config.addresses.map(a => a.toLowerCase()); } catch { return []; } }));
   }
@@ -171,12 +195,12 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     return { config: parseMail(mailConfigSchema, data.config), cursor: data.cursor || {}, secrets: await this.credential(row.credential_id, row.account_id) };
   }
 
-  async sync(accountIds: string[], id: string) {
-    const row = await this.connection(id, accountIds);
+  async sync(access: MailAccess, id: string) {
+    const row = await this.connection(id, access);
     return this.locked(row, async (data, context) => {
       try {
         const result = await mailConnector(row.provider).sync(context);
-        const own = await this.ownAddresses(row.account_id);
+        const own = await this.ownAddresses(connectionScope(row));
         let collected = 0;
         await this.ds.transaction(async manager => {
           // The cursor and every collected record commit together, with a fenced connection lease.
@@ -190,7 +214,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
             const key = `in:${digest(message.source_id)}`;
             if (await repo.existsBy({ connection_id: id, source_key: key })) continue;
             const messageId = randomUUID();
-            const thread = await assignMailThread(manager, { accountId: row.account_id, rowId: messageId, content: message, own, at: new Date() });
+            const thread = await assignMailThread(manager, { scope: connectionScope(row), rowId: messageId, content: message, own, at: new Date() });
             await repo.insert({ id: messageId, account_id: row.account_id, connection_id: id, source_key: key, direction: 'inbound',
               encrypted_data: encrypt(JSON.stringify(message)), status: 'received', ...thread,
               address_keys: '\n' + context.config.addresses.filter(a => message.to.some(to => to.toLowerCase() === a.toLowerCase())).map(a => a.toLowerCase()).join('\n') + '\n' });
@@ -217,12 +241,11 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private filtered(accountIds: string[], input: ReturnType<typeof mailFiltersSchema.parse>) {
+  private filtered(access: MailAccess, input: ReturnType<typeof mailFiltersSchema.parse>) {
     const query = this.ds.getRepository(BusinessMailMessage).createQueryBuilder('m')
       // PostgreSQL stores generated IDs as uuid, but plain references as varchar.
       .innerJoin(BusinessMailConnection, 'c', 'CAST(c.id AS varchar) = m.connection_id AND c.account_id = m.account_id')
-      .where('m.account_id IN (:...accounts)', { accounts: accountIds });
-    if (input.company_id) query.andWhere('c.company_id = :company', { company: input.company_id });
+      .where(mailRecordWhere(access));
     if (input.connection_id) query.andWhere('c.id = :connection', { connection: input.connection_id });
     if (input.purpose) query.andWhere('c.purpose = :purpose', { purpose: input.purpose });
     if (input.direction) query.andWhere('m.direction = :direction', { direction: input.direction });
@@ -232,19 +255,23 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     else if (input.status) query.andWhere('m.status = :status', { status: input.status });
     if (input.address) query.andWhere("m.address_keys LIKE :address ESCAPE '!'", { address: `%\n${input.address.toLowerCase().replace(/[!%_]/g, c => '!' + c)}\n%` });
     if (input.confirmation) query.andWhere('m.confirmed = :confirmed', { confirmed: input.confirmation === 'confirmed' });
-    if (input.reply_status) query.andWhere('EXISTS (SELECT 1 FROM business_mail_tasks t WHERE t.message_id = CAST(m.id AS varchar) AND t.account_id = m.account_id AND t.status = :replyStatus)', { replyStatus: input.reply_status });
+    if (input.reply_status) query.andWhere('EXISTS (SELECT 1 FROM business_mail_tasks t WHERE t.message_id = CAST(m.id AS varchar) AND t.account_id = m.account_id AND t.connection_id = m.connection_id AND t.status = :replyStatus)', { replyStatus: input.reply_status });
     return query;
   }
-  private async replyTasks(accountIds: string[], ids: string[]): Promise<BusinessMailTask[]> {
-    return ids.length ? this.ds.getRepository(BusinessMailTask).find({ where: { message_id: In(ids), account_id: In(accountIds) }, select: ['id', 'message_id', 'status'] }) : [];
+  private async replyTasks(access: MailAccess, ids: string[]): Promise<BusinessMailTask[]> {
+    return ids.length ? this.ds.getRepository(BusinessMailTask).find({ where: { message_id: In(ids), ...mailRecordWhere(access) }, select: ['id', 'message_id', 'status'] }) : [];
   }
 
-  async list(accountIds: string[], filters: unknown) {
+  async list(access: MailAccess, filters: unknown) {
     const input = parseMail(mailFiltersSchema, filters);
-    if (input.view === 'threads') return this.threads(accountIds, input);
-    if (!accountIds.length) return { messages: [], total: 0, offset: input.offset, limit: input.limit };
-    const [rows, total] = await this.filtered(accountIds, input).orderBy('m.created_at', 'DESC').addOrderBy('m.id', 'DESC').skip(input.offset).take(input.limit).getManyAndCount();
-    const tasks = await this.replyTasks(accountIds, rows.map(r => r.id));
+    if (input.company_id) {
+      if (Array.isArray(access)) access = await this.scope(access, '', input.company_id);
+      else if (access.companyId !== input.company_id) throw new BadRequestException('회사를 확인하세요.');
+    }
+    if (input.view === 'threads') return this.threads(access, input);
+    if (!mailboxScope(access).accounts.length) return { messages: [], total: 0, offset: input.offset, limit: input.limit };
+    const [rows, total] = await this.filtered(access, input).orderBy('m.created_at', 'DESC').addOrderBy('m.id', 'DESC').skip(input.offset).take(input.limit).getManyAndCount();
+    const tasks = await this.replyTasks(access, rows.map(r => r.id));
     return { messages: rows.map(r => ({ ...this.publicMessage(r), reply: tasks.find(t => t.message_id === r.id) || null })), total, offset: input.offset, limit: input.limit };
   }
 
@@ -252,10 +279,10 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
    * Conversations, newest activity first. A conversation is listed when any of its mail matches the filters,
    * and its summary covers all of its mail (like a mail client's conversation view).
    */
-  private async threads(accountIds: string[], input: ReturnType<typeof mailFiltersSchema.parse>) {
+  private async threads(access: MailAccess, input: ReturnType<typeof mailFiltersSchema.parse>) {
     const empty = { view: 'threads' as const, threads: [], total: 0, offset: input.offset, limit: input.limit };
-    if (!accountIds.length) return empty;
-    const grouped = this.filtered(accountIds, input).select(THREAD_EXPR, 'thread').addSelect('m.account_id', 'account')
+    if (!mailboxScope(access).accounts.length) return empty;
+    const grouped = this.filtered(access, input).select(THREAD_EXPR, 'thread').addSelect('m.account_id', 'account')
       .addSelect('MAX(m.created_at)', 'last_at').groupBy(THREAD_EXPR).addGroupBy('m.account_id');
     const [countSql, countParams] = grouped.getQueryAndParameters();
     const total = Number((await this.ds.query(`SELECT COUNT(*) AS n FROM (${countSql}) g`, countParams))[0]?.n || 0);
@@ -267,7 +294,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     const repo = this.ds.getRepository(BusinessMailMessage);
     const heads = await repo.createQueryBuilder('m')
       .select(['m.id', 'm.account_id', 'm.connection_id', 'm.thread_key', 'm.direction', 'm.status', 'm.confirmed', 'm.created_at'])
-      .where('m.account_id IN (:...accounts)', { accounts: [...new Set(page.map(p => p.account))].filter(a => accountIds.includes(a)) })
+      .where(mailRecordWhere(access))
       .andWhere(keys.length && singles.length ? '(m.thread_key IN (:...keys) OR m.id IN (:...singles))' : keys.length ? 'm.thread_key IN (:...keys)' : 'm.id IN (:...singles)', { keys, singles })
       .orderBy('m.created_at', 'DESC').addOrderBy('m.id', 'DESC').getMany();
     const byThread = new Map<string, BusinessMailMessage[]>();
@@ -277,8 +304,8 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     }
     const shown = [...byThread.values()].flatMap(rows => rows.slice(0, THREAD_PREVIEW_ROWS).map(r => r.id));
     const [bodies, tasks] = await Promise.all([
-      repo.find({ where: { id: In(shown), account_id: In(accountIds) } }),
-      this.replyTasks(accountIds, heads.map(h => h.id)),
+      repo.find({ where: { id: In(shown), ...mailRecordWhere(access) } }),
+      this.replyTasks(access, heads.map(h => h.id)),
     ]);
     const content = new Map(bodies.map(row => [row.id, this.publicMessage(row)]));
     const threads = page.map(p => {
@@ -301,38 +328,38 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     });
     return { ...empty, threads, total };
   }
-  private async message(accountIds: string[], id: string) {
-    const row = accountIds.length ? await this.ds.getRepository(BusinessMailMessage).findOneBy({ id, account_id: In(accountIds) }) : null;
+  private async message(access: MailAccess, id: string) {
+    const row = mailboxScope(access).accounts.length ? await this.ds.getRepository(BusinessMailMessage).findOneBy({ id, ...mailRecordWhere(access) }) : null;
     if (!row) throw new NotFoundException('메일 기록을 찾을 수 없습니다.');
     return row;
   }
-  async detail(accountIds: string[], id: string) { return this.publicMessage(await this.message(accountIds, id), true); }
+  async detail(access: MailAccess, id: string) { return this.publicMessage(await this.message(access, id), true); }
   /** The message plus its conversation, oldest first: the latest 50 mails with text and reply status. */
-  async detailWithThread(accountIds: string[], id: string) {
-    const row = await this.message(accountIds, id);
+  async detailWithThread(access: MailAccess, id: string) {
+    const row = await this.message(access, id);
     const repo = this.ds.getRepository(BusinessMailMessage);
     const where = row.thread_key ? { account_id: row.account_id, thread_key: row.thread_key } : { id: row.id, account_id: row.account_id };
-    const [rows, total] = await repo.findAndCount({ where, order: { created_at: 'DESC', id: 'DESC' }, take: THREAD_PAGE });
+    const [rows, total] = await repo.findAndCount({ where: { ...where, ...mailRecordWhere(access) }, order: { created_at: 'DESC', id: 'DESC' }, take: THREAD_PAGE });
     if (!rows.some(r => r.id === row.id)) rows.push(row);
-    const tasks = await this.replyTasks([row.account_id], rows.map(r => r.id));
+    const tasks = await this.replyTasks(access, rows.map(r => r.id));
     const time = (m: { date: string; created_at: Date }) => Date.parse(m.date) || new Date(m.created_at).getTime();
     const messages = rows.map(r => ({ ...this.publicMessage(r, true), reply: tasks.find(t => t.message_id === r.id) || null }))
       .sort((a, b) => time(a) - time(b) || new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
     return { ...this.publicMessage(row, true), thread: { id: row.thread_key || `id:${row.id}`, total, messages } };
   }
-  async confirm(accountIds: string[], id: string, body: unknown, actor: string) {
-    const input = parseMail(mailConfirmSchema, body); const row = await this.message(accountIds, id);
+  async confirm(access: MailAccess, id: string, body: unknown, actor: string) {
+    const input = parseMail(mailConfirmSchema, body); const row = await this.message(access, id);
     const content = read<MailContent>(row.encrypted_data);
-    const result = await this.ds.getRepository(BusinessMailMessage).update({ id, account_id: row.account_id, revision: input.revision }, {
+    const result = await this.ds.getRepository(BusinessMailMessage).update({ id, ...mailRecordWhere(access), revision: input.revision }, {
       confirmed: input.confirmed, confirmed_by: input.confirmed ? actor : '', confirmed_at: input.confirmed ? now() : '', revision: input.revision + 1,
       encrypted_data: encrypt(JSON.stringify({ ...content, note: input.note })),
     });
     if (result.affected !== 1) throw new ConflictException('메일 처리 상태가 변경되었습니다. 다시 불러오세요.');
-    return this.detail(accountIds, id);
+    return this.detail(access, id);
   }
 
-  async send(accountIds: string[], id: string, body: unknown, actor: string, automated?: { taskId: string; fingerprint: string }) {
-    const input = parseMail(mailSendSchema, body); const connection = await this.connection(id, accountIds);
+  async send(access: MailAccess, id: string, body: unknown, actor: string, automated?: { taskId: string; fingerprint: string }) {
+    const input = parseMail(mailSendSchema, body); const connection = await this.connection(id, access);
     const payloadDigest = digest(input); const sourceKey = `out:${input.request_id}`;
     const existing = await this.ds.getRepository(BusinessMailMessage).findOneBy({ connection_id: id, source_key: sourceKey });
     if (existing) {
@@ -345,7 +372,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     if (input.reply_to_message_id && input.forward_message_id) throw new BadRequestException('답장과 전달 중 하나만 선택하세요.');
     let inReplyTo: string | undefined; let references: string[] = []; let parent: BusinessMailMessage | undefined;
     if (input.reply_to_message_id || input.forward_message_id) {
-      parent = await this.message(accountIds, (input.reply_to_message_id || input.forward_message_id)!);
+      parent = await this.message(access, (input.reply_to_message_id || input.forward_message_id)!);
       if (parent.connection_id !== id) throw new BadRequestException(input.reply_to_message_id ? '답장할 메일과 같은 연결을 사용하세요.' : '전달할 메일과 같은 연결을 사용하세요.');
       const original = read<MailContent>(parent.encrypted_data);
       // A forward stays in the conversation (References) but is not a reply (no In-Reply-To).
@@ -365,11 +392,11 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
         from: input.from, to: input.to, subject: input.subject, text: input.text, date: now(), attachments: [],
         ...(automated ? { auto_submitted: 'auto-replied' } : {}),
         ...(inReplyTo ? { in_reply_to: inReplyTo } : {}), ...(references.length ? { references } : {}) };
-      const own = await this.ownAddresses(connection.account_id);
+      const own = await this.ownAddresses(connectionScope(connection));
       // Durable claim BEFORE network I/O. An uncertain SMTP attempt is never automatically replayed.
       const row = await this.ds.transaction(async manager => {
         const repo = manager.getRepository(BusinessMailMessage); const rowId = randomUUID();
-        const thread = await assignMailThread(manager, { accountId: connection.account_id, rowId, content, own, at: new Date(), parentThread: parent?.thread_key });
+        const thread = await assignMailThread(manager, { scope: connectionScope(connection), rowId, content, own, at: new Date(), parentThread: parent?.thread_key });
         return repo.save(repo.create({ id: rowId, account_id: connection.account_id, connection_id: id, source_key: sourceKey, ...thread,
           direction: 'outbound', status: 'sending', address_keys: `\n${input.from.toLowerCase()}\n`, encrypted_data: encrypt(JSON.stringify(content)), payload_digest: payloadDigest, actor_id: actor }));
       });
@@ -387,7 +414,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       } catch {
         await repo.update({ id: row.id, status: 'sending' }, { status: 'uncertain', last_error: UNCERTAIN, revision: () => 'revision + 1' });
       }
-      return this.detail(accountIds, row.id);
+      return this.detail(access, row.id);
     });
   }
 
@@ -403,10 +430,13 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
           const rows = await repo.find({ where: { thread_key: '' }, order: { created_at: 'ASC', id: 'ASC' }, take: 100 });
           if (!rows.length) return done;
           for (const row of rows) {
-            if (!own.has(row.account_id)) own.set(row.account_id, await this.ownAddresses(row.account_id));
+            const connection = await this.ds.getRepository(BusinessMailConnection).findOneBy({ id: row.connection_id, account_id: row.account_id });
+            const scope = connectionScope(connection || { account_id: row.account_id, company_id: null });
+            const key = scope.companyId || row.account_id;
+            if (!own.has(key)) own.set(key, await this.ownAddresses(scope));
             let content: MailContent | null = null;
             try { content = read<MailContent>(row.encrypted_data); } catch { /* unreadable rows stay single-mail conversations */ }
-            const keys = content ? await assignMailThread(this.ds.manager, { accountId: row.account_id, rowId: row.id, content, own: own.get(row.account_id)!, at: new Date(row.created_at) })
+            const keys = content && connection ? await assignMailThread(this.ds.manager, { scope, rowId: row.id, content, own: own.get(key)!, at: new Date(row.created_at) })
               : { message_key: '', subject_key: '', thread_key: `id:${row.id}` };
             await repo.update({ id: row.id, thread_key: '' }, keys);
             done++;
@@ -424,7 +454,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     try {
       const rows = await this.ds.getRepository(BusinessMailConnection).find({ where: { enabled: true, next_sync_at: LessThanOrEqual(now()), lease_until: LessThanOrEqual(now()) }, order: { next_sync_at: 'ASC' }, take: 10 });
       for (const row of rows) {
-        try { await this.sync([row.account_id], row.id); }
+        try { await this.sync(connectionScope(row), row.id); }
         catch {
           // Pre-lease failures (revoked owner/key) also need backoff; otherwise they starve later rows.
           await this.ds.getRepository(BusinessMailConnection).update({ id: row.id, revision: row.revision, lease_until: LessThanOrEqual(now()) }, {

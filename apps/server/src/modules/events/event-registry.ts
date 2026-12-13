@@ -1644,7 +1644,7 @@ export const EVENT_TYPES: EventDefinition[] = [
   {
     eventType: 'business_mail_update', emitterEvent: 'business_mail_update',
     map(event: any) {
-      const payload: BusinessMailUpdatePayload = { account_id: event.account_id, message_id: event.message_id, task_id: event.task_id,
+      const payload: BusinessMailUpdatePayload = { company_id: event.company_id, account_id: event.account_id, message_id: event.message_id, task_id: event.task_id,
         action: event.action, title: event.title, body: event.body, notification_id: event.notification_id };
       return { payload, scope: { user_id: event.user_id, account_id: event.account_id }, timestamp: event.timestamp };
     },

@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { requireCompany, selectCompany, selectedCompany } from './company-scope';
 import { BusinessCompany } from '../../entities/BusinessCompany';
 import { BusinessCashEntry } from '../../entities/BusinessCashEntry';
 import { BusinessCashMonth } from '../../entities/BusinessCashMonth';
@@ -78,23 +79,20 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
-/** Check ownership inside the writer's transaction. PostgreSQL locks the parent against concurrent deletion. */
-export function findBusinessCompany(manager: EntityManager, id: string, accountId: string, lock = false) {
-  return manager.getRepository(BusinessCompany).findOne({
-    where: { id, account_id: accountId },
-    ...(lock && manager.connection.options.type === 'postgres' ? { lock: { mode: 'pessimistic_write' as const } } : {}),
-  });
-}
-
 @Injectable()
 export class BusinessService {
   constructor(@InjectDataSource() private readonly ds: DataSource, private readonly tickets: TicketService) {}
 
   async company(id: string, accountId: string, manager = this.ds.manager, lock = false): Promise<BusinessCompany> {
-    if (!accountId) throw new BadRequestException('소유 계정을 확인하지 못했습니다.');
-    const company = await findBusinessCompany(manager, id, accountId, lock);
-    if (!company) throw new NotFoundException('회사를 찾을 수 없습니다.');
-    return company;
+    return requireCompany(manager, id, [accountId], lock);
+  }
+
+  async selection(accounts: string[], userId: string) {
+    return { company_id: (await selectedCompany(this.ds, accounts, userId))?.id ?? null };
+  }
+
+  select(accounts: string[], userId: string, id: unknown) {
+    return selectCompany(this.ds, accounts, userId, id);
   }
 
   async event(manager: EntityManager, company: BusinessCompany, actor: string, kind: string, message: string) {

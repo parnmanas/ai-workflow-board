@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
@@ -13,35 +13,45 @@ import { BusinessMailWorkflowService } from './business-mail-workflow.service';
 @RequirePermission(PERMISSIONS.MANAGE_BUSINESS)
 export class BusinessMailController {
   constructor(private readonly mail: BusinessMailService, private readonly workflow: BusinessMailWorkflowService) {}
+  private scope(req: any) {
+    const query = req.query?.company_id;
+    const body = req.body?.company_id;
+    if (query !== undefined && body !== undefined && query !== body) throw new BadRequestException('회사를 확인하세요.');
+    return this.mail.scope(req.accessibleAccountIds || [], req.currentUser.id, query ?? body);
+  }
+  @Post('connections/:id/assign')
+  assign(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.mail.assign(req.accessibleAccountIds || [], id, body?.company_id, body?.revision);
+  }
   @Get('connections')
   @Header('Cache-Control', 'no-store')
-  connections(@Req() req: any) { return this.mail.connections(req.accessibleAccountIds || []); }
+  async connections(@Req() req: any) { return this.mail.connections(await this.scope(req), req.query?.unassigned === '1'); }
   @Post('connections')
-  configure(@Req() req: any, @Body() body: any) { return this.mail.configure(req.accessibleAccountIds || [], body); }
+  async configure(@Req() req: any, @Body() body: any) { return this.mail.configure(await this.scope(req), body); }
   @Post('connections/:id/sync')
-  sync(@Req() req: any, @Param('id') id: string) { return this.mail.sync(req.accessibleAccountIds || [], id); }
+  async sync(@Req() req: any, @Param('id') id: string) { return this.mail.sync(await this.scope(req), id); }
   @Get('messages')
   @Header('Cache-Control', 'no-store')
-  list(@Req() req: any, @Query() query: any) { return this.mail.list(req.accessibleAccountIds || [], query); }
+  async list(@Req() req: any, @Query() query: any) { return this.mail.list(await this.scope(req), query); }
   @Get('messages/:id')
   @Header('Cache-Control', 'no-store')
-  detail(@Req() req: any, @Param('id') id: string, @Query('thread') thread?: string) {
-    return thread === '1' ? this.mail.detailWithThread(req.accessibleAccountIds || [], id) : this.mail.detail(req.accessibleAccountIds || [], id);
+  async detail(@Req() req: any, @Param('id') id: string, @Query('thread') thread?: string) {
+    return thread === '1' ? this.mail.detailWithThread(await this.scope(req), id) : this.mail.detail(await this.scope(req), id);
   }
   @Post('messages/:id/confirm')
-  confirm(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.mail.confirm(req.accessibleAccountIds || [], id, body, req.currentUser.id); }
+  async confirm(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.mail.confirm(await this.scope(req), id, body, req.currentUser.id); }
   @Post('connections/:id/send')
-  send(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.mail.send(req.accessibleAccountIds || [], id, body, req.currentUser.id); }
+  async send(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.mail.send(await this.scope(req), id, body, req.currentUser.id); }
   @Get('messages/:id/reply')
   @Header('Cache-Control', 'no-store')
-  reply(@Req() req: any, @Param('id') id: string) { return this.workflow.forMessage(req.accessibleAccountIds || [], id); }
+  async reply(@Req() req: any, @Param('id') id: string) { return this.workflow.forMessage(await this.scope(req), id); }
   @Post('messages/:id/reply')
-  startReply(@Req() req: any, @Param('id') id: string) { return this.workflow.start(req.accessibleAccountIds || [], id); }
+  async startReply(@Req() req: any, @Param('id') id: string) { return this.workflow.start(await this.scope(req), id); }
   @Get('replies')
   @Header('Cache-Control', 'no-store')
-  replies(@Req() req: any, @Query('status') status?: string) { return this.workflow.list(req.accessibleAccountIds || [], status); }
+  async replies(@Req() req: any, @Query('status') status?: string) { return this.workflow.list(await this.scope(req), status); }
   @Post('replies/:id/draft')
-  editReply(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.workflow.submit(req.accessibleAccountIds || [], id, body, { userId: req.currentUser.id }); }
+  async editReply(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.workflow.submit(await this.scope(req), id, body, { userId: req.currentUser.id }); }
   @Post('replies/:id/decision')
-  decideReply(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.workflow.decide(req.accessibleAccountIds || [], id, body, req.currentUser.id); }
+  async decideReply(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.workflow.decide(await this.scope(req), id, body, req.currentUser.id); }
 }

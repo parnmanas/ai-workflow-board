@@ -20,6 +20,11 @@ export class BusinessController {
 
   @Get('connectors') catalog() { return BUSINESS_CONNECTORS.map(c => c.descriptor); }
   @Get('credentials') credentials(@Req() req: any) { return this.business.credentials(req.currentAccountId); }
+  @Get('selection')
+  @Header('Cache-Control', 'no-store')
+  selection(@Req() req: any) { return this.business.selection(req.accessibleAccountIds || [], req.currentUser.id); }
+  @Post('selection')
+  select(@Req() req: any, @Body() body: any) { return this.business.select(req.accessibleAccountIds || [], req.currentUser.id, body?.company_id); }
   @Get('companies') list(@Req() req: any) { return this.business.list(req.accessibleAccountIds || []); }
   @Post('companies') create(@Req() req: any, @Body() body: any) {
     return this.business.create(req.currentAccountId, body, req.currentUser.id, this.marketing(req));

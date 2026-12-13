@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
+import { connectionScope } from './company-scope';
 import { BusinessMailService } from './business-mail.service';
 import { mailConnector } from './mail/mail-registry';
 import { mailDigest } from './mail/mail-automation';
@@ -31,7 +32,7 @@ export class BusinessMailWatchService implements OnModuleInit, OnModuleDestroy {
     if (this.stopped || this.wakeups.has(row.id)) return;
     const timer = setTimeout(() => {
       this.wakeups.delete(row.id);
-      void this.mail.sync([row.account_id], row.id).then(result => {
+      void this.mail.sync(connectionScope(row), row.id).then(result => {
         if (result.has_more) this.wake(row, 1000);
       }).catch(() => {
         // Busy during a send/configuration is normal. The persisted polling cursor also catches gaps.
@@ -55,7 +56,7 @@ export class BusinessMailWatchService implements OnModuleInit, OnModuleDestroy {
         try {
           const context = await this.mail.watchContext(row);
           if (row.provider === 'smtp_imap' && !context.config.imap) continue;
-          const signature = mailDigest({ config: context.config, secrets: context.secrets, account: row.account_id });
+          const signature = mailDigest({ config: context.config, secrets: context.secrets, account: row.account_id, company: row.company_id });
           const current = this.watchers.get(row.id);
           if (current?.signature === signature) continue;
           if (current) { current.controller.abort(); this.watchers.delete(row.id); }

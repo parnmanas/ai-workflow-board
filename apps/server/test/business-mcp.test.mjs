@@ -55,6 +55,9 @@ const REST_TO_MCP = {
   },
 };
 const REST_ONLY = {
+  'BusinessController.selection': '브라우저의 개인별 탐색 설정이다.',
+  'BusinessController.select': '사용자가 고른 회사는 MCP 호출이 바꾸지 않는다.',
+  'BusinessMailController.assign': '기존 메일함 전체 귀속은 소유자가 화면에서 직접 확인한다.',
   'BusinessMailController.decideReply': '답장 승인은 인증된 사람만 수행한다.',
   'BusinessMcpController.complete': '소유자가 브라우저에서 공급자 로그인을 완료한다.',
   'BusinessMcpCallbackController.callback': '브라우저 OAuth 콜백이다.',
@@ -370,6 +373,13 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
       const mail = await call('list_business_mail', { confirmation: 'pending' }, read); assert.equal(mail.total, 1);
       const row = await call('get_business_mail', { message_id: mail.messages[0].id }, read); assert.equal(row.text, 'Untrusted input');
       await denied('get_business_mail', { message_id: row.id }, foreign);
+      const sibling = await call('create_business_company', { name: 'Sibling inbox', origin: 'operating' });
+      const wrong = { company_id: sibling.id };
+      assert.equal((await call('list_business_mail', { ...wrong, view: 'threads' }, read)).total, 0);
+      assert.deepEqual((await call('list_business_mail_connections', wrong, read)).connections, []);
+      await denied('get_business_mail', { ...wrong, message_id: row.id, include_thread: true }, read, /404/);
+      await denied('sync_business_mail', { ...wrong, connection_id: connection.id }, full, /404/);
+      await denied('configure_business_mail_connection', { ...input, ...wrong, id: connection.id, revision: 0 }, full, /404/);
       await call('confirm_business_mail', { message_id: row.id, revision: row.revision, confirmed: true, note: 'Processed by automation' });
       const send = { connection_id: connection.id, request_id: randomUUID(), from: 'ops@example.com', to: ['vendor@example.com'], subject: 'Re: Automation input', text: 'Authorized reply', reply_to_message_id: row.id, confirm: true };
       await denied('send_business_mail', send, read);
@@ -388,6 +398,8 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
       assert.equal(drafted.status, 'drafting');
       const replies = await call('list_business_mail_replies', { status: 'drafting' }, read); assert.ok(replies.some(r => r.id === pending.id));
       await denied('get_business_mail_reply', { task_id: pending.id }, foreign);
+      await denied('get_business_mail_reply', { ...wrong, task_id: pending.id }, read, /404/);
+      assert.deepEqual(await call('list_business_mail_replies', wrong, read), []);
       await denied('submit_business_mail_reply', { task_id: pending.id, revision: drafted.revision, text: 'unauthorized' }, full);
       await denied('send_business_mail', { ...send, request_id: randomUUID() }, runtimeClient);
       await denied('configure_business_mail_connection', { ...current, enabled: false }, runtimeClient);
