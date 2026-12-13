@@ -3,8 +3,8 @@ import type { SttProviderId, TtsProviderId, VoiceConfig } from '../voice-config'
 /**
  * 음성 공급자 계약(docs/voice-operator.md "공급자 인터페이스").
  *
- * 공급자 파일은 HTTP 모양만 안다 — 어느 공급자를 쓸지, 키가 있는지, 실패를 어떻게 보여 줄지는
- * VoiceService 가 정한다. `fetch` 를 주입받아 테스트가 실제 네트워크 없이 요청 모양을 고정한다.
+ * 각 공급자가 HTTP 또는 WebSocket 통신을 맡고 VoiceService 가 선택·설정·시간 제한을 관리한다.
+ * 테스트에서는 전송 함수를 주입해 외부 연결 없이 확인한다.
  */
 
 export interface ProviderContext {
@@ -12,6 +12,7 @@ export interface ProviderContext {
   fetch: typeof fetch;
   /** 실시간 API 를 쓰는 공급자용(Soniox). 테스트가 가짜를 끼운다. */
   WebSocket?: typeof WebSocket;
+  realtimeSocket?: typeof import('ws');
   signal?: AbortSignal;
 }
 
@@ -44,6 +45,8 @@ export interface TtsInput {
 export interface TtsOutput {
   audio: Buffer;
   contentType: string;
+  /** Usage estimate for an admin Lab run. Never include provider payloads. */
+  estimatedUsd?: number;
 }
 
 export interface VoiceOption {
@@ -65,6 +68,7 @@ export interface TtsProvider {
    */
   defaultVoice: string;
   missing(config: VoiceConfig): string | null;
+  modelError?(model: string, config: VoiceConfig): string | null;
   synthesize(input: TtsInput, ctx: ProviderContext): Promise<TtsOutput>;
   /** Raw signed little-endian 16-bit PCM, mono, 24 kHz. Body stays live until consumed/cancelled. */
   stream?(input: TtsInput, ctx: ProviderContext): Promise<ReadableStream<Uint8Array>>;

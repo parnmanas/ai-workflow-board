@@ -67,7 +67,7 @@ function setup(settings = TTS_READY, { missions = {}, steps = {}, admins = [] } 
     announcer.onModuleDestroy();
     activityEvents.removeListener('voice_announcement', onAnnounce);
   };
-  return { announcer, heard, synthCalls, teardown };
+  return { announcer, heard, voice, synthCalls, teardown };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
@@ -177,13 +177,29 @@ test('announcement audio: only its recipient, synthesised once', async (t) => {
   await flush();
   const [a] = heard;
   await assert.rejects(() => announcer.audio(a.id, 'someone-else'), (e) => e.status === 404);
-  const first = await announcer.audio(a.id, 'u1');
-  const second = await announcer.audio(a.id, 'u1');
+  const [first, second] = await Promise.all([announcer.audio(a.id, 'u1'), announcer.audio(a.id, 'u1')]);
+  assert.ok((await announcer.audio(a.id, 'u1')).audio.equals(first.audio));
   assert.equal(first.contentType, 'audio/mpeg');
   assert.ok(second.audio.equals(first.audio));
   assert.equal(synthCalls.length, 1);
   assert.equal(synthCalls[0].input, a.text);
   await assert.rejects(() => announcer.audio('nope', 'u1'), (e) => e.status === 404);
+});
+
+test('a failed shared clip is evicted without replay, retry or a different provider', async (t) => {
+  const { announcer, heard, voice, synthCalls, teardown } = setup();
+  t.after(teardown);
+  update('turn_failed', { status: 'error' });
+  await flush();
+  const fetch = voice.fetchImpl;
+  let failures = 0;
+  voice.fetchImpl = async () => { failures++; return new Response('failure', { status: 503 }); };
+  const request = () => announcer.audio(heard[0].id, 'u1');
+  await Promise.all([request(), request()].map(p => assert.rejects(p, e => e.status === 502)));
+  assert.equal(failures, 1);
+  voice.fetchImpl = fetch;
+  assert.equal((await request()).contentType, 'audio/mpeg');
+  assert.equal(synthCalls.length, 1);
 });
 
 test('English templates follow the configured language and keep counts honest', () => {

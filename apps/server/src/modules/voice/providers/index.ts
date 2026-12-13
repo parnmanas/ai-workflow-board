@@ -4,6 +4,7 @@ import { elevenLabsStt, elevenLabsTts } from './elevenlabs';
 import { googleTts } from './google';
 import { localStt, localTts } from './local';
 import { openAiStt, openAiTts } from './openai';
+import { openAiRealtimeTts } from './openai-realtime';
 import { sonioxStt } from './soniox';
 import { typecastTts } from './typecast';
 import type { SttProvider, TtsProvider } from './types';
@@ -22,5 +23,6 @@ export const TTS_PROVIDER_IMPLS: Record<TtsProviderId, TtsProvider> = {
   azure: azureTts,
   google: googleTts,
   openai: openAiTts,
+  'openai-realtime': openAiRealtimeTts,
   local: localTts,
 };

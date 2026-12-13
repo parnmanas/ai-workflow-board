@@ -1,7 +1,7 @@
 import type { VoiceConfig } from '../voice-config';
 import { audioBlob, audioFileName } from './audio-file';
 import type { SttProvider, TtsProvider } from './types';
-import { upstreamFailure } from './types';
+import { upstreamFailure, VoiceProviderError } from './types';
 
 /**
  * OpenAI 오디오 API — 그리고 같은 경로를 구현한 셀프호스팅 서버(vLLM · vLLM-Omni · speaches ·
@@ -60,9 +60,10 @@ export const openAiStt: SttProvider = {
 export const openAiTts: TtsProvider = {
   id: 'openai',
   defaultModel: 'gpt-4o-mini-tts',
-  // OpenAI 목소리는 언어와 무관하다 — 그래서 이 공급자만 기본 목소리를 둔다(OpenAI 권장 목소리).
   defaultVoice: 'marin',
   missing,
+  modelError: (model, config) => isOpenAiHosted(config) && model.startsWith('gpt-realtime')
+    ? 'Choose the OpenAI Realtime TTS provider for this model.' : null,
 
   async synthesize(input, ctx) {
     const res = await ctx.fetch(`${ctx.config.openaiBaseUrl}/audio/speech`, {
@@ -71,7 +72,12 @@ export const openAiTts: TtsProvider = {
       body: JSON.stringify({ model: input.model, input: input.text, voice: input.voice, response_format: 'mp3' }),
       signal: ctx.signal,
     });
-    if (!res.ok) throw await upstreamFailure('openai', res);
+    if (!res.ok) {
+      // Speech errors may contain the API key or a fragment of the source text.
+      await res.body?.cancel();
+      const reason = [401, 403].includes(res.status) ? 'check API key and permissions.' : 'speech request failed.';
+      throw new VoiceProviderError('openai', res.status, `openai ${res.status}: ${reason}`);
+    }
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
   },
 };

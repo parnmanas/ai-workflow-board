@@ -40,16 +40,30 @@ function audioBody(req: Request): { audio: Buffer; mimeType: string } {
   return { audio, mimeType: String(req.headers['content-type'] || 'application/octet-stream') };
 }
 
-async function sendAudio(res: Response, fn: () => Promise<{ audio: Buffer; contentType: string; provider: string }>) {
+async function sendAudio(res: Response, fn: (signal: AbortSignal) => Promise<{
+  audio: Buffer; contentType: string; provider: string; estimatedUsd?: number;
+}>, lab = false) {
+  const abort = new AbortController();
+  const onClose = () => abort.abort();
+  res.once('close', onClose);
   try {
-    const out = await fn();
+    const started = performance.now();
+    const out = await fn(abort.signal);
+    if (abort.signal.aborted) return;
+    if (lab) {
+      res.setHeader('X-Voice-Synthesis-Ms', Math.round(performance.now() - started));
+      if (out.estimatedUsd !== undefined) res.setHeader('X-Voice-Estimated-Usd', out.estimatedUsd);
+    }
     res.setHeader('Content-Type', out.contentType);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Voice-Provider', out.provider);
     return res.status(200).send(out.audio);
   } catch (err) {
+    if (abort.signal.aborted) return;
     if (err instanceof VoiceError) return res.status(err.status).json({ error: err.code, message: err.message });
     throw err;
+  } finally {
+    res.off('close', onClose);
   }
 }
 
@@ -124,7 +138,7 @@ export class VoiceController {
   /** `{ text }`(읽을 조각 하나) → 오디오 바이트. */
   @Post('speech')
   async speech(@Body() body: any, @Res() res: Response) {
-    return sendAudio(res, () => this.voice.synthesize(typeof body?.text === 'string' ? body.text : ''));
+    return sendAudio(res, (signal) => this.voice.synthesize(typeof body?.text === 'string' ? body.text : '', undefined, signal));
   }
 
   @Post('speech/stream')
@@ -242,11 +256,11 @@ export class VoiceLabController {
   @Post('speech')
   async speech(@Body() body: any, @Res() res: Response) {
     const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-    return sendAudio(res, () => this.voice.synthesize(str(body?.text) ?? '', {
+    return sendAudio(res, (signal) => this.voice.synthesize(str(body?.text) ?? '', {
       provider: str(body?.provider),
       voice: str(body?.voice),
       model: str(body?.model),
-    }));
+    }, signal), true);
   }
 }
 

@@ -14,7 +14,7 @@ import { decrypt } from '../../services/encryption.service';
  */
 
 export const STT_PROVIDERS = ['soniox', 'elevenlabs', 'openai', 'local'] as const;
-export const TTS_PROVIDERS = ['elevenlabs', 'typecast', 'azure', 'google', 'openai', 'local'] as const;
+export const TTS_PROVIDERS = ['elevenlabs', 'typecast', 'azure', 'google', 'openai', 'openai-realtime', 'local'] as const;
 export type SttProviderId = typeof STT_PROVIDERS[number];
 export type TtsProviderId = typeof TTS_PROVIDERS[number];
 export type VoiceProviderId = SttProviderId | TtsProviderId;
@@ -24,7 +24,7 @@ export type LiveProvider = typeof LIVE_PROVIDERS[number];
 const setting = (description: string, default_value = '', is_secret = false) => ({ description, default_value, is_secret });
 
 /** 키를 가진 공급자 — Voice lab 이 비교할 수 있는 대상. */
-export const KEYED_PROVIDERS = ['soniox', 'elevenlabs', 'typecast', 'azure', 'google', 'openai', 'local'] as const;
+export const KEYED_PROVIDERS = ['soniox', 'elevenlabs', 'typecast', 'azure', 'google', 'openai', 'openai-realtime', 'local'] as const;
 export type KeyedProviderId = typeof KEYED_PROVIDERS[number];
 
 export const VOICE_SETTING_DEFINITIONS: Record<string, { description: string; is_secret: boolean; default_value: string }> = {
@@ -119,6 +119,9 @@ export const VOICE_SETTING_DEFINITIONS: Record<string, { description: string; is
     is_secret: false,
     default_value: 'https://api.openai.com/v1',
   },
+  'voice.openai_realtime.api_key': setting('OpenAI Realtime TTS key. If blank, uses the OpenAI audio key only for the official API URL.', '', true),
+  'voice.openai_realtime.model': setting('OpenAI Realtime TTS model. Blank uses gpt-realtime-2.1-mini.'),
+  'voice.openai_realtime.voice': setting('OpenAI Realtime TTS voice. Blank uses marin.'),
   'voice.local.base_url': {
     description: 'Base URL of the self-hosted voice server (awb-voice-server on ragnar, OpenAI-compatible), e.g. http://192.168.0.6:8410/v1',
     is_secret: false,
@@ -164,13 +167,16 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
   };
   const openaiBaseUrl = (get('voice.openai.base_url').trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const openaiKey = get('voice.openai.api_key');
+  const officialAudioKey = openaiBaseUrl === 'https://api.openai.com/v1' ? openaiKey : '';
+  const ttsProvider = get('voice.tts.provider').trim().toLowerCase() || 'none';
+  const ttsSettings = ttsProvider === 'openai-realtime' ? 'voice.openai_realtime' : 'voice.tts';
   const elevenlabsKey = get('voice.elevenlabs.api_key');
   const liveProvider = LIVE_PROVIDERS.find((id) => id === get('voice.live.provider')) ?? 'none';
   const monthlyCallLimit = Number(get('voice.phone.monthly_call_limit'));
   return {
     live: {
       provider: liveProvider,
-      openaiKey: get('voice.live.openai.api_key') || (openaiBaseUrl === 'https://api.openai.com/v1' ? openaiKey : ''),
+      openaiKey: get('voice.live.openai.api_key') || officialAudioKey,
       geminiKey: get('voice.live.gemini.api_key'),
       elevenlabsKey,
       elevenlabsAgentId: get('voice.live.elevenlabs.agent_id').trim(),
@@ -196,9 +202,9 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
       terms: list(get('voice.stt.terms')),
     },
     tts: {
-      provider: get('voice.tts.provider').trim().toLowerCase() || 'none',
-      model: get('voice.tts.model').trim(),
-      voice: get('voice.tts.voice').trim(),
+      provider: ttsProvider,
+      model: get(`${ttsSettings}.model`).trim(),
+      voice: get(`${ttsSettings}.voice`).trim(),
     },
     keys: {
       soniox: get('voice.soniox.api_key'),
@@ -207,6 +213,7 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
       azure: get('voice.azure.api_key'),
       google: get('voice.google.api_key'),
       openai: openaiKey,
+      'openai-realtime': get('voice.openai_realtime.api_key') || officialAudioKey,
       local: get('voice.local.api_key'),
     },
     azureRegion: get('voice.azure.region').trim(),

@@ -105,6 +105,7 @@ export class VoiceService {
   /** 테스트가 실제 네트워크 대신 끼워 넣는다. */
   fetchImpl: typeof fetch = (input, init) => fetch(input, init);
   webSocketImpl: typeof WebSocket | undefined = undefined;
+  realtimeSocket: ProviderContext['realtimeSocket'];
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -116,7 +117,7 @@ export class VoiceService {
   }
 
   private context(config: VoiceConfig, signal?: AbortSignal): ProviderContext {
-    return { config, fetch: this.fetchImpl, WebSocket: this.webSocketImpl, signal };
+    return { config, fetch: this.fetchImpl, WebSocket: this.webSocketImpl, realtimeSocket: this.realtimeSocket, signal };
   }
 
   private resolveStt(config: VoiceConfig, providerId: string): SttProvider {
@@ -169,6 +170,8 @@ export class VoiceService {
       tts: {
         ...this.engineStatus(() => {
           const provider = this.resolveTts(config, config.tts.provider);
+          const error = provider.modelError?.(config.tts.model || provider.defaultModel, config);
+          if (error) throw new VoiceError(409, 'voice_tts_invalid_model', error);
           // 목소리가 없으면 첫 낭독에서야 실패한다 — 그 전에 "준비 안 됨" 으로 보인다.
           if (!config.tts.voice && !provider.defaultVoice) {
             throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice (voice.tts.voice).`);
@@ -375,7 +378,7 @@ export class VoiceService {
   }
 
   /** 읽을 문장 → 소리. 입력은 이미 speakable 을 거친 조각이라고 본다(여기서 다시 다듬지 않는다). */
-  async synthesize(text: string, override?: { provider?: string; voice?: string; model?: string }): Promise<{ audio: Buffer; contentType: string; provider: string }> {
+  async synthesize(text: string, override?: { provider?: string; voice?: string; model?: string }, signal?: AbortSignal) {
     const clean = (text || '').trim();
     if (!clean) throw new VoiceError(400, 'voice_text_empty', 'Nothing to say — the text is empty.');
     if (clean.length > MAX_SPEECH_TEXT_CHARS) {
@@ -388,13 +391,16 @@ export class VoiceService {
     const sameAsConfigured = providerId === config.tts.provider;
     const voice = override?.voice || (sameAsConfigured ? config.tts.voice : '') || provider.defaultVoice;
     const model = override?.model || (sameAsConfigured ? config.tts.model : '') || provider.defaultModel;
+    const error = provider.modelError?.(model, config);
+    if (error) throw new VoiceError(409, 'voice_tts_invalid_model', error);
     if (!voice) {
       throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice (voice.tts.voice).`);
     }
-    const out = await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, (signal) => provider.synthesize(
-      { text: clean, model, voice, languages: config.stt.languages },
-      this.context(config, signal),
-    ));
+    const out = await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, (timeout) => {
+      const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      lifetime.throwIfAborted();
+      return provider.synthesize({ text: clean, model, voice, languages: config.stt.languages }, this.context(config, lifetime));
+    }, signal);
     if (!out.audio?.length) throw new VoiceError(502, 'voice_tts_empty', `${provider.id} returned no audio.`);
     return { ...out, provider: provider.id };
   }
@@ -408,12 +414,13 @@ export class VoiceService {
       provider.listVoices!(config.stt.languages, this.context(config, signal)));
   }
 
-  private async callUpstream<T>(provider: string, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async callUpstream<T>(provider: string, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await run(controller.signal);
     } catch (err: any) {
+      caller?.throwIfAborted();
       if (err instanceof VoiceError) throw err;
       if (err instanceof VoiceProviderError) {
         this.logService.warn('Voice', err.message, { provider, upstream_status: err.upstreamStatus });

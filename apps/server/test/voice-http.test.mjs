@@ -19,6 +19,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { once } from 'node:events';
+import WebSocket, { WebSocketServer } from 'ws';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createUser, createAccount, createAgent } from './helpers/fixtures.mjs';
 import { openSseStream } from './helpers/sse-listener.mjs';
@@ -359,4 +361,65 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
   assert.equal((await call(profileUrl, { method: 'DELETE', headers: secondAuth })).status, 200);
   assert.equal((await call(profileUrl, { headers: adminAuth })).body.enrolled, true, 'another user cannot delete this profile');
   assert.equal((await call(profileUrl, { method: 'DELETE', headers: adminAuth })).body.enrolled, false);
+  await t.test('Realtime is opt-in, returns MP3 over REST, and cancels on HTTP disconnect', { timeout: 15000 }, async t => {
+    const { VoiceService } = await import('../dist/modules/voice/voice.service.js');
+    const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await once(upstream, 'listening');
+    t.after(() => {
+      for (const client of upstream.clients) client.terminate();
+      upstream.close();
+    });
+    const service = app.get(VoiceService);
+    service.realtimeSocket = class extends WebSocket {
+      constructor(url, options) {
+        assert.equal(url, 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+        super('ws://127.0.0.1:' + upstream.address().port, options);
+      }
+    };
+    t.after(() => { service.realtimeSocket = undefined; });
+    const started = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    const received = [];
+    upstream.on('connection', (socket, request) => {
+      const send = data => socket.send(JSON.stringify(data));
+      send({ type: 'session.created' });
+      socket.on('message', data => {
+        const event = JSON.parse(data.toString());
+        if (event.type === 'response.cancel') return cancelled.resolve(event.response_id);
+        received.push([request.headers.authorization, event.response.audio.output.voice]);
+        send({ type: 'response.created', response: { id: 'reading' } });
+        send({ type: 'response.output_audio.delta', response_id: 'reading', delta: Buffer.alloc(4800).toString('base64') });
+        if (received.length === 3) return started.resolve();
+        send({ type: 'response.output_audio.done', response_id: 'reading' });
+        send({ type: 'response.done', response: { id: 'reading', status: 'completed', usage: {
+          input_token_details: { text_tokens: 100 }, output_token_details: { audio_tokens: 2, text_tokens: 5 },
+        } } });
+      });
+    });
+    const headers = { ...adminAuth, ...json };
+    const save = settings => call(base + '/api/admin/settings', { method: 'PATCH', headers, body: JSON.stringify({ settings }) });
+    const speak = (path, input, signal) => call(base + '/api/voice/' + path, { method: 'POST', headers, signal,
+      body: JSON.stringify({ text: 'Test', ...input }) });
+    assert.equal((await save({ 'voice.openai_realtime.api_key': 'synthetic-test-key', 'voice.openai_realtime.voice': 'cedar' })).status, 200);
+    assert.ok(!(await call(base + '/api/admin/settings', { headers })).buf.includes('synthetic-test-key'));
+    const lab = await speak('lab/speech', { provider: 'openai-realtime', voice: 'marin' });
+    assert.equal(lab.status, 200);
+    assert.ok(Number(lab.headers.get('x-voice-estimated-usd')) > 0);
+    assert.ok(lab.headers.has('x-voice-synthesis-ms'));
+    assert.equal((await call(base + '/api/voice/config', { headers })).body.tts.provider, 'local');
+    assert.equal((await save({ 'voice.tts.provider': 'openai-realtime' })).status, 200);
+    const speech = await speak('speech');
+    assert.equal(speech.status, 200);
+    assert.equal(speech.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(speech.headers.get('cache-control'), 'no-store');
+    assert.ok(!speech.headers.has('x-voice-estimated-usd'));
+    assert.equal(speech.buf.readUInt16BE(0) & 0xfffe, 0xfff2);
+    assert.deepEqual(received, [['Bearer synthetic-test-key', 'marin'], ['Bearer synthetic-test-key', 'cedar']]);
+    const controller = new AbortController();
+    const pending = speak('speech', {}, controller.signal);
+    await started.promise;
+    controller.abort();
+    await assert.rejects(pending, e => e.name === 'AbortError');
+    assert.equal(await cancelled.promise, 'reading');
+  });
 });
