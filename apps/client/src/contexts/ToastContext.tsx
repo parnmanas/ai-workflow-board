@@ -10,6 +10,7 @@ import {
 
 interface Toast {
   id: number;
+  durationMs: number;
   message: string;
   type: 'success' | 'error' | 'info';
   /** Optional click target — set for notification toasts so the toast is a
@@ -100,17 +101,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     options?: ToastOptions,
   ) => {
     const id = ++nextIdRef.current;
-    setToasts(prev => [...prev, { id, message, type, onClick: options?.onClick }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, options?.durationMs ?? 4000);
+    setToasts(prev => [...prev, { id, message, type, onClick: options?.onClick, durationMs: options?.durationMs ?? 4000 }]);
   }, []);
-
-  const typeStyles: Record<string, { border: string; color: string }> = {
-    success: { border: tokens.colors.successLight, color: tokens.colors.successLight },
-    error: { border: tokens.colors.danger, color: tokens.colors.danger },
-    info: { border: tokens.colors.info, color: tokens.colors.info },
-  };
+  const dismiss = useCallback((id: number) => setToasts(prev => prev.filter(t => t.id !== id)), []);
 
   return (
     <ToastContext.Provider value={{ showToast, muted, toggleMute, playNotifySound }}>
@@ -120,45 +113,99 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         display: 'flex', flexDirection: 'column', gap: 8,
         pointerEvents: 'none',
       }}>
-        {/* Toast list */}
-        {toasts.map(toast => {
-          const s = typeStyles[toast.type] || typeStyles.info;
-          const clickable = !!toast.onClick;
-          const dismiss = () => setToasts(prev => prev.filter(t => t.id !== toast.id));
-          return (
-            <div
-              key={toast.id}
-              role={clickable ? 'button' : undefined}
-              tabIndex={clickable ? 0 : undefined}
-              onClick={clickable ? () => { toast.onClick?.(); dismiss(); } : undefined}
-              onKeyDown={clickable ? (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toast.onClick?.();
-                  dismiss();
-                }
-              } : undefined}
-              style={{
-                padding: '10px 16px', borderRadius: tokens.radii.lg,
-                background: tokens.colors.surfaceCard, border: `1px solid ${s.border}`,
-                color: s.color, fontSize: '13px', fontWeight: 500,
-                boxShadow: tokens.shadows.dropdown,
-                maxWidth: 360, pointerEvents: 'auto',
-                cursor: clickable ? 'pointer' : 'default',
-                textAlign: 'left',
-              }}
-            >
-              {toast.type === 'error' && '\u26A0 '}
-              {toast.type === 'success' && '\u2713 '}
-              {toast.message}
-            </div>
-          );
-        })}
+        {toasts.map(toast => <ToastItem key={toast.id} toast={toast} dismiss={dismiss} />)}
       </div>
     </ToastContext.Provider>
   );
 }
 
+
+function ToastItem({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => void }) {
+  const color = { success: tokens.colors.successLight, error: tokens.colors.danger, info: tokens.colors.info }[toast.type];
+  const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
+  const dragged = useRef(false);
+  const [offset, setOffset] = useState<number | null>(null);
+  const held = offset !== null;
+
+  useEffect(() => {
+    if (held) return;
+    const timer = setTimeout(() => dismiss(toast.id), toast.durationMs);
+    return () => clearTimeout(timer);
+  }, [dismiss, toast, held]);
+
+  function activate() {
+    toast.onClick?.();
+    dismiss(toast.id);
+  }
+
+  function track(event: React.PointerEvent<HTMLDivElement>, finish = false) {
+    const start = pointer.current;
+    if (!start || start.id !== event.pointerId) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    // Suppress the synthetic click even when a short drag springs back.
+    if (Math.hypot(dx, dy) > 8) dragged.current = true;
+    const horizontal = dragged.current && Math.abs(dx) > Math.abs(dy);
+    if (!finish) {
+      setOffset(horizontal ? dx : 0);
+      return;
+    }
+    pointer.current = null;
+    setOffset(null);
+    const threshold = Math.min(64, Math.max(36, event.currentTarget.offsetWidth / 4));
+    if (horizontal && Math.abs(dx) >= threshold) dismiss(toast.id);
+  }
+
+  function cancel(event: React.PointerEvent<HTMLDivElement>) {
+    if (pointer.current?.id !== event.pointerId) return;
+    pointer.current = null;
+    dragged.current = true;
+    setOffset(null);
+  }
+
+  return (
+    <div
+      role={toast.onClick ? 'button' : undefined}
+      tabIndex={toast.onClick ? 0 : undefined}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0 || pointer.current) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        dragged.current = false;
+        setOffset(0);
+      }}
+      onPointerMove={event => track(event)}
+      onPointerUp={event => track(event, true)}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
+      onClick={toast.onClick ? event => {
+        if (!dragged.current || event.detail === 0) activate();
+      } : undefined}
+      onKeyDown={toast.onClick ? event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate();
+        }
+      } : undefined}
+      style={{
+        padding: '10px 16px', borderRadius: tokens.radii.lg,
+        background: tokens.colors.surfaceCard, border: '1px solid ' + color,
+        color, fontSize: '13px', fontWeight: 500,
+        boxShadow: tokens.shadows.dropdown,
+        maxWidth: 360, pointerEvents: 'auto',
+        cursor: toast.onClick ? 'pointer' : 'default', textAlign: 'left',
+        touchAction: 'pan-y pinch-zoom', userSelect: 'none',
+        transform: offset ? 'translateX(' + offset + 'px)' : undefined,
+        opacity: Math.max(0.25, 1 - Math.abs(offset ?? 0) / 180),
+        transition: held ? 'none' : 'transform 140ms ease-out, opacity 140ms ease-out',
+      }}
+    >
+      {toast.type === 'error' && '\u26A0 '}
+      {toast.type === 'success' && '\u2713 '}
+      {toast.message}
+    </div>
+  );
+}
 
 /**
  * Lives in the application header so it never covers a composer action.

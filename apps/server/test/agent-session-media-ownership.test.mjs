@@ -118,6 +118,73 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
     assert.equal(otherStream.snapshot().some(frame => frame.event === 'agent_session_request'), false);
   });
 
+  await t.test('HTML media is scoped to a login, report, host and exact file, including byte ranges', async () => {
+    const route = base + sessionPath + '/report-media';
+    const open = (auth, assets = ['images/a.png', 'movie.webm']) => fetch(route, {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report: './out/index.html', assets }),
+    });
+    const before = requests.length;
+    assert.equal((await open(strangerHeaders)).status, 403);
+    for (const name of ['../x.png', 'a/%2e%2e/a.png', '/x.png', 'file:///x.png', 'a.html']) {
+      assert.equal((await open(headers, [name])).status, 400);
+    }
+    const issued = await open(headers);
+    assert.equal(issued.status, 201);
+    const { id, files } = await issued.json();
+    assert.equal(files.length, 2);
+    assert.match(id, /^[a-f0-9]{48}$/);
+    const url = (id, file) => base + '/api/agent-sessions/report-media/' + id + '/' + file;
+    const image = url(id, files[0]);
+    const video = url(id, files[1]);
+    assert.equal((await fetch(url(id, 'movie.webm'))).status, 404);
+    assert.equal((await fetch(image, { headers: strangerHeaders })).status, 404);
+    assert.equal((await fetch(video, { headers: { 'Sec-Fetch-Dest': 'document' } })).status, 404);
+    assert.equal((await fetch(video, { headers: { Range: 'bytes=7-5' } })).status, 416);
+    assert.equal(requests.length, before);
+
+    async function respond(name, offset, length, bytes, mime, size = bytes.length) {
+      const { data: frame } = await stream.waitFor('agent_session_request',
+        event => event.payload.op === 'report_media' && event.payload.image_path === name && event.payload.offset === offset);
+      const rpc = frame.payload;
+      assert.equal(frame.scope.account_id, account.id);
+      assert.equal(rpc.account_id, account.id);
+      assert.equal(rpc.session_id, 'native:media-test');
+      assert.equal(rpc.report_path, './out/index.html');
+      assert.equal(rpc.length, length);
+      const reply = await post('/api/agent/sessions/rpc/' + rpc.request_id, managerKey, {
+        manager_id: managerId, ok: true,
+        result: { base64: bytes.toString('base64'), mime_type: mime, size, offset, mtime_ms: 5 },
+      });
+      assert.equal(reply.status, 200, await reply.text());
+    }
+    const imagePending = fetch(image, { headers: { 'Sec-Fetch-Dest': 'image' } });
+    const chunk = 2 * 1024 * 1024;
+    await respond('images/a.png', 0, chunk, png, 'image/png');
+    const photo = await imagePending;
+    assert.equal(photo.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.equal(photo.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), png);
+    const pending = fetch(video, { headers: { 'Sec-Fetch-Dest': 'video', Range: 'bytes=5-12' } });
+    await respond('movie.webm', 5, 8, Buffer.alloc(8, 1), 'video/webm', 20);
+    const partial = await pending;
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('content-range'), 'bytes 5-12/20');
+    assert.deepEqual(Buffer.from(await partial.arrayBuffer()), Buffer.alloc(8, 1));
+    const body = fetch(video, { headers: { Range: 'bytes=0-' } }).then(res => res.arrayBuffer());
+    await respond('movie.webm', 0, chunk, Buffer.alloc(chunk), 'video/webm', chunk + 3);
+    await respond('movie.webm', chunk, 3, Buffer.from('end'), 'video/webm', chunk + 3);
+    assert.equal(Buffer.from(await body).subarray(chunk).toString(), 'end');
+
+    assert.equal((await fetch(route + '/' + id, { method: 'DELETE', headers })).status, 204);
+    assert.equal((await fetch(image)).status, 404);
+    const login = app.get(AuthService).createSession(owner.id);
+    const second = await (await open({ Authorization: 'Bearer ' + login })).json();
+    app.get(AuthService).destroySession(login);
+    assert.equal((await fetch(url(second.id, second.files[0]))).status, 403);
+    assert.equal(otherStream.snapshot().some(frame => frame.event === 'agent_session_request'), false);
+  });
+
   for (const sample of [samples[0], samples[2], samples[5]]) {
     await t.test(`${sample.op} keeps ownership when redelivered after reconnect`, async () => {
       stream.close();

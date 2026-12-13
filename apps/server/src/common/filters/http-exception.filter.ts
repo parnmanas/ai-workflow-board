@@ -1,7 +1,7 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
 import { LogService } from '../../services/log.service';
-import { SESSION_WORKSPACE_FILES_ROUTE } from '../types/agent-sessions';
+import { SESSION_WORKSPACE_FILES_ROUTE, SESSION_REPORT_MEDIA_ROUTE } from '../types/agent-sessions';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -51,7 +51,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
     // OAuth callbacks can carry a Google code and state even on an upstream failure.
     // A parser or DB error can contain submitted data. Keep personal site-access diagnostics opaque.
     let url = originalUrl;
-    if (SESSION_WORKSPACE_FILES_ROUTE.test(originalUrl)) {
+    if (SESSION_REPORT_MEDIA_ROUTE.test(originalUrl)) {
+      message = 'Report media request failed';
+      stack = '';
+      url = '/api/agent-sessions/report-media';
+    } else if (SESSION_WORKSPACE_FILES_ROUTE.test(originalUrl)) {
       message = 'Workspace file request failed';
       stack = '';
       url = '/api/agent-sessions/workspace-files';

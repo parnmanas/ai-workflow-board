@@ -42,7 +42,7 @@ import type { InterruptedAgentSession } from './restart-resume.js';
 import { log } from './logging.js';
 import { terminateDetachedProcessTree } from './process-tree.js';
 import { checkSessionProgress, type ProgressCheckResult } from './session-progress.js';
-import { LocalImageError, readLocalImage, readLocalVideoChunk } from './session-local-image.js';
+import { LocalImageError, readLocalImage, readLocalVideoChunk, readReportMedia } from './session-local-image.js';
 import { FsBrowser, type FsBrowserSection } from './fs-browser.js';
 import { workspaceFiles, type WorkspaceFileRequest } from './session-workspace-files.js';
 import {
@@ -89,7 +89,7 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check';
   web_preview?: LocalWebRequest;
   /** project_check — the host's registered project folders, and whether to ask remotes for their branch tips (project-check.ts). */
   project_check?: { folders?: ProjectCheckFolderInput[]; remote?: boolean; session_days?: number };
@@ -116,6 +116,7 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   history_page_bytes?: number;
   /** local_image · local_video — 에이전트가 답에 적은 미리보기 파일 경로(`![alt](path)` 이미지·html·md·영상). 상대 경로는 세션 cwd 기준. */
   image_path?: string;
+  report_path?: string;
   /** local_video — 읽을 조각의 시작 바이트와 최대 길이(매니저가 조각 상한으로 다시 자른다). */
   offset?: number;
   length?: number;
@@ -916,6 +917,7 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result });
           return;
         }
+        case 'report_media':
         case 'workspace_list':
         case 'workspace_upload': {
           if (!request.account_id || request.account_id !== this.#config.account_id
@@ -926,6 +928,11 @@ export class AgentSessionRunner {
           const live = this.#live.get(this.#key(cli, sessionId));
           const cwd = live?.cwd || (await this.#store.readSessionInfo(cli, sessionId)).session?.cwd;
           if (!cwd) throw Object.assign(new Error('Session working directory unavailable.'), { code: 'not_found' });
+          if (request.op === 'report_media') {
+            const result = await readReportMedia(request.report_path || '', request.image_path || '', cwd, request.offset, request.length);
+            await this.#reply(requestId, op, { ok: true, result });
+            return;
+          }
           this.#workspaceBrowser ??= new FsBrowser(this.#config, this.#config.fs_browser as FsBrowserSection | undefined);
           const result = await workspaceFiles(cwd, this.#workspaceBrowser, request.op, request);
           await this.#reply(requestId, op, { ok: true, result });

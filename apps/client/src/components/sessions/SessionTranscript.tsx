@@ -1,3 +1,4 @@
+import { reportPreview, type OpenReportMedia } from './reportMedia';
 import { queueSessionMedia } from './sessionMediaQueue';
 import { getLocaleTag } from '../../i18n/core';
 import { t as translate, getLocale } from '../../i18n/core';
@@ -38,6 +39,7 @@ export interface SessionTranscriptProps {
    *  그 장비에서 읽어 준다(Codex 데스크톱 앱이 같은 마크다운을 자기 장비 파일로 그리는 것의 원격판).
    *  안 넘기면 그 자리에 경로만 보인다. */
   loadLocalImage?: LocalImageLoader;
+  openReportMedia?: OpenReportMedia;
   /** 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`) → 바이트. 매니저가 조각으로 읽어 주는 것을 끝까지
    *  모은다 — 전사는 진행률을 보이고, 떠나면 `signal` 로 멈춘다. 안 넘기면 그 자리에 경로만 보인다. */
   loadLocalVideo?: LocalVideoLoader;
@@ -335,7 +337,7 @@ interface SessionGalleryItem extends MediaLightboxItem {
   localOriginal?: string;
 }
 
-function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: (key: string, item: SessionGalleryItem) => void; openMedia?: (key: string) => void; webPreviewPath?: string }) {
+function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; openReportMedia?: OpenReportMedia; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: (key: string, item: SessionGalleryItem) => void; openMedia?: (key: string) => void; webPreviewPath?: string }) {
   useLocale();
   // 원격 영상 링크(맨 URL 포함)는 글 안에 둔 채 바로 아래에 썸네일을 붙인다 — 링크를 카드로 떼면 목록이 끊긴다.
   const renderLink = useCallback<MarkdownLinkRenderer>(
@@ -354,7 +356,7 @@ function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPr
     () => splitMarkdownImages(text).map((seg, i) => {
       if (seg.kind === 'text') return <Markdown key={i} text={seg.text} renderLink={renderLink} />;
       if (seg.kind === 'file') {
-        return <MarkdownFile key={i} alt={seg.alt} target={seg.target} fileKind={seg.fileKind} loadLocalFile={loadLocalImage} />;
+        return <MarkdownFile key={i} alt={seg.alt} target={seg.target} fileKind={seg.fileKind} loadLocalFile={loadLocalImage} openReportMedia={openReportMedia} />;
       }
       if (seg.kind === 'video') {
         return (
@@ -373,7 +375,7 @@ function AssistantBlock({ text, loadLocalImage, loadLocalVideo, loadLocalVideoPr
       }
       return <MarkdownImage key={i} alt={seg.alt} target={seg.target} source={seg.source} original={seg.original} loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />;
     }),
-    [text, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
+    [text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
   );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
@@ -1170,10 +1172,6 @@ function downloadName(target: string, fallbackExt: string): string {
   return `preview.${fallbackExt}`;
 }
 
-// srcDoc inherits the page's CSP. Constrain the report further before parsing
-// any file content, including resource URLs relative to the AWB page.
-const HTML_PREVIEW_HEAD = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`;
-
 /**
  * 에이전트 답 속의 로컬 html/md 미리보기(`![결과](./report.html)`, `[보고서](./notes.md)`).
  * 이미지와 같은 통(`local_image` RPC)으로 바이트를 받아 그 자리에서 펼친다.
@@ -1190,7 +1188,9 @@ function MarkdownFile({
   target,
   fileKind,
   loadLocalFile,
+  openReportMedia,
 }: {
+  openReportMedia?: OpenReportMedia;
   alt: string;
   target: string;
   fileKind: 'html' | 'markdown';
@@ -1214,9 +1214,18 @@ function MarkdownFile({
     void (async () => {
       try {
         const blob = await queueSessionMedia(() => loadLocalFile(filePath, controller.signal), controller.signal);
-        const text = await blob.text();
+        let text = await blob.text();
         if (revoked) return;
         if (fileKind === 'html') {
+          const original = text;
+          try {
+            text = await reportPreview(original, filePath, openReportMedia, controller.signal);
+          } catch {
+            if (revoked) return;
+            // A disconnected or older server must not hide the report itself.
+            text = await reportPreview(original, filePath, undefined, controller.signal);
+          }
+          if (revoked) return;
           objectUrl = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
         }
         setFile({ text, downloadUrl: objectUrl });
@@ -1229,7 +1238,7 @@ function MarkdownFile({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [filePath, fileKind, loadLocalFile, near]);
+  }, [filePath, fileKind, loadLocalFile, openReportMedia, near]);
 
   const label = fileKind === 'html' ? 'HTML' : translate('Markdown');
   const caption = (
@@ -1259,7 +1268,7 @@ function MarkdownFile({
     return (
       <figure data-block="markdown-file" style={{ margin: '6px 0', whiteSpace: 'normal' }}>
         <iframe
-          srcDoc={HTML_PREVIEW_HEAD + file.text}
+          srcDoc={file.text}
           sandbox=""
           referrerPolicy="no-referrer"
           title={alt || target}
@@ -1677,7 +1686,7 @@ function VideoLink({
   );
 }
 
-export default function SessionTranscript({ blocks, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, webPreviewPath }: SessionTranscriptProps) {
+export default function SessionTranscript({ blocks, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, webPreviewPath }: SessionTranscriptProps) {
   useLocale();
   // A question tool also emits an elicitation form. Show one card and retain
   // the linked tool's input/result in its details, regardless of arrival order.
@@ -1742,7 +1751,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
           case 'automatic_prompt':
             return <AutomaticPromptBlock key={block.key} text={block.text} />;
           case 'assistant':
-            return <AssistantBlock key={block.key} text={block.text} loadLocalImage={loadLocalImage} loadLocalVideo={loadLocalVideo} loadLocalVideoPreview={loadLocalVideoPreview} registerMedia={registerMedia} openMedia={openMedia} webPreviewPath={webPreviewPath} />;
+            return <AssistantBlock key={block.key} text={block.text} openReportMedia={openReportMedia} loadLocalImage={loadLocalImage} loadLocalVideo={loadLocalVideo} loadLocalVideoPreview={loadLocalVideoPreview} registerMedia={registerMedia} openMedia={openMedia} webPreviewPath={webPreviewPath} />;
           case 'reasoning':
             return <ReasoningBlock key={block.key} text={block.text} />;
           case 'tool':

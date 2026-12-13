@@ -151,6 +151,8 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
   Send/Cancel은 그 아래 행으로 내려간다. 사이드바나 Artifact 패널로 본문이 좁아져도
   같은 배치를 적용한다. 실행 중 입력도 계속 가능하며 Send 가 진행 중인 턴에 바로 넣는다([턴 중 입력](#턴-중-입력-steering)).
 - 알림 음소거 벨은 상단에 있다. 하단 전송 버튼을 가리지 않는다.
+- AWB 하단에 뜨는 알림은 왼쪽이나 오른쪽으로 밀어 하나씩 닫는다. 짧게 끌었다 놓으면 제자리로 돌아온다.
+  링크가 있는 알림은 탭하거나 키보드로 Enter 또는 Space를 누르면 대상 화면을 연다. 밀어서 닫아도 작업 제안은 그대로 남는다.
 - 브라우저의 동적 높이와 visual viewport 변화를 따라 입력 영역을 배치한다.
   모바일 입력 글자 크기는 16px로 유지하고, 사용자의 확대/축소는 제한하지 않는다.
 
@@ -766,7 +768,7 @@ tool 결과 이미지(PNG 를 Read 한 경우)도 같은 모양으로 변환된�
    쓰기 완료 전에 화면이 요청할 수 있으므로 `readStoredImage` 가 그 약속을 기다린다.
 3. 화면은 `GET /api/agent-sessions/hosts/:managerId/:cli/sessions/:sessionId/image/:ref` 로
    바이트를 받는다. 서버는 `image` RPC 로 매니저에서 읽어 와 **저장하지 않고** 흘려보낸다.
-   `image`·`local_image`·`local_video` 를 포함한 모든 세션 RPC payload 에 검증된 Host 소유 `account_id` 를
+   `image`·`local_image`·`local_video`·`report_media`를 포함한 모든 세션 RPC payload 에 검증된 Host 소유 `account_id` 를
    반드시 싣는다. SSE envelope 에만 소유권이 있으면 매니저는 빈 payload 소유권을 거절한다.
    재연결 재전송도 같은 계정을 유지한다(`test/agent-session-media-ownership.test.mjs`).
 4. 클라이언트는 그 응답을 **Blob URL** 로 바꿔 `<img>` 에 쓴다. `<img src>` 는 Authorization
@@ -838,10 +840,29 @@ html/md 보고서(`[결과](./report.html)`, `![결과](./notes.md)` — `!` 유
 4. 응답은 `Cache-Control: no-store` — `image/:ref` 와 달리 내용 주소가 아니다. 같은 경로의 파일은
    다시 그려질 수 있고, Codex 앱은 경로로 캐시해 덮어쓴 스크린샷을 옛 그림으로 보여 준 버그가 있었다.
 5. 화면(`SessionTranscript`)은 호스트에서 받은 HTML을 `sandbox=""` iframe의 `srcDoc`으로 표시한다.
-   보고서에 포함된 본문, 인라인 스타일, 데이터 URI 이미지를 볼 수 있다. 스크립트 실행과 외부 리소스 요청은
-   차단하며, 다운로드 링크는 원본 파일을 저장한다. HTML·Markdown 링크의 쿼리와 프래그먼트는 호스트에 보낼
-   파일 경로에서 제외한다. Markdown은 텍스트로 받아 카드에 그린다. 서버는 `text/html` 응답에도
-   `Content-Security-Policy: sandbox`를 적용한다.
+   스크립트 실행과 외부 리소스 요청은 차단한다. 다운로드 링크는 원본 HTML만 저장한다.
+   HTML·Markdown 링크의 쿼리와 프래그먼트는 호스트에 보낼 파일 경로에서 제외한다. Markdown은 텍스트로 받아
+   카드에 그린다. 서버는 `text/html` 응답에도 `Content-Security-Policy: sandbox`를 적용한다.
+
+#### HTML 보고서에 이미지와 영상 넣기
+
+`[보고서](./out/report.html)`을 세션 답에 적었다면 아래 두 파일은 호스트의 `out/images/`와 `out/videos/`에 둔다.
+
+```html
+<img src="./images/chart.png" alt="월별 실적">
+<video controls poster="images/chart.png" src="videos/demo.mp4"></video>
+```
+
+- HTML 파일과 같은 폴더 또는 그 아래의 상대 경로를 쓴다. `picture`와 `srcset`, 영상의 `source`와 `poster`,
+  `style` 속성 및 `<style>`의 배경 이미지도 지원한다. 외부 CSS 파일은 불러오지 않는다.
+- 보고서당 최대 256개를 읽는다. 그림은 PNG·JPEG·GIF·WebP·BMP·AVIF로 8 MiB까지, 영상은 아래 확장자로
+  200 MiB까지 지원한다. 재생 가능 여부는 브라우저 코덱에 따라 다르다. 상위 경로(`..`), 절대 경로, 숨김 파일,
+  심볼릭 링크를 거치는 미디어 경로는 허용하지 않는다.
+- `report_media`를 지원하는 Runtime Host 매니저가 필요하다. 매니저는 세션의 실제 작업 폴더에서 보고서를 찾고
+  미디어 경로와 파일 헤더를 확인한다. 서버는 보고서별로 참조된 파일에만 임시 주소를 발급하고 영상의 범위 요청을
+  최대 2 MiB씩 호스트에서 읽는다. 주소에 로그인 토큰이나 로컬 경로를 넣지 않는다. 주소를 공유하지 않는다.
+  서버는 로그인과 계정 소유권, 세션 사용 권한을 다시 확인한다. 화면에서 미리보기가 사라지면 주소를 회수하고
+  요청이 15분간 없으면 만료한다. 만료된 경우 세션을 다시 열면 된다.
 
 ### 답에 적은 영상 (`local_video` RPC · 원격 영상 링크)
 

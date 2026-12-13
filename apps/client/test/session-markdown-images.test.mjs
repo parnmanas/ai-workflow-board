@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isRemoteVideoUrl, splitMarkdownImages } from '../src/components/sessions/markdownImages.ts';
+import { reportAsset, reportPreview } from '../src/components/sessions/reportMedia.ts';
 import { setupDom, mount, click, React, act } from './helpers/jsdom.mjs';
 import { ui, uiPattern } from './helpers/i18n.mjs';
 import { api } from '../src/api.ts';
@@ -88,6 +89,35 @@ test('닫히지 않은(스트리밍 중인) 이미지는 아직 글이다', () =
 test('이미지가 없으면 글 하나, 빈 글이면 아무것도 없다', () => {
   assert.deepEqual(splitMarkdownImages('그냥 글 [링크](x)'), [{ kind: 'text', text: '그냥 글 [링크](x)' }]);
   assert.deepEqual(splitMarkdownImages(''), []);
+});
+
+test('report media only rewrites relative images, posters, source sets and videos in a single view', async t => {
+  const dom = setupDom();
+  t.after(() => dom.cleanup());
+  const signal = new AbortController().signal;
+  const base = 'https://awb.example/api/agent-sessions/report-media/' + 'a'.repeat(48) + '/';
+  const names = [];
+  const html = '<base href="https://external.example/"><picture><source srcset="./작업/a%20b.png 1x, 작업/b.webp 2x">'
+    + '<img src="작업/a%20b.png?rev=7"></picture><style>body{background: url( "작업/a%20b.png" )}</style>'
+    + '<video autoplay src="film.mp4#t=3" poster="./작업/b.webp"></video><script>throw 1</script>';
+  const preview = await reportPreview(html, 'out/index.htm', async (path, assets, controller) => {
+    assert.equal(path, 'out/index.htm');
+    assert.equal(controller, signal);
+    names.push(...assets);
+    return { base, files: assets.map((_, index) => String(index).repeat(48)) };
+  }, signal);
+  assert.deepEqual(names, ['작업/a b.png', '작업/b.webp', 'film.mp4']);
+  assert.ok(preview.includes(base + '0'.repeat(48) + ' 1x, ' + base + '1'.repeat(48) + ' 2x'));
+  assert.ok(preview.includes(base + '2'.repeat(48) + '#t=3'));
+  assert.doesNotMatch(preview, /autoplay|<script|<base|external\.example|작업/);
+  for (const path of ['/a.png', 'file:///a.png', '%2Fetc/a.png', 'https://example.org/a.png', 'C:\\x.png',
+    '..\\x.png', '.hidden/foo.png', 'a/%2e%2e/foo.png', '%252e%252e/a.png', 'bad%.png', 'x.svg', 'x.html', 'x.mp4']) {
+    assert.equal(reportAsset(path, false), null, path);
+  }
+  const inline = '<img src="data:image/png;base64,AA=="><img src="../a.png">';
+  const plain = await reportPreview(inline, 'index.html', () => assert.fail('no grant needed'), signal);
+  assert.ok(plain.includes('img-src data:;'));
+  assert.ok(plain.endsWith(inline));
 });
 
 test('로컬 html/md 는 이미지와 같은 자리에서 파일 미리보기로 떼어 낸다 — `!` 유무와 무관', () => {

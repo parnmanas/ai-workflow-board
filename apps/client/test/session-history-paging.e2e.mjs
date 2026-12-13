@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import helmet from 'helmet';
@@ -9,7 +10,7 @@ const event = (index) => ({ id: `event-${index}`, seq: index + 1, type: 'text', 
   payload: { text: message(index) }, created_at: '2026-11-18T10:00:00.000Z' });
 const events = (from, to) => Array.from({ length: to - from }, (_, i) => event(from + i));
 
-async function fixture(page) {
+async function fixture(page, origin = '') {
   const reads = [];
   const pending = [];
   const account = { id: 'history-account', name: 'Personal', owner_user_id: 'history-user' };
@@ -20,6 +21,7 @@ async function fixture(page) {
     config_options: [], available_commands: [], pending_permissions: [], pending_elicitations: [],
     updated_at: new Date().toISOString() };
   await page.addInitScript((accountId) => {
+    if (window.top !== window) return;
     localStorage.setItem('locale', 'en');
     localStorage.setItem('auth_token', 'history-test');
     localStorage.setItem('currentAccountId', accountId);
@@ -55,7 +57,7 @@ async function fixture(page) {
     else if (path.includes('/unread') || path.includes('/counts')) body = { count: 0, total: 0, items: [], perRoom: {}, perTicket: {} };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
-  await page.goto(`/sessions/${host.manager_id}/codex/${live.session_id}`);
+  await page.goto(origin + `/sessions/${host.manager_id}/codex/${live.session_id}`);
   return {
     reads,
     live,
@@ -164,8 +166,87 @@ test('session workspace files recover after a host error and accept empty files'
   await expect(page.locator('.awb-composer-input')).toHaveValue('./empty.txt');
 });
 
-test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page }) => {
-  const session = await fixture(page);
+test.describe('bottom notification gestures', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 820 } });
+
+  test('swipe dismisses just one toast without activating its session link', async ({ page }) => {
+    await fixture(page);
+    await expect(page.getByText(message(79), { exact: true })).toBeVisible();
+    const initial = page.url();
+    const notify = async id => {
+      await page.evaluate(id => {
+        const proposal = { id, status: 'pending', operator: { name: id },
+          target: { manager_id: 'history-host', manager_name: 'Host', cli: 'codex', cli_label: 'Codex', session_id: id },
+          created_at: new Date().toISOString() };
+        window.historyTestStream.dispatchEvent(new MessageEvent('agent_session_proposal', {
+          data: JSON.stringify({ event_type: 'agent_session_proposal', reason: 'proposed', proposal }),
+        }));
+      }, id);
+      const toast = page.locator('.awb-toasts').getByRole('button').filter({ hasText: id });
+      await expect(toast).toBeVisible();
+      return toast;
+    };
+    const cdp = await page.context().newCDPSession(page);
+    async function swipe(toast, dx, cancel = false) {
+      const rect = await toast.boundingBox();
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      const touch = (type, x) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: x === undefined ? [] : [{ x, y }],
+      });
+      await touch('touchStart', x);
+      await touch('touchMove', x + dx / 2);
+      await touch('touchMove', x + dx);
+      await touch(cancel ? 'touchCancel' : 'touchEnd');
+    }
+    const first = await notify('first-proposal');
+    const second = await notify('second-proposal');
+    await swipe(first, -115);
+    await expect(first).toHaveCount(0);
+    await expect(second).toBeVisible();
+    await swipe(second, 125, true);
+    await expect(second).toHaveCSS('transform', 'none');
+    await swipe(second, 25);
+    await expect(second).toHaveCSS('transform', 'none');
+    await swipe(second, 105);
+    await expect(second).toHaveCount(0);
+    expect(page.url()).toBe(initial);
+    const link = await notify('tap-proposal');
+    await link.tap();
+    await expect(page).toHaveURL(/\/tap-proposal$/);
+    const keyboard = await notify('key-proposal');
+    await keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/key-proposal$/);
+  });
+});
+
+test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page, baseURL }) => {
+  // A sandboxed frame can issue requests before Playwright attaches to its
+  // renderer. Serve its media on a real socket and pass the app through to Vite.
+  const media = [];
+  let assetRequests = 0;
+  let clip;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const server = createServer((req, res) => {
+    if (req.url.endsWith('/synthetic-preview-asset.svg')) assetRequests++;
+    if (!req.url.startsWith('/api/agent-sessions/report-media/')) return res.writeHead(404).end();
+    const index = Number(req.url.at(-1));
+    media.push({ index, dest: req.headers['sec-fetch-dest'], range: req.headers.range,
+      private: !!req.headers.authorization || req.url.includes('history-test') || req.url.includes('?') });
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (index !== 2) return res.writeHead(200, { 'Content-Type': 'image/png' }).end(png);
+    res.writeHead(206, { 'Content-Type': 'video/webm', 'Content-Length': clip.length,
+      'Content-Range': 'bytes 0-' + (clip.length - 1) + '/' + clip.length, 'Accept-Ranges': 'bytes' }).end(clip);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  page.once('close', () => { server.close(); server.closeAllConnections(); });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  await page.route(origin + '/**', route => {
+    const url = new URL(route.request().url());
+    return url.pathname.startsWith('/api/') ? route.continue() : route.continue({ url: baseURL + url.pathname + url.search });
+  });
+  const session = await fixture(page, origin);
   await expect(page.getByText(message(79), { exact: true })).toBeVisible();
   // Apply the server policy after Vite's development bootstrap, before delivering the report.
   // Load the TypeScript source with the server's decorator configuration. Client-only CI has no server build.
@@ -183,10 +264,46 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
     document.head.append(meta);
   }, headers['Content-Security-Policy']);
 
+  clip = Buffer.from(await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 32;
+    const stream = canvas.captureStream(10);
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
+    const data = new Promise(resolve => { recorder.ondataavailable = event => resolve(event.data); });
+    recorder.start();
+    for (let i = 0; i < 5; i++) {
+      canvas.getContext('2d').fillRect(0, 0, 32, 32);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    recorder.stop();
+    const blob = await data;
+    stream.getTracks().forEach(track => track.stop());
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  }));
   const report = '<!doctype html><meta charset="utf-8"><h1>검증 결과</h1>'
+    + '<img id="photo" src="./assets/a%20b.png?v=1"><style>h1{background-image:url(assets/bg.png)}</style>'
+    + '<div style="background-image:url(./assets/bg.png)">Cover</div>'
+    + '<video controls poster="assets/a%20b.png"><source src="./film.webm" type="video/webm"></video>'
+    + '<img src="../outside.png"><img src="%2e%2e/other.png"><img src="file:///home/private.png">'
     + '<img src="/synthetic-preview-asset.svg"><script>document.querySelector("h1").textContent="Script ran"</script>';
+  const id = 'f'.repeat(48);
+  const names = ['assets/a b.png', 'assets/bg.png', 'film.webm'];
+  const opened = [];
+  let closed = false;
+  await page.route('**/api/agent-sessions/hosts/history-host/codex/sessions/history-session/report-media**', async route => {
+    const req = route.request();
+    if (req.method() === 'DELETE') {
+      closed = req.url().endsWith('/' + id);
+      return route.fulfill({ status: 204 });
+    }
+    expect(req.headers().authorization).toBe('Bearer history-test');
+    expect(req.headers()['x-account-id']).toBe('history-account');
+    const body = req.postDataJSON();
+    opened.push(body);
+    return route.fulfill({ json: { id, files: body.assets.map(asset => String(names.indexOf(asset)).repeat(48)) } });
+  });
+  await page.route('**/api/agent-sessions/report-media/**', route => route.continue());
   const requested = [];
-  let assetRequests = 0;
   await page.route('**/synthetic-preview-asset.svg', route => { assetRequests++; return route.abort(); });
   await page.route('**/api/agent-sessions/hosts/history-host/codex/sessions/history-session/local-image?*', async route => {
     const req = route.request();
@@ -200,11 +317,26 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
   await expect(preview.locator('iframe')).toHaveAttribute('sandbox', '');
   await expect(preview.frameLocator('iframe').getByRole('heading')).toHaveText('검증 결과');
   expect(requested).toEqual(['./report.html']);
+  expect(opened).toHaveLength(1);
+  expect(opened[0].report).toBe('./report.html');
+  expect(opened[0].assets.sort()).toEqual([...names].sort());
+  const frame = preview.frameLocator('iframe');
+  await expect.poll(() => frame.locator('#photo').evaluate(img => img.naturalWidth)).toBe(1);
+  await expect.poll(() => frame.locator('video').evaluate(video => video.videoWidth)).toBe(32);
+  await frame.locator('video').evaluate(async video => { video.muted = true; await video.play(); });
+  await expect.poll(() => frame.locator('video').evaluate(video => video.currentTime)).toBeGreaterThan(0);
+  expect(media.some(req => req.private)).toBe(false);
+  expect([...new Set(media.map(req => req.index))].sort()).toEqual([0, 1, 2]);
+  expect(media.find(req => req.index === 2)).toMatchObject({ dest: 'video', range: expect.stringMatching(/^bytes=0-/) });
+  expect(media.find(req => req.index === 0).dest).toBe('image');
+  expect(await frame.locator('div').evaluate(el => el.style.backgroundImage)).toContain('/report-media/');
   expect(assetRequests).toBe(0);
 
   const [download] = await Promise.all([page.waitForEvent('download'), preview.getByRole('link').click()]);
   expect(download.suggestedFilename()).toBe('report.html');
   expect(await readFile(await download.path(), 'utf8')).toBe(report);
+  await page.evaluate(() => { history.pushState({}, '', '/sessions'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await expect.poll(() => closed).toBe(true);
 });
 
 test('/clear opens a fresh session and the previous history is still reachable', async ({ page }) => {

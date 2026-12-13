@@ -75,7 +75,7 @@ export function recordEvent(eventType: string, raw: string): void {
   }
   // Preview URLs, workspace paths and uploaded file bytes belong only to the requesting session.
   if (eventType === 'agent_session_request'
-      && ['web_preview', 'workspace_list', 'workspace_upload'].includes((ev?.payload ?? ev)?.op)) return;
+      && ['web_preview', 'report_media', 'workspace_list', 'workspace_upload'].includes((ev?.payload ?? ev)?.op)) return;
 
   const occurredAt =
     typeof ev.timestamp === 'string' && ev.timestamp

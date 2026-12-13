@@ -1040,6 +1040,7 @@ export interface AgentSessionRequestPayload {
   image_ref?: string;
   /** local_image · local_video — 에이전트가 답에 적은 미리보기 파일 경로. 매니저가 그 장비에서 읽는다(이미지·html·md·영상). */
   image_path?: string;
+  report_path?: string;
   /** Workspace operations use a session-relative directory. Only uploads carry file bytes. */
   directory?: string;
   file_name?: string;

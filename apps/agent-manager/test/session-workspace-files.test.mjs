@@ -91,6 +91,15 @@ test('file RPC uses the native session directory and routes only to its owner an
   await runner.handle(query);
   assert.ok(reply.result.entries.some(e => e.name === 'fixture.zip'));
   assert.deepEqual(await readdir(outside), []);
+  const media = { ...query, op: 'report_media', report_path: 'report.html', image_path: 'sample.png' };
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  await writeFile(join(cwd, media.report_path), '<img src="sample.png">');
+  await writeFile(join(cwd, media.image_path), png);
+  await runner.handle({ ...media, account_id: 'foreign' });
+  assert.equal(reply.code, 'account_access_denied');
+  await runner.handle(media);
+  assert.equal(reply.result.base64, png.toString('base64'));
+  recordEvent('agent_session_request', JSON.stringify({ payload: media }));
   recordEvent('agent_session_request', JSON.stringify({ payload: upload }));
   recordEvent('agent_session_request', JSON.stringify(query));
   assert.deepEqual(drainEvents(), []);

@@ -16,9 +16,10 @@
  * 영상(mp4/mov/webm/…)은 같은 경로 규칙으로 찾되 **조각 단위로** 읽는다(`local_video` RPC,
  * `readLocalVideoChunk`). 한 편이 RPC 응답 하나의 상한을 쉽게 넘기 때문이다.
  */
-import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { posix, win32 } from 'node:path';
+import { basename, dirname, join, posix, relative, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** 세션 이미지(`MAX_IMAGE_BYTES`)와 같은 상한. 넘으면 이유를 붙여 거절한다. */
@@ -144,6 +145,59 @@ async function findLocalFile(raw: string, cwd: string): Promise<{ path: string; 
     if (st?.isFile()) return { path: candidate, size: st.size, mtimeMs: Math.floor(st.mtimeMs) };
   }
   throw new LocalImageError('not_found', `No such file on the Runtime Host: ${candidates[0]}`);
+}
+
+/**
+ * Only the directory containing this HTML report may supply embedded media.
+ * The client decodes URL escapes once. Never run the standalone file loader's
+ * percent-decoding fallback on a child path after checking its real location.
+ */
+export async function readReportMedia(report: string, asset: string, cwd: string, offset = 0, length?: number) {
+  const denied = () => new LocalImageError('invalid_path', 'Invalid report media path.');
+  if (!/\.html?$/i.test(report) || !asset || asset.length > 4096 ||
+      /[:\\?#%\x00-\x1f\x7f]/.test(asset) || asset.split('/').some(part => !part || part.startsWith('.') || /[. ]$/.test(part))) {
+    throw denied();
+  }
+  const ext = extensionOf(asset);
+  const video = VIDEO_EXTENSIONS.has(ext);
+  if (!video && !IMAGE_EXTENSIONS.has(ext)) throw denied();
+  const source = await findLocalFile(report, cwd);
+  if (source.size > LOCAL_IMAGE_MAX_BYTES || !/\.html?$/i.test(source.path)) throw denied();
+  const root = await realpath(dirname(source.path));
+  const file = join(root, asset);
+  if (relative(join(root, basename(source.path)), await realpath(source.path)) !== '') throw denied();
+  const canonical = await realpath(file).catch(() => null);
+  if (!canonical) throw new LocalImageError('not_found', 'Report media not found.');
+  if (relative(file, canonical) !== '') throw denied();
+
+  // Check the opened file too, so a concurrent directory swap cannot redirect the read.
+  const before = await stat(file);
+  if (!before.isFile()) throw denied();
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const st = await handle.stat();
+    const current = await stat(file);
+    if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.dev !== current.dev || st.ino !== current.ino ||
+        relative(file, await realpath(file)) !== '') throw denied();
+    if (!st.size || st.size > (video ? LOCAL_VIDEO_MAX_BYTES : LOCAL_IMAGE_MAX_BYTES)) {
+      throw new LocalImageError('too_large', 'Invalid report media size.');
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= st.size || (!video && offset)) {
+      throw new LocalImageError('bad_range', 'Invalid media range.');
+    }
+    const head = Buffer.alloc(16);
+    const first = await handle.read(head, 0, 16, 0);
+    const mime = (video ? sniffVideoMime : sniffImageMime)(head.subarray(0, first.bytesRead));
+    if (!mime) throw new LocalImageError(video ? 'not_video' : 'not_image', 'Invalid report media format.');
+    const count = video ? Math.min(length ?? LOCAL_VIDEO_CHUNK_BYTES, LOCAL_VIDEO_CHUNK_BYTES, st.size - offset) : st.size;
+    if (!Number.isSafeInteger(count) || count < 1) throw denied();
+    const bytes = Buffer.alloc(count);
+    const read = await handle.read(bytes, 0, count, offset);
+    if (read.bytesRead !== count) throw new LocalImageError('bad_range', 'Report media changed during read.');
+    return { base64: bytes.toString('base64'), mime_type: mime, offset, size: st.size, mtime_ms: Math.floor(st.mtimeMs) };
+  } finally {
+    await handle.close();
+  }
 }
 
 /** 경로의 미리보기 파일(이미지·html·md)을 읽는다. */

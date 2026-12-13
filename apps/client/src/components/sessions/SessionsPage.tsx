@@ -895,6 +895,10 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
   );
   // 에이전트가 답에 경로로 적은 미리보기 파일(`![alt](E:/…png)`, `[보고서](./report.html)`) — 매니저가 그 장비에서 읽어 준다.
   // 상대 경로의 기준으로 화면이 아는 cwd 를 함께 보낸다(살아 있는 세션이면 매니저가 자기 cwd 를 쓴다).
+  const openReportMedia = useCallback(
+    (report: string, assets: string[], signal: AbortSignal) => api.openReportMedia(managerId, cli, sessionId, report, assets, signal),
+    [managerId, cli, sessionId],
+  );
   const loadLocalImage = useCallback(
     (path: string, signal?: AbortSignal) => api.getHostSessionLocalImage(managerId, cli, sessionId, path, cwd, signal),
     [managerId, cli, sessionId, cwd],
@@ -1260,6 +1264,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
             onAnswerElicitation={(elicitationId, action, content) => void answerElicitation(elicitationId, action, content)}
             permissionsEnabled={canAnswerRequests}
             loadImage={loadImage}
+            openReportMedia={openReportMedia}
             loadLocalImage={loadLocalImage}
             loadLocalVideo={loadLocalVideo}
             loadLocalVideoPreview={loadLocalVideoPreview}

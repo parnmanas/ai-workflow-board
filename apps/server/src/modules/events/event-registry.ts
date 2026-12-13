@@ -1393,6 +1393,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         mode_id: event.mode_id,
         image_ref: event.image_ref,
         image_path: event.image_path,
+        report_path: event.report_path,
         directory: event.directory,
         file_name: event.file_name,
         file_base64: event.file_base64,
@@ -1422,7 +1423,7 @@ export const EVENT_TYPES: EventDefinition[] = [
     filter: (env, identity) => {
       if (identity.type !== 'agent') return false;
       const { op } = env.payload as AgentSessionRequestPayload;
-      if (op === 'workspace_list' || op === 'workspace_upload') {
+      if (op === 'workspace_list' || op === 'workspace_upload' || op === 'report_media') {
         return identity.isFullHostKey === true && identity.hostId === env.scope.agent_id
           && !!env.scope.account_id && identity.accountIds?.has(env.scope.account_id) === true;
       }

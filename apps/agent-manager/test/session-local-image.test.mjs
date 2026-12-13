@@ -6,7 +6,7 @@
 //   4. 영상(`local_video`): 같은 경로 규칙, 확장자 + 매직 바이트, 조각(offset/length) 단위 읽기.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, mkdir, truncate } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, truncate, symlink } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +18,7 @@ import {
   LocalImageError,
   readLocalImage,
   readLocalVideoChunk,
+  readReportMedia,
   resolveLocalImagePath,
   sniffImageMime,
   sniffVideoMime,
@@ -182,6 +183,31 @@ test('sniffVideoMime: 컨테이너 계열로 판정하고 같은 상자를 쓰�
   assert.equal(sniffVideoMime(ftyp('heic')), null);
   assert.equal(sniffVideoMime(PNG), null);
   assert.equal(sniffVideoMime(Buffer.from('<html>')), null);
+});
+
+test('report media is anchored at the HTML directory and cannot escape through URL paths or symlinks', async t => {
+  const dir = await scratch(t);
+  const root = join(dir, 'report');
+  await mkdir(join(root, 'images'), { recursive: true });
+  await writeFile(join(root, 'index.html'), '<img src="images/a b.png">');
+  await writeFile(join(root, 'images/a b.png'), PNG);
+  await writeFile(join(dir, 'outside.png'), PNG);
+  await writeFile(join(root, 'fake.png'), 'not a picture');
+  await symlink(dir, join(root, 'jump'), process.platform === 'win32' ? 'junction' : 'dir');
+  const read = (name, ...rest) => readReportMedia('./report/index.html', name, dir, ...rest);
+  assert.equal((await read('images/a b.png')).base64, PNG.toString('base64'));
+  for (const name of ['../outside.png', '%2e%2e/outside.png', 'jump/outside.png', '/outside.png', 'C:\\outside.png',
+    'file:///outside.png', '.ssh/private.png', 'index.html', 'images/x.svg', 'images/x.png:ads.png']) {
+    await assert.rejects(read(name), { code: 'invalid_path' });
+  }
+  await assert.rejects(read('fake.png'), { code: 'not_image' });
+  const clip = ftyp('isom', Buffer.alloc(4000, 1));
+  await writeFile(join(root, 'demo.mp4'), clip);
+  const part = await read('demo.mp4', 100, 77);
+  assert.equal(part.size, clip.length);
+  assert.equal(part.offset, 100);
+  assert.equal(part.base64, clip.subarray(100, 177).toString('base64'));
+  await assert.rejects(read('demo.mp4', clip.length), { code: 'bad_range' });
 });
 
 test('readLocalVideoChunk: offset 부터 조각을 읽고, 끝과 조각 상한에서 자른다', async (t) => {

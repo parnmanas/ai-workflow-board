@@ -13,6 +13,7 @@ import { AgentSessionsService } from './agent-sessions.service';
 import { ProjectCheckService } from './project-check.service';
 import { AgentManagerModule } from '../agent-manager/agent-manager.module';
 import { SessionWebAppsService } from './session-web-apps.service';
+import { ReportMediaController } from './report-media.controller';
 import { WebAppFrameController } from './web-app-frame.controller';
 import { WebPreviewService } from './web-preview.service';
 
@@ -28,7 +29,7 @@ import { WebPreviewService } from './web-preview.service';
     // 넣으면 이 모듈만의 인스턴스가 생겨 세션이 관측한 모델이 다른 화면에 전달되지 않는다.
     forwardRef(() => AgentManagerModule),
   ],
-  controllers: [AgentSessionsController, AgentSessionsAgentController, WebAppFrameController],
+  controllers: [AgentSessionsController, AgentSessionsAgentController, WebAppFrameController, ReportMediaController],
   providers: [AgentSessionsService, ProjectCheckService, WebPreviewService, SessionWebAppsService, AuthGuard, PermissionGuard, AgentAuthGuard],
   // ProjectCheckService — MCP 의 check_host_projects 와 operator 의 정기 project check 가 쓴다(docs/project-check.md).
   exports: [AgentSessionsService, ProjectCheckService],

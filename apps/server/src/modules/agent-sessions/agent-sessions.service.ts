@@ -264,7 +264,7 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   path_denied: 403,
 };
 // local_video 는 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000 } as const;
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, report_media: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000 } as const;
 /** 새 세션 선택지가 아직 하나도 없을 때 CLI 설정 조회가 첫 probe 를 기다리는 상한. */
 const FIRST_CATALOG_WAIT_MS = 20_000;
 
@@ -292,7 +292,7 @@ function catalogAdapter(heartbeat: CatalogProbeRequest['adapter'], reply: unknow
  * 매니저 스트림이 없는 동안 보낸 요청 중 **다시 보내도 안전한 것**(읽기 전용). `open` 은 빠진다 —
  * 첫 요청이 실제로는 닿았을 수 있어 두 번 열면 세션 프로세스가 둘이 된다.
  */
-const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'session_options', 'image', 'local_image', 'local_video', 'workspace_list']);
+const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'session_options', 'image', 'local_image', 'local_video', 'report_media', 'workspace_list']);
 const WORKSPACE_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
 function workspaceName(value: unknown): value is string {
@@ -1381,7 +1381,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (entry.op === 'web_preview' && (!hostKeyAccount || entry.account_id !== hostKeyAccount)) {
       return { ok: false, reason: 'Preview replies require the owning Runtime Host key' };
     }
-    if ((entry.op === 'workspace_list' || entry.op === 'workspace_upload') && (!fullHostKey || entry.account_id !== hostKeyAccount)) {
+    if ((entry.op === 'workspace_list' || entry.op === 'workspace_upload' || entry.op === 'report_media') && (!fullHostKey || entry.account_id !== hostKeyAccount)) {
       return { ok: false, reason: 'Workspace replies require the owning Runtime Host key' };
     }
     // Repository paths, branch and file names of the account's projects — only its own Host may answer.
@@ -1568,7 +1568,7 @@ export class AgentSessionsService implements OnModuleDestroy {
 
   // ─── 사용자 쓰기 ───────────────────────────────────────────────────────
 
-  private async requireSessionHost(accountId: string, managerId: string, cli: string, sessionId: string) {
+  async requireSessionHost(accountId: string, managerId: string, cli: string, sessionId: string) {
     this.assertSessionId(sessionId);
     await this.requireManagerAgent(accountId, managerId);
     const pinned = await this.dataSource.getRepository(AgentSessionExecution).findOne({
@@ -1623,6 +1623,15 @@ export class AgentSessionsService implements OnModuleDestroy {
       throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'invalid_workspace_reply');
     }
     return { path: result.path, size: result.size };
+  }
+
+  async readReportMedia(accountId: string, userId: string, managerId: string, cli: string, sessionId: string,
+    reportPath: string, asset: string, offset: number, length: number) {
+    await this.requireSessionHost(accountId, managerId, cli, sessionId);
+    return this.rpc<{ base64: string; mime_type: string; size: number; offset: number; mtime_ms: number }>(
+      managerId, cli, 'report_media', {
+        account_id: accountId, session_id: sessionId, report_path: reportPath, image_path: asset, offset, length,
+      }, userId);
   }
 
   async readWebPreview(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, target: NonNullable<AgentSessionRequestPayload['web_preview']>) {

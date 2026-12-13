@@ -117,6 +117,7 @@ export const AGENT_SESSION_REQUEST_OPS = [
   // 경로 규칙은 local_image 와 같고(영상 확장자 + 매직 바이트) 한 편 200MB 까지. 한 편이 RPC 응답
   // 하나의 상한을 넘기 쉬우므로 화면이 offset 을 옮겨 가며 조각(최대 8MiB)을 모은다.
   'local_video',
+  'report_media', // { report_path, image_path, offset, length } resolved under the HTML file's directory
   'workspace_list',
   'workspace_upload',
   'web_preview',
@@ -125,6 +126,8 @@ export const AGENT_SESSION_REQUEST_OPS = [
   'project_check',
 ] as const;
 export type AgentSessionRequestOp = (typeof AGENT_SESSION_REQUEST_OPS)[number];
+
+export const SESSION_REPORT_MEDIA_ROUTE = /^\/api\/agent-sessions\/(?:hosts\/[^/]+\/[^/]+\/sessions\/[^/]+\/)?report-media(?:[/?]|$)/i;
 
 /** Match the private file endpoint before guards, including rejected requests with query strings. */
 export const SESSION_WORKSPACE_FILES_ROUTE = /^\/api\/agent-sessions\/hosts\/[^/]+\/[^/]+\/sessions\/[^/]+\/workspace-files\/?(?:\?|$)/i;
