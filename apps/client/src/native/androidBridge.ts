@@ -385,6 +385,26 @@ export function hiddenInAndroidApp(): boolean {
 }
 
 /**
+ * 앱이 `navigate` 로 보낸 경로(알림을 눌러 들어옴) → 화면 경로. 세션 링크(`parseAwbDeepLink`)에 더해 휴대폰 푸시가
+ * 가리키는 화면 — 채팅 · 티켓 · 미션 · 레포트 · 메일 · 마케팅 · 설정(비밀번호 관리자) — 만 받는다. 서버의
+ * `services/push/push-notice.ts` 가 만드는 경로와 같은 목록이다. 다른 오리진으로 갈 수 있는 모양은 받지 않는다.
+ */
+const NOTIFICATION_PATH = /^\/(?:sessions\/|chat(?:[/?#]|$)|tickets(?:[/?#]|$)|missions(?:[/?#]|$)|assistant\/reports(?:[/?#]|$)|business\/mail(?:[/?#]|$)|marketing(?:[/?#]|$)|settings(?:[/?#]|$))/;
+
+export function nativeNavigationPath(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return null;
+  let u: URL;
+  try {
+    u = new URL(raw, 'https://app.invalid');
+  } catch {
+    return null;
+  }
+  if (u.origin !== 'https://app.invalid') return null;
+  const path = `${u.pathname}${u.search}${u.hash}`;
+  return NOTIFICATION_PATH.test(path) ? path : null;
+}
+
+/**
  * 알림을 눌러 들어온 앱 링크(`awb://sessions/…`, 공유된 https 링크)를 화면 경로로. 세션이 아니면 null.
  * 앱은 경로로 바꿔 보내지만, 옛 앱 · 공유 링크도 같은 규칙으로 받는다.
  */

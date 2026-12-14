@@ -8,6 +8,7 @@ import { tokens, alpha } from '../tokens';
 import PageHeader from './PageHeader';
 import ServerConfigField, { PwaInstallButton } from './ServerConfigField';
 import AndroidVoiceCard from './AndroidVoiceCard';
+import PhonePushCard from './PhonePushCard';
 import ApkDownloadButton from './ApkDownloadButton';
 import { PermissionNotice } from './common/PermissionNotice';
 import { visibleSettingsGroups } from '../modes/settingsMap';
@@ -100,6 +101,7 @@ export default function SettingsOverviewPage({ area }: { area?: HubArea } = {}) 
               </div>
             </div>
             <AndroidVoiceCard />
+            <PhonePushCard />
           </section>}
           {visibleGroups.map((group, groupIndex) => (
             <section key={group.title} aria-labelledby={`settings-group-${groupIndex}`}>

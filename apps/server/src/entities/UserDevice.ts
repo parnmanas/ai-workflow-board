@@ -39,6 +39,17 @@ export class UserDevice {
   @Column({ type: Date, nullable: true, default: null })
   revoked_at: Date | null;
 
+  // 휴대폰 푸시(FCM) — 앱이 단말 자격으로 올린 등록 토큰과 그 Firebase 프로젝트(services/push/push.service.ts).
+  // 비어 있으면 이 단말에는 푸시를 보내지 않는다. 회수된 단말에는 보내지 않는다.
+  @Column({ type: 'varchar', default: '' })
+  push_token: string;
+
+  @Column({ type: 'varchar', default: '' })
+  push_project: string;
+
+  @Column({ type: Date, nullable: true, default: null })
+  push_updated_at: Date | null;
+
   @CreateDateColumn()
   created_at: Date;
 

@@ -20,7 +20,13 @@
  */
 import { catalogMultilineFields } from './cli-catalog';
 
-export const MULTILINE_CREDENTIAL_FIELDS: readonly string[] = catalogMultilineFields();
+/**
+ * CLI 가 아닌 provider 의 blob 필드 — Firebase 서비스 계정 JSON 은 PEM 키("-----BEGIN PRIVATE KEY-----")에 공백이
+ * 들어 있어 안쪽 공백을 지우면 키가 깨진다.
+ */
+const NON_CLI_MULTILINE_FIELDS = ['service_account_json'];
+
+export const MULTILINE_CREDENTIAL_FIELDS: readonly string[] = [...catalogMultilineFields(), ...NON_CLI_MULTILINE_FIELDS];
 
 /** Normalize one credential field value. Non-strings pass through untouched. */
 export function normalizeCredentialField(field: string, value: unknown): unknown {

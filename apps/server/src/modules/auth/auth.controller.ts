@@ -12,6 +12,7 @@ import { ensurePersonalAccount } from '../../common/personal-account';
 import { GoogleOAuthService } from '../../services/google-oauth.service';
 import { PERMISSION_LABELS, ROLE_PERMISSIONS, resolvePermissions } from '../../common/types/permissions';
 import { DeviceAuthService } from './device-auth.service';
+import { PushService } from '../../services/push/push.service';
 import { McpOAuthService } from '../mcp-oauth/mcp-oauth.service';
 import { oauthBase } from '../mcp-oauth/mcp-oauth-clients';
 import { OAuthFlowStore, appRedirect, isValidCodeChallenge, type OAuthClient } from './oauth-flow';
@@ -29,6 +30,7 @@ export class AuthController {
     @InjectRepository(Account) private readonly accountRepo: Repository<Account>,
     private readonly accountAccess: AccountAccessService,
     private readonly mcpOAuth: McpOAuthService,
+    private readonly push: PushService,
   ) {}
 
   private async _buildAccountsForUser(userId: string) {
@@ -331,7 +333,37 @@ export class AuthController {
   async listDevices(@Headers('authorization') authHeader: string, @Res() res: Response) {
     const user = await this._sessionUser(authHeader);
     if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
-    return res.json(await this.deviceAuth.listForUser(user.id));
+    const devices = await this.deviceAuth.listForUser(user.id);
+    const push = await this.push.devicePush(devices).catch(() => ({} as Record<string, boolean>));
+    return res.json(devices.map((device) => ({ ...device, push: push[device.id] === true })));
+  }
+
+  /**
+   * 앱이 FCM 등록 토큰을 올린다(단말 자격으로 — 사용자 세션이 없어도 된다). `fcm_token` 이 비었으면 지운다.
+   * 답: `{push:'fcm', project_id}` 또는 `{push:'off', reason: no_token | not_configured | project_mismatch}`.
+   */
+  @Post('devices/push')
+  async registerPush(@Body() body: any, @Res() res: Response) {
+    const result = await this.push.register(body?.device_token, body?.fcm_token, body?.project_id);
+    if (result === 'invalid') return res.status(400).json({ error: 'invalid_fcm_token' });
+    if (!result) return res.status(401).json({ error: 'device_revoked' });
+    return res.json(result);
+  }
+
+  /** 이 서버가 휴대폰 푸시를 보낼 수 있는가(키 · 프로젝트). 값은 싣지 않는다. */
+  @Get('devices/push-status')
+  async pushStatus(@Headers('authorization') authHeader: string, @Res() res: Response) {
+    const user = await this._sessionUser(authHeader);
+    if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
+    return res.json(await this.push.status());
+  }
+
+  /** 내 단말들로 테스트 알림 한 번. */
+  @Post('devices/push-test')
+  async pushTest(@Headers('authorization') authHeader: string, @Res() res: Response) {
+    const user = await this._sessionUser(authHeader);
+    if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
+    return res.json(await this.push.sendTest(user.id));
   }
 
   @Delete('devices/:id')

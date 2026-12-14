@@ -10,8 +10,8 @@ import {
   isAndroidApp,
   nativeAppInfo,
   nativeVoiceStatus,
+  nativeNavigationPath,
   onNativeEvent,
-  parseAwbDeepLink,
   syncNativeTheme,
   type NativeVoiceStatus,
 } from './androidBridge';
@@ -37,7 +37,8 @@ export default function AndroidAppBridge() {
   useEffect(() => {
     if (!isAndroidApp()) return;
     const offNav = onNativeEvent('navigate', (msg) => {
-      const path = typeof msg?.path === 'string' ? parseAwbDeepLink(`https://app${msg.path}`) : null;
+      // 세션 링크 · 휴대폰 푸시가 가리키는 화면(nativeNavigationPath 의 목록)만 연다.
+      const path = nativeNavigationPath(msg?.path);
       if (path) navigate(path);
     });
     const sync = (status: NativeVoiceStatus) => wakeStore.syncDeviceEnabled(!!status.enabled);

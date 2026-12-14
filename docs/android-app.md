@@ -189,6 +189,54 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 - http 서버는 쓸 수 있지만, 서버 CSP 의 `upgrade-insecure-requests` 와 WebView 의 보안 컨텍스트 규칙 때문에 화면과
   음성은 **https 서버**에서만 제대로 돈다.
 
+## 푸시 알림(FCM)
+
+앱이 닫혀 있거나 상시 음성을 꺼 둔 휴대폰에도 알림이 가도록, 서버가 Firebase Cloud Messaging(HTTP v1)으로 그 사용자의
+단말에 보낸다. 웹 푸시(VAPID)는 없다.
+
+- **키** — 설정 → Credentials 의 **전역** `Firebase (FCM push)` credential 하나(`service_account_json`: Firebase 콘솔 → 프로젝트
+  설정 → 서비스 계정 → 새 비공개 키 생성의 JSON 전체). 서버만 쓴다 — 에이전트 env 로 내보내는 키는 거절하고(`problem`),
+  계정 credential 은 보지 않는다. 저장소 · 설정 파일 · 환경 변수에 두지 않는다. 키가 없으면 아무것도 보내지 않는다.
+- **보내는 법** — 라이브러리 없이 `services/push/fcm.ts`: 키로 서명한 RS256 assertion → `oauth2.googleapis.com/token`(scope
+  `firebase.messaging`, 만료 5분 전 갱신) → `fcm.googleapis.com/v1/projects/<id>/messages:send`. 메시지는 **data 전용 · HIGH**
+  이고 알림은 앱이 그린다(채널 · 누르면 열 화면 · 같은 알림 합치기). `UNREGISTERED` · `SENDER_ID_MISMATCH` · 토큰의
+  `INVALID_ARGUMENT` 는 그 토큰을 지운다. 429 · 5xx 는 두 번까지 다시 보내고(Retry-After, 최대 60초), 401 은 접근 토큰을
+  새로 받아 한 번 더 보낸다. 실패는 로그만 남기고 알림을 만든 쪽(채널 발송 · 음성 알림)을 붙잡지 않는다. 로그에 토큰 값을 남기지 않는다.
+- **등록** — 앱이 단말 자격으로 `POST /api/auth/devices/push {device_token, fcm_token, project_id}` 를 부른다. 답은
+  `{push:'fcm', project_id}` 또는 `{push:'off', reason}`(`no_token` · `not_configured` · `project_mismatch` — 서버 키의 프로젝트가
+  앱의 프로젝트와 다르다). 400 `invalid_fcm_token`, 401 `device_revoked`. 휴대폰 하나에는 받는 사람 하나다 — 같은 토큰을 쥔 다른
+  단말 행은 놓는다. 로그아웃(단말 회수)한 단말에는 보내지 않는다.
+- **자체 호스팅 서버** — FCM 토큰은 앱을 빌드한 Firebase 프로젝트에 묶인다. 공식 앱의 토큰으로는 그 프로젝트의 키를 가진
+  서버만 보낼 수 있으므로, 다른 서버는 `not_configured` · `project_mismatch` 를 받고 상시 음성의 알림(SSE)만 쓴다. 자체 서버에서
+  푸시가 필요하면 자기 Firebase 프로젝트로 앱을 따로 빌드한다.
+
+| 원천 | `kind` | `channel` | 여는 화면 |
+|---|---|---|---|
+| 사용자 채널 알림(`UserChannelDispatcherService.dispatchForUser` — Discord · Slack · Telegram 과 같은 알림) | `mention` · `chat` · `report` · `mail` · `approval` | `messages` · `updates` · `approvals` | 알림의 링크 경로 |
+| `voice_announcement`(세션 턴 끝 · 실패 · 입력 필요 · operator 보고 · 답) | 음성 알림 종류 | `work`, 결정 · 입력이 필요하면 `approvals` | `/sessions/<host>/<cli>/<id>` · `/missions/<id>` |
+| `vault_handoff`(로그인 도움 요청, 대기 중일 때만) | `vault_handoff` | `approvals` | `/settings/password-manager` |
+| `vault_otp_proposal`(일회용 코드 키 제안, 대기 중일 때만) | `vault_otp_proposal` | `approvals` | `/settings/password-manager` |
+
+티켓 변경(`notify_ticket`)은 너무 잦아 보내지 않는다. data 필드는 `awb:'1'` · `kind` · `channel` · `title`(120자) · `body`(1,500자,
+전체 3,600바이트 안) · `device`(받는 단말 id — 앱은 그 단말 자격을 가진 서버로 연다) · `sent_at` · `path`(같은 서버 안의 경로만,
+`//host` · `\` 는 버린다) · `tag`(같은 알림 합치기: `chat:<경로>` · `voice:<id>` · `vault:<id>` · `otp:<id>`) · `announcement`(음성
+알림 id — 상시 음성이 이미 띄운 알림이면 앱이 건너뛴다)다. TTL 은 기본 12시간, 로그인 도움 30분, 코드 키 제안 1시간이다.
+
+- **화면** — 설정 첫 화면의 **휴대폰 푸시 알림** 카드(`components/PhonePushCard.tsx`)가 서버 상태(`GET /api/auth/devices/push-status`),
+  내 단말과 푸시 받음 여부(`GET /api/auth/devices` 의 `push`), **테스트 알림 보내기**(`POST /api/auth/devices/push-test`)를 보여 준다.
+  앱이 알림을 눌러 연 화면은 `navigate {path}` 로 웹에 넘기고, 웹은 `nativeNavigationPath` 의 목록(`/sessions/` · `/chat` · `/tickets` ·
+  `/missions` · `/assistant/reports` · `/business/mail` · `/marketing` · `/settings`)만 연다.
+- **앱의 Firebase 설정** — `apps/android/app/google-services.json` 을 저장소에 커밋한다. 프로젝트 id · 앱 id · API 키는 APK 에 그대로
+  들어가 공개되는 값이고, 보내는 권한은 서버의 서비스 계정 키에만 있다. 대신 API 키를 Google Cloud 콘솔에서 Android 앱(패키지 +
+  서명 인증서 SHA-1)과 FCM 이 쓰는 API(FCM Registration · Firebase Installations)로 제한한다. 패키지가 다른 포크 빌드는 푸시 없이
+  빌드된다. 앱 쪽(토큰 받기 · 알림 채널 · 누르기)은 Android 앱 갱신과 함께 들어간다 — 그 전의 앱은 토큰을 올리지 않으므로
+  서버는 아무 단말에도 보내지 않는다.
+- **개인정보** — 알림 제목 · 본문 · 경로는 Google FCM 을 거친다. 공개 개인정보처리방침 `https://<서버>/privacy.html`
+  (`apps/client/public/privacy.html`)에 적었다. 앱이 다루는 정보가 바뀌면 그 페이지와 Play 의 데이터 보안 답을 같이 고친다
+  ([Google Play 게시](runbooks/android-play-release.md)).
+- 단위 테스트: `apps/server/test/push-fcm.test.mjs`(키 검사 · 서명 · 오류 분류 · 재시도 · 등록 · 보내기), 웹은
+  `apps/client/test/android-bridge.test.mjs`(`nativeNavigationPath`).
+
 ## Health Connect (건강 기록)
 
 앱이 Health Connect(Android 14+ 프레임워크 API `android.health.connect`, Jetpack 없음)에서 기록을 읽어 **사용자 본인의 AWB

@@ -9,6 +9,8 @@ import { Ticket } from '../entities/Ticket';
 import { User } from '../entities/User';
 import { UserChannel } from '../entities/UserChannel';
 import { SystemSetting } from '../entities/SystemSetting';
+import { UserDevice } from '../entities/UserDevice';
+import { Credential } from '../entities/Credential';
 import { ActivityService } from './activity.service';
 import { AuthService } from './auth.service';
 import { ApiKeyService } from './api-key.service';
@@ -34,6 +36,7 @@ import {
   UserChannelDispatcherService,
 } from './notification-providers';
 import { PublicUrlService } from './public-url.service';
+import { PushService } from './push/push.service';
 
 /**
  * Global cross-cutting services.
@@ -54,7 +57,7 @@ import { PublicUrlService } from './public-url.service';
   imports: [
     TypeOrmModule.forFeature([
       ActivityLog, AgentErrorLog, ApiKey, Channel, Comment, Ticket, User,
-      UserChannel, SystemSetting,
+      UserChannel, SystemSetting, UserDevice, Credential,
     ]),
   ],
   providers: [
@@ -80,6 +83,7 @@ import { PublicUrlService } from './public-url.service';
     TelegramUserProvider,
     NotificationProviderRegistry,
     UserChannelDispatcherService,
+    PushService,
     InstanceQuiesceService,
   ],
   exports: [
@@ -95,6 +99,7 @@ import { PublicUrlService } from './public-url.service';
     PresenceService,
     NotificationProviderRegistry,
     UserChannelDispatcherService,
+    PushService,
     InstanceQuiesceService,
   ],
 })

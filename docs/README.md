@@ -93,6 +93,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Server QA tests](../apps/server/test/qa-flows/README.md) | QA suites and SQLite/PostgreSQL test execution. |
 | [Client tests](../apps/client/test/README.md) | Client tests and browser smoke tests. |
 | [Android app](android-app.md) | WebView, native bridge, background voice, Health Connect upload, and release checks. |
+| [Google Play release](runbooks/android-play-release.md) | Play App Signing with the existing key, versions, policy declarations, Data safety answers and the internal test track. |
 | [Public URL resolution](../apps/server/src/common/public-url.ts) | Use `publicBaseUrl()` for outbound links and `oauthCallbackBase(requestOrigin(req))` for browser sign-in callbacks. |
 | [Interface languages](i18n.md) | English default, language selection, translated copy, and localization tests. |
 

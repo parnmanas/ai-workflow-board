@@ -33,6 +33,9 @@ export const NON_CLI_CREDENTIAL_PROVIDERS: Readonly<Record<string, CredentialPro
   clio_oauth: { label: 'Clio Manage OAuth', fields: ['client_id', 'client_secret'] },
   uspto_tsdr: { label: 'USPTO TSDR', fields: ['api_key'] },
   openai: { label: 'OpenAI', fields: ['api_key'] },
+  // Firebase 서비스 계정 키(JSON 통째로) — 서버가 Android 앱으로 푸시(FCM HTTP v1)를 보낸다. 전역 하나만 쓴다
+  // (services/push/push.service.ts). 에이전트 env 로 내보내지 않는다.
+  firebase: { label: 'Firebase (FCM push)', fields: ['service_account_json'] },
   // OAuth 2.0 client from Google Cloud Console. refresh_token is optional but
   // an agent cannot call a Google API with the client pair alone — it needs a
   // token obtained once through the consent screen.

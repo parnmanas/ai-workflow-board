@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AWB 개인정보처리방침 · Privacy Policy</title>
+<meta name="description" content="AWB Android 앱과 AWB 서버가 다루는 정보, 보내는 곳, 지우는 법">
+<style>
+  :root { color-scheme: light dark; --fg: #1f2937; --muted: #6b7280; --bg: #ffffff; --line: #e5e7eb; --accent: #2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e5e7eb; --muted: #9ca3af; --bg: #111111; --line: #2a2a2a; --accent: #60a5fa; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.65 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.6em; margin: 0 0 4px; line-height: 1.25; }
+  h2 { font-size: 1.15em; margin: 2em 0 .5em; padding-top: .5em; border-top: 1px solid var(--line); }
+  h3 { font-size: 1em; margin: 1.4em 0 .3em; }
+  p, li { overflow-wrap: anywhere; }
+  ul { padding-left: 1.3em; }
+  .meta { color: var(--muted); margin: 0 0 24px; }
+  a { color: var(--accent); }
+  nav a { margin-right: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: .6em 0; }
+  th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="#ko">한국어</a><a href="#en">English</a></nav>
+
+<section id="ko" lang="ko">
+<h1>AWB 개인정보처리방침</h1>
+<p class="meta">시행일 2026-12-14 · 대상: AWB Android 앱(<code>com.parnmanas.awb</code>)과 AWB 서버</p>
+
+<p>AWB(AI Workflow Board)는 오픈소스 업무 보드입니다. Android 앱은 사용자가 로그인한 <b>AWB 서버</b>의 웹 화면을 앱 안에서
+보여 주고, 웹이 할 수 없는 일(로그인 유지, 상시 음성, 푸시 알림, Health Connect 기록 읽기, 내려받기)만 앱이 직접 합니다.
+앱 개발자는 Parn Manas 입니다.</p>
+<p>AWB 서버는 누구나 직접 운영할 수 있습니다. 서버에 넣은 업무 · 대화 · 기록은 <b>그 서버의 운영자</b>가 보관하고 관리합니다.
+<code>awb.parnmanas.com</code> 은 앱 개발자가 운영하는 서버입니다. 다른 서버를 쓰는 경우 그 서버의 운영자에게 처리 방식을 확인하세요.</p>
+
+<h2>앱이 다루는 정보</h2>
+<table>
+<tr><th>정보</th><th>언제 · 왜</th><th>보내는 곳</th></tr>
+<tr><td>로그인 정보(세션 토큰, 단말 자격)</td><td>서버에 로그인하면 다시 로그인하지 않도록 단말 자격을 받아 둡니다. 서버는 자격의 해시만 저장합니다.</td><td>로그인한 AWB 서버</td></tr>
+<tr><td>단말 이름(제조사 · 모델), 앱 버전</td><td>설정에서 내 기기를 구분하고 잃어버린 단말을 끊을 수 있게 합니다.</td><td>로그인한 AWB 서버</td></tr>
+<tr><td>서버 목록, 커스텀 웹 페이지, 마지막으로 본 화면</td><td>앱을 다시 열 때 같은 화면으로 돌아갑니다.</td><td>이 기기에만 저장</td></tr>
+<tr><td>마이크 소리</td><td>음성 지원이나 대화 모드를 켰을 때만 듣습니다. 화면 밖에서 듣는 동안에는 알림이 항상 표시됩니다.</td><td>로그인한 AWB 서버(음성 인식). 서버 운영자가 고른 음성 엔진(예: 자체 호스팅 엔진, OpenAI, Google, Microsoft Azure, ElevenLabs, Typecast)으로 전달될 수 있습니다.</td></tr>
+<tr><td>푸시 알림 토큰(Firebase Cloud Messaging)</td><td>앱이 닫혀 있어도 작업 보고 · 멘션 · 승인 요청 · 로그인 요청을 알립니다.</td><td>로그인한 AWB 서버. 알림 제목 · 짧은 본문 · 열 화면 경로는 Google 의 FCM 을 거쳐 이 기기로 옵니다.</td></tr>
+<tr><td>Health Connect 기록(아래 참고)</td><td>AWB 웹의 건강 화면에서 Health Connect 를 연결했을 때만 읽습니다.</td><td>연결한 사람 본인의 AWB 서버</td></tr>
+<tr><td>사용자가 고른 파일, 내려받은 파일, 복사한 이미지</td><td>사용자가 고르거나 누른 것만 다룹니다.</td><td>고른 파일은 AWB 서버, 내려받은 파일은 기기의 다운로드 폴더</td></tr>
+</table>
+<p>앱에는 광고와 분석 SDK 가 없습니다. 위치, 연락처, 문자, 통화 기록, 광고 ID 를 수집하지 않습니다. 카메라 권한을 요청하지 않습니다.</p>
+
+<h3>Health Connect 기록</h3>
+<p><b>읽는 기록</b> — 운동(종류 · 시작과 끝 · 거리 · 걸음 · 소모 열량 · 평균과 최고 심박), 걸음 수, 이동 거리, 활동 · 총 소모 열량,
+오른 층수, 수면(구간과 단계), 안정 시 심박, 심박 변이(HRV), 체중, 체지방, 산소포화도, 호흡수, VO2 max. 운동 경로(위치)는 읽지 않고,
+Health Connect 에 기록을 쓰지 않습니다. 기록마다 그 기록을 만든 앱 이름을 함께 보냅니다.</p>
+<p><b>언제</b> — 앱을 열 때(15분에 한 번)와 웹에서 지금 동기화를 누를 때 읽습니다. 백그라운드 읽기 권한을 주면 몇 시간마다 읽습니다.</p>
+<p><b>제한된 사용</b> — Health Connect 에서 읽은 정보는 사용자 본인의 AWB 서버에서 건강 기록을 보여 주는 데만 씁니다. 광고에 쓰거나
+팔지 않고, 광고 · 분석 회사나 데이터 브로커를 포함한 다른 곳에 넘기지 않습니다. 사람이 읽는 것은 사용자의 요청이나 보안 · 법적 의무가 있을 때뿐입니다.
+이 사용은 Google Play 의 <a href="https://support.google.com/googleplay/android-developer/answer/12991134">Android 건강 권한 정책</a>을 따릅니다.</p>
+
+<h2>공유하지 않는 것</h2>
+<p>개인정보를 팔지 않습니다. 위 표에 적은 곳 외에는 보내지 않습니다. 법이 요구하는 경우에는 그에 따릅니다.</p>
+<p>푸시 알림 전달에는 Google 의 Firebase Cloud Messaging 을 씁니다. Google 의 처리 방식은
+<a href="https://firebase.google.com/support/privacy">Firebase 개인정보 안내</a>를 참고하세요.</p>
+
+<h2>보안</h2>
+<ul>
+<li>앱은 AWB 서버와 HTTPS 로만 통신합니다(같은 기기 안의 개발용 <code>localhost</code> 제외).</li>
+<li>Health Connect 연결 정보는 Android Keystore 키로 암호화해 둡니다. 앱 데이터는 백업 · 기기 이전 대상에서 빠집니다.</li>
+<li>앱의 기능은 로그인한 AWB 서버의 화면에만 열립니다. 다른 사이트는 브라우저로 엽니다.</li>
+</ul>
+
+<h2>보관 기간과 지우는 법</h2>
+<ul>
+<li><b>기기에 있는 정보</b> — 앱의 서버 목록에서 서버를 지우거나 로그아웃하면 그 서버의 로그인 정보와 Health Connect 연결을 지웁니다. 앱을 삭제하면 모두 지워집니다.</li>
+<li><b>단말 자격 · 푸시 토큰</b> — 로그아웃하거나 AWB 웹의 설정에서 기기를 끊으면 서버가 더는 쓰지 않습니다.</li>
+<li><b>Health Connect 기록</b> — AWB 웹의 건강 → 연결된 앱에서 연결을 끊고 서버에 저장된 기록을 지울 수 있습니다. 권한은 Health Connect 설정에서 언제든 거둘 수 있습니다.</li>
+<li><b>서버에 있는 업무 · 계정 정보</b> — 그 서버의 운영자에게 삭제를 요청하세요. <code>awb.parnmanas.com</code> 은 아래 문의처로 요청하면 처리합니다.</li>
+</ul>
+
+<h2>아동</h2>
+<p>AWB 는 업무 도구이며 만 13세 미만 아동을 대상으로 하지 않습니다.</p>
+
+<h2>변경</h2>
+<p>이 방침을 바꾸면 이 페이지에 새 시행일과 함께 게시합니다.</p>
+
+<h2>문의</h2>
+<p><a href="https://github.com/parnmanas/ai-workflow-board/issues">GitHub 이슈</a>로 문의하세요.</p>
+</section>
+
+<section id="en" lang="en">
+<h1>AWB Privacy Policy</h1>
+<p class="meta">Effective 2026-12-14 · Applies to the AWB Android app (<code>com.parnmanas.awb</code>) and AWB servers</p>
+
+<p>AWB (AI Workflow Board) is an open-source work board. The Android app shows the web pages of the <b>AWB server</b> you
+sign in to, and does natively only what the web cannot: keeping you signed in, always-on voice, push notifications,
+reading Health Connect records and downloads. The app is developed by Parn Manas.</p>
+<p>Anyone can run an AWB server. Work, conversations and records you put into a server are kept and managed by <b>the operator
+of that server</b>. <code>awb.parnmanas.com</code> is run by the app developer. If you use another server, ask its operator how it handles data.</p>
+
+<h2>What the app handles</h2>
+<table>
+<tr><th>Data</th><th>When and why</th><th>Where it goes</th></tr>
+<tr><td>Sign-in data (session token, device credential)</td><td>After you sign in, the app keeps a device credential so you stay signed in. The server stores only a hash of it.</td><td>The AWB server you signed in to</td></tr>
+<tr><td>Device name (maker and model), app version</td><td>Lets you tell your devices apart in Settings and sign out a lost phone.</td><td>The AWB server you signed in to</td></tr>
+<tr><td>Server list, custom web pages, last screen viewed</td><td>Reopens the same screen next time.</td><td>Stored on this device only</td></tr>
+<tr><td>Microphone audio</td><td>Only while voice support or conversation mode is on. A notification is always shown while the app listens in the background.</td><td>The AWB server you signed in to, for speech recognition. The server may pass it to the speech engine its operator chose (for example a self-hosted engine, OpenAI, Google, Microsoft Azure, ElevenLabs or Typecast).</td></tr>
+<tr><td>Push notification token (Firebase Cloud Messaging)</td><td>Delivers work reports, mentions, approval requests and sign-in requests while the app is closed.</td><td>The AWB server you signed in to. The notification title, a short text and the screen to open pass through Google's FCM to this device.</td></tr>
+<tr><td>Health Connect records (see below)</td><td>Read only after you connect Health Connect on the AWB web Health page.</td><td>Your own AWB server</td></tr>
+<tr><td>Files you pick, files you download, images you copy</td><td>Only what you choose or tap.</td><td>Picked files go to the AWB server; downloads go to the device's Downloads folder</td></tr>
+</table>
+<p>The app contains no advertising or analytics SDKs. It does not collect location, contacts, messages, call logs or the advertising ID. It does not request the camera permission.</p>
+
+<h3>Health Connect records</h3>
+<p><b>What is read</b> — exercise (type, start and end, distance, steps, calories, average and maximum heart rate), steps, distance,
+active and total calories burned, floors climbed, sleep (sessions and stages), resting heart rate, heart rate variability (HRV),
+weight, body fat, oxygen saturation, respiratory rate and VO2 max. Exercise routes (location) are not read, and nothing is written to
+Health Connect. Each record is sent with the name of the app that created it.</p>
+<p><b>When</b> — when you open the app (at most every 15 minutes) and when you press Sync now on the web. If you grant background
+reading, every few hours.</p>
+<p><b>Limited use</b> — Information read from Health Connect is used only to show your health records on your own AWB server.
+It is not used for advertising, not sold, and not transferred to anyone else, including advertising or analytics companies and data
+brokers. People read it only at your request or when security or the law requires it. This use follows Google Play's
+<a href="https://support.google.com/googleplay/android-developer/answer/12991134">Android health permissions policy</a>.</p>
+
+<h2>What we do not share</h2>
+<p>We do not sell personal data. Data goes only where the table above says, except where the law requires otherwise.</p>
+<p>Push notifications are delivered by Google's Firebase Cloud Messaging. See
+<a href="https://firebase.google.com/support/privacy">Privacy and Security in Firebase</a> for how Google handles them.</p>
+
+<h2>Security</h2>
+<ul>
+<li>The app talks to AWB servers over HTTPS only (except a development <code>localhost</code> on the same device).</li>
+<li>The Health Connect connection is encrypted with an Android Keystore key. App data is excluded from backups and device transfers.</li>
+<li>The app's native features are offered only to pages of the AWB server you signed in to. Other sites open in the browser.</li>
+</ul>
+
+<h2>Retention and deletion</h2>
+<ul>
+<li><b>On the device</b> — removing a server from the app's list or signing out deletes that server's sign-in data and Health Connect connection. Uninstalling the app deletes everything.</li>
+<li><b>Device credential and push token</b> — after you sign out, or disconnect the device in AWB web Settings, the server stops using them.</li>
+<li><b>Health Connect records</b> — disconnect under Health → Connected apps on the AWB web and delete the stored records there. You can revoke the permissions in Health Connect settings at any time.</li>
+<li><b>Work and account data on a server</b> — ask that server's operator to delete it. For <code>awb.parnmanas.com</code>, send a request to the contact below.</li>
+</ul>
+
+<h2>Children</h2>
+<p>AWB is a work tool and is not directed at children under 13.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version is posted on this page with a new effective date.</p>
+
+<h2>Contact</h2>
+<p>Open a <a href="https://github.com/parnmanas/ai-workflow-board/issues">GitHub issue</a>.</p>
+</section>
+</main>
+</body>
+</html>

@@ -88,6 +88,20 @@ const NON_CLI_PROVIDERS: Array<ProviderOption & { fields: Record<string, FieldDe
   { value: 'cloudflare', get label() { return translate('Cloudflare'); }, icon: 'C', fields: { api_token: { get label() { return translate('API Token'); }, get placeholder() { return translate('Paste your Cloudflare API token'); } } } },
   { value: 'resend', label: 'Resend', icon: 'R', fields: { api_key: { get label() { return translate('API Key'); }, placeholder: 're_...' } } },
   { value: 'openai', label: 'OpenAI', icon: 'O', fields: { api_key: { get label() { return translate('API Key'); }, placeholder: 'sk-...' } } },
+  // Server-only: the AWB server sends Android push notifications (FCM HTTP v1) with this key
+  // (services/push/push.service.ts). One global key; never exposed to agents.
+  {
+    value: 'firebase',
+    label: 'Firebase (FCM push)',
+    icon: 'F',
+    fields: {
+      service_account_json: {
+        get label() { return translate('Service account key (JSON)'); },
+        get placeholder() { return translate('Paste the whole JSON from Firebase console → Project settings → Service accounts → Generate new private key. Only this server uses it, to send push notifications to the Android app.'); },
+        multiline: true,
+      },
+    },
+  },
   {
     value: 'google_oauth',
     label: 'Google OAuth',

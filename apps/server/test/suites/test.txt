@@ -257,6 +257,7 @@ test/project-completion-default.test.mjs
 test/proxy-passthrough.test.mjs
 test/public-url.test.mjs
 test/published-deps-audit-guard.test.mjs
+test/push-fcm.test.mjs
 test/qa-batch-dispatch-inflight-guard.test.mjs
 test/qa-cron.test.mjs
 test/qa-dispatch-failfast.test.mjs

@@ -28,7 +28,7 @@ import {
   nativeVoiceStatus,
   NATIVE_VOICE_OFF,
   onNativeEvent,
-  parseAwbDeepLink,
+  parseAwbDeepLink, nativeNavigationPath,
   NATIVE_FILE_CHUNK_BYTES,
   copyImageToNativeClipboard,
   saveBlobToNativeDownloads,
@@ -180,6 +180,22 @@ test('알림 링크를 세션 경로로 바꾼다', () => {
   );
   assert.equal(parseAwbDeepLink('awb://sessions/h/c/s'), '/sessions/h/c/s');
   assert.equal(parseAwbDeepLink('https://awb.example.com/sessions/h/c/s?say=x'), '/sessions/h/c/s?say=x');
+});
+
+test('앱이 navigate 로 보낸 알림 경로는 푸시가 가리키는 화면만 연다', () => {
+  // 서버 services/push/push-notice.ts 가 만드는 경로들
+  for (const path of [
+    '/sessions/h/c/s', '/chat?room=r&message=m', '/chat/r1?message=m', '/tickets?ticket=t&comment=c', '/missions/m1',
+    '/assistant/reports/topic?report=r', '/business/mail?message=m', '/marketing/c1', '/settings/password-manager', '/settings',
+  ]) {
+    assert.equal(nativeNavigationPath(path), path, path);
+  }
+  for (const bad of ['//evil.example/sessions/x', '/\\evil.example', 'https://evil.example/chat', '/admin/users', '/oauth/callback?code=x',
+    '/settingsx', '/chatroom', 'sessions/x', '', null, 42]) {
+    assert.equal(nativeNavigationPath(bad), null, String(bad));
+  }
+  const bridge = read('apps/client/src/native/AndroidAppBridge.tsx');
+  assert.match(bridge, /nativeNavigationPath\(msg\?\.path\)/, 'navigate 이벤트는 같은 목록으로 거른다');
 });
 
 test('세션 경로가 아니면 null 이다', () => {

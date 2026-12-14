@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { activityEvents } from '../activity.service';
@@ -12,6 +12,8 @@ import { NotificationProviderRegistry } from './registry.service';
 import { ticketParticipantUserIds } from './ticket-participants';
 import { NotifyPayload } from './types';
 import { publicBaseUrl } from '../../common/public-url';
+import { PushService } from '../push/push.service';
+import { noticeFromChannelPayload } from '../push/push-notice';
 
 interface UserMentionEvent {
   mention_id: string;
@@ -67,6 +69,7 @@ export class UserChannelDispatcherService implements OnModuleInit, OnModuleDestr
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly registry: NotificationProviderRegistry,
     private readonly logService: LogService,
+    @Optional() private readonly push?: PushService,
   ) {}
 
   onModuleInit() {
@@ -109,6 +112,16 @@ export class UserChannelDispatcherService implements OnModuleInit, OnModuleDestr
     notifyKey: 'notify_mention' | 'notify_chat' | 'notify_ticket' | 'notify_mail',
     payload: NotifyPayload,
   ): Promise<{ sent: number; failed: number }> {
+    // 휴대폰 푸시(FCM)는 사용자 채널 설정과 따로 간다 — 앱에 로그인한 단말이 있으면 받는다(티켓 변경 제외).
+    // 기다리지 않는다: 외부 채널 결과(sent/failed)는 지금처럼 채널만 센다.
+    if (this.push) {
+      const notice = noticeFromChannelPayload(notifyKey, payload);
+      if (notice) {
+        this.push.notifyUser(user_id, notice).catch((err) => {
+          this.logService.warn('UserChannel:Dispatcher', 'Push dispatch failed', { error: String(err) });
+        });
+      }
+    }
     const bindings = await this.userChannelRepo.find({ where: { user_id, is_active: 1 } });
     const eligible = bindings.filter((b) => (b as any)[notifyKey] === 1);
     if (eligible.length === 0) return { sent: 0, failed: 0 };

@@ -70,6 +70,7 @@ const OLD_PROVIDER_FIELDS = {
   clio_oauth: { label: 'Clio Manage OAuth', fields: ['client_id', 'client_secret'] },
   uspto_tsdr: { label: 'USPTO TSDR', fields: ['api_key'] },
   openai: { label: 'OpenAI', fields: ['api_key'] },
+  firebase: { label: 'Firebase (FCM push)', fields: ['service_account_json'] },
   google_oauth: { label: 'Google OAuth', fields: ['client_id', 'client_secret', 'refresh_token'] },
   git_http: { label: 'Git (HTTPS host)', fields: ['url', 'username', 'token'] },
   npm: { label: 'npm registry', fields: ['token', 'registry'] },
@@ -239,7 +240,7 @@ test('derived constants equal the old hand-written literals', () => {
   }
   assert.deepEqual(
     Object.keys(NON_CLI_CREDENTIAL_PROVIDERS),
-    ['github', 'gitlab', 'cloudflare', 'mercury', 'stripe', 'xero', 'chatwoot', 'quickbooks', 'intercom', 'zendesk', 'freshdesk', 'mail', 'resend', 'resend_inbound', 'microsoft_oauth', 'docusign_oauth', 'clio_oauth', 'uspto_tsdr', 'openai', 'google_oauth', 'git_http', 'npm', 'custom'],
+    ['github', 'gitlab', 'cloudflare', 'mercury', 'stripe', 'xero', 'chatwoot', 'quickbooks', 'intercom', 'zendesk', 'freshdesk', 'mail', 'resend', 'resend_inbound', 'microsoft_oauth', 'docusign_oauth', 'clio_oauth', 'uspto_tsdr', 'openai', 'firebase', 'google_oauth', 'git_http', 'npm', 'custom'],
   );
   assert.deepEqual(plain(REVEALABLE_OAUTH_FIELDS), OLD_REVEALABLE_OAUTH_FIELDS);
 
@@ -247,7 +248,8 @@ test('derived constants equal the old hand-written literals', () => {
   assert.deepEqual(sorted(PROVIDER_SCOPED_CLIS), OLD_PROVIDER_SCOPED_CLIS);
   assert.deepEqual(REQUIRED_FIELD, OLD_REQUIRED_FIELD);
 
-  assert.deepEqual([...MULTILINE_CREDENTIAL_FIELDS], OLD_MULTILINE_CREDENTIAL_FIELDS);
+  // The Firebase service account JSON (a non-CLI blob) keeps its inner spaces too — its PEM header has them.
+  assert.deepEqual([...MULTILINE_CREDENTIAL_FIELDS], [...OLD_MULTILINE_CREDENTIAL_FIELDS, 'service_account_json']);
   assert.deepEqual(catalogMultilineFields(), OLD_MULTILINE_CREDENTIAL_FIELDS);
 });
 

@@ -358,6 +358,14 @@ export const api = {
   login: (email: string, password: string) =>
     request<any>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
+  // 앱 단말(Android) · 휴대폰 푸시(FCM) — docs/android-app.md "푸시 알림(FCM)".
+  listDevices: () =>
+    request<Array<{ id: string; name: string; platform: string; app_version: string; last_used_at: string | null; created_at: string; push: boolean }>>('/auth/devices'),
+  pushStatus: () =>
+    request<{ configured: boolean; project_id?: string; problem?: string }>('/auth/devices/push-status'),
+  sendTestPush: () =>
+    request<{ configured: boolean; project_id?: string; problem?: string; devices: number; sent: number; failed: number }>('/auth/devices/push-test', { method: 'POST' }),
+
   logout: () =>
     request<any>('/auth/logout', { method: 'POST' }),
 
