@@ -76,6 +76,18 @@ export function mailboxWhere(access: MailAccess) {
   return { account_id: In(accounts), company_id: companyId ?? IsNull() };
 }
 
+// A saved login is available to its existing companies or for first use. Keep old shared
+// credentials usable by their own mailboxes while excluding unrelated names from the picker.
+export function mailCredentialWhere(scope: MailScope) {
+  const same = scope.companyId ? 'c.company_id = :credentialCompany' : 'c.company_id IS NULL';
+  return {
+    account_id: In(scope.accounts), provider: 'mail', agent_env: false,
+    id: Raw(column => `(NOT EXISTS (SELECT 1 FROM business_mail_connections c WHERE c.credential_id = CAST(${column} AS varchar))
+      OR EXISTS (SELECT 1 FROM business_mail_connections c WHERE c.credential_id = CAST(${column} AS varchar) AND ${same}))`,
+      { credentialCompany: scope.companyId }),
+  };
+}
+
 /** Apply to messages AND reply jobs, including secondary conversation lookups. UUID PKs, varchar references. */
 export function mailRecordWhere(access: MailAccess) {
   const { accounts, companyId } = mailboxScope(access);

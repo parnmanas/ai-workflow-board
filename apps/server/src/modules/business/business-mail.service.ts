@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
 import { BusinessMailMessage } from '../../entities/BusinessMailMessage';
 import { BusinessMailTask } from '../../entities/BusinessMailTask';
-import { connectionScope, mailboxScope, mailboxWhere, mailRecordWhere, requireCompany, resolveMailScope, type MailAccess, type MailScope } from './company-scope';
+import { connectionScope, mailboxScope, mailboxWhere, mailCredentialWhere, mailRecordWhere, requireCompany, resolveMailScope, type MailAccess, type MailScope } from './company-scope';
 import { Credential } from '../../entities/Credential';
 import { Account } from '../../entities/Account';
 import { User } from '../../entities/User';
@@ -83,7 +83,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     const repo = this.ds.getRepository(BusinessMailConnection);
     const [rows, credentials, legacy] = await Promise.all([
       repo.find({ where: mailboxWhere(access), order: { created_at: 'ASC' } }),
-      this.ds.getRepository(Credential).find({ where: { account_id: In(accounts), provider: 'mail', agent_env: false }, select: ['id', 'name', 'account_id'] }),
+      this.ds.getRepository(Credential).find({ where: mailCredentialWhere({ accounts, companyId }), select: ['id', 'name', 'account_id'] }),
       includeUnassigned && companyId ? repo.find({ where: { account_id: In(accounts), company_id: IsNull() }, order: { created_at: 'ASC' } }) : [],
     ]);
     // Migration inventory never returns message content, login, automation objectives or secrets.
@@ -131,6 +131,15 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     }
     const configured = await this.ds.transaction(async manager => {
       if (input.company_id) await requireCompany(manager, input.company_id, [accountId], true);
+      // Serialize first use of a stored login even when two different companies register it at once.
+      const keys = manager.getRepository(Credential);
+      if (this.ds.options.type === 'postgres') {
+        await keys.findOneOrFail({ select: ['id'], where: { id: credential.id, account_id: accountId }, lock: { mode: 'pessimistic_write' } });
+      }
+      const permitted = await keys.createQueryBuilder('k')
+        .where(mailCredentialWhere({ accounts: [accountId], companyId: input.company_id }))
+        .andWhere('k.id = :key', { key: credential.id }).getExists();
+      if (!permitted) throw new BadRequestException('이 회사에서 사용할 수 있는 메일 인증 정보를 선택하세요.');
       const repo = manager.getRepository(BusinessMailConnection);
       let current = previous;
       let data: MailData = { config: input.config };

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager, In, Not } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { requireCompany, selectCompany, selectedCompany } from './company-scope';
@@ -433,8 +433,8 @@ export class BusinessService {
   }
 
   async credentials(accountId: string) {
-    // A picker receives names only, even if the caller cannot administer credentials.
-    return this.ds.getRepository(Credential).find({ where: { account_id: accountId, agent_env: false }, select: ['id', 'name', 'provider'] });
+    // Standard mail logins have their own company-scoped picker in BusinessMailService.
+    return this.ds.getRepository(Credential).find({ where: { account_id: accountId, agent_env: false, provider: Not('mail') }, select: ['id', 'name', 'provider'] });
   }
 
   async secret(credentialId: string, provider: string, accountId: string) {

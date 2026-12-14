@@ -376,7 +376,11 @@ test('Business MCP: full surface, real HTTP execution and live ownership', { tim
       const sibling = await call('create_business_company', { name: 'Sibling inbox', origin: 'operating' });
       const wrong = { company_id: sibling.id };
       assert.equal((await call('list_business_mail', { ...wrong, view: 'threads' }, read)).total, 0);
-      assert.deepEqual((await call('list_business_mail_connections', wrong, read)).connections, []);
+      const siblingCatalog = await call('list_business_mail_connections', wrong, read);
+      assert.deepEqual(siblingCatalog.connections, []);
+      assert.ok(!siblingCatalog.credentials.some(c => c.id === key.id));
+      assert.ok(!(await call('list_business_credentials', {}, read)).some(c => c.id === key.id));
+      await denied('configure_business_mail_connection', { ...input, ...wrong }, full, /400/);
       await denied('get_business_mail', { ...wrong, message_id: row.id, include_thread: true }, read, /404/);
       await denied('sync_business_mail', { ...wrong, connection_id: connection.id }, full, /404/);
       await denied('configure_business_mail_connection', { ...input, ...wrong, id: connection.id, revision: 0 }, full, /404/);
