@@ -34,6 +34,7 @@ async function render(t, { entry = '/business', permissions = ['business.manage'
   for (const [key, fn] of Object.entries({
     listTemplateHosts: async () => [], listAgentTemplates: async () => [], listCredentials: async () => [],
     getMe: async () => ({ id: 'u1', name: 'Owner', status: 'active', resolved_permissions: permissions, accounts: [{ id: 'account-1', name: 'Personal' }] }),
+    getBusinessSelection: async () => ({ company_id: null }), selectBusinessCompany: async () => ({}),
     listBusinessCompanies: async () => [{ ...company }], listBusinessConnectors: async () => [connector], getBusinessCompany: async () => detail(),
     getBusinessCashbook: async (_id, month) => ({ month, company_revision: 0, currency: 'USD', entries: [], period: null, summary: { active_count: 0, unreconciled_count: 0, inflow_minor: 0, outflow_minor: 0, net_minor: 0, operating_in_minor: 0, operating_out_minor: 0 } }),
     listTrademarkIntegrations: async () => ({ connectors: TRADEMARK_CONNECTORS.map(c => c.descriptor), connections: [], records: [], actions: [] }),
@@ -648,17 +649,15 @@ test('adding a company offers founding or registering an operating company; regi
   await flush(); await flush(); await flush();
   assert.deepEqual(created, { origin: 'operating', name: 'Running Co' });
   assert.equal(Boolean(document.querySelector('[role="dialog"]')), false, 'the form closed');
-  // Operations open on the first running stage, formation reads "not applicable", unfilled details read "not entered".
-  assert.match(container.textContent, uiPattern('운영 워크플로'));
+  // Operations open on all tasks. The formation tab is hidden. Unfilled details read "not entered".
+  assert.match(container.textContent, uiPattern('모든 업무'));
   assert.ok(calls.some(([name, id]) => name === 'getBusinessCompany' && id === 'company-op'));
-  assert.equal(container.querySelector('.business-stage-tabs [aria-pressed="true"]').textContent.includes(ui('상표 · 브랜드 보호')), true);
+  assert.equal(container.querySelector('.business-stage-tabs [aria-pressed="true"]').textContent.includes(ui('전체')), true);
   const profile = container.querySelector('.business-profile-panel');
   assert.ok(profile, 'company details panel is shown');
   assert.equal(profile.querySelectorAll('dd.is-missing').length, 4);
   assert.match(profile.textContent, uiPattern('미입력'));
-  click([...container.querySelectorAll('.business-stage-tabs button')].find(b => b.textContent.includes(ui('회사 설립'))));
-  await flush();
-  assert.match(container.textContent, uiPattern('설립 단계 해당 없음'));
+  assert.doesNotMatch(container.querySelector('.business-stage-tabs').textContent, uiPattern('회사 설립'));
   assert.equal(Boolean(container.querySelector('.business-guide-steps')), false, 'no formation procedure is offered');
 });
 
@@ -697,8 +696,8 @@ test('an operating company overview offers operations instead of formation work'
   assert.ok(button(container, '운영 화면 열기'));
   assert.equal([...container.querySelectorAll('button')].some(b => b.textContent.includes(ui('회사 설립 맡기기'))), false);
   const formationCard = container.querySelector('.business-stage-card.not-applicable');
-  assert.ok(formationCard);
-  assert.match(formationCard.textContent, uiPattern('해당 없음'));
+  assert.equal(formationCard, null);
+  assert.equal(container.querySelectorAll('.business-stage-card').length, 6);
 });
 
 test('the add-company form opened before the company list loads stays open with what was typed', async t => {

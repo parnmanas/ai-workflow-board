@@ -2,6 +2,7 @@ import { useLocale } from '../i18n/react';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
+import { CompanyProvider } from './business/CompanyContext';
 import PullToRefresh from './PullToRefresh';
 import { useDialogFocus } from './useDialogFocus';
 import { ArtifactPanelProvider } from '../contexts/ArtifactPanelContext';
@@ -144,6 +145,7 @@ export default function AppLayout() {
     // extra EventSource connection. ArtifactPanelProvider(에픽 bf65ca00 S1)는 셸
     // 하나만 마운트해 채팅 카드(S2/S3)가 우측 패널을 구동하게 한다.
     <WorkspaceProvider>
+    <CompanyProvider key={`${user?.id}:${currentAccountId}`}>
     <BoardStreamProvider>
     <NotificationProvider>
     {/* 음성 알림 · 음성 지원 — 화면을 그리지 않고 모든 화면에서 산다(docs/voice-operator.md). */}
@@ -193,6 +195,7 @@ export default function AppLayout() {
     </ArtifactPanelProvider>
     </NotificationProvider>
     </BoardStreamProvider>
+    </CompanyProvider>
     </WorkspaceProvider>
   );
 }

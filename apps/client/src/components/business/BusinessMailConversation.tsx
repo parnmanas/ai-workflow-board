@@ -2,6 +2,7 @@ import { getLocaleTag } from '../../i18n/core';
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useEffect, useRef, useState } from 'react';
+import { useBusinessCompany } from './CompanyContext';
 import { api } from '../../api';
 import { useToast } from '../../contexts/ToastContext';
 import type { BusinessMailMessage, BusinessMailWithThread, MailConnection } from '../../business-mail.types';
@@ -26,6 +27,7 @@ export default function BusinessMailConversation({ data, connections, focusId, r
   data: BusinessMailWithThread; connections: MailConnection[]; focusId: string; refresh: number; onChanged(): void;
 }) {
   useLocale();
+  const companyId = useBusinessCompany()!.company!.id;
   const { showToast } = useToast();
   const messages = data.thread.messages;
   const own = ownMailAddresses(connections);
@@ -48,7 +50,7 @@ export default function BusinessMailConversation({ data, connections, focusId, r
   const unconfirmed = messages.filter(m => m.direction === 'inbound' && !m.confirmed);
 
   const confirm = async (message: BusinessMailMessage, confirmed = !message.confirmed) => {
-    await api.confirmBusinessMail(message.id, { revision: message.revision, confirmed, note: notes[message.id] ?? message.note ?? '' });
+    await api.confirmBusinessMail(message.id, { revision: message.revision, confirmed, note: notes[message.id] ?? message.note ?? '' }, companyId);
   };
   const confirmOne = async (message: BusinessMailMessage) => {
     setBusy(message.id);
@@ -77,7 +79,7 @@ export default function BusinessMailConversation({ data, connections, focusId, r
     try {
       // The request ID stays with this draft: retrying after a lost response never sends twice.
       const sent = await api.sendBusinessMail(draft.source.connection_id, { request_id: draft.requestId, from: draft.from, to, subject: draft.subject.trim(), text: draft.text,
-        ...(draft.mode === 'forward' ? { forward_message_id: draft.source.id } : { reply_to_message_id: draft.source.id }), confirm: true });
+        ...(draft.mode === 'forward' ? { forward_message_id: draft.source.id } : { reply_to_message_id: draft.source.id }), confirm: true }, companyId);
       if (sent.status === 'uncertain') showToast(translate('발신 결과를 확정하지 못했습니다. 같은 메일을 다시 보내기 전에 받는 사람의 메일함이나 발신 기록을 확인하세요.'), 'error');
       else showToast(draft.mode === 'forward' ? translate('메일을 전달했습니다.') : translate('답장을 보냈습니다.'), 'success');
       setDraft(null); onChanged();

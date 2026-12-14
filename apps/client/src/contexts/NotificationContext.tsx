@@ -504,7 +504,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     mailNotices.current.add(event.notification_id);
     if (mailNotices.current.size > 500) mailNotices.current.delete(mailNotices.current.values().next().value!);
     announce({ source: 'mail', title: event.title || translate('메일 알림'), body: event.body || '', tag: `mail:${event.notification_id}`,
-      navigateTo: `/business/mail?message=${encodeURIComponent(event.message_id)}` });
+      navigateTo: `/business/mail?message=${encodeURIComponent(event.message_id)}${event.company_id ? `&company=${encodeURIComponent(event.company_id)}` : ''}` });
   });
   // Reports (docs/reports.md): a new report on a topic I read, or my topic's run failed. The server
   // sends one event per reader; only these two actions carry a notification.

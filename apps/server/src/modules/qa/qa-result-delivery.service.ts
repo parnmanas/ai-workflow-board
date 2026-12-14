@@ -6,6 +6,8 @@ import { QaScenario } from '../../entities/QaScenario';
 import { Channel } from '../../entities/Channel';
 import { Project } from '../../entities/Project';
 import { DiscordService } from '../../services/discord.service';
+import { connectionScope } from '../business/company-scope';
+import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
 import { BusinessMailService } from '../business/business-mail.service';
 import { LogService } from '../../services/log.service';
 import { flushSqljs } from '../../db';
@@ -61,7 +63,8 @@ export class QaResultDeliveryService {
         try {
           await validateResultDelivery(this.ds, run.account_id, { ...policy, channel_ids: [] });
           await this.mail.activeOwner(run.account_id);
-          const result = await this.mail.send([run.account_id], policy.email.connection_id, {
+          const connection = await this.ds.getRepository(BusinessMailConnection).findOneByOrFail({ id: policy.email.connection_id, account_id: run.account_id });
+          const result = await this.mail.send(connectionScope(connection), connection.id, {
             request_id: run.id, from: policy.email.from, to: policy.email.to, subject: title, text: body, confirm: true,
           }, 'qa');
           if (result.status !== 'accepted') throw new Error('메일 발송 결과를 확인할 수 없습니다.');

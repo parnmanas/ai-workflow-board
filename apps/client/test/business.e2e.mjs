@@ -18,6 +18,7 @@ async function fixture(page) {
   const integrationState = { connectors: TRADEMARK_CONNECTORS.map(c => c.descriptor), connections: [], records: [], actions: [], sends: 0 };
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(({ accountId }) => {
+    localStorage.setItem('awb.locale', 'ko');
     localStorage.setItem('auth_token', 'browser-fixture-token');
     localStorage.setItem('currentAccountId', accountId);
     window.EventSource = class extends EventTarget { readyState = 1; close() { this.readyState = 2; } };
@@ -27,6 +28,9 @@ async function fixture(page) {
     { id: 'event-2', message: '설립 신청 · 서명 · 서류 확인 · 완료', kind: 'task', created_at: '2026-10-22T05:10:00Z' },
     { id: 'event-3', message: 'Orbit Labs LLC의 운영 워크플로를 만들었습니다.', kind: 'company', created_at: '2026-10-20T01:10:00Z' },
   ] };
+  // Keep an unfinished formation task in this fixture to exercise formation services and application review.
+  detail.tasks[2].status = 'in_progress';
+  detail.tasks[3].status = 'done';
   const mcpState = { rows: ['doola', 'northwest'].map(provider => ({ provider, status: 'disconnected', connected_at: null, tools_synced_at: null, last_error: '', pending_mode: null, tools: [] })) };
   await page.route('**/api/**', async route => {
     const request = route.request();
@@ -184,7 +188,7 @@ for (const width of [1440, 390, 320]) {
       await page.getByRole('button', { name: '← 목록으로', exact: true }).click();
       await expect(page.getByRole('region', { name: '통합 메일 목록' })).toBeVisible();
     }
-    await page.getByRole('button', { name: '메일 연결 추가', exact: true }).click();
+    await page.getByRole('button', { name: '회사 메일 등록', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect.poll(() => page.getByRole('dialog').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     await page.getByRole('button', { name: '취소', exact: true }).click();
@@ -380,7 +384,7 @@ for (const viewport of [{ width: 1440, height: 1080 }, { width: 390, height: 844
     await page.goto('/business');
     await expect(page.getByRole('heading', { name: 'Orbit Labs LLC', exact: true })).toBeVisible();
     await expect(page.getByRole('progressbar')).toHaveCount(7);
-    await expect(page.locator('.business-stage-card').first()).toContainText('3 / 3 완료');
+    await expect(page.locator('.business-stage-card').first()).toContainText('2 / 3 완료');
     await expect(page.getByRole('img', { name: '업무 완료율 14%' })).toBeVisible();
     const fits = async () => {
       const widths = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.business-content, .business-page, .business-stage-guide, .business-guide-steps > li')].map(el => ({ width: el.clientWidth, scroll: el.scrollWidth })));

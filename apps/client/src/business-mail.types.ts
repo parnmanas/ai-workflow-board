@@ -2,7 +2,7 @@ export interface MailEndpoint { host: string; port: number; tls: 'implicit' | 's
 export interface MailConfig { addresses: string[]; smtp?: MailEndpoint; imap?: MailEndpoint; jmap_url?: string; jmap_account_id?: string }
 export interface MailAutomation { mode: 'off' | 'review' | 'automatic'; agent_runtime: Record<string, any> | null; objective: string; from?: string; max_replies_per_day: number }
 export interface MailConnectionInput {
-  id?: string; revision?: number; company_id: string | null; name: string; provider: 'smtp_imap' | 'jmap'; purpose: string;
+  id?: string; revision?: number; company_id: string; name: string; provider: 'smtp_imap' | 'jmap'; purpose: string;
   credential_id: string; config: MailConfig; enabled: boolean; interval_minutes: number;
   notify_incoming?: boolean; automation?: MailAutomation;
 }
@@ -11,6 +11,7 @@ export interface MailConnection extends MailConnectionInput {
   receiving?: { mode: 'idle' | 'push' | 'polling'; error?: string };
 }
 export interface MailConnections {
+  unassigned?: Array<{ id: string; name: string; provider: string; revision: number; addresses: string[] }>;
   connectors: Array<{ id: string; name: string; credential_provider: string; note: string }>;
   connections: MailConnection[]; credentials: Array<{ id: string; name: string; account_id: string }>;
 }

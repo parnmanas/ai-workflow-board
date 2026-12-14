@@ -6,9 +6,9 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import type { BusinessCompany } from '../../business.types';
+import { CompanyPicker, useBusinessCompany } from './CompanyContext';
 import type { BusinessMailMessage, BusinessMailWithThread, MailConnection, MailConnections, MailList, MailThread, MailThreadList } from '../../business-mail.types';
-import { Button, Textarea } from '../common';
+import { Button, ConfirmDialog, Textarea } from '../common';
 import { BusinessIcon } from './BusinessIcon';
 import { BusinessMailConnectionForm, MAIL_PURPOSES } from './BusinessMailConnectionForm';
 import BusinessMailReplyPanel, { MAIL_REPLY_STATUS } from './BusinessMailReplyPanel';
@@ -33,57 +33,71 @@ export default function BusinessMailPage() {
   const allowed = hasPermission('business.manage');
   const [params, setParams] = useSearchParams();
   const [catalog, setCatalog] = useState<MailConnections>({ connectors: [], connections: [], credentials: [] });
-  const [companies, setCompanies] = useState<BusinessCompany[]>([]);
+  const company = useBusinessCompany()?.company;
+  const companyId = company?.id || '';
+  const [assignment, setAssignment] = useState<NonNullable<MailConnections['unassigned']>[number] | null>(null);
   const view = params.get('view') === 'messages' ? 'messages' : 'threads';
   const [list, setList] = useState<MailList>({ messages: [], total: 0, offset: 0, limit: 50 });
   const [threadList, setThreadList] = useState<MailThreadList>({ view: 'threads', threads: [], total: 0, offset: 0, limit: 50 });
   const [detail, setDetail] = useState<BusinessMailMessage | null>(null);
   const [conversation, setConversation] = useState<BusinessMailWithThread | null>(null);
-  const [selected, setSelected] = useState(params.get('message') || ''); const [note, setNote] = useState('');
+  const selected = params.get('message') || '';
+  const setSelected = (id: string) => {
+    const query = new URLSearchParams(params);
+    if (id) query.set('message', id); else query.delete('message');
+    setParams(query);
+  };
+  const [note, setNote] = useState('');
   const [editor, setEditor] = useState<MailConnection | 'new' | null>(null);
   const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const filters = Object.fromEntries(['company_id', 'connection_id', 'address', 'purpose', 'direction', 'status', 'confirmation', 'reply_status', 'offset'].map(k => [k, params.get(k) || (k === 'company_id' ? params.get('company') : '')]).filter((pair): pair is [string, string] => !!pair[1]));
+  const filters: Record<string, string> = { company_id: companyId };
+  for (const key of ['connection_id', 'address', 'purpose', 'direction', 'status', 'confirmation', 'reply_status', 'offset']) {
+    const value = params.get(key);
+    if (value) filters[key] = value;
+  }
   const filterKey = JSON.stringify(filters);
   const extraFilterCount = Object.keys(filters).filter(k => k !== 'company_id' && k !== 'offset').length;
   const connectionsOpen = params.get('connections') === '1';
-  useEffect(() => { if (params.get('message')) setSelected(params.get('message')!); }, [params]);
-  useBoardStreamEvent('business_mail_update', () => { if (allowed) setRefresh(n => n + 1); });
+  useBoardStreamEvent('business_mail_update', (event: any) => {
+    const source = event?.payload?.company_id || event?.company_id;
+    if (allowed && (!source || source === companyId)) setRefresh(n => n + 1);
+  });
   useEffect(() => {
-    if (!allowed) return;
+    if (!allowed || !companyId) return;
     let active = true; setLoading(true);
     const filtersNow = JSON.parse(filterKey);
-    void Promise.all([api.listBusinessMailConnections(), api.listBusinessCompanies(), view === 'threads' ? api.listBusinessMailThreads(filtersNow) : api.listBusinessMail(filtersNow)])
-      .then(([connections, companyRows, rows]) => {
+    void Promise.all([api.listBusinessMailConnections(companyId, connectionsOpen), view === 'threads' ? api.listBusinessMailThreads(filtersNow) : api.listBusinessMail(filtersNow)])
+      .then(([connections, rows]) => {
         if (!active) return;
-        setCatalog(connections); setCompanies(companyRows); setError('');
+        setCatalog(connections); setError('');
         if ('threads' in rows) setThreadList(rows); else setList(rows);
       })
       .catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [allowed, filterKey, refresh, view]);
+  }, [allowed, companyId, connectionsOpen, filterKey, refresh, view]);
   useEffect(() => { const timer = setInterval(() => { if (!document.hidden) setRefresh(n => n + 1); }, 30000); return () => clearInterval(timer); }, []);
   useEffect(() => {
     let active = true; setDetail(null); setNote(''); setConversation(null);
-    if (allowed && selected && view === 'messages') void api.getBusinessMail(selected).then(row => { if (active) { setDetail(row); setNote(row.note || ''); } }).catch(e => { if (active) showToast(e.message, 'error'); });
+    if (allowed && companyId && selected && view === 'messages') void api.getBusinessMail(selected, companyId).then(row => { if (active) { setDetail(row); setNote(row.note || ''); } }).catch(e => { if (active) showToast(e.message, 'error'); });
     return () => { active = false; };
-  }, [selected, allowed, showToast, view]);
+  }, [selected, companyId, allowed, showToast, view]);
   // The open conversation follows new mail and processing without remounting (an unsent draft stays).
   useEffect(() => {
     let active = true;
-    if (allowed && selected && view === 'threads') void api.getBusinessMailThread(selected).then(row => { if (active) setConversation(row); }).catch(e => { if (active) showToast(e.message, 'error'); });
+    if (allowed && companyId && selected && view === 'threads') void api.getBusinessMailThread(selected, companyId).then(row => { if (active) setConversation(row); }).catch(e => { if (active) showToast(e.message, 'error'); });
     return () => { active = false; };
-  }, [selected, allowed, showToast, view, refresh]);
+  }, [selected, companyId, allowed, showToast, view, refresh]);
   const filter = (key: string, value: string) => {
-    const next = new URLSearchParams(params); next.delete('offset'); next.delete('message'); if (key === 'company_id') next.delete('company');
+    const next = new URLSearchParams(params); next.delete('offset'); next.delete('message');
     if (value) next.set(key, value); else next.delete(key);
-    setParams(next); setSelected('');
+    setParams(next);
   };
   const setView = (next: 'threads' | 'messages') => {
     const query = new URLSearchParams(params); query.delete('offset'); query.delete('message');
     if (next === 'messages') query.set('view', 'messages'); else query.delete('view');
-    setParams(query); setSelected('');
+    setParams(query);
   };
   const own = ownMailAddresses(catalog.connections);
   const connectionName = (id: string) => catalog.connections.find(c => c.id === id)?.name || translate('메일 연결');
@@ -95,20 +109,30 @@ export default function BusinessMailPage() {
   const select = (key: string, label: string, options: Array<{ value: string; label: string }>) => <select className="business-filter" aria-label={label} value={filters[key] || ''} onChange={e => filter(key, e.target.value)}><option value="">{label}</option>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>;
   const sync = async (row: MailConnection) => {
     setBusy(row.id);
-    try { const result = await api.syncBusinessMail(row.id); showToast(translate('수집 완료{0}', { 0: result.has_more ? translate(' · 나머지는 자동 수집을 이어갑니다.') : '' }), 'success'); }
+    try { const result = await api.syncBusinessMail(row.id, companyId); showToast(translate('수집 완료{0}', { 0: result.has_more ? translate(' · 나머지는 자동 수집을 이어갑니다.') : '' }), 'success'); }
     catch (e) { showToast((e as Error).message, 'error'); }
     finally { setBusy(''); setRefresh(n => n + 1); }
   };
   const confirm = async () => {
     if (!detail) return; setBusy(detail.id);
-    try { const result = await api.confirmBusinessMail(detail.id, { revision: detail.revision, confirmed: !detail.confirmed, note }); setDetail(result); setRefresh(n => n + 1); }
-    catch (e) { showToast((e as Error).message, 'error'); const current = await api.getBusinessMail(detail.id).catch(() => null); if (current) setDetail(current); }
+    try { const result = await api.confirmBusinessMail(detail.id, { revision: detail.revision, confirmed: !detail.confirmed, note }, companyId); setDetail(result); setRefresh(n => n + 1); }
+    catch (e) { showToast((e as Error).message, 'error'); const current = await api.getBusinessMail(detail.id, companyId).catch(() => null); if (current) setDetail(current); }
     finally { setBusy(''); }
   };
+  const assign = async () => {
+    if (!assignment || busy) return;
+    setBusy(assignment.id);
+    try {
+      await api.assignBusinessMailbox(assignment.id, companyId, assignment.revision);
+      showToast(translate('회사 메일을 연결했습니다.'), 'success');
+    } catch (e) { showToast((e as Error).message, 'error'); }
+    finally { setAssignment(null); setBusy(''); setRefresh(n => n + 1); }
+  };
   if (!allowed) return <div className="business-page">{translate('비즈니스 메일을 보려면 business.manage 권한이 필요합니다.')}</div>;
+  if (!company) return null;
   return <div className="business-page business-mail-page">
-    <BusinessPageHeader title={translate('비즈니스 메일')} description={translate('자동으로 수집한 메일과 발신 결과를 확인하고, 처리 기록을 남깁니다.')}
-      actions={<Button aria-label={translate('메일 연결 추가')} title={translate('메일 연결 추가')} onClick={() => setEditor('new')}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('메일 연결 추가')}</span></Button>}
+    <BusinessPageHeader title={translate('비즈니스 메일')} context={<CompanyPicker />} description={translate('자동으로 수집한 메일과 발신 결과를 확인하고, 처리 기록을 남깁니다.')}
+      actions={<Button aria-label={translate('회사 메일 등록')} title={translate('회사 메일 등록')} onClick={() => setEditor('new')}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('회사 메일 등록')}</span></Button>}
       moreActions={close => <>
         <Button variant="ghost" disabled={loading} onClick={() => { close(); setRefresh(n => n + 1); }}><BusinessIcon name="refresh" size={16} />{translate('메일 새로고침')}</Button>
         <Button variant="ghost" aria-pressed={connectionsOpen} onClick={() => { close(); const next = new URLSearchParams(params); connectionsOpen ? next.delete('connections') : next.set('connections', '1'); setParams(next); }}><BusinessIcon name="connector" size={16} />{translate('연결 관리 (')}{catalog.connections.length})</Button>
@@ -116,11 +140,20 @@ export default function BusinessMailPage() {
     />
     {error && <div role="alert" className="business-error">{error}<Button variant="ghost" onClick={() => setRefresh(n => n + 1)}>{translate('다시 불러오기')}</Button></div>}
     {(connectionsOpen || (!loading && !catalog.connections.length)) && <section className="business-panel business-mail-connections" aria-label={translate('메일 연결')}>
-      {!catalog.connections.length && <p>{translate('대표·회계·마케팅·운영 메일을 연결하면 한 목록에서 확인할 수 있습니다.')}</p>}
+      <div className="business-section-heading"><h2>{translate('회사 메일 계정')}</h2>
+        {!connectionsOpen && <Button variant="secondary" onClick={() => filter('connections', '1')}>{translate('미지정 연결 확인')}</Button>}
+      </div>
+      {!catalog.connections.length && <p>{translate('회사 메일 주소를 등록하거나 기존 미지정 연결을 이 회사에 지정하세요.')}</p>}
+      {connectionsOpen && !!catalog.unassigned?.length && <div className="business-unassigned">
+        <h3>{translate('미지정 메일 연결')}</h3>
+        {catalog.unassigned.map(row => <article key={row.id}>
+          <div><strong>{row.name}</strong><p>{row.addresses.join(', ')}</p></div>
+          <Button variant="secondary" disabled={!!busy} onClick={() => setAssignment(row)}>{translate('이 회사에 연결')}</Button>
+        </article>)}
+      </div>}
       {catalog.connections.map(row => <article key={row.id}><div><strong>{row.name}</strong><span className="business-pill">{row.enabled ? row.status === 'error' ? translate('연결 확인 필요') : translate('사용 중') : translate('중지됨')}</span><p className="business-muted">{row.config.addresses.join(', ')} · {MAIL_PURPOSES.find(p => p.value === row.purpose)?.label} {translate('· 마지막 수집')} {when(row.synced_at)}</p><p className="business-muted">{['idle', 'push'].includes(row.receiving?.mode || '') ? translate('실시간 수신 연결됨') : translate('주기 수집')} · {row.notify_incoming !== false ? translate('수신 알림 켜짐') : translate('수신 알림 꺼짐')} · {row.automation?.mode === 'automatic' ? translate('자동 답장') : row.automation?.mode === 'review' ? translate('승인 후 답장') : translate('답장 자동화 꺼짐')}</p>{row.receiving?.error && <p className="business-muted">{row.receiving.error}</p>}{row.last_error && <p className="business-error">{row.last_error}</p>}</div><div className="business-card-actions"><Button variant="secondary" disabled={!!busy || !row.enabled || row.busy} onClick={() => void sync(row)}>{translate('지금 수집')}</Button><Button variant="ghost" disabled={!!busy} onClick={() => setEditor(row)}>{translate('설정')}</Button></div></article>)}
     </section>}
     <div className="business-mail-filters" aria-label={translate('메일 필터')}>
-      {select('company_id', translate('모든 회사'), companies.map(c => ({ value: c.id, label: c.name })))}
       <Button variant="secondary" aria-expanded={filtersOpen} aria-controls="business-mail-filter-fields" onClick={() => setFiltersOpen(!filtersOpen)}><BusinessIcon name="filter" size={16} />{translate('필터')}{extraFilterCount > 0 && ` (${extraFilterCount})`}</Button>
       <div id="business-mail-filter-fields" className="business-mail-filter-fields" hidden={!filtersOpen}>
         {select('connection_id', translate('모든 연결'), catalog.connections.map(c => ({ value: c.id, label: c.name })))}
@@ -130,7 +163,7 @@ export default function BusinessMailPage() {
         {select('confirmation', translate('처리 상태 전체'), [{ value: 'pending', label: translate('미확인') }, { value: 'confirmed', label: translate('확인 완료') }])}
         {select('status', translate('발신·수신 상태 전체'), Object.entries(STATUS).map(([value, label]) => ({ value, label })))}
         {select('reply_status', translate('답장 상태 전체'), Object.entries(MAIL_REPLY_STATUS).map(([value, label]) => ({ value, label })))}
-        <Button variant="ghost" onClick={() => { setParams({ ...(connectionsOpen ? { connections: '1' } : {}), ...(view === 'messages' ? { view } : {}) }); setSelected(''); }}>{translate('필터 초기화')}</Button>
+        <Button variant="ghost" onClick={() => { setParams({ company: companyId, ...(connectionsOpen ? { connections: '1' } : {}), ...(view === 'messages' ? { view } : {}) }); }}>{translate('필터 초기화')}</Button>
       </div>
       <div className="business-chip-filters business-mail-view" role="group" aria-label={translate('메일 보기 방식')}>
         <button aria-pressed={view === 'threads'} onClick={() => setView('threads')}>{translate('대화별')}</button>
@@ -181,6 +214,9 @@ export default function BusinessMailPage() {
         </>}
       </section>
     </div>
-    {editor && <BusinessMailConnectionForm row={editor === 'new' ? undefined : editor} catalog={catalog} companies={companies} onClose={() => setEditor(null)} onSaved={() => { setEditor(null); setRefresh(n => n + 1); }} />}
+    {assignment && <ConfirmDialog isOpen title={translate('이 회사에 연결')}
+      message={translate('{0}의 기존 메일과 답장 기록을 모두 {1}에 연결합니다. 회사 지정 후에는 다른 회사로 옮길 수 없습니다.', { 0: assignment.name, 1: company.name })}
+      confirmLabel={translate('이 회사에 연결')} onCancel={() => setAssignment(null)} onConfirm={() => void assign()} />}
+    {editor && <BusinessMailConnectionForm row={editor === 'new' ? undefined : editor} catalog={catalog} company={company} onClose={() => setEditor(null)} onSaved={() => { setEditor(null); setRefresh(n => n + 1); }} />}
   </div>;
 }

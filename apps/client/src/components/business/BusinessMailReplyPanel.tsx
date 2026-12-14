@@ -2,6 +2,7 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useBusinessCompany } from './CompanyContext';
 import { api } from '../../api';
 import type { BusinessMailMessage, MailConnection, MailReply } from '../../business-mail.types';
 import { Button, Input, Textarea } from '../common';
@@ -14,19 +15,20 @@ export default function BusinessMailReplyPanel({ message, connection, refresh, o
   message: BusinessMailMessage; connection?: MailConnection; refresh: number; onChanged(): void;
 }) {
   useLocale();
+  const companyId = useBusinessCompany()!.company!.id;
   const [reply, setReply] = useState<MailReply | null>(null);
   const [draft, setDraft] = useState({ revision: 0, subject: '', text: '' });
   const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false); const dirtyRef = useRef(false);
   useEffect(() => {
     let active = true;
-    void api.getBusinessMailReply(message.id).then(value => {
+    void api.getBusinessMailReply(message.id, companyId).then(value => {
       if (!active) return;
       setReply(value); setError('');
       if (value && !dirtyRef.current) setDraft({ revision: value.revision, subject: value.subject, text: value.text });
     }).catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [message.id, refresh]);
+  }, [message.id, companyId, refresh]);
   const action = async (work: () => Promise<MailReply>) => {
     setBusy(true); setError('');
     try {
@@ -48,16 +50,16 @@ export default function BusinessMailReplyPanel({ message, connection, refresh, o
         <Input label={translate('답장 제목')} value={draft.subject} disabled={busy} maxLength={500} onChange={e => { setDraft({ ...draft, subject: e.target.value }); setDirty(true); dirtyRef.current = true; }} />
         <Textarea label={translate('답장 초안')} rows={8} value={draft.text} disabled={busy} maxLength={100000} onChange={e => { setDraft({ ...draft, text: e.target.value }); setDirty(true); dirtyRef.current = true; }} />
         <div className="business-card-actions">
-          <Button variant="secondary" disabled={busy || !dirty || !draft.text.trim() || !draft.subject.trim()} onClick={() => void action(() => api.editBusinessMailReply(reply.id, { ...draft, decision: 'review', note: reply.note }))}>{translate('초안 저장')}</Button>
-          <Button disabled={busy || dirty || !reply.text.trim()} onClick={() => void action(() => api.decideBusinessMailReply(reply.id, { revision: reply.revision, action: 'approve' }))}>{translate('승인하고 발송')}</Button>
-          <Button variant="ghost" disabled={busy || dirty} onClick={() => void action(() => api.decideBusinessMailReply(reply.id, { revision: reply.revision, action: 'reject' }))}>{translate('답장 취소')}</Button>
+          <Button variant="secondary" disabled={busy || !dirty || !draft.text.trim() || !draft.subject.trim()} onClick={() => void action(() => api.editBusinessMailReply(reply.id, { ...draft, decision: 'review', note: reply.note }, companyId))}>{translate('초안 저장')}</Button>
+          <Button disabled={busy || dirty || !reply.text.trim()} onClick={() => void action(() => api.decideBusinessMailReply(reply.id, { revision: reply.revision, action: 'approve' }, companyId))}>{translate('승인하고 발송')}</Button>
+          <Button variant="ghost" disabled={busy || dirty} onClick={() => void action(() => api.decideBusinessMailReply(reply.id, { revision: reply.revision, action: 'reject' }, companyId))}>{translate('답장 취소')}</Button>
         </div>
         {dirty && <p className="business-muted">{translate('수정한 초안을 저장한 뒤 승인하세요.')}</p>}
       </> : reply?.text ? <pre className="business-mail-body">{reply.text}</pre> : null}
       {reply?.note && <p className="business-muted">{translate('처리 사유:')} {reply.note}</p>}
       <div className="business-card-actions">
         {configured && connection?.enabled && (!reply || ['failed', 'skipped', 'cancelled'].includes(reply.status)) && !reply?.outbound_message_id &&
-          <Button variant="secondary" disabled={busy} onClick={() => void action(() => api.startBusinessMailReply(message.id))}>{translate('에이전트에게 답장 작성 요청')}</Button>}
+          <Button variant="secondary" disabled={busy} onClick={() => void action(() => api.startBusinessMailReply(message.id, companyId))}>{translate('에이전트에게 답장 작성 요청')}</Button>}
         {reply?.room_id && <Link to={`/chat/${encodeURIComponent(reply.room_id)}`}>{translate('에이전트 처리 기록 ↗')}</Link>}
       </div>
       {['failed', 'sending'].includes(reply?.notification_state || '') && <p className="business-muted">{translate('외부 알림 채널 전달 상태를 확인하세요.')}</p>}

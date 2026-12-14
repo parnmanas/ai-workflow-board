@@ -146,8 +146,8 @@ for (const [locale, size] of ['en', 'ko', 'ja', 'zh-CN'].flatMap(locale => (loca
     await page.setViewportSize(size);
     const f = await fixture(page);
     for (const [path, title] of [
-      ['/business?company=company-header', ui("비즈니스 전체 흐름")],
-      ['/business/operations?company=company-header&stage=growth', ui("운영 워크플로")],
+      ['/business?company=company-header', ui("회사 정보")],
+      ['/business/operations?company=company-header&stage=growth', ui("업무")],
       ['/business/operations?company=company-header&stage=formation&task=task-header', longName],
       ['/business/connectors?company=company-header', ui("커넥터")],
       ['/business/mail', ui("비즈니스 메일")],
@@ -235,6 +235,7 @@ test('Business stage navigation survives rotation and menus preserve company con
   const before = f.requests.filter(p => p === '/business/companies/company-header').length;
   await page.getByRole('button', { name: ui("워크플로 새로고침"), exact: true }).click();
   await expect.poll(() => f.requests.filter(p => p === '/business/companies/company-header').length).toBeGreaterThan(before);
+  await page.getByRole('navigation', { name: ui('Business 메뉴') }).getByRole('link', { name: ui('회사'), exact: true }).click();
   await page.getByRole('button', { name: ui("회사 추가"), exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(f.errors).toEqual([]);
@@ -308,12 +309,17 @@ test('left Business menu exposes Mail and opens the same inbox as the top naviga
   await page.goto('/business?company=company-header');
   // 회사 운영 작업 공간 메뉴(docs/app-modes.md) — URL 이 작업 공간을 고른다.
   const sidebar = page.locator('section[aria-labelledby="sidebar-workspace"][data-workspace="business"]');
+  const picker = sidebar.getByLabel(ui('사이드바 회사 선택'));
+  await expect(picker).toHaveValue(company.id);
+  await picker.selectOption('company-other');
+  await expect(page).toHaveURL(/company=company-other/);
+  await picker.selectOption(company.id);
   const mail = sidebar.getByRole('button', { name: ui('메일'), exact: true });
   await expect(mail).toBeVisible();
   await mail.click();
-  await expect(page).toHaveURL(/\/business\/mail$/);
+  await expect(page).toHaveURL(/\/business\/mail\?company=company-header$/);
   await expect(page.getByRole('region', { name: ui('통합 메일 목록') })).toBeVisible();
-  await expect(page.locator('.business-nav a[href="/business/mail"]')).toHaveClass(/active/);
+  await expect(page.locator('.business-nav a[href="/business/mail?company=company-header"]')).toHaveClass(/active/);
   expect(f.errors).toEqual([]);
 });
 

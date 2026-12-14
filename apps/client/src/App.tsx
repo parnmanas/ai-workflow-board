@@ -253,6 +253,8 @@ function AppContent() {
               <Route path="business/home" element={<BusinessHome />} />
               <Route path="business" element={<BusinessPage view="overview" />} />
               <Route path="business/operations" element={<BusinessPage view="operations" />} />
+              <Route path="business/cashbook" element={<BusinessPage view="cashbook" />} />
+              <Route path="business/trademarks" element={<BusinessPage view="trademarks" />} />
               <Route path="business/mail" element={<BusinessMailPage />} />
               <Route path="business/connectors" element={<BusinessPage view="connectors" />} />
               <Route path="marketing" element={<MarketingPage />} />

@@ -14,14 +14,14 @@ import { useHostNames } from '../../runtime/useHostNames';
 import { assigneeDisplayName } from '../../tickets/assignee';
 
 export const MAIL_PURPOSES = [{ value: 'general', get label() { return translate('대표'); } }, { value: 'accounting', get label() { return translate('회계'); } }, { value: 'marketing', get label() { return translate('마케팅'); } }, { value: 'operations', get label() { return translate('운영'); } }];
-export function BusinessMailConnectionForm({ row, catalog, companies, onClose, onSaved }: {
-  row?: MailConnection; catalog: MailConnections; companies: BusinessCompany[]; onClose(): void; onSaved(): void;
+export function BusinessMailConnectionForm({ row, catalog, company, onClose, onSaved }: {
+  row?: MailConnection; catalog: MailConnections; company: BusinessCompany; onClose(): void; onSaved(): void;
 }) {
   useLocale();
   const { hasPermission, currentAccountId } = useAuth();
   const hostNames = useHostNames();
   const { hosts, loading: hostsLoading, error: hostsError } = useRuntimeHosts();
-  const [input, setInput] = useState<MailConnectionInput>(row || { name: '', provider: 'smtp_imap', company_id: null, purpose: 'operations', credential_id: '', enabled: true, interval_minutes: 5,
+  const [input, setInput] = useState<MailConnectionInput>(row || { name: '', provider: 'smtp_imap', company_id: company.id, purpose: 'operations', credential_id: '', enabled: true, interval_minutes: 5,
     config: { addresses: [], imap: { host: '', port: 993, tls: 'implicit', username: '', folder: 'INBOX' }, smtp: { host: '', port: 587, tls: 'starttls', username: '' } } });
   const [addresses, setAddresses] = useState(row?.config.addresses.join(', ') || '');
   const [runtimeDraft, setRuntimeDraft] = useState<RuntimeSpecDraft>(() => ({ ...emptyRuntimeSpec(), ...row?.automation?.agent_runtime }));
@@ -29,7 +29,7 @@ export function BusinessMailConnectionForm({ row, catalog, companies, onClose, o
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const saveFooter = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) saveFooter.current?.scrollIntoView?.({ block: 'nearest' }); }, [error]);
-  const owner = row?.account_id || companies.find(c => c.id === input.company_id)?.account_id;
+  const owner = company.account_id;
   const keys = catalog.credentials.filter(c => !owner || c.account_id === owner);
   const patch = (changes: Partial<MailConnectionInput>) => setInput(old => ({ ...old, ...changes }));
   const automation = input.automation || { mode: 'off' as const, agent_runtime: null, objective: '', max_replies_per_day: 20 };
@@ -65,11 +65,11 @@ export function BusinessMailConnectionForm({ row, catalog, companies, onClose, o
         const credential = await api.createCredential({ name: translate('{0} · Mail', { 0: input.name }), provider: 'mail', account_id: owner || currentAccountId || undefined, scope: 'account', credentials: newSecret, agent_env: false });
         credentialId = credential.id; patch({ credential_id: credentialId });
       }
-      await api.configureBusinessMail({ ...input, automation: resolvedAutomation, credential_id: credentialId, config: { ...input.config, addresses: addresses.split(/[,\n]/).map(s => s.trim()).filter(Boolean) } });
+      await api.configureBusinessMail({ ...input, company_id: company.id, automation: resolvedAutomation, credential_id: credentialId, config: { ...input.config, addresses: addresses.split(/[,\n]/).map(s => s.trim()).filter(Boolean) } });
       onSaved();
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  return <Modal isOpen onClose={() => { if (!busy) onClose(); }} title={row ? translate('메일 연결 설정') : translate('메일 커넥터 추가')} maxWidth={650}
+  return <Modal isOpen onClose={() => { if (!busy) onClose(); }} title={row ? translate('메일 연결 설정') : translate('회사 메일 등록')} maxWidth={650}
     footer={<div ref={saveFooter} data-testid="mail-connection-save" style={{ width: '100%' }}>
       {error && <div role="alert" className="business-error" style={{ marginBottom: 8 }}>{error}</div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><Button variant="secondary" disabled={busy} onClick={onClose}>{translate('취소')}</Button><Button loading={busy} disabled={!input.name.trim() || !input.credential_id || !addresses.trim()} onClick={() => void save()}>{translate('연결 저장')}</Button></div>
@@ -77,7 +77,7 @@ export function BusinessMailConnectionForm({ row, catalog, companies, onClose, o
     <div className="business-form business-mail-form">
       <Input aria-label={translate('연결 이름')} label={translate('연결 이름')} value={input.name} maxLength={120} placeholder={translate('예: 운영 메일 · NAS')} onChange={e => patch({ name: e.target.value })} />
       <div className="business-form-grid">
-        <Select aria-label={translate('회사')} label={translate('회사')} value={input.company_id || ''} options={[{ value: '', label: translate('공통 · 회사 미지정') }, ...companies.filter(c => !row || c.account_id === row.account_id).map(c => ({ value: c.id, label: c.name }))]} onChange={e => patch({ company_id: e.target.value || null, ...(!row ? { credential_id: '' } : {}) })} />
+        <Input aria-label={translate('회사')} label={translate('회사')} value={company.name} readOnly />
         <Select aria-label={translate('업무 용도')} label={translate('업무 용도')} value={input.purpose} options={MAIL_PURPOSES} onChange={e => patch({ purpose: e.target.value })} />
       </div>
       <Select aria-label={translate('메일 커넥터')} label={translate('메일 커넥터')} value={input.provider} disabled={!!row} options={catalog.connectors.map(c => ({ value: c.id, label: c.name }))} onChange={e => patch({ provider: e.target.value as MailConnectionInput['provider'], config: e.target.value === 'jmap' ? { addresses: [], jmap_url: '' } : { addresses: [], imap: { host: '', port: 993, tls: 'implicit', username: '', folder: 'INBOX' }, smtp: { host: '', port: 587, tls: 'starttls', username: '' } } })} />

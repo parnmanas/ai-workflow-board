@@ -41,6 +41,7 @@ import { runtimeLabel, sessionDisplayTitle } from './sessions/sessionTranscript.
 import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamContext';
 
 import { loadSidebarFold, saveSidebarFold } from './sidebarFold';
+import { CompanyPicker, companyPath, useBusinessCompany } from './business/CompanyContext';
 import { useWorkspace } from '../modes/WorkspaceContext';
 import { KEEP_FRAME, navItemVisible } from '../modes/registry';
 import { settingsGroupForPath, visibleSettingsGroups } from '../modes/settingsMap';
@@ -229,6 +230,7 @@ export default function Sidebar({
   // src/modes/registry.ts 하나에서 온다. 행을 그리지 않는 것은 편의일 뿐이고, 각 화면과 API 는
   // 자기 권한 검사를 그대로 한다.
   const { workspace } = useWorkspace();
+  const company = useBusinessCompany()?.company;
   const workspaceItems = workspace.nav.filter((item) => navItemVisible(item, hasPermission));
   // Reports (docs/reports.md): the user's own topics and those shared with them — read only in the Assistant.
   const reportTopicsNav = useReportTopics(accountId, workspace.id === 'assistant');
@@ -913,6 +915,9 @@ export default function Sidebar({
               </button>
             )}
           </div>
+          {workspace.id === 'business' && hasPermission('business.manage') && company && (
+            <div className="business-sidebar-company"><CompanyPicker sidebar onPick={overlay ? onClose : undefined} /></div>
+          )}
           {workspaceItems.map((item) => {
             if (item.widget === 'reports') return renderReportsGroup();
             if (item.widget) {
@@ -922,7 +927,8 @@ export default function Sidebar({
             if (item.key === 'tickets') return renderNavItem(ticketsNav);
             return renderNavItem({
               key: item.key,
-              path: item.path,
+              path: workspace.id === 'business' ? companyPath(item.path, company?.id) : item.path,
+              active: item.exact ? location.pathname === item.path : isPathActive(item.path),
               label: item.label(),
               icon: item.icon,
               exact: item.exact,

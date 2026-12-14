@@ -10,7 +10,8 @@ import { Button, ConfirmDialog, ErrorState, PermissionNotice } from '../common';
 import { BusinessIcon } from './BusinessIcon';
 import { CompanyForm, ConnectorForm, TaskForm } from './BusinessForms';
 import { dateTime, isOperating, missingProfileFields, money, nextTasks, overdue, PROFILE_FIELDS, STAGES, TASK_STATUS } from './business.logic';
-import { BusinessHowItWorks, BusinessStageGuide } from './BusinessGuide';
+import { CompanyPicker, companyPath, useBusinessCompany } from './CompanyContext';
+import { BusinessStageGuide } from './BusinessGuide';
 import { BusinessSelfServiceForm, BusinessSelfServiceSummary } from './BusinessSelfService';
 import { BusinessCashbook } from './BusinessCashbook';
 import { BusinessCatalog, BusinessConnectorCard } from './BusinessCatalog';
@@ -20,11 +21,7 @@ import { BusinessPageHeader } from './BusinessPageHeader';
 import { BusinessExecutionStatus, BusinessWorkStartForm } from './BusinessWorkExecution';
 import { BusinessTaskWorkspace } from './BusinessTaskWorkspace';
 
-type View = 'overview' | 'operations' | 'connectors';
-
-function rememberedCompany(userId: string): string {
-  try { return sessionStorage.getItem(`business.company.${userId}`) || ''; } catch { return ''; }
-}
+type View = 'overview' | 'operations' | 'connectors' | 'cashbook' | 'trademarks';
 
 function ProgressRing({ done, total }: { done: number; total: number }) {
   useLocale();
@@ -75,7 +72,7 @@ export default function BusinessPage({ view }: { view: View }) {
   const { showToast } = useToast();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const [companies, setCompanies] = useState<BusinessCompany[] | null>(null);
+  const { companies, company: selected, reloadCompanies } = useBusinessCompany()!;
   const [connectors, setConnectors] = useState<BusinessConnector[]>([]);
   const [detail, setDetail] = useState<BusinessDetail | null>(null);
   const [error, setError] = useState('');
@@ -91,15 +88,17 @@ export default function BusinessPage({ view }: { view: View }) {
   const [mcpModal, setMcpModal] = useState<BusinessConnector | null>(null);
   const [mcp, setMcp] = useState<BusinessMcpConnection[]>([]);
   const [selfModal, setSelfModal] = useState<{ connector: BusinessConnector; plan: string } | null>(null);
-  const rememberedId = rememberedCompany(user?.id || '');
-  const selectedId = params.get('company') || companies?.find(c => c.id === rememberedId)?.id || companies?.[0]?.id || '';
+  const selectedId = selected?.id || '';
   const selectedRef = useRef(selectedId); selectedRef.current = selectedId;
   const generation = useRef(0);
   const stageTabsRef = useRef<HTMLDivElement>(null);
-  // An operating company has no formation stage to start from, so its operations open on the first running stage.
-  const operating = detail?.company.id === selectedId && isOperating(detail?.company);
-  const defaultStage = operating ? STAGES[1] : STAGES[0];
-  const stage = STAGES.find(s => s.id === params.get('stage')) || defaultStage;
+  const operating = isOperating(selected);
+  const tasks = detail?.company.id === selectedId ? detail.tasks : [];
+  const formation = !operating && (!tasks.some(t => t.stage === 'formation') || tasks.some(t => t.stage === 'formation' && t.status !== 'done'));
+  const stages = STAGES.filter(s => formation || s.id !== 'formation');
+  const defaultStage = stages[0];
+  const stage = stages.find(s => s.id === params.get('stage')) || defaultStage;
+  const allStages = !params.get('stage');
 
   useEffect(() => {
     // Deep links and browser Back must reveal the selected stage without moving the page vertically.
@@ -114,18 +113,12 @@ export default function BusinessPage({ view }: { view: View }) {
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(reveal); observer.observe(tabs);
     return () => observer.disconnect();
-  }, [stage.id, view, !!detail]);
-
-  useEffect(() => {
-    if (user?.id && companies?.some(c => c.id === selectedId)) {
-      try { sessionStorage.setItem(`business.company.${user.id}`, selectedId); } catch { /* Optional navigation preference. */ }
-    }
-  }, [selectedId, companies, user?.id]);
+  }, [stage.id, allStages, view, !!detail]);
 
   const bootstrap = useCallback(async () => {
     if (!canUse) return;
     setError('');
-    try { const [companies, connectors] = await Promise.all([api.listBusinessCompanies(), api.listBusinessConnectors()]); setCompanies(companies); setConnectors(connectors); }
+    try { setConnectors(await api.listBusinessConnectors()); }
     catch (e) { setError((e as Error).message); }
   }, [canUse, user?.id]);
   useEffect(() => { void bootstrap(); }, [bootstrap]);
@@ -153,13 +146,13 @@ export default function BusinessPage({ view }: { view: View }) {
   // The provider callback and an agent's sign-in link land with ?mcp=<provider>; open that panel once.
   useEffect(() => {
     const provider = params.get('mcp'); const connector = provider && connectors.find(c => c.id === provider && c.mode === 'mcp');
-    if (!connector || !detail || detail.company.id !== selectedId) return;
+    if (!connector || (connector.stage === 'formation' && !formation) || !detail || detail.company.id !== selectedId) return;
     setMcpModal(connector);
     const next = new URLSearchParams(params); next.delete('mcp'); setParams(next, { replace: true });
   }, [params, connectors, detail, selectedId, setParams]);
   const reload = async () => {
     await loadDetail();
-    setCompanies(await api.listBusinessCompanies());
+    await reloadCompanies();
   };
   const removeCompany = async () => {
     if (!deleteTarget || busy) return;
@@ -173,14 +166,13 @@ export default function BusinessPage({ view }: { view: View }) {
         // Another tab may have already deleted the company.
         if ((await api.listBusinessCompanies()).some(row => row.id === id)) throw error;
       });
-      setCompanies(rows => rows?.filter(row => row.id !== id) ?? []);
+      const remaining = await reloadCompanies();
       if (selectedRef.current === id) {
         generation.current++;
         setLoading(false);
         setDetail(null);
         setError('');
-        try { sessionStorage.removeItem(`business.company.${user?.id}`); } catch { /* Optional navigation preference. */ }
-        setParams({}, { replace: true });
+        setParams(remaining.length ? { company: remaining[0].id } : {}, { replace: true });
       }
       showToast(translate('Company deleted.'), 'success');
     } catch (e) {
@@ -207,14 +199,12 @@ export default function BusinessPage({ view }: { view: View }) {
   };
 
   if (!canUse) return <div className="business-page"><PermissionNotice title={translate('Business 권한이 필요합니다')} message={translate('회사와 운영 데이터를 관리하려면 business.manage 권한이 필요합니다.')} /></div>;
-  const company = detail?.company;
-  const tasks = detail?.tasks || [];
+  const company = detail?.company.id === selectedId ? detail.company : undefined;
   const done = tasks.filter(t => t.status === 'done').length;
   const upcoming = nextTasks(tasks);
   const late = tasks.filter(t => overdue(t));
   const connected = detail?.connections.filter(c => c.status === 'connected').length || 0;
-  const activeStageTasks = tasks.filter(t => t.stage === stage.id);
-  const formationNotApplicable = operating && stage.id === 'formation';
+  const activeStageTasks = allStages ? tasks : tasks.filter(t => t.stage === stage.id);
   const visibleTasks = activeStageTasks.filter(t => filter === 'all' || (filter === 'open' && t.status !== 'done') || (filter === 'attention' && (overdue(t) || t.status === 'waiting')) || (filter === 'done' && t.status === 'done'));
   const openTask = (taskId: string) => {
     const task = tasks.find(item => item.id === taskId);
@@ -229,61 +219,67 @@ export default function BusinessPage({ view }: { view: View }) {
     catch (e) { showToast((e as Error).message, 'error'); await loadDetail(); }
     finally { setBusy(''); }
   };
+  const catalog = connectors.filter(c => formation || c.stage !== 'formation');
   const renderConnector = (connector: BusinessConnector, comparing?: boolean, onCompare?: () => void) => company && <BusinessConnectorCard key={connector.id} connector={connector} company={company} connection={detail?.connections.find(c => c.provider === connector.id)} mcpConnection={mcp.find(row => row.provider === connector.id)} busy={!!busy || loading} onSetup={() => setConnectorModal(connector)} onSync={() => void sync(connector.id)} onChoose={plan => void chooseService(connector, plan)} onMcp={() => setMcpModal(connector)} comparing={comparing} onCompare={onCompare} onOpenData={view === 'connectors' ? () => chooseStage(connector.stage) : undefined} />;
 
   if (company && detail && params.get('task')) return <BusinessTaskWorkspace key={`${company.id}-${params.get('task')}`} detail={detail} taskId={params.get('task')!} onBack={() => navigate(path('operations', stage.id))} onChanged={reload} onOpenTask={openTask} />;
 
   return <div className="business-page" aria-busy={loading}>
     <BusinessPageHeader
-      title={view === 'overview' ? translate('비즈니스 전체 흐름') : view === 'operations' ? translate('운영 워크플로') : translate('커넥터')}
-      context={!!companies?.length && <select className="business-company-picker" aria-label={translate('관리할 회사')} title={companies.find(c => c.id === selectedId)?.name} value={selectedId} onChange={e => { const next = new URLSearchParams(params); next.set('company', e.target.value); next.delete('trademark'); next.delete('authorize'); setParams(next); }}>{!companies.some(c => c.id === selectedId) && <option value={selectedId}>{translate('회사 선택')}</option>}{companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
-      actions={<Button variant="secondary" aria-label={translate('회사 추가')} title={translate('회사 추가')} onClick={() => setCompanyModal('new')}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('회사 추가')}</span></Button>}
+      title={view === 'overview' ? translate('회사 정보') : view === 'operations' ? translate('업무') : view === 'cashbook' ? translate('현금출납부') : view === 'trademarks' ? translate('상표') : translate('커넥터')}
+      context={!!companies?.length && <CompanyPicker />}
+      actions={view === 'overview' && <Button variant="secondary" aria-label={translate('회사 추가')} title={translate('회사 추가')} onClick={() => setCompanyModal('new')}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('회사 추가')}</span></Button>}
       moreActions={selectedId ? close => <>
         <Button variant="ghost" disabled={loading || !!busy} onClick={() => { close(); void reload().catch(e => showToast(e.message, 'error')); }}><BusinessIcon name="refresh" size={16} />{translate('워크플로 새로고침')}</Button>
-        {company?.id === selectedId && <Button variant="danger" disabled={loading || !!busy} onClick={() => { close(); setDeleteTarget(company); }}>{translate('Delete company')}</Button>}
+        {view === 'overview' && company?.id === selectedId && <Button variant="danger" disabled={loading || !!busy} onClick={() => { close(); setDeleteTarget(company); }}>{translate('Delete company')}</Button>}
       </> : undefined}
     />
-    {view === 'connectors' && <section className="business-panel business-mail-catalog"><div><h2>{translate('메일 자동화 커넥터')}</h2><p className="business-muted">{translate('SMTP · IMAP · JMAP 연결을 등록하고 여러 업무 주소의 수신·발신 결과를 함께 확인합니다.')}</p></div><Link to="/business/mail?connections=1">{translate('메일 연결 관리 →')}</Link></section>}
+    {view === 'connectors' && <section className="business-panel business-mail-catalog"><div><h2>{translate('메일 자동화 커넥터')}</h2><p className="business-muted">{translate('SMTP · IMAP · JMAP 연결을 등록하고 여러 업무 주소의 수신·발신 결과를 함께 확인합니다.')}</p></div><Link to={companyPath('/business/mail?connections=1', selectedId)}>{translate('메일 연결 관리 →')}</Link></section>}
     {startWork && company && <BusinessWorkStartForm company={company} onClose={() => setStartWork(false)} onStarted={async run => { await reload(); setStartWork(false); openTask(run.task_id); }} />}
     {error && <ErrorState message={error} onRetry={() => void (companies === null ? bootstrap() : loadDetail())} />}
     {companies === null && !error && <div className="business-loading" role="status">{translate('비즈니스를 불러오는 중…')}</div>}
     {companies?.length === 0 && !error && <section className="business-welcome">
-      <div className="business-welcome-art" aria-hidden="true"><div className="business-welcome-center"><BusinessIcon name="formation" size={44} /></div>{STAGES.slice(1).map((s, i) => <span key={s.id} className={`business-orbit orbit-${i}`} style={{ color: s.color }}><BusinessIcon name={s.id} size={25} /></span>)}</div>
-      <span className="business-eyebrow">{translate('BUILD → RUN → GROW')}</span><h2>{translate('회사를 만들고,')}<br />{translate('하나의 흐름으로 운영하세요.')}</h2><p>{translate('설립, 금융, 회계, 고객지원, 마케팅.')}<br />{translate('흩어진 업무와 서비스를 한곳에서 연결합니다.')}</p><p className="business-guide-note">{translate('먼저 AWB에 관리할 회사를 등록하세요.')}<br />{translate('등록한 회사에서 목표와 담당 에이전트를 선택하면 조사와 신청 준비를 시작합니다.')}</p>
+      <BusinessIcon name="formation" size={36} />
+      <h2>{translate('먼저 AWB에 관리할 회사를 등록하세요.')}</h2>
+      <p>{translate('업무, 메일, 입출금 내역을 회사별로 관리하세요.')}</p>
       <div className="business-welcome-actions" role="group" aria-label={translate('회사 추가 방식')}>
-        <Button size="lg" onClick={() => setCompanyModal('formation')}><BusinessIcon name="plus" size={18} />{translate('새 회사 설립')}</Button>
-        <Button size="lg" variant="secondary" onClick={() => setCompanyModal('operating')}><BusinessIcon name="workflow" size={18} />{translate('이미 운영 중인 회사 등록')}</Button>
+        <Button size="lg" onClick={() => setCompanyModal('operating')}><BusinessIcon name="plus" size={18} />{translate('이미 운영 중인 회사 등록')}</Button>
+        <Button size="lg" variant="secondary" onClick={() => setCompanyModal('formation')}>{translate('새 회사 설립')}</Button>
       </div>
-      <div className="business-welcome-stages">{STAGES.map(s => <span key={s.id}><BusinessIcon name={s.id} size={18} />{s.label}</span>)}</div>
     </section>}
     {selectedId && !detail && !error && companies !== null && <div className="business-loading" role="status">{translate('회사의 워크플로를 불러오는 중…')}</div>}
     {company && detail && <>
       {view === 'overview' && <>
         <section className="business-hero">
-          <div className="business-hero-copy"><div className="business-company-meta">{operating && <span className="business-pill business-origin-pill">{translate('운영 중인 회사')}</span>}{company.entity_type ? <span className="business-pill">{company.entity_type === 'other' ? translate('회사') : company.entity_type}</span> : null}<span>{[company.country, company.jurisdiction].filter(Boolean).join(' · ') || (operating ? translate('사업자 정보 미입력') : '')}</span></div><h2>{company.name}</h2><p>{company.description || (operating ? translate('운영 업무와 연결 서비스를 한곳에서 관리하세요.') : translate('설립부터 매일의 운영까지, 다음 단계를 이어가세요.'))}</p>
-            <div className="business-card-actions">{operating
-              ? <Button onClick={() => navigate(path('operations'))}>{translate('운영 화면 열기')} <BusinessIcon name="arrow" size={16} /></Button>
-              : <Button onClick={() => company.formation_task_id ? openTask(company.formation_task_id) : setStartWork(true)}>{company.formation_task_id ? translate('회사 설립 진행 보기') : translate('회사 설립 맡기기')} <BusinessIcon name="arrow" size={16} /></Button>}<Button variant="ghost" onClick={() => setCompanyModal('edit')}>{translate('회사 정보 · 캠페인 연결')}</Button></div>
+          <div className="business-hero-copy"><div className="business-company-meta">{operating && <span className="business-pill business-origin-pill">{translate('운영 중인 회사')}</span>}{company.entity_type ? <span className="business-pill">{company.entity_type === 'other' ? translate('회사') : company.entity_type}</span> : null}<span>{[company.country, company.jurisdiction].filter(Boolean).join(' · ') || (operating ? translate('사업자 정보 미입력') : '')}</span></div><h2>{company.name}</h2><p>{company.description || translate('운영 업무와 연결 서비스를 한곳에서 관리하세요.')}</p>
+            <div className="business-card-actions">
+              <Button onClick={() => navigate(path('operations'))}>{translate('운영 화면 열기')} <BusinessIcon name="arrow" size={16} /></Button>
+              <Button variant="ghost" onClick={() => setCompanyModal('edit')}>{translate('회사 정보 · 캠페인 연결')}</Button>
+            </div>
           </div><ProgressRing done={done} total={tasks.length} />
         </section>
-        {detail.formation_work && <BusinessExecutionStatus runs={[detail.formation_work]} onReply={() => openTask(detail.formation_work!.task_id)} onConfigure={() => setStartWork(true)} />}
-        {operating ? <CompanyProfilePanel company={company} onEdit={() => setCompanyModal('edit')} /> : <BusinessHowItWorks onStart={() => company.formation_task_id ? openTask(company.formation_task_id) : setStartWork(true)} />}
+        {operating && <CompanyProfilePanel company={company} onEdit={() => setCompanyModal('edit')} />}
+        {formation && <section className="business-panel business-formation">
+          <div className="business-section-heading"><h2>{translate('회사 설립')}</h2>
+            <Button variant="secondary" onClick={() => company.formation_task_id ? openTask(company.formation_task_id) : setStartWork(true)}>{company.formation_task_id ? translate('회사 설립 진행 보기') : translate('회사 설립 맡기기')}</Button>
+          </div>
+          {detail.formation_work && <BusinessExecutionStatus runs={[detail.formation_work]} onReply={() => openTask(detail.formation_work!.task_id)} onConfigure={() => setStartWork(true)} />}
+        </section>}
         <div className="business-stats">
           <button onClick={() => navigate(path('operations'))}><span className="business-stat-icon"><BusinessIcon name="check" /></span><div><small>{translate('완료한 업무')}</small><strong>{done}<em> / {tasks.length}</em></strong></div></button>
           <button onClick={() => chooseStage(tasks.find(t => t.status === 'in_progress')?.stage || defaultStage.id)}><span className="business-stat-icon blue"><BusinessIcon name="workflow" /></span><div><small>{translate('진행 중')}</small><strong>{tasks.filter(t => t.status === 'in_progress').length}<em>{translate('건')}</em></strong></div></button>
           <button onClick={() => { chooseStage(late[0]?.stage || 'accounting'); setFilter('attention'); }}><span className={`business-stat-icon ${late.length ? 'amber' : ''}`}><BusinessIcon name="clock" /></span><div><small>{translate('기한 지난 업무')}</small><strong>{late.length}<em>{translate('건')}</em></strong></div></button>
           <button onClick={() => navigate(path('connectors'))}><span className="business-stat-icon mint"><BusinessIcon name="connector" /></span><div><small>{translate('연결된 서비스')}</small><strong>{connected}<em>{translate('개')}</em></strong></div></button>
         </div>
-        <section className="business-journey-section"><div className="business-section-heading"><h2>{translate('회사의 성장 흐름')}</h2><span className="business-muted">{translate('단계를 선택해 업무를 관리하세요')}</span></div>
-          <div className="business-journey">{STAGES.map((s, index) => {
+        <section className="business-journey-section"><div className="business-section-heading"><h2>{translate('운영 영역')}</h2><Button variant="ghost" onClick={() => chooseStage('banking')}>{translate('단계별 진행 방법')}</Button></div>
+          <div className="business-journey">{stages.map((s, index) => {
             const stageTasks = tasks.filter(t => t.stage === s.id); const finished = stageTasks.filter(t => t.status === 'done').length;
             const allDone = stageTasks.length > 0 && finished === stageTasks.length;
             const waiting = stageTasks.filter(t => t.blocked_by.length && t.status !== 'done').length;
-            const notApplicable = operating && s.id === 'formation' && !stageTasks.length;
-            return <button key={s.id} className={`business-stage-card ${allDone ? 'complete' : ''} ${notApplicable ? 'not-applicable' : ''}`} style={{ '--stage-color': s.color } as React.CSSProperties} onClick={() => chooseStage(s.id)}>
-              <div className="business-stage-top"><span className="business-stage-icon"><BusinessIcon name={s.id} size={25} /></span><span className="business-stage-number">{allDone ? <BusinessIcon name="check" size={16} /> : notApplicable ? '–' : `0${index + 1}`}</span></div>
+            return <button key={s.id} className={`business-stage-card ${allDone ? 'complete' : ''} `} style={{ '--stage-color': s.color } as React.CSSProperties} onClick={() => chooseStage(s.id)}>
+              <div className="business-stage-top"><span className="business-stage-icon"><BusinessIcon name={s.id} size={25} /></span><span className="business-stage-number">{allDone ? <BusinessIcon name="check" size={16} /> : `0${index + 1}`}</span></div>
               <small>{s.eyebrow}</small><h3>{s.label}</h3><div className="business-progress-track" role="progressbar" aria-label={translate('{0} 업무 완료', { 0: s.label })} aria-valuenow={finished} aria-valuemin={0} aria-valuemax={stageTasks.length || 1}><span style={{ width: `${stageTasks.length ? finished / stageTasks.length * 100 : 0}%` }} /></div>
-              <div className="business-stage-footer"><span>{notApplicable ? translate('해당 없음') : `${finished} / ${stageTasks.length} ${translate('완료')}`}</span>{waiting > 0 ? <span title={translate('선행 업무 완료 후 진행')}>{translate('대기')} {waiting}</span> : <BusinessIcon name="arrow" size={15} />}</div>
+              <div className="business-stage-footer"><span>{`${finished} / ${stageTasks.length} ${translate('완료')}`}</span>{waiting > 0 ? <span title={translate('선행 업무 완료 후 진행')}>{translate('대기')} {waiting}</span> : <BusinessIcon name="arrow" size={15} />}</div>
             </button>;
           })}</div>
         </section>
@@ -293,28 +289,31 @@ export default function BusinessPage({ view }: { view: View }) {
         {canMarketing && <GrowthPanel detail={detail} onLink={() => setCompanyModal('edit')} />}
       </>}
       {view === 'operations' && <>
-        <div ref={stageTabsRef} className="business-stage-tabs" role="group" aria-label={translate('운영 영역')}>{STAGES.map(s => <button key={s.id} aria-pressed={stage.id === s.id} onClick={() => chooseStage(s.id)} style={{ '--stage-color': s.color } as React.CSSProperties}><BusinessIcon name={s.id} size={19} /><span>{s.label}</span><small>{operating && s.id === 'formation' && !tasks.some(t => t.stage === 'formation') ? '–' : tasks.filter(t => t.stage === s.id && t.status !== 'done').length}</small></button>)}</div>
-        <div className="business-operations-heading"><div><span className="business-eyebrow" style={{ color: stage.color }}>{stage.eyebrow}</span><h2>{stage.label}</h2><p>{stage.description}</p></div><Button onClick={() => setTaskModal('new')}><BusinessIcon name="plus" size={16} />{translate('업무 추가')}</Button></div>
-        {operating && <CompanyProfilePanel company={company} onEdit={() => setCompanyModal('edit')} />}
-        {formationNotApplicable
-          ? <section className="business-panel business-not-applicable" role="note"><BusinessIcon name="formation" size={26} /><div><h3>{translate('설립 단계 해당 없음')}</h3><p>{translate('이 회사는 이미 운영 중인 회사로 등록되었습니다. 설립 업무를 만들지 않았고 완료로 기록하지도 않았습니다. 필요한 업무가 있으면 직접 추가하세요.')}</p></div></section>
-          : <BusinessStageGuide stage={stage.id} connectors={connectors} connectorsPath={path('connectors')} canMarketing={canMarketing} />}
-        {stage.id === 'formation' && !operating && company.service_choices?.formation?.provider === 'self_formation' && <BusinessSelfServiceSummary key={company.id} company={company} provider="self_formation" plan={company.service_choices.formation.plan} onReview={() => { const connector = connectors.find(c => c.id === 'self_formation'); if (connector) setSelfModal({ connector, plan: company.service_choices!.formation!.plan }); }} />}
-        {stage.id === 'accounting' && <BusinessCashbook key={company.id} company={company} onChanged={reload} onSetup={() => { const connector = connectors.find(c => c.id === 'self_bookkeeping'); if (connector) setSelfModal({ connector, plan: 'cashbook' }); }} />}
-        {stage.id === 'trademark' && <BusinessTrademarks key={company.id} company={company} hasTasks={activeStageTasks.length > 0} onChanged={reload} />}
+        <div ref={stageTabsRef} className="business-stage-tabs" role="group" aria-label={translate('운영 영역')}>
+          <button aria-pressed={allStages} onClick={() => { setFilter('all'); navigate(path('operations')); }}>{translate('전체')}</button>
+          {stages.map(s => <button key={s.id} aria-pressed={!allStages && stage.id === s.id} onClick={() => chooseStage(s.id)} style={{ '--stage-color': s.color } as React.CSSProperties}><BusinessIcon name={s.id} size={17} /><span>{s.label}</span><small>{tasks.filter(t => t.stage === s.id && t.status !== 'done').length}</small></button>)}
+        </div>
+        <div className="business-operations-heading"><div><h2>{allStages ? translate('모든 업무') : stage.label}</h2>{!allStages && <p>{stage.description}</p>}</div><Button onClick={() => setTaskModal('new')}><BusinessIcon name="plus" size={16} />{translate('업무 추가')}</Button></div>
         <section className="business-panel"><div className="business-section-heading"><h3>{translate('업무')} <span className="business-count">{activeStageTasks.length}</span></h3><select className="business-filter" aria-label={translate('업무 필터')} value={filter} onChange={e => setFilter(e.target.value)}><option value="all">{translate('모든 업무')}</option><option value="open">{translate('미완료')}</option><option value="attention">{translate('기한 초과 · 응답 대기')}</option><option value="done">{translate('완료')}</option></select></div>
           {visibleTasks.length ? visibleTasks.map(renderTask) : <div className="business-small-empty"><BusinessIcon name={stage.id} size={28} /><p>{translate('표시할 업무가 없습니다.')}</p><Button variant="ghost" onClick={() => setTaskModal('new')}>{translate('새 업무 추가')}</Button></div>}
         </section>
+        {allStages && operating && <CompanyProfilePanel company={company} onEdit={() => setCompanyModal('edit')} />}
+        {!allStages && <>
         {stage.id === 'growth' && canMarketing && <GrowthPanel detail={detail} onLink={() => setCompanyModal('edit')} />}
-        {!formationNotApplicable && <><div className="business-section-heading business-spaced"><h2>{translate('연결 서비스')}</h2><Link to={path('connectors')}>{translate('모든 커넥터')} <BusinessIcon name="arrow" size={14} /></Link></div>
-        <div className="business-connectors-grid">{connectors.filter(c => c.stage === stage.id).map(c => renderConnector(c))}</div></>}
-        {stage.id === 'growth' && <div className="business-marketing-flow"><BusinessIcon name="growth" size={24} /><span>{translate('채널 탐색 → 콘텐츠 · 예산 승인 → 실행 → 분석 → 제품 개선')}</span>{canMarketing && <Link to="/marketing">{translate('마케팅 열기 ↗')}</Link>}</div>}
+        {stage.id === 'formation' && !operating && company.service_choices?.formation?.provider === 'self_formation' && <BusinessSelfServiceSummary key={company.id} company={company} provider="self_formation" plan={company.service_choices.formation.plan} onReview={() => { const connector = connectors.find(c => c.id === 'self_formation'); if (connector) setSelfModal({ connector, plan: company.service_choices!.formation!.plan }); }} />}
+        <BusinessStageGuide stage={stage.id} connectors={catalog} connectorsPath={path('connectors')} canMarketing={canMarketing} />
+        <div className="business-section-heading business-spaced"><h2>{translate('연결 서비스')}</h2><Link to={path('connectors')}>{translate('모든 커넥터')} <BusinessIcon name="arrow" size={14} /></Link></div>
+        <div className="business-connectors-grid">{catalog.filter(c => c.stage === stage.id).map(c => renderConnector(c))}</div>
+        {stage.id === 'growth' && <div className="business-marketing-flow"><BusinessIcon name="growth" size={24} /><span>{translate('채널 탐색 → 콘텐츠 · 예산 승인 → 실행 → 분석 → 제품 개선')}</span>{canMarketing && <Link to={companyPath('/marketing', selectedId)}>{translate('마케팅 열기 ↗')}</Link>}</div>}
         {detail.connections.filter(c => c.snapshot && connectors.find(p => p.id === c.provider)?.stage === stage.id).map(connection => <SnapshotPanel key={connection.id} connection={connection} connector={connectors.find(c => c.id === connection.provider)!} />)}
+        </>}
       </>}
+        {(view === 'cashbook' || (view === 'operations' && !allStages && stage.id === 'accounting')) && <BusinessCashbook key={company.id} company={company} onChanged={reload} onSetup={() => { const connector = connectors.find(c => c.id === 'self_bookkeeping'); if (connector) setSelfModal({ connector, plan: 'cashbook' }); }} />}
+        {(view === 'trademarks' || (view === 'operations' && !allStages && stage.id === 'trademark')) && <BusinessTrademarks key={company.id} company={company} hasTasks={tasks.some(t => t.stage === 'trademark')} onChanged={reload} />}
       {view === 'connectors' && <>
         <div className="business-connectors-intro"><div><h2>{translate('필요한 기능을 연결하세요.')}</h2><p>{translate('가격·기능·진행 방식을 비교하고 우리 회사에 맞는 서비스를 선택하세요. 내부 신청, 외부 처리 후 조회, 외부 서비스와 업무 기록을 한 흐름으로 연결합니다.')}</p></div><div className="business-connector-summary"><BusinessIcon name="connector" size={24} /><strong>{connected}</strong><span>{translate('서비스 연결됨')}</span></div></div>
-        <BusinessCatalog key={company.id} company={company} connectors={connectors} initialStage={params.get('stage') || 'all'} renderCard={renderConnector} />
-        <div className="business-marketing-flow"><BusinessIcon name="growth" size={25} /><div><strong>{translate('마케팅 채널과 결제 커넥터')}</strong><p>{translate('기존 캠페인의 커뮤니티, 메일, 광고 · 결제 연결을 그대로 사용합니다.')}</p></div>{canMarketing && <Link to="/marketing">{translate('캠페인 관리')} <BusinessIcon name="arrow" size={16} /></Link>}</div>
+        <BusinessCatalog key={company.id} company={company} connectors={catalog} initialStage={allStages ? 'all' : stage.id} renderCard={renderConnector} />
+        <div className="business-marketing-flow"><BusinessIcon name="growth" size={25} /><div><strong>{translate('마케팅 채널과 결제 커넥터')}</strong><p>{translate('기존 캠페인의 커뮤니티, 메일, 광고 · 결제 연결을 그대로 사용합니다.')}</p></div>{canMarketing && <Link to={companyPath('/marketing', selectedId)}>{translate('캠페인 관리')} <BusinessIcon name="arrow" size={16} /></Link>}</div>
       </>}
     </>}
     {companyModal && <CompanyForm key={companyModal === 'edit' ? `edit-${selectedId}` : companyModal} isOpen={!deleteTarget} company={companyModal === 'edit' ? company : undefined}
@@ -322,7 +321,7 @@ export default function BusinessPage({ view }: { view: View }) {
       onDelete={companyModal === 'edit' && company?.id === selectedId && !busy ? () => setDeleteTarget(company) : undefined}
       onClose={() => setCompanyModal(null)} onSaved={async (id, origin) => {
         const created = companyModal !== 'edit';
-        setCompanyModal(null); setCompanies(await api.listBusinessCompanies());
+        setCompanyModal(null); await reloadCompanies();
         // A registered operating company opens straight on its operations; the URL keeps it there across reloads.
         if (created && origin === 'operating') navigate(`/business/operations?company=${encodeURIComponent(id)}`);
         else if (id !== selectedId) setParams({ company: id }); else await loadDetail();
@@ -353,6 +352,6 @@ function CompanyProfilePanel({ company, onEdit }: { company: BusinessCompany; on
 function GrowthPanel({ detail, onLink }: { detail: BusinessDetail; onLink(): void }) {
   useLocale();
   return <section className="business-panel business-growth-panel"><div className="business-section-heading"><h2><BusinessIcon name="growth" size={20} />{translate('이 회사의 마케팅')}</h2><Button variant="ghost" onClick={onLink}>{translate('캠페인 연결')}</Button></div>
-    {detail.campaigns.length ? <div className="business-campaigns">{detail.campaigns.map(c => <Link key={c.id} to={`/marketing/${encodeURIComponent(c.id)}`}><span className="business-campaign-icon"><BusinessIcon name="growth" /></span><div><strong>{c.name}</strong><p>{c.goal || translate('캠페인 운영 현황 보기')}</p><small>{c.cycle_count}{translate('회 사이클 ·')} {c.status}</small></div><BusinessIcon name="arrow" size={18} /></Link>)}</div> : <div className="business-empty-inline"><span>{translate('캠페인을 연결해 운영과 성장을 함께 관리하세요.')}</span><Link to="/marketing">{translate('마케팅 캠페인 열기 ↗')}</Link></div>}
+    {detail.campaigns.length ? <div className="business-campaigns">{detail.campaigns.map(c => <Link key={c.id} to={companyPath(`/marketing/${encodeURIComponent(c.id)}`, detail.company.id)}><span className="business-campaign-icon"><BusinessIcon name="growth" /></span><div><strong>{c.name}</strong><p>{c.goal || translate('캠페인 운영 현황 보기')}</p><small>{c.cycle_count}{translate('회 사이클 ·')} {c.status}</small></div><BusinessIcon name="arrow" size={18} /></Link>)}</div> : <div className="business-empty-inline"><span>{translate('캠페인을 연결해 운영과 성장을 함께 관리하세요.')}</span><Link to={companyPath('/marketing', detail.company.id)}>{translate('마케팅 캠페인 열기 ↗')}</Link></div>}
   </section>;
 }

@@ -55,13 +55,13 @@ export function CompanyForm({ company, initialOrigin, isOpen = true, onClose, on
     {choosing ? <div className="business-form">
       <p className="business-muted">{translate('회사를 AWB에 어떻게 추가할지 선택하세요.')}</p>
       <div className="business-origin-choices" role="group" aria-label={translate('회사 추가 방식')}>
-        <button type="button" className="business-origin-choice" onClick={() => setOrigin('formation')}>
-          <BusinessIcon name="formation" size={26} /><strong>{translate('새 회사 설립')}</strong>
-          <span>{translate('설립 계획부터 신청·서명·EIN까지 설립 단계를 거쳐 운영을 준비합니다.')}</span>
-        </button>
         <button type="button" className="business-origin-choice" onClick={() => setOrigin('operating')}>
           <BusinessIcon name="workflow" size={26} /><strong>{translate('이미 운영 중인 회사 등록')}</strong>
           <span>{translate('설립 단계를 건너뛰고 회사 이름만으로 바로 운영 화면을 엽니다. 사업자 정보는 나중에 입력합니다.')}</span>
+        </button>
+        <button type="button" className="business-origin-choice" onClick={() => setOrigin('formation')}>
+          <BusinessIcon name="formation" size={26} /><strong>{translate('새 회사 설립')}</strong>
+          <span>{translate('설립 계획부터 신청·서명·EIN까지 설립 단계를 거쳐 운영을 준비합니다.')}</span>
         </button>
       </div>
     </div> : registering ? <div className="business-form">
@@ -119,7 +119,7 @@ export function TaskForm({ company, task, tasks, stage, onClose, onSaved }: { co
     <div className="business-form">
       <Input label={translate('업무 이름')} aria-label={translate('업무 이름')} value={input.title} maxLength={200} onChange={e => setInput({ ...input, title: e.target.value })} />
       <div className="business-form-grid">
-        <Select label={translate('영역')} aria-label={translate('업무 영역')} value={input.stage} options={STAGES.map(s => ({ value: s.id, label: s.label }))} onChange={e => setInput({ ...input, stage: e.target.value as BusinessStage })} />
+        <Select label={translate('영역')} aria-label={translate('업무 영역')} value={input.stage} options={STAGES.filter(s => s.id !== 'formation' || company.origin !== 'operating' || task?.stage === 'formation').map(s => ({ value: s.id, label: s.label }))} onChange={e => setInput({ ...input, stage: e.target.value as BusinessStage })} />
         <Select label={translate('진행 상태')} aria-label={translate('진행 상태')} value={input.status} options={Object.entries(TASK_STATUS).map(([value, label]) => ({ value, label }))} onChange={e => setInput({ ...input, status: e.target.value as BusinessTask['status'] })} />
       </div>
       <div className="business-form-grid">

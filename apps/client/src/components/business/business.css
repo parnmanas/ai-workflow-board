@@ -642,3 +642,82 @@
 .business-mcp-tools li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--awb-border) 37.6%, transparent); }
 .business-mcp-tools code { font-size: 11px; overflow-wrap: anywhere; }
 .business-mcp-tools small { flex-basis: 100%; color: var(--text-secondary); font-size: 11px; }
+
+/* Company navigation and operations dashboard */
+.business-sidebar-company { padding: 5px 12px 12px; }
+.business-sidebar-picker {
+  display: block; width: 100%; height: 44px; min-width: 0; padding: 0 10px;
+  font: inherit; font-weight: 650; font-size: 13px; text-overflow: ellipsis;
+  background: var(--awb-surface-card); color: var(--awb-text-strong);
+  border: 1px solid var(--awb-border-strong); border-radius: 8px; cursor: pointer;
+}
+.business-sidebar-picker:focus-visible { outline: 2px solid var(--awb-accent-text); outline-offset: 2px; }
+.business-topbar { padding: 8px 24px; }
+.business-content { background: var(--awb-surface); }
+.business-page { max-width: 1240px; box-sizing: border-box; }
+.business-page-heading .ui-btn { min-height: 44px; color: var(--awb-on-accent, white); }
+.business-stage-tabs { --stage-color: var(--awb-accent-text); }
+.business-stage-tabs button { font-weight: 550; }
+.business-task-body { min-width: min(175px, 100%); }
+.business-task-title { line-height: 1.5; }
+.business-formation { margin-top: 18px; }
+.business-formation .business-section-heading { margin: 0; }
+.business-panel + .business-stage-guide, .business-panel + .business-panel { margin-top: 20px; }
+.business-mail-workspace .business-panel { margin-top: 0; }
+.business-shortcuts {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px; margin-bottom: 24px;
+}
+.business-shortcuts a {
+  display: flex; gap: 10px; align-items: center; min-width: 0; min-height: 60px;
+  padding: 14px 16px; background: var(--awb-surface-card); border: 1px solid var(--awb-border);
+  border-radius: 10px; font-weight: 650; transition: border-color .12s;
+}
+.business-shortcuts a:hover { border-color: var(--awb-accent-text); }
+.business-shortcuts svg { flex-shrink: 0; }
+.business-shortcuts span { flex: 1; overflow-wrap: anywhere; }
+.business-dashboard .ui-section-head { padding: 16px 18px; flex-wrap: wrap; }
+.business-dashboard .ui-section-head h2 { font-size: 14px; }
+.business-dashboard .ui-row { color: var(--awb-text-strong); }
+.business-dashboard .ui-row-title { overflow-wrap: anywhere; line-height: 1.5; }
+.business-dashboard .ui-row-meta { line-height: 1.5; }
+.business-dashboard .ui-grid-2 { align-items: stretch; gap: 18px; }
+.business-dashboard .ui-list { margin: 0; }
+.business-hero { border-radius: 12px; background: var(--awb-surface-card); }
+.business-hero::after, .business-stage-card:not(:last-child)::after { display: none; }
+.business-journey { grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); }
+.business-stage-card, .business-panel, .business-connector-card, .business-stage-guide, .business-stats > button { background: var(--awb-surface-card); border-color: var(--awb-border); }
+.business-stage-card { padding: 14px; }
+.business-stage-top { margin-bottom: 12px; }
+.business-stage-card > small { display: none; }
+.business-stage-card h3 { line-height: 1.45; min-height: 2.9em; margin-bottom: 8px; }
+.business-unassigned { padding: 16px; border-radius: 8px; background: var(--awb-surface); margin-top: 14px; }
+.business-unassigned article:last-child, .business-mail-connections > article:last-child { border: 0; padding-bottom: 0; }
+.business-mail-connections article { align-items: center; }
+.business-mail-connections > p, .business-unassigned p { line-height: 1.65; color: var(--awb-text-secondary); }
+.business-mail-connections .business-muted { font-size: 12px; margin-top: 5px; }
+.business-mail-filters { align-items: center; justify-content: space-between; }
+.business-mail-filters .business-mail-filter-fields { order: 1; width: 100%; }
+.business-mail-workspace { align-items: start; }
+.business-mail-preview { line-height: 1.5; }
+@container business (max-width: 800px) {
+  .business-topbar { padding: 5px 8px; }
+  .business-nav a { padding-inline: 3px; }
+  .business-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .business-shortcuts a { min-height: 52px; padding: 12px; gap: 8px; }
+  .business-dashboard .ui-grid-2 { gap: 14px; }
+  .business-dashboard .ui-section-head { padding: 14px 16px; }
+  .business-mail-connections article { gap: 10px; }
+  .business-hero .business-card-actions { gap: 8px; }
+}
+@container business (max-width: 460px) {
+  .business-nav a { padding-inline: 0; font-size: 10px; }
+  .business-nav a span { max-width: 100%; overflow-wrap: anywhere; }
+  .business-stats > button { padding: 14px 10px; }
+  .business-hero { padding: 18px; flex-wrap: wrap; }
+  .business-hero-copy { flex-basis: 100%; }
+  .business-stage-top { margin-bottom: 6px; }
+  .business-mail-view { gap: 3px; }
+  .business-shortcuts a svg:last-child { display: none; }
+  .business-task-body { min-width: 0; }
+}

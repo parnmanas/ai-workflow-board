@@ -88,18 +88,17 @@ for (const size of sizes) {
     await expect(page).toHaveURL(/\/business\/operations\?company=company-1$/);
     expect(created).toEqual([{ origin: 'operating', name: 'Running Orbit Inc.' }]);
     const checkOperations = async () => {
-      await expect(page.getByRole('heading', { name: ui('운영 워크플로') })).toBeVisible();
+      await expect(page.getByRole('heading', { name: ui('모든 업무') })).toBeVisible();
       await expect(page.getByLabel(ui('관리할 회사'))).toHaveValue('company-1');
       const profile = page.getByRole('region', { name: ui('회사 정보') });
       await expect(profile).toContainText(ui('미입력 {0}개', { 0: 4 }));
-      await expect(page.locator('.business-stage-tabs [aria-pressed="true"]')).toContainText(ui('상표 · 브랜드 보호'));
+      await expect(page.locator('.business-stage-tabs [aria-pressed="true"]')).toContainText(ui('전체'));
     };
     await checkOperations();
     await testInfo.attach(`operations-${size.width}`, { body: await page.screenshot({ fullPage: false }), contentType: 'image/png' });
     await page.reload();
     await checkOperations();
-    await page.locator('.business-stage-tabs button', { hasText: ui('회사 설립') }).click();
-    await expect(page.getByRole('note')).toContainText(ui('설립 단계 해당 없음'));
+    await expect(page.locator('.business-stage-tabs button', { hasText: ui('회사 설립') })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     expect(errors).toEqual([]);
   });

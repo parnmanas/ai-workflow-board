@@ -71,11 +71,11 @@ export function BusinessCatalog({ connectors, company, renderCard, initialStage 
     setCompareIds([...compareIds, c.id]);
   };
   return <>
-    <div className="business-selected-services" aria-label={translate('회사별 선택 서비스')}>{STAGES.filter(s => s.id !== 'growth').map(s => {
+    <div className="business-selected-services" aria-label={translate('회사별 선택 서비스')}>{STAGES.filter(s => connectors.some(c => c.stage === s.id)).map(s => {
       const choice = company.service_choices?.[s.id]; const provider = connectors.find(c => c.id === choice?.provider);
       return <button key={s.id} onClick={() => setStage(s.id)}><BusinessIcon name={s.id} size={19} /><small>{s.label}</small><strong>{provider?.name || translate('서비스 선택')}</strong><span>{provider?.offering?.pricing.plans.find(p => p.id === choice?.plan)?.name || translate('가격·기능 비교')}</span></button>;
     })}</div>
-    <div className="business-chip-filters" role="group" aria-label={translate('커넥터 영역 필터')}><button aria-pressed={stage === 'all'} onClick={() => setStage('all')}>{translate('전체')} {connectors.length}</button>{STAGES.filter(s => s.id !== 'growth').map(s => <button key={s.id} aria-pressed={stage === s.id} onClick={() => setStage(s.id)}><BusinessIcon name={s.id} size={15} />{s.label} {connectors.filter(c => c.stage === s.id).length}</button>)}</div>
+    <div className="business-chip-filters" role="group" aria-label={translate('커넥터 영역 필터')}><button aria-pressed={stage === 'all'} onClick={() => setStage('all')}>{translate('전체')} {connectors.length}</button>{STAGES.filter(s => connectors.some(c => c.stage === s.id)).map(s => <button key={s.id} aria-pressed={stage === s.id} onClick={() => setStage(s.id)}><BusinessIcon name={s.id} size={15} />{s.label} {connectors.filter(c => c.stage === s.id).length}</button>)}</div>
     <div className="business-catalog-toolbar"><input className="business-filter" type="search" aria-label={translate('서비스 검색')} placeholder={translate('서비스 · 기능 검색')} value={query} onChange={e => setQuery(e.target.value)} /><select className="business-filter" aria-label={translate('연동 방식')} value={mode} onChange={e => setMode(e.target.value)}><option value="all">{translate('모든 진행 방식')}</option><option value="mcp">{translate('MCP로 진행')}</option><option value="api">{translate('내부 조회 가능')}</option><option value="handoff">{translate('외부 서비스')}</option><option value="manual">{translate('직접 처리')}</option></select><span>{visible.length}{translate('개 서비스')}</span></div>
     <p className="business-catalog-note">{translate('선택은 회사의 사용 계획을 저장합니다. 가입·구매·기존 연결 변경은 실행하지 않습니다. 정가·과금 단위와 별도 비용을 함께 비교하세요.')}</p>
     {notice && <p className="business-stale" role="status">{notice}</p>}

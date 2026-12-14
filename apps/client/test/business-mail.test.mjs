@@ -16,7 +16,7 @@ import { composeFrom, composeRecipients, composeSubject, defaultExpanded, parseR
 const h = React.createElement;
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const button = (container, label) => { const node = [...container.querySelectorAll('button')].find(b => b.textContent.trim() === ui(label)); if (!node) throw new Error(`Missing button ${label}`); return node; };
-const connection = { id: 'c1', account_id: 'a1', company_id: null, name: 'Operations NAS', purpose: 'operations', provider: 'smtp_imap', credential_id: 'key', revision: 0, enabled: true, interval_minutes: 5, status: 'connected', synced_at: '', last_error: '', busy: false, config: { addresses: ['ops@example.com'], smtp: { host: 'smtp.example.com', port: 587, tls: 'starttls', username: 'ops' }, imap: { host: 'imap.example.com', port: 993, tls: 'implicit', username: 'ops', folder: 'INBOX' } } };
+const connection = { id: 'c1', account_id: 'a1', company_id: 'co1', name: 'Operations NAS', purpose: 'operations', provider: 'smtp_imap', credential_id: 'key', revision: 0, enabled: true, interval_minutes: 5, status: 'connected', synced_at: '', last_error: '', busy: false, config: { addresses: ['ops@example.com'], smtp: { host: 'smtp.example.com', port: 587, tls: 'starttls', username: 'ops' }, imap: { host: 'imap.example.com', port: 993, tls: 'implicit', username: 'ops', folder: 'INBOX' } } };
 const message = { id: 'm1', connection_id: 'c1', direction: 'inbound', status: 'received', from: 'vendor@example.com', to: ['ops@example.com'], subject: 'Invoice', preview: 'Private mail', text: '<img src="https://tracker.example.com/x">Untrusted message', date: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', confirmed: false, note: '', revision: 0, attachments: [], last_error: '' };
 const summary = (messages, patch = {}) => ({ id: 't1', latest_id: messages.at(-1).id, subject: messages[0].subject, preview: 'Private mail', last_at: messages.at(-1).date,
   count: messages.length, inbound: messages.filter(m => m.direction === 'inbound').length, outbound: messages.filter(m => m.direction === 'outbound').length,
@@ -33,8 +33,9 @@ async function render(t, { entry = '/business/mail', permissions = ['business.ma
   const find = id => box.find(m => m.id === id);
   for (const [key, fn] of Object.entries({
     getMe: async () => ({ id: 'u1', name: 'Owner', status: 'active', resolved_permissions: permissions, accounts: [{ id: 'a1', name: 'Personal' }] }),
-    listBusinessCompanies: async () => [{ id: 'co1', account_id: 'a1', name: 'Company One' }],
-    listBusinessMailConnections: async () => ({ connectors: [{ id: 'smtp_imap', name: 'SMTP · IMAP', note: 'Application passwords' }, { id: 'jmap', name: 'JMAP', note: 'API token' }], connections: [connection, { ...connection, id: 'c2', account_id: 'a2', name: 'Accounting', purpose: 'accounting' }], credentials: [{ id: 'key', name: 'Mail key', account_id: 'a1' }] }),
+    getBusinessSelection: async () => ({ company_id: 'co1' }), selectBusinessCompany: async () => ({}),
+    listBusinessCompanies: async () => [{ id: 'co1', account_id: 'a1', name: 'Company One' }, { id: 'co2', account_id: 'a1', name: 'Company Two' }],
+    listBusinessMailConnections: async () => ({ connectors: [{ id: 'smtp_imap', name: 'SMTP · IMAP', note: 'Application passwords' }, { id: 'jmap', name: 'JMAP', note: 'API token' }], connections: [connection], credentials: [{ id: 'key', name: 'Mail key', account_id: 'a1' }] }),
     listBusinessMail: async () => ({ messages: box.map(m => ({ ...m })), total: box.length, offset: 0, limit: 50 }),
     getBusinessMail: async id => ({ ...find(id) }),
     listBusinessMailThreads: async () => ({ view: 'threads', threads: [summary(box)], total: 1, offset: 0, limit: 50 }),
@@ -62,33 +63,38 @@ async function render(t, { entry = '/business/mail', permissions = ['business.ma
   return { ...view, calls, FakeEventSource };
 }
 
-test('Business mail opens conversations by default and preserves other filters while selecting a company or purpose', async t => {
+test('Business mail keeps the selected company through filters and resets the previous mailbox on company change', async t => {
   const { container, calls } = await render(t);
-  assert.equal(Boolean(container.querySelector('.business-company-picker')), false);
+  assert.equal(container.querySelector('.business-company-picker').value, 'co1');
   assert.match(container.textContent, uiPattern("비즈니스 메일"));
-  assert.deepEqual(calls.find(c => c[0] === 'listBusinessMailThreads')[1], {});
+  assert.deepEqual(calls.find(c => c[0] === 'listBusinessMailThreads')[1], { company_id: 'co1' });
   assert.equal(calls.some(c => c[0] === 'listBusinessMail'), false);
   assert.equal(button(container, ui('대화별')).getAttribute('aria-pressed'), 'true');
   click(button(container, ui("필터"))); await flush();
-  const company = container.querySelector(`[aria-label="${ui("모든 회사")}"]`);
-  run(() => { company.value = 'co1'; company.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); await flush();
+  assert.equal(container.querySelector(`[aria-label="${ui("모든 회사")}"]`), null);
   const purpose = container.querySelector(`[aria-label="${ui("모든 업무 용도")}"]`);
   run(() => { purpose.value = 'accounting'; purpose.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); await flush();
   assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], { company_id: 'co1', purpose: 'accounting' });
   click(button(container, ui("필터 초기화"))); await flush(); await flush();
-  assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], {});
+  assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], { company_id: 'co1' });
+  click(container.querySelector('.business-mail-row')); await flush();
+  const company = container.querySelector('.business-company-picker');
+  run(() => { company.value = 'co2'; company.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); await flush();
+  assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], { company_id: 'co2' });
+  assert.equal(container.querySelector('.business-mail-conversation'), null);
+  assert.deepEqual(calls.filter(c => c[0] === 'selectBusinessCompany').at(-1), ['selectBusinessCompany', 'co2']);
 });
 
 test('reading mail renders text safely and does not confirm until the processing action is clicked', async t => {
   const { container, calls } = await render(t);
   click(container.querySelector('.business-mail-row')); await flush(); await flush();
-  assert.deepEqual(calls.find(c => c[0] === 'getBusinessMailThread').slice(1), ['m1']);
+  assert.deepEqual(calls.find(c => c[0] === 'getBusinessMailThread').slice(1), ['m1', 'co1']);
   assert.equal(calls.some(c => c[0] === 'confirmBusinessMail'), false);
   assert.equal(container.querySelectorAll('.business-mail-body img').length, 0);
   assert.match(container.querySelector('.business-mail-body').textContent, /Untrusted message/);
   typeInto(container.querySelector('textarea'), 'Invoice recorded');
   click(button(container, ui("확인 완료"))); await flush(); await flush();
-  assert.deepEqual(calls.find(c => c[0] === 'confirmBusinessMail').slice(1), ['m1', { revision: 0, confirmed: true, note: 'Invoice recorded' }]);
+  assert.deepEqual(calls.find(c => c[0] === 'confirmBusinessMail').slice(1), ['m1', { revision: 0, confirmed: true, note: 'Invoice recorded' }, 'co1']);
   assert.match(container.textContent, uiPattern("미확인으로 되돌리기"));
   assert.equal(container.querySelector('textarea').value, 'Invoice recorded');
 });
@@ -96,9 +102,9 @@ test('reading mail renders text safely and does not confirm until the processing
 test('the mail-by-mail view stays available and keeps its own detail', async t => {
   const { container, calls } = await render(t);
   click(button(container, ui('메일별'))); await flush(); await flush();
-  assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMail').at(-1)[1], {});
+  assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMail').at(-1)[1], { company_id: 'co1' });
   click(container.querySelector('.business-mail-row')); await flush(); await flush();
-  assert.deepEqual(calls.find(c => c[0] === 'getBusinessMail').slice(1), ['m1']);
+  assert.deepEqual(calls.find(c => c[0] === 'getBusinessMail').slice(1), ['m1', 'co1']);
   assert.equal(Boolean(container.querySelector('.business-mail-conversation')), false, 'the mail view has no conversation pane');
   assert.match(container.querySelector('.business-mail-detail > .business-mail-body').textContent, /Untrusted message/);
   click(button(container, ui('필터'))); click(button(container, ui('필터 초기화'))); await flush(); await flush();
@@ -280,6 +286,6 @@ test('review drafts must be saved before approval; approval sends the exact disp
   click(button(container, ui("초안 저장"))); await flush(); await flush();
   assert.equal(button(container, ui("승인하고 발송")).disabled, false);
   click(button(container, ui("승인하고 발송"))); await flush(); await flush();
-  assert.deepEqual(calls.find(c => c[0] === 'decideBusinessMailReply').slice(1), ['reply1', { revision: 4, action: 'approve' }]);
+  assert.deepEqual(calls.find(c => c[0] === 'decideBusinessMailReply').slice(1), ['reply1', { revision: 4, action: 'approve' }, 'co1']);
   assert.match(container.querySelector('.business-mail-reply').textContent, uiPattern("발송 접수"));
 });

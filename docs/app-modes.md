@@ -8,7 +8,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | --- | --- | --- | --- | --- |
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과. 주기 레포트([reports.md](reports.md)) | 모든 사용자 |
 | 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지 | 모든 사용자 |
-| 2 | 회사 운영 (`business`) | `/business/home` | 회사·전체 흐름, 운영 워크플로, 비즈니스 메일, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
+| 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
 | 5 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
@@ -48,10 +48,12 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/qa` | QA 시나리오·일정 | 개발 소유(배포 확인 포함) | QA 권한 | 변경 없음 |
 | `/security` | 보안 점검 프로필·일정 | 개발 소유, **“프로젝트 보안 점검”** | 기존 | 변경 없음. 설정의 “보안(비밀·접근)”과 이름·아이콘을 구분 |
 | `/ontology-graph` | Ontology Graph | 개발 소유, “코드 온톨로지” | 기존 | 변경 없음 |
-| `/business/home` | (신규) | 회사 운영 홈 | business/marketing 권한 | 신규 |
-| `/business` (`?company=`) | 회사·전체 흐름 | 회사 운영 소유 | `business.manage` | 변경 없음 |
-| `/business/operations` (`?company=&stage=&task=`) | 운영 워크플로(단계·상세·추가·수정 요청) | 회사 운영 소유 | `business.manage` | 변경 없음 |
-| `/business/mail` (`?message=`, `view=messages`, 필터) | 메일·메일 연결 | 회사 운영 소유 | `business.manage` | 변경 없음 |
+| `/business/home` (`?company=`) | 회사 운영 홈 | 선택한 회사의 답장 검토·기한·업무 | business/marketing 권한 | 신규 |
+| `/business` (`?company=`) | 회사 정보와 진행 중인 설립 | 회사 운영 소유 | `business.manage` | 변경 없음 |
+| `/business/operations` (`?company=&stage=&task=`) | 업무 목록과 영역별 상세·수정 요청 | 회사 운영 소유 | `business.manage` | 변경 없음 |
+| `/business/cashbook` (`?company=`) | 현금출납부 | 회사 운영 소유 | `business.manage` | 회계 영역에서도 열 수 있다 |
+| `/business/trademarks` (`?company=`) | 상표 | 회사 운영 소유 | `business.manage` | 상표 영역에서도 열 수 있다 |
+| `/business/mail` (`?company=&message=`, `view=messages`, 필터) | 메일·메일 연결 | 회사 운영 소유 | `business.manage` | 변경 없음 |
 | `/business/connectors` (`?company=&stage=&mcp=`) | 서비스 커넥터 | 회사 운영 소유 | `business.manage`, 키 등록은 `admin.credentials` | 변경 없음 |
 | `/marketing` | 캠페인 목록 | 회사 운영 소유 | `marketing.manage` 또는 `marketing.approve_spend` | 변경 없음 |
 | `/marketing/contacts` | 연락처 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
@@ -153,13 +155,16 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 
 ### F. 회사 운영 화면과 하위 탭
 
+사이드바와 본문에서 동일한 회사를 선택한다. URL에 회사가 없으면 서버에 저장한 최근 회사를 사용한다.
+회사를 바꾸면 현재 메뉴는 유지하고 회사에 종속된 상세·필터·초안을 닫는다. [회사 선택과 메일 연결](business.md)을 참고한다.
+
 | 화면 | 하위 상태(URL) | 소유 경로 |
 | --- | --- | --- |
-| Business 상단 탭(`BusinessLayout`) | 전체 흐름 · 운영 · 메일 · 커넥터 · 마케팅 — `?company=` 를 이어 붙인다 | 각 경로 그대로 |
+| Business 상단 탭(`BusinessLayout`) | 홈 · 업무 · 메일 · 커넥터 · 회사 · 마케팅은 `?company=` 를 이어 붙인다 | 각 경로 그대로 |
 | 운영 단계 | `stage=formation|trademark|banking|payments|accounting|support|growth` | `/business/operations` |
 | 업무 상세·과정·결과·수정 요청 | `task=<id>` | `/business/operations` |
-| 입출금 장부 | 회계 단계 안 | `/business/operations?stage=accounting` |
-| 상표·계약(DocuSign·Clio·USPTO) | 상표 단계 안 | `/business/operations?stage=trademark` |
+| 입출금 장부 | 왼쪽 메뉴와 회계 단계 | `/business/operations?stage=accounting` |
+| 상표·계약(DocuSign·Clio·USPTO) | 왼쪽 메뉴와 상표 단계 | `/business/operations?stage=trademark` |
 | 고객지원 | 고객지원 단계 | `/business/operations?stage=support` |
 | 메일 보기 | `view=messages`, 필터, `message=` | `/business/mail` |
 | 공급자 MCP 로그인 복귀 | `mcp=`, `integration=connected` | `/business/connectors`, `/business/operations` |
