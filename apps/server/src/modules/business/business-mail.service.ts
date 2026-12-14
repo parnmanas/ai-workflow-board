@@ -129,7 +129,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       automation.from ||= input.config.addresses[0];
       if (!input.config.addresses.some(a => a.toLowerCase() === automation.from!.toLowerCase())) throw new BadRequestException('등록된 자동 답장 발신 주소를 선택하세요.');
     }
-    return this.ds.transaction(async manager => {
+    const configured = await this.ds.transaction(async manager => {
       if (input.company_id) await requireCompany(manager, input.company_id, [accountId], true);
       const repo = manager.getRepository(BusinessMailConnection);
       let current = previous;
@@ -163,6 +163,8 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       }
       return this.publicConnection(await repo.save(repo.create(patch)));
     });
+    await flushSqljs(this.ds);
+    return configured;
   }
 
   async locked<T>(row: BusinessMailConnection, work: (data: MailData, context: MailContext) => Promise<T>): Promise<T> {
@@ -182,7 +184,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     } finally { await repo.update({ id: row.id, lease_token: lease }, { lease_token: '', lease_until: '' }); }
   }
 
-  /** Every connected address of the Account: conversation matching compares the other parties only. */
+  /** Every connected address in this company: conversation matching compares the other parties only. */
   private async ownAddresses(scope: MailScope) {
     const rows = await this.ds.getRepository(BusinessMailConnection).find({ where: mailboxWhere(scope), select: ['id', 'encrypted_data'] });
     // An unreadable connection only loses its addresses here; it must not stop collecting or grouping other mail.
@@ -339,7 +341,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
     const row = await this.message(access, id);
     const repo = this.ds.getRepository(BusinessMailMessage);
     const where = row.thread_key ? { account_id: row.account_id, thread_key: row.thread_key } : { id: row.id, account_id: row.account_id };
-    const [rows, total] = await repo.findAndCount({ where: { ...where, ...mailRecordWhere(access) }, order: { created_at: 'DESC', id: 'DESC' }, take: THREAD_PAGE });
+    const [rows, total] = await repo.findAndCount({ where: { ...mailRecordWhere(access), ...where }, order: { created_at: 'DESC', id: 'DESC' }, take: THREAD_PAGE });
     if (!rows.some(r => r.id === row.id)) rows.push(row);
     const tasks = await this.replyTasks(access, rows.map(r => r.id));
     const time = (m: { date: string; created_at: Date }) => Date.parse(m.date) || new Date(m.created_at).getTime();

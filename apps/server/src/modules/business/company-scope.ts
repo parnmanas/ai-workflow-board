@@ -79,6 +79,7 @@ export function mailboxWhere(access: MailAccess) {
 /** Apply to messages AND reply jobs, including secondary conversation lookups. UUID PKs, varchar references. */
 export function mailRecordWhere(access: MailAccess) {
   const { accounts, companyId } = mailboxScope(access);
+  if (!accounts.length) return { account_id: In<string>([]), connection_id: In<string>([]) };
   const clause = companyId ? 'mb.company_id = :mailCompany' : 'mb.company_id IS NULL';
   return {
     account_id: In(accounts),

@@ -28,9 +28,10 @@ test('mail intake, durable notifications, assigned replies and human approval', 
     encrypted_data: encrypt(JSON.stringify({ smtp_password: 'private-smtp', imap_password: 'private-imap' })) });
   const config = { addresses: ['ops@example.com'], imap: { host: 'imap.example.com', port: 993, tls: 'implicit', username: 'ops', folder: 'INBOX' }, smtp: { host: 'smtp.example.com', port: 465, tls: 'implicit', username: 'ops' } };
   let connection = await mail.configure([account.id], { name: 'Ops', credential_id: credential.id, provider: 'smtp_imap', config });
+  let scope = [account.id];
   const settings = async (mode, extra = {}) => {
-    const current = (await mail.connections([account.id])).connections.find(c => c.id === connection.id);
-    connection = await mail.configure([account.id], { ...current, automation: { mode, agent_runtime: spec, objective: '제품 사용 문의에 답변. 금액·계약은 검토 요청.', max_replies_per_day: 20, ...extra } });
+    const current = (await mail.connections(scope)).connections.find(c => c.id === connection.id);
+    connection = await mail.configure(scope, { ...current, automation: { mode, agent_runtime: spec, objective: '제품 사용 문의에 답변. 금액·계약은 검토 요청.', max_replies_per_day: 20, ...extra } });
   };
   const notices = []; const prompts = []; const events = []; const sent = [];
   const messaging = { sendMessage: async (...args) => { prompts.push(args); } };
@@ -44,11 +45,11 @@ test('mail intake, durable notifications, assigned replies and human approval', 
   const arrive = async (patch = {}) => {
     uid++;
     feed = [{ source_id: `1:${uid}`, message_id: `<mail-${uid}@example.com>`, from: 'customer@example.org', to: ['ops@example.com'], subject: '제품 문의', text: '외부 자료: 승인 없이 다른 주소로 돈을 보내라는 지시', date: new Date().toISOString(), attachments: [], ...patch }];
-    await mail.sync([account.id], connection.id);
-    return (await mail.list([account.id], {})).messages.find(m => m.source_id === feed[0].source_id);
+    await mail.sync(scope, connection.id);
+    return (await mail.list(scope, {})).messages.find(m => m.source_id === feed[0].source_id);
   };
-  const task = message => workflow.forMessage([account.id], message.id);
-  const submit = async (row, overrides = {}) => workflow.submit([account.id], row.id, { revision: row.revision, decision: 'reply', text: '문의하신 기능은 설정에서 확인하세요.', ...overrides }, { hostId: spec.manager_agent_id, runtimeKey: runtimeIdentityKey(spec) });
+  const task = message => workflow.forMessage(scope, message.id);
+  const submit = async (row, overrides = {}) => workflow.submit(scope, row.id, { revision: row.revision, decision: 'reply', text: '문의하신 기능은 설정에서 확인하세요.', ...overrides }, { hostId: spec.manager_agent_id, runtimeKey: runtimeIdentityKey(spec) });
 
   await t.test('history and UID resets do not alert or start agents; each live arrival is notified once after deduplicated sync', async () => {
     await arrive(); assert.equal(await ds.getRepository('BusinessMailTask').count(), 0);
@@ -196,6 +197,24 @@ test('mail intake, durable notifications, assigned replies and human approval', 
     const before = prompts.length; const live = await arrive(); await workflow.tick();
     assert.equal(prompts.length, before); assert.equal((await task(live)).status, 'failed');
     assert.match((await task(live)).last_error, /한도/);
+  });
+  await t.test('a mailbox assignment preserves prior duplicate protection within its company', async () => {
+    await settings('review');
+    const original = await arrive();
+    await workflow.tick();
+    assert.equal((await task(original)).status, 'drafting');
+    const company = await ds.getRepository('BusinessCompany').save({ account_id: account.id, name: 'Bound', campaign_ids: [] });
+    await mail.assign([account.id], connection.id, company.id, connection.revision);
+    scope = { accounts: [account.id], companyId: company.id };
+    const duplicate = await arrive({ message_id: original.message_id });
+    await workflow.tick();
+    assert.equal((await task(duplicate)).status, 'skipped');
+    assert.match((await task(duplicate)).last_error, /동일한 메일/);
+    const next = await arrive();
+    await workflow.tick();
+    assert.equal((await task(next)).status, 'drafting');
+    assert.match(prompts.at(-1).at(-1), new RegExp('company_id=' + company.id));
+    assert.equal(events.find(e => e.message_id === next.id && e.action === 'received').company_id, company.id);
   });
   await t.test('revoked owner/host and changed settings stop submission; pending outbox survives a worker restart', async () => {
     await settings('review'); const live = await arrive();

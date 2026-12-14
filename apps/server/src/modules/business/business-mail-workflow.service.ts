@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, In, LessThan } from 'typeorm';
+import { DataSource, In, LessThan, Not } from 'typeorm';
 import { BusinessMailTask } from '../../entities/BusinessMailTask';
 import { BusinessMailMessage } from '../../entities/BusinessMailMessage';
 import { BusinessMailConnection } from '../../entities/BusinessMailConnection';
@@ -143,9 +143,15 @@ export class BusinessMailWorkflowService implements OnModuleInit, OnModuleDestro
         connection: row.connection_id, since: new Date(Date.now() - 86_400_000).toISOString(), id: row.id,
       }).getCount();
       if (used >= draft.automation.max_replies_per_day) throw new BadRequestException('설정한 하루 답장 처리 한도에 도달했습니다.');
-      const replyKey = mailDigest({ ...(connection.company_id && { company_id: connection.company_id }), message_id: message.message_id, from: message.from.toLowerCase() });
-      const duplicate = await repo.findOneBy({ account_id: row.account_id, reply_key: replyKey });
-      if (duplicate && duplicate.id !== row.id) {
+      const identity = { message_id: message.message_id, from: message.from.toLowerCase() };
+      const legacyKey = mailDigest(identity);
+      const replyKey = connection.company_id ? mailDigest({ company_id: connection.company_id, ...identity }) : legacyKey;
+      // Old jobs and newly assigned mailboxes still carry the account-wide key. Check it only
+      // among this company's connections, without modifying the keys of existing jobs.
+      const duplicate = await repo.existsBy({
+        ...mailRecordWhere(connectionScope(connection)), id: Not(row.id), reply_key: In([replyKey, legacyKey]),
+      });
+      if (duplicate) {
         await repo.update({ id: row.id, status: 'queued' }, { status: 'skipped', last_error: '다른 연결에서 이미 처리한 동일한 메일입니다.', revision: () => 'revision + 1' }); return;
       }
       // Unique reply_key and status CAS also fence duplicate delivery across multiple server processes.
