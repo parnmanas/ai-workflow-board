@@ -1,6 +1,7 @@
+import { campaignWhere } from '../business/company-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { MarketingCampaign } from '../../entities/MarketingCampaign';
 import { MarketingChannel } from '../../entities/MarketingChannel';
 import { MarketingPost } from '../../entities/MarketingPost';
@@ -36,10 +37,10 @@ export class MarketingInboxService {
     private readonly listHolds: MarketingListHoldService,
   ) {}
 
-  async counts(accountIds: string[]): Promise<InboxCounts[]> {
+  async counts(accountIds: string[], companyId?: unknown): Promise<InboxCounts[]> {
     if (!accountIds.length) return [];
     const campaigns = await this.campaignRepo.find({
-      where: { account_id: In(accountIds) },
+      where: await campaignWhere(this.campaignRepo.manager, accountIds, companyId),
       select: ['id', 'account_id', 'name', 'status'],
     });
     if (!campaigns.length) return [];

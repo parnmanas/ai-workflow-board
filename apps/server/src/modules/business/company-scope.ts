@@ -19,6 +19,13 @@ export async function requireCompany(manager: EntityManager, id: unknown, accoun
   return company;
 }
 
+// Marketing also supports standalone, Account-level callers without Business access.
+export async function campaignWhere(manager: EntityManager, accounts: string[], companyId?: unknown) {
+  if (companyId === undefined) return { account_id: In(accounts) };
+  const company = await requireCompany(manager, companyId, accounts);
+  return { account_id: company.account_id, id: In(company.campaign_ids) };
+}
+
 export async function selectedCompany(ds: DataSource, accounts: string[], userId: string) {
   const saved = await ds.getRepository(SystemSetting).findOneBy({ key: preferenceKey(userId) });
   if (!saved || !z.string().uuid().safeParse(saved.value).success) return null;

@@ -171,6 +171,25 @@ test('marketing campaigns: permissions, validation, lifecycle, audit, SSE and MC
   const missing = await client.callTool('get_marketing_campaign', { campaign_id: '00000000-0000-4000-8000-00000000dead' });
   assert.equal(missing.isError, true);
 
+  await t.test('scoped creation links only the owning company and scopes both REST and MCP', async () => {
+    const companies = ds.getRepository('BusinessCompany');
+    const create = (name, account_id = mine.id) => companies.save({ name, account_id, campaign_ids: [] });
+    const a = await create('Marketing A'), b = await create('Marketing B'), outside = await create('Other', other.id);
+    const path = '/campaigns?company_id=' + a.id;
+    assert.equal((await api(path, marketerH)).status, 403);
+    await ds.getRepository('User').update(marketer.id, { permissions: JSON.stringify(['marketing.manage', 'business.manage']) });
+    const selected = await post(path, marketerH, { name: 'Only A' });
+    assert.equal(selected.status, 201);
+    assert.deepEqual((await companies.findOneByOrFail({ id: a.id })).campaign_ids, [selected.body.id]);
+    assert.deepEqual((await api(path, marketerH)).body.map(c => c.id), [selected.body.id]);
+    assert.deepEqual((await api('/campaigns?company_id=' + b.id, marketerH)).body, []);
+    assert.equal((await api('/campaigns/' + selected.body.id + '?company_id=' + b.id, marketerH)).status, 404);
+    assert.equal((await api('/inbox?company_id=' + outside.id, marketerH)).status, 404);
+    assert.equal((await post('/campaigns?company_id=' + outside.id, marketerH, { name: 'Forbidden' })).status, 404);
+    assert.deepEqual((await client.callTool('list_marketing_campaigns', { company_id: a.id })).map(c => c.id), [selected.body.id]);
+    assert.deepEqual(await client.callTool('list_marketing_campaigns', { company_id: b.id }), []);
+  });
+
   // 삭제: 돈이 오간 적 없는 캠페인은 지울 수 있고, 감사 로그는 남는다.
   const removed = await api(`/campaigns/${campaign.id}`, marketerH, { method: 'DELETE' });
   assert.equal(removed.status, 200, removed.text);

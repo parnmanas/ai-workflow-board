@@ -1,6 +1,9 @@
+import { campaignWhere, requireCompany } from '../business/company-scope';
+import { BusinessCompany } from '../../entities/BusinessCompany';
+import { flushSqljs } from '../../db';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { MarketingCampaign } from '../../entities/MarketingCampaign';
 import { Project } from '../../entities/Project';
 import { RuntimeHost } from '../../entities/RuntimeHost';
@@ -65,16 +68,20 @@ export class MarketingCampaignService {
     private readonly hooks: MarketingCampaignHooks,
   ) {}
 
-  async list(accountIds: string[]): Promise<MarketingCampaign[]> {
+  async list(accountIds: string[], companyId?: unknown): Promise<MarketingCampaign[]> {
     if (!accountIds.length) return [];
     return this.campaignRepo.find({
-      where: { account_id: In(accountIds) },
+      where: await campaignWhere(this.campaignRepo.manager, accountIds, companyId),
       order: { updated_at: 'DESC' },
     });
   }
 
   /** 실행 키(account_id)까지 맞아야 찾는다. 맞지 않으면 "없음" 과 구별하지 않는다. */
-  async get(id: string, accountId: string): Promise<MarketingCampaign> {
+  async get(id: string, accountId: string, companyId?: unknown): Promise<MarketingCampaign> {
+    if (companyId !== undefined) {
+      const company = await requireCompany(this.dataSource.manager, companyId, [accountId]);
+      if (!company.campaign_ids.includes(id)) throw marketingError(404, 'campaign not found');
+    }
     const row = id ? await this.campaignRepo.findOne({ where: { id } }) : null;
     if (!row || (!accountId || row.account_id !== accountId)) throw marketingError(404, 'campaign not found');
     return row;
@@ -86,7 +93,7 @@ export class MarketingCampaignService {
     return this.campaignRepo.findOne({ where: { id } });
   }
 
-  async create(accountId: string, body: CampaignInput, actor: MarketingActor): Promise<MarketingCampaign> {
+  async create(accountId: string, body: CampaignInput, actor: MarketingActor, companyId?: unknown): Promise<MarketingCampaign> {
     if (!accountId) throw marketingError(400, 'account_id is required');
     const name = normalizeName(body.name);
     const row = this.campaignRepo.create({
@@ -123,7 +130,18 @@ export class MarketingCampaignService {
       created_by: actor.id || '',
     });
     await this.applyInput(row, body, { creating: true });
-    const saved = await this.campaignRepo.save(row);
+    const saved = companyId === undefined ? await this.campaignRepo.save(row)
+      : await this.dataSource.transaction(async manager => {
+        // Never create an orphan campaign if the selection was deleted or changed while editing.
+        const company = await requireCompany(manager, companyId, [accountId], true);
+        if (company.campaign_ids.length >= 50) throw marketingError(409, 'Company campaign limit reached');
+        const campaign = await manager.save(MarketingCampaign, row);
+        const result = await manager.update(BusinessCompany, { id: company.id, account_id: accountId, revision: company.revision },
+          { campaign_ids: [...company.campaign_ids, campaign.id], revision: company.revision + 1 });
+        if (!result.affected) throw marketingError(409, 'Refresh company details and try again');
+        return campaign;
+      });
+    if (companyId !== undefined) await flushSqljs(this.dataSource);
     await this.audit.record({
       accountId,
       campaignId: saved.id,

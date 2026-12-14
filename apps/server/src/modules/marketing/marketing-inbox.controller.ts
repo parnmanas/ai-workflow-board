@@ -5,7 +5,7 @@ import { PermissionGuard } from '../../common/guards/permission.guard';
 import { PERMISSIONS } from '../../common/types/permissions';
 import { MarketingInboxService } from './marketing-inbox.service';
 import { errorStatus } from './marketing-errors';
-import { assertCanViewMarketing, listAccountIds, userHas } from './marketing-http';
+import { assertCanViewMarketing, listAccountIds, marketingCompany, userHas } from './marketing-http';
 
 /**
  * 승인함 수 — 접근 가능한 계정의 캠페인을 합친다. `total` 은 **이 사람이 처리할 수 있는 것**만 센다:
@@ -24,7 +24,7 @@ export class MarketingInboxController {
       assertCanViewMarketing(req);
       const manage = userHas(req, PERMISSIONS.MANAGE_MARKETING);
       const money = userHas(req, PERMISSIONS.APPROVE_MARKETING_SPEND);
-      const campaigns = await this.inbox.counts(listAccountIds(req));
+      const campaigns = await this.inbox.counts(listAccountIds(req), marketingCompany(req));
       const actionable = (c: (typeof campaigns)[number]) =>
         (manage ? c.channels_proposed + c.posts_draft + c.lists_held : 0)
         + (money ? c.allocations_proposed + c.spend_pending + c.spend_unknown + c.manual_awaiting_payment : 0);

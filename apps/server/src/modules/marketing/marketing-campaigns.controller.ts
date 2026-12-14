@@ -10,7 +10,7 @@ import { MarketingCycleService } from './marketing-cycle.service';
 import { campaignToJson, auditToJson, cycleToJson } from './marketing-json';
 import { normalizeStatus } from './marketing-campaign.logic';
 import { errorStatus } from './marketing-errors';
-import { assertCanChangeMoneySettings, assertCanViewMarketing, boundAccountId, listAccountIds, userActor } from './marketing-http';
+import { assertCanChangeMoneySettings, assertCanViewMarketing, boundAccountId, listAccountIds, marketingCompany, userActor } from './marketing-http';
 
 /**
  * 캠페인 REST(docs/marketing.md). 목록은 접근 가능한 소유 계정으로 한정하고, 상세 · 쓰기는
@@ -31,7 +31,7 @@ export class MarketingCampaignsController {
   async list(@Req() req: Request, @Res() res: Response) {
     try {
       assertCanViewMarketing(req);
-      const rows = await this.campaigns.list(listAccountIds(req));
+      const rows = await this.campaigns.list(listAccountIds(req), marketingCompany(req));
       return res.json(rows.map(campaignToJson));
     } catch (e: any) {
       return res.status(errorStatus(e)).json({ error: e?.message || 'Failed to list campaigns' });
@@ -43,7 +43,7 @@ export class MarketingCampaignsController {
   async create(@Body() body: any, @Req() req: Request, @Res() res: Response) {
     try {
       assertCanChangeMoneySettings(req, body);
-      const row = await this.campaigns.create(boundAccountId(req), body || {}, userActor(req));
+      const row = await this.campaigns.create(boundAccountId(req), body || {}, userActor(req), marketingCompany(req));
       return res.status(201).json(campaignToJson(row));
     } catch (e: any) {
       return res.status(errorStatus(e)).json({ error: e?.message || 'Failed to create campaign' });
@@ -54,7 +54,7 @@ export class MarketingCampaignsController {
   async get(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     try {
       assertCanViewMarketing(req);
-      return res.json(campaignToJson(await this.campaigns.get(id, boundAccountId(req))));
+      return res.json(campaignToJson(await this.campaigns.get(id, boundAccountId(req), marketingCompany(req))));
     } catch (e: any) {
       return res.status(errorStatus(e)).json({ error: e?.message || 'Campaign not found' });
     }
@@ -99,7 +99,7 @@ export class MarketingCampaignsController {
   async listCycles(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     try {
       assertCanViewMarketing(req);
-      const campaign = await this.campaigns.get(id, boundAccountId(req));
+      const campaign = await this.campaigns.get(id, boundAccountId(req), marketingCompany(req));
       return res.json((await this.cycles.list(campaign)).map(cycleToJson));
     } catch (e: any) {
       return res.status(errorStatus(e)).json({ error: e?.message || 'Failed to list cycles' });
@@ -127,7 +127,7 @@ export class MarketingCampaignsController {
   ) {
     try {
       assertCanViewMarketing(req);
-      const campaign = await this.campaigns.get(id, boundAccountId(req));
+      const campaign = await this.campaigns.get(id, boundAccountId(req), marketingCompany(req));
       const beforeDate = before ? new Date(before) : undefined;
       const rows = await this.audit.list(campaign.id, campaign.account_id, {
         limit: limit ? Number(limit) : undefined,

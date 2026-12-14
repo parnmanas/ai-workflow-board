@@ -45,8 +45,8 @@ export class MarketingAgentService {
     private readonly listHolds: MarketingListHoldService,
   ) {}
 
-  async listCampaigns(accountIds: string[]): Promise<MarketingCampaign[]> {
-    return this.campaigns.list(accountIds);
+  async listCampaigns(accountIds: string[], companyId?: string): Promise<MarketingCampaign[]> {
+    return this.campaigns.list(accountIds, companyId);
   }
 
   async findCampaign(id: string): Promise<MarketingCampaign | null> {

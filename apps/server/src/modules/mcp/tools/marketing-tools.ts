@@ -1,3 +1,4 @@
+import { businessAccess } from '../shared/business-access';
 /**
  * Marketing MCP 툴 — 캠페인 에이전트가 루프를 도는 표면(docs/marketing.md).
  *
@@ -57,10 +58,11 @@ export function registerMarketingTools(server: McpServer, ctx: ToolContext): voi
     'list_marketing_campaigns',
     'List marketing campaigns the caller can work on (docs/marketing.md). Each campaign is a product-marketing loop run by an agent: enabled capabilities, cadence, budget limits. Callers: a DB-backed agent session; results are limited to the caller\'s own account.',
     {
+      company_id: z.string().uuid().optional().describe('Only campaigns linked to this Business company. Requires business.manage.'),
       account_id: z.string().optional().describe('Restrict to one accessible account (default: the caller\'s account)'),
       status: z.enum(['draft', 'active', 'paused', 'archived']).optional(),
     },
-    async ({ account_id, status }, extra) => {
+    async ({ account_id, company_id, status }, extra) => {
       if (!marketingAgentService) return err('Marketing service unavailable in this MCP context');
       const caller = dbCaller(extra);
       if (!caller) return err(CALLER_ERROR);
@@ -74,7 +76,11 @@ export function registerMarketingTools(server: McpServer, ctx: ToolContext): voi
           if (!own) return err(ACCESS_ERROR);
           scope = [own];
         }
-        let rows = await marketingAgentService.listCampaigns(scope);
+        if (company_id) {
+          const access = await businessAccess(dataSource, extra, false);
+          if (!access.marketing || !scope.includes(access.accountId)) return err(ACCESS_ERROR);
+        }
+        let rows = await marketingAgentService.listCampaigns(scope, company_id);
         if (status) rows = rows.filter((r) => r.status === status);
         return ok(rows.map((c) => ({
           id: c.id,

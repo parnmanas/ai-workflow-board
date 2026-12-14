@@ -59,3 +59,10 @@ export function userHas(req: Request, permission: string): boolean {
   const user = (req as any).currentUser as { role?: string; permissions?: string[] } | undefined;
   return !!user && hasPermission(user.role || '', user.permissions || [], permission);
 }
+
+/** A company filter is allowed only to users who can read the company's links. */
+export function marketingCompany(req: Request) {
+  const id = req.query?.company_id;
+  if (id !== undefined && !userHas(req, PERMISSIONS.MANAGE_BUSINESS)) throw marketingError(403, 'business.manage is required');
+  return id;
+}
