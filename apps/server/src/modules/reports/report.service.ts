@@ -7,6 +7,7 @@ import { Report } from '../../entities/Report';
 import { ReportConversation } from '../../entities/ReportConversation';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { User } from '../../entities/User';
+import { ChatRoomMessage } from '../../entities/ChatRoomMessage';
 import { ChatRoom } from '../../entities/ChatRoom';
 import { ChatRoomParticipant } from '../../entities/ChatRoomParticipant';
 import { mergeRuntimeSpec, normalizeRuntimeSpec, parseRuntimeSpec, runtimeIdentityKey, type RuntimeSpec } from '../../common/runtime-spec';
@@ -78,6 +79,7 @@ export class ReportError extends Error {
 export interface ReportTopicInput {
   name?: unknown;
   instructions?: unknown;
+  run_timeout_minutes?: unknown;
   schedule?: ReportScheduleInput | null;
   agent_runtime?: unknown;
   /**
@@ -126,6 +128,14 @@ const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000;
 const DEFAULT_OFFLINE_GRACE_MS = 10 * 60_000;
 const TICK_BATCH = 50;
 const NOTIFY_TIMEOUT_MS = 15_000;
+
+function timeoutMinutes(value: unknown): number | null {
+  if (value == null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 10 || value > 1440) {
+    throw new ReportError(400, 'run_timeout_minutes must be an integer from 10 to 1440 or null');
+  }
+  return value;
+}
 
 function envMs(name: string, def: number, min: number, max: number): number {
   const raw = Number.parseInt(process.env[name] || '', 10);
@@ -267,6 +277,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
         id: topic.id,
         name: topic.name,
         instructions: topic.instructions,
+        run_timeout_minutes: topic.run_timeout_minutes,
         schedule: reportScheduleFields(schedule),
         schedule_label: describeReportSchedule(schedule),
         agent: spec ? {
@@ -306,6 +317,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       error: r.error,
       agent_label: r.agent_label,
       model: r.model,
+      run_timeout_ms: r.run_timeout_ms,
       started_at: iso(r.started_at),
       finished_at: iso(r.finished_at),
       created_at: iso(r.created_at),
@@ -358,6 +370,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       owner_user_id: p.actorId,
       name,
       instructions,
+      run_timeout_minutes: timeoutMinutes(input.run_timeout_minutes),
       schedule_kind: schedule.kind,
       cron: schedule.cron,
       timezone: schedule.timezone,
@@ -373,6 +386,15 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
 
   async updateTopic(p: ReportPrincipal, id: string, input: ReportTopicInput) {
     const { topic, access } = await this.requireTopic(p, id, 'edit');
+    // MCP can change only the timeout. Leave the scheduler cursor and concurrent run updates alone.
+    if (p.kind === 'agent') {
+      if (input.run_timeout_minutes === undefined) throw new ReportError(400, 'run_timeout_minutes is required');
+      const run_timeout_minutes = timeoutMinutes(input.run_timeout_minutes);
+      await this.topics.update({ id }, { run_timeout_minutes, updated_by: p.actorId });
+      await this.flush();
+      void this.emitToReaders(topic, { action: 'topic_updated' });
+      return this.getTopic(p, id);
+    }
     if (input.agent_runtime !== undefined && access !== 'owner') {
       throw new ReportError(403, 'only the owner can change the agent — it runs on their Runtime Host');
     }
@@ -386,6 +408,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       if (!instructions) throw new ReportError(400, 'instructions cannot be empty');
       topic.instructions = instructions;
     }
+    if (input.run_timeout_minutes !== undefined) topic.run_timeout_minutes = timeoutMinutes(input.run_timeout_minutes);
     let cadenceChanged = false;
     if (input.schedule !== undefined && input.schedule !== null) {
       const schedule = this.compile(input.schedule);
@@ -674,7 +697,29 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     const topic = await this.topics.findOne({ where: { id: report.topic_id } });
     const access = topic ? await this.accessOf(topic, p) : null;
     if (!topic || !access) throw new ReportError(404, 'report not found');
-    return this.reportView(report, access, true);
+    const view = this.reportView(report, access, true);
+    if (access !== 'owner' || !report.room_id || report.status === 'succeeded') return view;
+    // Only expose activity signals, never private chat text, tool arguments or CLI output.
+    // Progress posts are rate-limited, so silence alone is not proof the writer stopped.
+    const recent = await this.ds.getRepository(ChatRoomMessage).find({
+      where: { account_id: report.account_id, room_id: report.room_id, sender_type: 'agent', sender_id: report.agent_id },
+      select: ['type', 'created_at', 'content'],
+      order: { created_at: 'DESC' },
+      take: 50,
+    });
+    const last = recent[0];
+    const progress = recent.filter(row => row.type === 'progress');
+    return {
+      ...view,
+      last_writer_activity: last ? {
+        at: iso(last.created_at),
+        type: last.type,
+        warning: /^_?⚠/.test(last.content),
+        cli_exit_code: /^⚠.*?exit code (\d+)\)/.exec(last.content)?.[1] ?? null,
+        last_search_at: iso(progress.find(row => /웹 검색|WebSearch/.test(row.content))?.created_at),
+        last_submission_at: iso(progress.find(row => /submit\\?_report/.test(row.content))?.created_at),
+      } : null,
+    };
   }
 
   /** "Run now" — owner or editor. Runs even while paused (explicit intent); never moves the schedule. */
@@ -707,11 +752,10 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     }
     const running = await this.reports.findOne({ where: { topic_id: topic.id, status: 'running' }, order: { started_at: 'DESC' } });
     if (running) {
-      const started = new Date(running.started_at ?? running.created_at).getTime();
-      if (now.getTime() - started < this.runTimeoutMs) {
+      if (!this.isExpired(running, now)) {
         throw new ReportError(409, 'a report for this topic is still being written', 'already_running');
       }
-      await this.closeRun(running.id, 'failed', { error: this.timeoutMessage() });
+      await this.closeRun(running.id, 'failed', { error: this.timeoutMessage(running) });
     }
     const { report, spec, host } = await this.openRun(topic, trigger, triggeredBy, now);
     void this.emitToReaders(topic, { action: 'run_started', report_id: report.id });
@@ -766,6 +810,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       agent_id: spec ? runtimeIdentityKey(spec) : '',
       model: spec?.model || '',
       started_at: now,
+      run_timeout_ms: topic.run_timeout_minutes == null ? this.runTimeoutMs : topic.run_timeout_minutes * 60_000,
     }));
     await this.topics.update({ id: topic.id }, { last_run_at: now, last_report_id: report.id, last_status: 'running' });
     return { report, spec, host };
@@ -785,6 +830,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       instructions: topic.instructions,
       trigger,
       localNow: formatLocal(now, topic.timezone),
+      deadline: new Date(now.getTime() + (report.run_timeout_ms ?? this.runTimeoutMs)).toISOString(),
       timezone: topic.timezone,
       cadence: describeReportSchedule(scheduleOf(topic)),
       ownerName: owner?.name || '',
@@ -793,9 +839,16 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private timeoutMessage(): string {
-    const hours = Math.round((this.runTimeoutMs / 3_600_000) * 10) / 10;
-    return `Timed out: the agent did not submit the report within ${hours} hour${hours === 1 ? '' : 's'}.`;
+  private isExpired(report: Report, now: Date): boolean {
+    const started = (report.started_at ?? report.created_at).getTime();
+    return now.getTime() - started >= (report.run_timeout_ms ?? this.runTimeoutMs);
+  }
+
+  private timeoutMessage(report: Report): string {
+    const ms = report.run_timeout_ms ?? this.runTimeoutMs;
+    const [value, unit] = ms % 3_600_000 === 0 ? [ms / 3_600_000, 'hour']
+      : ms % 60_000 === 0 ? [ms / 60_000, 'minute'] : [ms / 1000, 'second'];
+    return `Timed out: the agent did not submit the report within ${value} ${unit}${value === 1 ? '' : 's'}.`;
   }
 
   /**
@@ -883,12 +936,16 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     try {
       if (await this.instanceQuiesce.isQuiesced()) return out;
 
-      const stale = await this.reports.find({
-        where: { status: 'running', started_at: LessThan(new Date(now.getTime() - this.runTimeoutMs)) },
-        take: TICK_BATCH,
+      // Apply the batch limit after checking each deadline. Older long runs must not hide shorter ones.
+      const running = await this.reports.find({
+        where: { status: 'running' },
+        select: ['id', 'started_at', 'created_at', 'run_timeout_ms'],
+        order: { started_at: 'ASC' },
       });
-      for (const report of stale) {
-        if (await this.closeRun(report.id, 'failed', { error: this.timeoutMessage() })) out.timed_out.push(report.id);
+      for (const report of running) {
+        if (!this.isExpired(report, now)) continue;
+        if (await this.closeRun(report.id, 'failed', { error: this.timeoutMessage(report) })) out.timed_out.push(report.id);
+        if (out.timed_out.length >= TICK_BATCH) break;
       }
 
       // An enabled topic without a cursor (legacy row, resumed while the cursor was cleared) gets one — without running.

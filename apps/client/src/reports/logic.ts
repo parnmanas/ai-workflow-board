@@ -17,6 +17,12 @@ export const NEW_REPORT_TOPIC_PATH = `${REPORTS_PATH}/new`;
 export const REPORT_TOPICS_CHANGED_EVENT = 'awb-report-topics-changed';
 export const DEFAULT_REPORT_TIMEZONE = 'Asia/Seoul';
 
+export function writingTimeLabel(minutes: number | null): string {
+  if (minutes == null) return translate('Server default');
+  if (minutes === 60) return translate('1 hour');
+  return minutes % 60 === 0 ? translate('{0} hours', { 0: minutes / 60 }) : translate('{0} minutes', { 0: minutes });
+}
+
 export function reportTopicPath(topicId: string, reportId?: string | null): string {
   const base = `${REPORTS_PATH}/${encodeURIComponent(topicId)}`;
   return reportId ? `${base}?report=${encodeURIComponent(reportId)}` : base;

@@ -29,6 +29,7 @@ import { TOOL_AUTHZ_TABLE } from '../dist/modules/mcp/shared/tool-authz-gate.js'
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
 process.env.AGENT_DEV_MODE = 'false';
 process.env.REPORT_SCHEDULER_ENABLED = 'false';
+delete process.env.REPORT_RUN_TIMEOUT_MS;
 process.env.AWB_PUBLIC_URL = 'https://awb.example.test';
 
 const REPORT_TOOLS = ['list_report_topics', 'get_report_topic', 'list_reports', 'get_report', 'submit_report', 'fail_report'];
@@ -99,10 +100,15 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   assert.match(withoutMcp.body.error, /no AWB MCP connection/);
   assert.equal(withoutMcp.body.code, 'agent_without_mcp');
   reportedMcp.mock.restore();
+  assert.equal((await api(owner, '/topics', { method: 'POST', body: { ...draft, run_timeout_minutes: 9 } })).status, 400);
   const created = await api(owner, '/topics', { method: 'POST', body: draft });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const topic = created.body;
   assert.equal(topic.access, 'owner');
+  assert.equal(topic.run_timeout_minutes, null);
+  const setTimeoutMinutes = (user, minutes) => api(user, `/topics/${topic.id}`, { method: 'PATCH', body: { run_timeout_minutes: minutes } });
+  for (const value of [9, 1441, 10.5, '120', true, '']) assert.equal((await setTimeoutMinutes(owner, value)).status, 400);
+  for (const value of [10, 1440, null]) assert.equal((await setTimeoutMinutes(owner, value)).body.run_timeout_minutes, value);
   assert.equal(topic.schedule.timezone, 'Asia/Seoul', 'Asia/Seoul by default');
   assert.equal(topic.schedule.time, '09:00');
   assert.equal(topic.account_id, ownerAcc.id);
@@ -243,6 +249,8 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   assert.equal(run1.status, 201, JSON.stringify(run1.body));
   assert.equal(run1.body.status, 'running');
   assert.equal(run1.body.trigger_type, 'manual');
+  assert.equal(run1.body.run_timeout_ms, 2 * 3600_000);
+  assert.equal((await setTimeoutMinutes(viewer, 30)).status, 403);
   assert.equal(run1.body.room_id, undefined, 'the run room is the owner\'s');
   const row1 = await ds.getRepository('Report').findOneBy({ id: run1.body.id });
   assert.equal(row1.agent_id, writer.id, 'the run is addressed to the writer runtime');
@@ -257,6 +265,7 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   assert.ok(prompt.includes(run1.body.id), 'the prompt carries the report id');
   assert.ok(prompt.includes('지난 주기 이후의 AI 업계 소식'), 'and the owner\'s instructions');
   assert.match(prompt, /submit_report/);
+  assert.ok(prompt.includes(new Date(row1.started_at.getTime() + 2 * 3600_000).toISOString()));
   assert.match(prompt, /first report on this topic/);
   const busy = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
   assert.equal(busy.status, 409);
@@ -329,6 +338,19 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   assert.equal((await foreignMcp.callTool('get_report_topic', { topic_id: topic.id })).isError, true);
   assert.equal((await foreignMcp.callTool('get_report', { report_id: run1.body.id })).isError, true);
   for (const name of REPORT_TOOLS) assert.equal(TOOL_AUTHZ_TABLE[name], 'caller', name);
+
+  assert.equal(TOOL_AUTHZ_TABLE.update_report_topic, 'full');
+  const changeLimit = (client, minutes) => client.callTool('update_report_topic', { topic_id: topic.id, run_timeout_minutes: minutes });
+  assert.equal((await changeLimit(viewerMcp, 240)).isError, true);
+  assert.equal((await changeLimit(foreignMcp, 240)).isError, true);
+  const editorAgent = await createAgent(app, token, editorAcc.id, { name: 'rep-editor-agent', type: 'claude', runtime: true });
+  const editorMcp = await mcpFor(editorAgent, editorAcc.id, 'rep-editor-agent');
+  assert.equal((await changeLimit(editorMcp, 60)).run_timeout_minutes, 60);
+  const changed = await changeLimit(writerMcp, 240);
+  assert.equal(changed.run_timeout_minutes, 240);
+  assert.equal(changed.next_run_at, afterRun.next_run_at);
+  assert.equal((await viewerMcp.callTool('get_report_topic', { topic_id: topic.id })).run_timeout_minutes, 240);
+  assert.equal((await writerMcp.callTool('list_report_topics', {})).topics[0].run_timeout_minutes, 240);
 
   // ── 9b. 리포터 대화: 묻는 사람의 에이전트가 답한다 — 소유자는 작성자, 공유받은 사람은 자기 Runtime Host 의 에이전트 ──
   const conv = (user, path = '', init) => api(user, `/topics/${topic.id}/reports/${run1.body.id}/conversation${path}`, init);
@@ -421,6 +443,21 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
 
   // ── 10. 실패: 소유자에게만 알리고, 읽는 사람의 목록은 갱신 ──
   const run2 = (await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).body;
+  assert.equal(run2.run_timeout_ms, 240 * 60_000);
+  assert.equal((await setTimeoutMinutes(editor, 15)).body.run_timeout_minutes, 15);
+  const runs = ds.getRepository('Report');
+  await runs.update({ id: run2.id }, { started_at: new Date(Date.now() - 3 * 3600_000) });
+  assert.equal((await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).status, 409, 'the original four-hour window still applies');
+  assert.deepEqual((await service.runOnce()).timed_out, []);
+  const messages = ds.getRepository('ChatRoomMessage');
+  await messages.save(messages.create({
+    room_id: run2.room_id, account_id: ownerAcc.id, sender_type: 'agent', sender_id: writer.id, type: 'progress', content: '_📋 awb:submit\\_report — private_',
+  }));
+  const diagnostic = await writerMcp.callTool('get_report', { report_id: run2.id });
+  assert.equal(diagnostic.last_writer_activity.type, 'progress');
+  assert.equal(diagnostic.last_writer_activity.last_submission_at, diagnostic.last_writer_activity.at);
+  assert.ok(!JSON.stringify(diagnostic).includes('private'));
+  assert.equal((await viewerMcp.callTool('get_report', { report_id: run2.id })).last_writer_activity, undefined);
   const tooEarly = await api(owner, `/topics/${topic.id}/reports/${run2.id}/conversation/messages`, { method: 'POST', body: { text: '어때?' } });
   assert.equal(tooEarly.status, 409, 'nothing to talk about while the report is being written');
   assert.equal(tooEarly.body.code, 'report_not_ready');
@@ -462,13 +499,28 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   const cursor = (await topicRepo.findOneBy({ id: topic.id })).next_run_at;
   assert.ok(new Date(cursor).getTime() > now.getTime(), 'next occurrence is in the future');
   assert.equal(new Date(cursor).getUTCDay(), 0, 'Mon 08:00 KST is Sunday 23:00 UTC');
-  // 리스가 지나면 실패로 닫힌다.
-  await ds.getRepository('Report').update({ id: scheduled.id }, { started_at: new Date(now.getTime() - 3 * 3600_000) });
+  assert.equal(scheduled.run_timeout_ms, 15 * 60_000);
+  assert.equal((await changeLimit(writerMcp, null)).run_timeout_minutes, null);
+  await runs.update({ id: scheduled.id }, { started_at: new Date(now.getTime() - 15 * 60_000) });
   const tick2 = await service.runOnce(now);
   assert.deepEqual(tick2.timed_out, [scheduled.id]);
   const timedOut = await ds.getRepository('Report').findOneBy({ id: scheduled.id });
   assert.equal(timedOut.status, 'failed');
-  assert.match(timedOut.error, /Timed out/);
+  assert.match(timedOut.error, /within 15 minutes/);
+
+  // Simulate a different server default, then a restart with the original default.
+  const original = service.runTimeoutMs;
+  service.runTimeoutMs = 75 * 60_000;
+  const inherited = (await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).body;
+  service.runTimeoutMs = original;
+  assert.equal(inherited.run_timeout_ms, 75 * 60_000);
+  await runs.update({ id: inherited.id }, { started_at: new Date(now.getTime() - 76 * 60_000) });
+  const replacement = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
+  assert.equal(replacement.status, 201);
+  assert.match((await runs.findOneBy({ id: inherited.id })).error, /within 75 minutes/);
+  await runs.update({ id: replacement.body.id }, { run_timeout_ms: null, started_at: new Date(now.getTime() - 2 * 3600_000) });
+  assert.deepEqual((await service.runOnce(now)).timed_out, [replacement.body.id], 'pre-migration rows inherit the server timeout');
+  assert.match((await runs.findOneBy({ id: replacement.body.id })).error, /within 2 hours/);
   // Host 가 꺼져 있으면 잠시 기다렸다가 실패로 남기고, 다음 주기로 넘어간다.
   registry.noteDisconnected('reports-test-session');
   await topicRepo.update({ id: topic.id }, { next_run_at: new Date(now.getTime() - 60_000) });

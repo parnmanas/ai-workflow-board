@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { setLocale } from '../src/i18n/core.ts';
 import {
   buildReportNavGroup, canEditTopic, defaultScheduleForm, describeSchedule, isTopicOwner, mergeFirstPage, pickReport,
-  reportErrorText, reportTitle, reportTopicPath, scheduleFormFrom, scheduleFormProblem, scheduleInput, timezoneOptions, topicStatusView,
+  reportErrorText, reportTitle, reportTopicPath, scheduleFormFrom, scheduleFormProblem, scheduleInput, timezoneOptions, topicStatusView, writingTimeLabel,
 } from '../src/reports/logic.ts';
 
 await setLocale('en', false);
@@ -135,4 +135,9 @@ test('refusals the server names by code are said in the reader’s language; oth
   } finally {
     await setLocale('en', false);
   }
+});
+
+test('writing limits distinguish an inherited timeout from explicit durations', () => {
+  assert.deepEqual([null, 30, 60, 120, 240, 480, 75].map(writingTimeLabel),
+    ['Server default', '30 minutes', '1 hour', '2 hours', '4 hours', '8 hours', '75 minutes']);
 });

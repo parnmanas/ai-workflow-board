@@ -22,6 +22,7 @@ export interface ReportTopic {
   id: string;
   name: string;
   instructions: string;
+  run_timeout_minutes: number | null;
   schedule: ReportSchedule;
   /** Plain-English cadence from the server ("every Mon at 09:00 (Asia/Seoul)") — the screen builds its own. */
   schedule_label: string;
@@ -53,6 +54,7 @@ export interface ReportSummary {
   error: string | null;
   agent_label: string;
   model: string;
+  run_timeout_ms: number | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string | null;
@@ -90,6 +92,7 @@ export interface ReportScheduleInput {
 export interface ReportTopicInput {
   name?: string;
   instructions?: string;
+  run_timeout_minutes?: number | null;
   schedule?: ReportScheduleInput;
   agent_runtime?: Record<string, any>;
   /** The writer's CLI, model and effort — what an editor (not only the owner) may change. */

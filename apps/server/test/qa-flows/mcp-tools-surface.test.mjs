@@ -115,6 +115,7 @@ const EXPECTED_TOOLS = [
   // Reports(docs/reports.md) — 주제 · 레포트 조회와 작성 에이전트의 제출.
   'list_report_topics',
   'get_report_topic',
+  'update_report_topic',
   'list_reports',
   'get_report',
   'submit_report',

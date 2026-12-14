@@ -12,7 +12,7 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 | 경로 | 화면 |
 | --- | --- |
 | `/assistant/reports` | 내 주제, 그 아래 “나에게 공유됨”. 행마다 상태 · 주기 · 최근 레포트 시각, 공유된 주제는 소유자와 권한 |
-| `/assistant/reports/new` | 주제 추가: 이름, 레포트 내용(지시), 주기, 작성 에이전트 |
+| `/assistant/reports/new` | 주제 추가: 이름, 레포트 내용(지시), 주기, 작성 제한 시간, 작성 에이전트 |
 | `/assistant/reports/:topicId` | 주제 화면. 탭: **레포트**(목록 + 본문) · **설정** · **공유**(소유자만) |
 | `…/:topicId?report=<id>` | 그 레포트를 연다. 알림 링크가 이 형태다 |
 | `…/:topicId?tab=settings` · `?tab=sharing` | 설정 · 공유 탭 |
@@ -35,7 +35,7 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 | 할 수 있는 일 | 소유자 | 편집 | 보기 | 공유 안 됨 |
 | --- | :---: | :---: | :---: | :---: |
 | 메뉴에 보임 · 설정과 레포트 읽기 | ✓ | ✓ | ✓ | ✗ (404) |
-| 이름 · 지시 · 주기 바꾸기, 일시 중지 · 다시 시작 | ✓ | ✓ | ✗ (403) | ✗ |
+| 이름 · 지시 · 주기 · 작성 제한 시간 바꾸기, 일시 중지 · 다시 시작 | ✓ | ✓ | ✗ (403) | ✗ |
 | 지금 실행 | ✓ | ✓ | ✗ | ✗ |
 | 작성 에이전트의 CLI · 모델 · Effort 바꾸기 | ✓ | ✓ | ✗ | ✗ |
 | 작성 에이전트 전체 바꾸기(Runtime Host · 폴더 · 로그인 · 권한) | ✓ | ✗ | ✗ | ✗ |
@@ -56,6 +56,16 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
   서버가 `POST /runtime-specs/validate` 와 같은 검사를 한다). 편집자에게는 CLI · 모델 · Effort 칸이 보인다.
 - 읽는 사람에게 보내는 주제 · 레포트에는 소유자 전용 값(`account_id`, `agent_runtime` — 폴더 · 자격 증명 참조, `share_count`, 실행 방
   `room_id`)이 빠진다. 에이전트는 서버가 만든 `<Host>/<이름>` · CLI · 모델 · Effort 만 보인다.
+
+## 작성 제한 시간
+
+소유자와 편집자는 설정에서 서버 기본값, 30분, 1시간, 2시간, 4시간, 8시간 또는 직접 입력을 선택할 수 있다.
+`run_timeout_minutes`는 10~1440 사이의 정수다. 수정할 때 생략하면 기존 값을 유지하고, `null`로 저장하면
+서버의 `REPORT_RUN_TIMEOUT_MS`를 따른다. 환경 변수가 없으면 2시간이다.
+
+수동 실행과 예약 실행 모두 시작 시점에 적용한 값을 `reports.run_timeout_ms`로 저장하고 작성자에게 마감 시각을 알린다.
+주제 설정이나 서버 기본값을 바꿔도 이미 시작한 실행은 저장된 시간을 쓴다. 배포 전에 시작해 저장된 값이 없는 실행에는
+서버 기본값을 적용한다. 정기 점검과 같은 주제의 재실행은 동일한 기준으로 시간 초과를 판단하고 실패 사유에 적용 시간을 표시한다.
 
 ## 주기
 
@@ -188,8 +198,8 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 
 한 번의 실행:
 
-1. 예산을 먼저 본다(초과면 429 / 스케줄은 “Skipped: …” 실패 행). 같은 주제에 작성 중인 실행이 있으면 409 — 리스(2시간)가
-   지난 것이면 시간 초과로 닫고 새로 시작한다.
+1. 예산을 먼저 본다(초과면 429 / 스케줄은 “Skipped: …” 실패 행). 같은 주제에 작성 중인 실행이 있으면 409 — 작성 제한 시간이
+   지났으면 시간 초과로 닫고 새로 시작한다.
 2. `reports` 에 `running` 행을 만들고 주제의 `last_status` · `last_report_id` 를 그 행으로 둔다. 읽는 사람 모두에게 `run_started`.
 3. 실행 방을 만든다: `ChatRoom.run_kind = 'report'`(채팅 목록에 안 보임), 작성 에이전트(`runtime_spec`, 참가자 id =
    `runtimeIdentityKey(spec)`)와 `system` 사용자. 프롬프트를 `RoomMessagingService.sendMessage` 로 보낸다. 실행 방은
@@ -215,12 +225,12 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 
 | 테이블 | 내용 |
 | --- | --- |
-| `report_topics` | `account_id`, `owner_user_id`, `name`(120자), `instructions`(20,000자), `schedule_kind`, `cron`, `timezone`, `agent_runtime`(RuntimeSpec), `enabled`, `next_run_at`, `last_run_at`, `last_status`, `last_report_id`, 만든 · 고친 사람 |
+| `report_topics` | `account_id`, `owner_user_id`, `name`(120자), `instructions`(20,000자), `schedule_kind`, `cron`, `timezone`, `agent_runtime`(RuntimeSpec), `run_timeout_minutes`, `enabled`, `next_run_at`, `last_run_at`, `last_status`, `last_report_id`, 만든 · 고친 사람 |
 | `report_topic_shares` | `topic_id`, `user_id`(주제마다 유일), `permission`(`view` \| `edit`), `created_by` |
-| `reports` | `topic_id`, `account_id`, `status`(`running` \| `succeeded` \| `failed`), `trigger_type`(`schedule` \| `manual`), `triggered_by`, `title`, `summary`, `body`(Markdown, 500,000자), `error`, `agent_label`, `agent_runtime`, `agent_id`, `model`, `room_id`, `started_at`, `finished_at` |
+| `reports` | `topic_id`, `account_id`, `status`(`running` \| `succeeded` \| `failed`), `trigger_type`(`schedule` \| `manual`), `triggered_by`, `title`, `summary`, `body`(Markdown, 500,000자), `error`, `agent_label`, `agent_runtime`, `agent_id`, `model`, `room_id`, `run_timeout_ms`, `started_at`, `finished_at` |
 | `report_conversations` | `topic_id`, `report_id`, `user_id`(레포트 · 사용자마다 유일), `account_id`(답하는 에이전트의 계정), `room_id`, `agent_label`, `agent_runtime`, `agent_id` — [대화 저장](#대화-저장) |
 
-- 추가형 스키마다(새 테이블만). 인덱스는 엔티티에 선언했고 네 엔티티 모두 `MIGRATION_ENTITY_ORDER` 에 있다.
+- 두 제한 시간 열은 모두 nullable이며 TypeORM이 부팅할 때 추가한다. 인덱스는 엔티티에 선언했고 네 엔티티 모두 `MIGRATION_ENTITY_ORDER` 에 있다.
 - 주제를 지우면 한 트랜잭션에서 레포트 · 공유 · 대화 · 주제를 지운다. 실행 방 · 대화 방(채팅 기록)은 남는다.
 
 ## 알림
@@ -245,7 +255,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | `GET /topics` | 로그인 | 내 주제 + 공유된 주제 `{ topics }` |
 | `POST /topics` | 로그인(사람만) | 주제 만들기. `X-Account-Id` 계정 소유 |
 | `GET /topics/:id` | 보기 | 주제 하나 |
-| `PATCH /topics/:id` | 편집(`agent_runtime` 은 소유자) | 이름 · 지시 · 주기 · `enabled` · `agent_settings { cli?, model?, effort? }` |
+| `PATCH /topics/:id` | 편집(`agent_runtime` 은 소유자) | 이름 · 지시 · 주기 · `run_timeout_minutes` · `enabled` · `agent_settings { cli?, model?, effort? }` |
 | `GET /topics/:id/agent-choices` | 편집 | 작성 에이전트 호스트의 CLI · 모델 · Effort 목록 `{ host, clis, models, current }` |
 | `DELETE /topics/:id` | 소유자 | 레포트 · 공유와 함께 삭제 |
 | `POST /topics/:id/run` | 편집 | 지금 실행 → `running` 레포트 |
@@ -271,7 +281,8 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | 도구 | 하는 일 | 권한 |
 | --- | --- | --- |
 | `list_report_topics` | 호출한 에이전트의 계정 사용자가 읽을 수 있는 주제 | REST와 같은 규칙(계정 소유자의 소유 · 공유) |
-| `get_report_topic` | 주제 하나 | 보기 |
+| `get_report_topic` | 주제 하나. 목록과 상세에 `run_timeout_minutes` 포함 | 보기 |
+| `update_report_topic` | `topic_id`로 지정한 주제의 `run_timeout_minutes`만 변경 | full 범위 Host 키와 소유자 또는 편집 권한 |
 | `list_reports` | 주제의 레포트(본문 없음) | 보기 |
 | `get_report` | 레포트 하나(본문 포함) | 보기 |
 | `submit_report` | 작성 중인 레포트 제출(제목 · 요약 · 본문 · 모델) | **그 실행에 지정된 에이전트만**, 실행 중일 때 한 번 |
@@ -279,8 +290,11 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 
 - 에이전트의 주체는 키의 계정과 그 계정의 사용자다. OAuth(ChatGPT · Claude 앱) 연결은 계정 소유자일 때만 읽을 수 있고,
   제출 · 실패는 할 수 없다.
-- 도구 권한 등급은 모두 `caller`(`tool-authz-gate.ts`)이고, 계정 앱 접근 규칙은 읽기만 허용한다(`account-app-access.ts`).
-  `submit_report` · `fail_report` 는 compact 프로필에 있다. 매니저의 티켓 참조 분류: 읽기 4개는 `read`, 제출 · 실패는 `non-ticket`.
+- 작성 중이거나 실패한 레포트의 상세 조회(REST와 `get_report`)에는 소유자에게만 `last_writer_activity`가 있다.
+  실행 방의 최근 작성자 메시지 최대 50개에서 마지막 활동 시각과 유형, 경고 여부, CLI 종료 코드와 검색·제출 도구의 진행 표시 시각을
+  추린다. 대화 내용과 도구 인자는 노출하지 않는다. 진행 표시에는 횟수 제한이 있어 기록이 없어도 중단을 단정할 수 없다.
+- 도구 권한 등급은 `update_report_topic`만 `full`이고 나머지는 `caller`(`tool-authz-gate.ts`)이고, 계정 앱 접근 규칙은 읽기만 허용한다(`account-app-access.ts`).
+  `submit_report` · `fail_report` 는 compact 프로필에 있다. 매니저의 티켓 참조 분류: 읽기 4개는 `read`, 제한 시간 변경 · 제출 · 실패는 `non-ticket`.
 
 ## 검사
 
@@ -303,4 +317,4 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 - 공유받은 사람은 대화하려면 자기 Runtime Host 의 에이전트가 필요하다. Host 가 없는 보기 사용자는 대화할 수 없다(읽어주기는 된다).
 - Android 네이티브 알림(앱이 닫혀 있을 때)은 없다.
 - 공유 후보가 활성 사용자 전체의 이름이다. 조직 · 팀 단위 디렉터리가 생기면 그 범위로 줄인다.
-- 제출하지 않고 끝난 실행은 리스(2시간) 시간 초과로만 실패가 된다. 네이티브 MCP가 없는 CLI는 Host가 보고할 때만 미리 막는다.
+- 제출하지 않고 끝난 실행은 작성 제한 시간이 지나야 실패가 된다. 네이티브 MCP가 없는 CLI는 Host가 보고할 때만 미리 막는다.

@@ -66,6 +66,10 @@ export class Report {
   @Column({ type: 'varchar', default: '' })
   model: string;
 
+  /** Effective timeout at dispatch. Null only for pre-migration runs. */
+  @Column({ type: 'integer', nullable: true, default: null })
+  run_timeout_ms: number | null;
+
   /** Chat room the run was dispatched into (debugging; not shown to shared users). */
   @Column({ type: 'varchar', nullable: true, default: null })
   room_id: string | null;

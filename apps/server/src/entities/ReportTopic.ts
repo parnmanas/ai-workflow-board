@@ -65,6 +65,10 @@ export class ReportTopic {
   /** Computed runtime identity key of `agent_runtime` — not stored. */
   agent_id: string = '';
 
+  /** Null inherits REPORT_RUN_TIMEOUT_MS at run start. */
+  @Column({ type: 'integer', nullable: true, default: null })
+  run_timeout_minutes: number | null;
+
   /** false = paused: the scheduler skips it ("run now" still works). */
   @Column({ type: 'boolean', default: true })
   enabled: boolean;

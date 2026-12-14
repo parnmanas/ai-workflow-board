@@ -13,7 +13,7 @@ import { emptyRuntimeSpec, isRuntimeSpecComplete, specSummary, type RuntimeSpecD
 import { assigneeDisplayName } from '../tickets/assignee';
 import { reportsApi } from './api';
 import {
-  defaultScheduleForm, describeSchedule, reportErrorText, scheduleFormFrom, scheduleFormProblem, scheduleInput, timezoneOptions, weekdayName,
+  defaultScheduleForm, describeSchedule, reportErrorText, scheduleFormFrom, scheduleFormProblem, scheduleInput, timezoneOptions, weekdayName, writingTimeLabel,
   type ScheduleForm,
 } from './logic';
 import type { ReportAgentChoices, ReportAgentSettings, ReportScheduleKind, ReportTopic, ReportTopicInput } from './types';
@@ -32,6 +32,7 @@ const KINDS: Array<{ kind: ReportScheduleKind; label: () => string }> = [
 ];
 /** Monday first, the way people plan a week. */
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
+const TIMEOUT_PRESETS = [30, 60, 120, 240, 480];
 const MONTH_DAYS = Array.from({ length: 28 }, (_, i) => i + 1);
 
 /** `cli · model · effort` — the parts that are set. */
@@ -136,6 +137,9 @@ export function ReportTopicForm({
   const initialAgent = topic?.agent_runtime ?? null;
   const [name, setName] = useState(topic?.name ?? '');
   const [instructions, setInstructions] = useState(topic?.instructions ?? '');
+  const initialMinutes = topic?.run_timeout_minutes ?? null;
+  const [timeoutChoice, setTimeoutChoice] = useState(initialMinutes == null ? '' : TIMEOUT_PRESETS.includes(initialMinutes) ? String(initialMinutes) : 'custom');
+  const [customMinutes, setCustomMinutes] = useState(String(initialMinutes ?? ''));
   const [schedule, setSchedule] = useState<ScheduleForm>(() => (topic ? scheduleFormFrom(topic.schedule) : defaultScheduleForm()));
   // The owner edits the agent in place: the draft is what Save sends (no separate "use these settings" step).
   const initialDraft = useMemo<RuntimeSpecDraft>(() => ({ ...emptyRuntimeSpec(), ...(initialAgent ?? {}) }), [initialAgent]);
@@ -161,12 +165,17 @@ export function ReportTopicForm({
     if (!name.trim()) issue = translate('Give the topic a name.');
     else if (!instructions.trim()) issue = translate('Say what the report should cover.');
     else issue = scheduleFormProblem(schedule);
+    const minutes = timeoutChoice === '' ? null : Number(timeoutChoice === 'custom' ? customMinutes : timeoutChoice);
+    if (!issue && minutes != null && (!Number.isInteger(minutes) || minutes < 10 || minutes > 1440)) {
+      issue = translate('Enter a whole number of minutes from 10 to 1440.');
+    }
     if (!issue && owner && editingAgent && !isRuntimeSpecComplete(draft)) {
       issue = initialAgent ? translate('Host·CLI·절대경로를 모두 입력하세요') : translate('Choose the agent that writes the report.');
     }
     setProblem(issue);
     if (issue) return;
     const input: ReportTopicInput = { name: name.trim(), instructions: instructions.trim(), schedule: scheduleInput(schedule) };
+    if (minutes !== initialMinutes) input.run_timeout_minutes = minutes;
     if (owner && editingAgent && (!topic || JSON.stringify(draft) !== JSON.stringify(initialDraft))) input.agent_runtime = draft;
     if (!owner && settings && JSON.stringify(settings) !== JSON.stringify(initialSettings)) input.agent_settings = settings;
     onSubmit(input);
@@ -241,6 +250,28 @@ export function ReportTopicForm({
         </div>
         {preview && <span className="rp-hint" aria-live="polite">{preview}</span>}
         {schedule.kind === 'cron' && <span className="rp-hint">{translate('Minute, hour, day of month, month, weekday. At most once an hour.')}</span>}
+      </div>
+
+      <div className="ui-field">
+        <div className="rp-row">
+          <div className="ui-field">
+            <label htmlFor={`${ids}-timeout`}>{translate('Writing time limit')}</label>
+            <select id={`${ids}-timeout`} className="ui-select" value={timeoutChoice} disabled={busy}
+              onChange={(e) => { setTimeoutChoice(e.target.value); setProblem(null); }}>
+              <option value="">{writingTimeLabel(null)}</option>
+              {TIMEOUT_PRESETS.map((minutes) => <option key={minutes} value={minutes}>{writingTimeLabel(minutes)}</option>)}
+              <option value="custom">{translate('Custom')}</option>
+            </select>
+          </div>
+          {timeoutChoice === 'custom' && (
+            <div className="ui-field">
+              <label htmlFor={`${ids}-minutes`}>{translate('Minutes (10–1440)')}</label>
+              <input id={`${ids}-minutes`} className="ui-input" type="number" inputMode="numeric" min={10} max={1440} step={1}
+                value={customMinutes} disabled={busy} onChange={(e) => { setCustomMinutes(e.target.value); setProblem(null); }} />
+            </div>
+          )}
+        </div>
+        <span className="rp-hint">{translate('Changes apply from the next run.')}</span>
       </div>
 
       <div className="ui-field" role="group" aria-labelledby={`${ids}-agent`}>

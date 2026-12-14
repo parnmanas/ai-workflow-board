@@ -10,7 +10,7 @@ import Markdown from '../components/common/Markdown';
 import { EmptyRows, ErrorRows, LoadingRows, StatusBadge, WorkspacePage, relativeTime } from '../components/workspace/WorkspacePage';
 import { reportsApi } from './api';
 import {
-  accessLabel, canEditTopic, describeSchedule, formatReportTime, isTopicOwner, mergeFirstPage, notifyReportTopicsChanged,
+  accessLabel, canEditTopic, describeSchedule, writingTimeLabel, formatReportTime, isTopicOwner, mergeFirstPage, notifyReportTopicsChanged,
   pickReport, REPORTS_PATH, reportErrorText, reportStatusView, reportTitle, topicStatusView,
 } from './logic';
 import { AgentText, ReportTopicForm } from './ReportTopicForm';
@@ -445,6 +445,7 @@ function SettingsTab({ topic, accountId, onSaved, onDeleted }: {
           <dt>{translate('Topic')}</dt><dd>{topic.name}</dd>
           <dt>{translate('What to report on')}</dt><dd className="rp-instructions">{topic.instructions}</dd>
           <dt>{translate('Frequency')}</dt><dd>{describeSchedule(topic.schedule)}{!topic.enabled && ` · ${translate('Paused')}`}</dd>
+          <dt>{translate('Writing time limit')}</dt><dd>{writingTimeLabel(topic.run_timeout_minutes)}</dd>
           <dt>{translate('Writer agent')}</dt><dd><AgentText agent={topic.agent} /></dd>
           <dt>{translate('Owner')}</dt><dd>{topic.owner.name || translate('another user')}</dd>
         </dl>
