@@ -1,3 +1,4 @@
+import { CompanyPicker, companyPath, useBusinessCompany } from '../business/CompanyContext';
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -26,6 +27,8 @@ export default function MarketingPage() {
   const { hasPermission } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const company = useBusinessCompany()?.company;
+  const path = (id: string) => companyPath('/marketing/' + encodeURIComponent(id), company?.id);
   const canManage = hasPermission('marketing.manage');
   const canApproveSpend = hasPermission('marketing.approve_spend');
   // 목록은 두 권한 모두 읽는다. 만들기 · 연락처는 운영 권한(manage)의 일이다.
@@ -34,18 +37,18 @@ export default function MarketingPage() {
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   // 캠페인마다 "승인 대기 N" — 사이드바 배지와 같은 응답(이 사람이 처리할 수 있는 것만 센다).
-  const { summary: inbox } = useMarketingInbox(canView);
+  const { summary: inbox } = useMarketingInbox(canView, company?.id);
   const pendingByCampaign = new Map((inbox?.campaigns || []).map((c) => [c.campaign_id, c.actionable]));
 
   const load = useCallback(async () => {
     if (!canView) return;
     try {
-      setCampaigns(await api.listMarketingCampaigns());
+      setCampaigns(await api.listMarketingCampaigns(company?.id));
       setError(null);
     } catch (err) {
       setError((err as Error)?.message || translate('캠페인 목록을 불러오지 못했습니다'));
     }
-  }, [canView]);
+  }, [canView, company?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -75,12 +78,12 @@ export default function MarketingPage() {
   return (
     <div className="business-marketing-page">
       <BusinessPageHeader
-        title={translate('Marketing')}
+        title={translate('Marketing')} context={company && <CompanyPicker />}
         description={translate('캠페인 에이전트가 주기마다 채널을 찾고 글 · 메일 · 예산을 제안합니다. 돈 · 외부 발신 · 채널 개설은 사람이 승인합니다.')}
         actions={canManage ? <Button variant="primary" aria-label={translate('+ 새 캠페인')} title={translate('새 캠페인')} onClick={() => setCreating(true)}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('새 캠페인')}</span></Button> : undefined}
-        moreActions={canManage ? close => <Link to="/marketing/contacts" onClick={close}>{translate('메일 연락처')}</Link> : undefined}
+        moreActions={canManage ? close => <Link to={companyPath('/marketing/contacts', company?.id)} onClick={close}>{translate('메일 연락처')}</Link> : undefined}
       />
-      <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 24 }}>
+      <div className="business-marketing-content">
         {campaigns === null && !error ? (
           <div style={{ fontSize: 13, color: tokens.colors.textSecondary }}>{translate('불러오는 중…')}</div>
         ) : error && campaigns === null ? (
@@ -95,7 +98,7 @@ export default function MarketingPage() {
           />
         ) : (
           <div style={{ border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md, overflow: 'auto', background: tokens.colors.surfaceCard }}>
-            <table style={tableStyles.table} data-testid="marketing-campaign-list">
+            <table className="business-campaign-table" style={tableStyles.table} data-testid="marketing-campaign-list">
               <thead>
                 <tr>
                   <th style={tableStyles.th}>{translate('캠페인')}</th>
@@ -113,12 +116,12 @@ export default function MarketingPage() {
                   <tr
                     key={c.id}
                     data-testid={`marketing-campaign-row-${c.id}`}
-                    onClick={() => navigate(`/marketing/${encodeURIComponent(c.id)}`)}
+                    onClick={() => navigate(path(c.id))}
                     style={{ cursor: 'pointer' }}
                   >
-                    <td style={tableStyles.td}>
+                    <td data-label={translate('캠페인')} style={tableStyles.td}>
                       <Link
-                        to={`/marketing/${encodeURIComponent(c.id)}`}
+                        to={path(c.id)}
                         onClick={(e) => e.stopPropagation()}
                         style={{ color: tokens.colors.textPrimary, fontWeight: 600, textDecoration: 'none' }}
                       >
@@ -126,25 +129,25 @@ export default function MarketingPage() {
                       </Link>
                       {c.goal && <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 2, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.goal}</div>}
                     </td>
-                    <td style={tableStyles.td} data-testid={`marketing-campaign-pending-${c.id}`}>
+                    <td data-label={translate('승인 대기')} style={tableStyles.td} data-testid={`marketing-campaign-pending-${c.id}`}>
                       {pendingByCampaign.get(c.id)
                         ? <StatusPill view={{ label: translate('승인 대기 {0}', { 0: pendingByCampaign.get(c.id) }), tone: 'attention' }} />
                         : <span style={{ color: tokens.colors.textMuted }}>—</span>}
                     </td>
-                    <td style={tableStyles.td}><StatusPill view={campaignStatusView(c.status)} /></td>
-                    <td style={tableStyles.td}>
+                    <td data-label={translate('상태')} style={tableStyles.td}><StatusPill view={campaignStatusView(c.status)} /></td>
+                    <td data-label={translate('기능')} style={tableStyles.td}>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', maxWidth: 360 }}>
                         {c.capabilities.length
                           ? c.capabilities.map((cap) => <Chip key={cap}>{CAPABILITY_LABELS[cap] || cap}</Chip>)
                           : <span style={{ color: tokens.colors.textMuted }}>{translate('없음')}</span>}
                       </div>
                     </td>
-                    <td style={tableStyles.td}>{describeCadence(c)}</td>
-                    <td style={tableStyles.td} title={c.next_cycle_at ? formatDateTime(c.next_cycle_at) : undefined}>
+                    <td data-label={translate('주기')} style={tableStyles.td}>{describeCadence(c)}</td>
+                    <td data-label={translate('다음 사이클')} style={tableStyles.td} title={c.next_cycle_at ? formatDateTime(c.next_cycle_at) : undefined}>
                       {c.status === 'active' && c.next_cycle_at ? formatDateTime(c.next_cycle_at) : '—'}
                     </td>
-                    <td style={{ ...tableStyles.td, ...tableStyles.num }}>{c.cycle_count}</td>
-                    <td style={tableStyles.td}>{relativeTime(c.updated_at)}</td>
+                    <td data-label={translate('사이클')} style={{ ...tableStyles.td, ...tableStyles.num }}>{c.cycle_count}</td>
+                    <td data-label={translate('수정')} style={tableStyles.td}>{relativeTime(c.updated_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -158,7 +161,7 @@ export default function MarketingPage() {
           canApproveSpend={canApproveSpend}
           notify={(m, t) => showToast(m, t)}
           onClose={() => setCreating(false)}
-          onSaved={(saved) => { setCreating(false); navigate(`/marketing/${encodeURIComponent(saved.id)}`); }}
+          onSaved={(saved) => { setCreating(false); navigate(path(saved.id)); }}
         />
       )}
     </div>

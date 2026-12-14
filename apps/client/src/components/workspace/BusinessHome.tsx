@@ -1,3 +1,4 @@
+import { operationalOrder } from '../business/business.logic';
 import React from 'react';
 import { BusinessPageHeader } from '../business/BusinessPageHeader';
 import { BusinessIcon } from '../business/BusinessIcon';
@@ -34,12 +35,11 @@ export default function BusinessHome() {
   const path = (route: string) => companyPath(route, id);
   const [tasks, reloadTasks] = useLoad(async () => {
     const detail = await api.getBusinessCompany(id!);
-    return detail.tasks.filter(task => task.status !== 'done').map(task => ({ task, company: detail.company }));
+    return detail.tasks.filter(task => task.status !== 'done').sort(operationalOrder).map(task => ({ task, company: detail.company }));
   }, [id], canBusiness && !!id);
   const [replies, reloadReplies] = useLoad(async () => (await api.listBusinessMail({ company_id: id!, reply_status: 'review', limit: '5' })).messages, [id], canBusiness && !!id);
   const [unconfirmed, reloadUnconfirmed] = useLoad(async () => (await api.listBusinessMail({ company_id: id!, direction: 'inbound', confirmation: 'pending', limit: '5' })).messages, [id], canBusiness && !!id);
-  const [marketing, reloadMarketing] = useLoad(async () => (await api.getMarketingInbox()).campaigns.filter(c =>
-    (!company || company.campaign_ids?.includes(c.campaign_id)) && c.actionable > 0), [id], canMarketing);
+  const [marketing, reloadMarketing] = useLoad(async () => (await api.getMarketingInbox(id)).campaigns.filter(c => c.actionable > 0), [id], canMarketing);
   const taskRows = tasks.state === 'ready' ? tasks.data : null;
   const waiting = taskRows?.filter((r) => r.task.status === 'waiting') ?? [];
   const deadlines = (taskRows ?? []).filter((r) => r.task.due_on && r.task.status !== 'waiting')
@@ -128,7 +128,7 @@ export default function BusinessHome() {
                   key={c.campaign_id}
                   to={path(`/marketing/${encodeURIComponent(c.campaign_id)}`)}
                   title={c.name}
-                  aside={<StatusBadge tone="wait" label={translate('승인 대기 {0}건', { 0: c.spend_pending + c.posts_draft + c.channels_proposed + c.allocations_proposed + c.lists_held })} />}
+                  aside={<StatusBadge tone="wait" label={translate('승인 대기 {0}건', { 0: c.actionable })} />}
                   meta={c.spend_pending > 0 ? <span>{translate('Spend requests: {0}', { 0: c.spend_pending })}</span> : undefined}
                 />
               ))}

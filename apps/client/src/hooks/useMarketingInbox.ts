@@ -11,38 +11,43 @@ import { useBoardStreamEvent } from '../contexts/BoardStreamContext';
  */
 export const MARKETING_INBOX_REFRESH_DEBOUNCE_MS = 1000;
 
-let inflight: Promise<MarketingInboxSummary> | null = null;
+const inflight = new Map<string | undefined, Promise<MarketingInboxSummary>>();
 
-function fetchInbox(): Promise<MarketingInboxSummary> {
-  if (inflight) return inflight;
-  inflight = api.getMarketingInbox().finally(() => { inflight = null; });
-  return inflight;
+function fetchInbox(companyId?: string): Promise<MarketingInboxSummary> {
+  const existing = inflight.get(companyId);
+  if (existing) return existing;
+  const pending = api.getMarketingInbox(companyId).finally(() => inflight.delete(companyId));
+  inflight.set(companyId, pending);
+  return pending;
 }
 
-export function useMarketingInbox(enabled: boolean): { summary: MarketingInboxSummary | null; reload(): void } {
-  const [summary, setSummary] = useState<MarketingInboxSummary | null>(null);
+export function useMarketingInbox(enabled: boolean, companyId?: string): { summary: MarketingInboxSummary | null; reload(): void } {
+  const [result, setResult] = useState<{ companyId?: string; summary: MarketingInboxSummary } | null>(null);
+  const summary = enabled && result?.companyId === companyId ? result?.summary ?? null : null;
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reload = useCallback(() => {
     if (!enabled) return;
     const mine = ++seq.current;
-    fetchInbox()
-      .then((next) => { if (mine === seq.current) setSummary(next); })
+    fetchInbox(companyId)
+      .then((next) => { if (mine === seq.current) setResult({ companyId, summary: next }); })
       // 실패는 조용히 — 배지는 마지막으로 받은 값을 유지한다(다음 이벤트에 다시 묻는다).
       .catch(() => {});
-  }, [enabled]);
+  }, [enabled, companyId]);
 
   useEffect(() => {
     if (!enabled) {
       seq.current += 1;
-      setSummary(null);
+      setResult(null);
       return;
     }
     reload();
+    return () => {
+      seq.current += 1;
+      if (timer.current) clearTimeout(timer.current);
+    };
   }, [enabled, reload]);
-
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   useBoardStreamEvent('marketing_update', () => {
     if (!enabled) return;

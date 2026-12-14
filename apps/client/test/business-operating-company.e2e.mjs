@@ -1,3 +1,4 @@
+import { captureBusiness } from './business-screenshots.mjs';
 // "회사 추가" offers founding a new company or registering one that already operates.
 // The fixture keeps companies in memory like the server, so a reload reads back what was saved.
 import { test, expect } from '@playwright/test';
@@ -75,12 +76,14 @@ for (const size of sizes) {
     const register = choices.getByRole('button', { name: new RegExp(ui('이미 운영 중인 회사 등록')) });
     await expect(found).toBeVisible(); await expect(register).toBeVisible();
     await expectInside(page, found); await expectInside(page, register);
+    await captureBusiness(page, 'add-company');
     await testInfo.attach(`add-company-${size.width}`, { body: await page.screenshot({ fullPage: false }), contentType: 'image/png' });
 
     await register.click();
     const form = page.getByRole('dialog', { name: ui('운영 중인 회사 등록') });
     await expect(form.getByLabel(ui('회사 이름'))).toBeVisible();
     await expect(form.getByLabel(ui('회사 형태'))).toHaveCount(0);
+    await captureBusiness(page, 'register-operating');
     await testInfo.attach(`register-operating-${size.width}`, { body: await page.screenshot({ fullPage: false }), contentType: 'image/png' });
     await form.getByLabel(ui('회사 이름')).fill('Running Orbit Inc.');
     await form.getByRole('button', { name: ui('등록하고 운영 열기') }).click();
@@ -95,6 +98,7 @@ for (const size of sizes) {
       await expect(page.locator('.business-stage-tabs [aria-pressed="true"]')).toContainText(ui('전체'));
     };
     await checkOperations();
+    await captureBusiness(page, 'operating-tasks');
     await testInfo.attach(`operations-${size.width}`, { body: await page.screenshot({ fullPage: false }), contentType: 'image/png' });
     await page.reload();
     await checkOperations();

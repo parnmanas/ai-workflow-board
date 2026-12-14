@@ -1,10 +1,11 @@
 // Real browser layout and navigation; external services and authentication use fixtures.
+import { captureBusiness } from './business-screenshots.mjs';
 import { test, expect } from '@playwright/test';
 import { cliCatalog } from '../src/cli/catalog.ts';
 import { BUSINESS_TEMPLATE } from '../../server/dist/modules/business/business-template.js';
 import { BUSINESS_CONNECTORS } from '../../server/dist/modules/business/connectors/registry.js';
 import { TRADEMARK_CONNECTORS } from '../../server/dist/modules/business/connectors/trademark-registry.js';
-import { emptyTrademark } from '../src/components/business/trademark.logic.ts';
+import { emptyTrademark } from '../src/components/business/trademark.defaults.ts';
 import { assessSelfService, SELF_SERVICE_VERSION } from '../../server/dist/modules/business/business-self-service.js';
 
 const account = { id: 'business-browser-account', name: 'Personal' };
@@ -137,24 +138,7 @@ for (const width of [1440, 390, 320]) {
   test(`Automation mail unified filters and confirmation fit ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const { errors } = await fixture(page);
-    const connection = { id: 'mail-1', account_id: account.id, company_id: company.id, name: '운영 메일 · NAS', provider: 'smtp_imap', purpose: 'operations', credential_id: 'mail-key', enabled: true, revision: 0, interval_minutes: 5, status: 'connected', synced_at: '2026-10-24T01:00:00Z', busy: false, last_error: '', config: { addresses: ['ops@example.com', 'support@example.com'], imap: { host: 'mail.example.com', port: 993, username: 'ops@example.com', tls: 'implicit', folder: 'INBOX' }, smtp: { host: 'mail.example.com', port: 587, username: 'ops@example.com', tls: 'starttls' } } };
-    const message = { id: 'mail-message-1', connection_id: connection.id, direction: 'inbound', status: 'received', from: 'vendor@example.com', to: ['ops@example.com'], subject: '10월 운영 정산 확인 요청', text: '정산 내역 확인을 요청드립니다.\n<img src="https://tracker.example.com/private">', date: '2026-10-24T00:00:00Z', confirmed: false, revision: 0, note: '', attachments: [{ name: 'invoice.pdf', size: 1200 }], last_error: '' };
-    const filters = []; const sends = [];
-    const thread = () => ({ id: 'thread-1', latest_id: message.id, subject: message.subject, preview: '정산 내역 확인을 요청드립니다.', last_at: message.date, count: 1, inbound: 1, outbound: 0,
-      unconfirmed: message.confirmed ? 0 : 1, attachments: 1, senders: [message.from], connection_ids: [connection.id], statuses: [], replies: [] });
-    await page.route('**/api/business/mail/**', async route => {
-      const url = new URL(route.request().url()); const path = url.pathname; let body;
-      if (path.endsWith('/connections')) body = { connections: [connection], connectors: [{ id: 'smtp_imap', name: 'SMTP · IMAP', note: '메일 서버의 비밀번호 또는 앱 비밀번호로 연결합니다.' }, { id: 'jmap', name: 'JMAP' }], credentials: [{ id: 'mail-key', name: 'NAS Mail', account_id: account.id }] };
-      else if (path.endsWith('/confirm')) { Object.assign(message, route.request().postDataJSON(), { revision: 1, confirmed_at: new Date().toISOString() }); body = message; }
-      else if (path.endsWith('/messages')) {
-        filters.push(url.search);
-        body = url.searchParams.get('view') === 'threads' ? { view: 'threads', threads: [thread()], total: 1, offset: 0, limit: 50 } : { messages: [message], total: 1, offset: 0, limit: 50 };
-      }
-      else if (path.endsWith('/reply')) body = null;
-      else if (path.endsWith('/send')) { sends.push(route.request().postDataJSON()); body = { ...message, id: 'mail-sent', direction: 'outbound', status: 'accepted' }; }
-      else body = url.searchParams.get('thread') === '1' ? { ...message, thread: { id: 'thread-1', total: 1, messages: [message] } } : message;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-    });
+    const { filters, sends, message } = await mailFixture(page);
     await page.goto('/business/mail');
     await expect(page.getByRole('heading', { name: '비즈니스 메일', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '필터', exact: true }).click();
@@ -194,7 +178,7 @@ for (const width of [1440, 390, 320]) {
     await page.getByRole('button', { name: '취소', exact: true }).click();
     await page.getByRole('button', { name: '비즈니스 메일 메뉴', exact: true }).click();
     await page.getByRole('button', { name: /연결 관리/ }).click();
-    await page.getByRole('button', { name: '설정', exact: true }).click();
+    await page.locator('.business-mail-connections').getByRole('button', { name: '설정', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel('답장 모드', { exact: true }).selectOption('review');
     await expect(dialog.getByLabel('Agent 템플릿 (선택 사항)', { exact: true })).toHaveCount(1);
@@ -444,5 +428,109 @@ for (const viewport of [{ width: 1440, height: 1080 }, { width: 390, height: 844
     await panel.screenshot({ path: `/tmp/awb-business-mcp-${viewport.width}.png` });
     await fits();
     expect(errors).toEqual([]);
+  });
+}
+
+async function mailFixture(page) {
+  const connection = { id: 'mail-1', account_id: account.id, company_id: company.id, name: '운영 메일 · NAS', provider: 'smtp_imap', purpose: 'operations', credential_id: 'mail-key', enabled: true, revision: 0, interval_minutes: 5, status: 'connected', synced_at: '2026-10-24T01:00:00Z', busy: false, last_error: '', config: { addresses: ['ops@example.com', 'support@example.com'], imap: { host: 'mail.example.com', port: 993, username: 'ops@example.com', tls: 'implicit', folder: 'INBOX' }, smtp: { host: 'mail.example.com', port: 587, username: 'ops@example.com', tls: 'starttls' } } };
+  const message = { id: 'mail-message-1', connection_id: connection.id, direction: 'inbound', status: 'received', from: 'vendor@example.com', to: ['ops@example.com'], subject: '10월 운영 정산 확인 요청', text: '정산 내역 확인을 요청드립니다.\n<img src="https://tracker.example.com/private">', date: '2026-10-24T00:00:00Z', confirmed: false, revision: 0, note: '', attachments: [{ name: 'invoice.pdf', size: 1200 }], last_error: '' };
+  const filters = []; const sends = []; const assigned = [];
+  const thread = () => ({ id: 'thread-1', latest_id: message.id, subject: message.subject, preview: '정산 내역 확인을 요청드립니다.', last_at: message.date, count: 1, inbound: 1, outbound: 0,
+    unconfirmed: message.confirmed ? 0 : 1, attachments: 1, senders: [message.from], connection_ids: [connection.id], statuses: [], replies: [] });
+  await page.route('**/api/business/mail/**', async route => {
+    const url = new URL(route.request().url()); const path = url.pathname; let body;
+    const selected = url.searchParams.get('company_id');
+    if (path.endsWith('/assign')) {
+      assigned.push(route.request().postDataJSON());
+      body = { id: 'orphan', company_id: company.id };
+    } else if (selected !== company.id) {
+      body = path.endsWith('/connections') ? { connections: [], connectors: [], credentials: [] }
+        : { view: 'threads', threads: [], total: 0, offset: 0, limit: 50 };
+    } else if (path.endsWith('/connections')) body = { unassigned: !assigned.length && url.searchParams.has('unassigned')
+      ? [{ id: 'orphan', name: '고객 지원', addresses: ['help@example.test'], revision: 5 }] : [], connections: [connection], connectors: [{ id: 'smtp_imap', name: 'SMTP · IMAP', note: '메일 서버의 비밀번호 또는 앱 비밀번호로 연결합니다.' }, { id: 'jmap', name: 'JMAP' }], credentials: [{ id: 'mail-key', name: 'NAS Mail', account_id: account.id }] };
+    else if (path.endsWith('/confirm')) { Object.assign(message, route.request().postDataJSON(), { revision: 1, confirmed_at: new Date().toISOString() }); body = message; }
+    else if (path.endsWith('/messages')) {
+      filters.push(url.search);
+      body = url.searchParams.get('view') === 'threads' ? { view: 'threads', threads: [thread()], total: 1, offset: 0, limit: 50 } : { messages: url.searchParams.has('reply_status') ? [] : [message], total: 1, offset: 0, limit: 50 };
+    }
+    else if (path.endsWith('/reply')) body = null;
+    else if (path.endsWith('/send')) { sends.push(route.request().postDataJSON()); body = { ...message, id: 'mail-sent', direction: 'outbound', status: 'accepted' }; }
+    else body = url.searchParams.get('thread') === '1' ? { ...message, thread: { id: 'thread-1', total: 1, messages: [message] } } : message;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  return { filters, sends, assigned, message };
+}
+
+for (const width of [1280, 390]) {
+  test(`Sidebar changes inbox, clears thread and restores preference at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const { errors } = await fixture(page);
+    const { assigned } = await mailFixture(page);
+    const other = { ...company, origin: 'operating', id: 'second-company', name: 'Second LLC', campaign_ids: [] };
+    let saved = other.id;
+    await page.route('**/api/business/companies', route => route.fulfill({ json: [company, other] }));
+    await page.route('**/api/business/selection', route => {
+      if (route.request().method() === 'POST') saved = route.request().postDataJSON().company_id;
+      return route.fulfill({ json: { company_id: saved } });
+    });
+    await page.goto('/business/mail?company=' + company.id + '&connections=1');
+    const picker = page.getByLabel('관리할 회사', { exact: true });
+    await expect(picker).toHaveValue(company.id);
+    await expect.poll(() => saved).toBe(company.id);
+    await expect(page.locator('.business-unassigned')).toContainText('help@example.test');
+    await captureBusiness(page, 'mail-accounts');
+    await page.getByRole('button', { name: '이 회사에 연결' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText(company.name);
+    await dialog.getByRole('button', { name: '이 회사에 연결' }).click();
+    await expect(page.locator('.business-unassigned')).toHaveCount(0);
+    expect(assigned).toEqual([{ company_id: company.id, revision: 5 }]);
+    await page.getByRole('button', { name: '회사 메일 등록' }).click();
+    await expect(dialog.getByLabel('회사', { exact: true })).toHaveValue(company.name);
+    await captureBusiness(page, 'mail-register');
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await page.goto('/business/mail?purpose=operations');
+    await expect(page.locator('.business-mail-thread-row')).toContainText('vendor@example.com');
+    await captureBusiness(page, 'mail');
+    await page.locator('.business-mail-row').click();
+    await expect(page.locator('.business-mail-body')).toBeVisible();
+    await captureBusiness(page, 'mail-conversation');
+    if (width === 390) await page.getByTestId('app-header').getByRole('button').first().click();
+    const sidebar = page.getByTestId('app-sidebar').getByLabel('사이드바 회사 선택');
+    await expect(sidebar).toBeInViewport();
+    await captureBusiness(page, 'sidebar');
+    await sidebar.selectOption(other.id);
+    await expect(page).toHaveURL(/\/business\/mail\?company=second-company$/);
+    await expect.poll(() => saved).toBe(other.id);
+    await expect(page.locator('.business-content')).not.toContainText('vendor@example.com');
+    await expect(page.locator('.business-mail-body')).toHaveCount(0);
+    await page.goto('/business/mail');
+    await expect(picker).toHaveValue(other.id);
+    await expect(page.getByRole('button', { name: '미지정 연결 확인' })).toBeVisible();
+    await captureBusiness(page, 'mail-empty');
+    expect(errors).toEqual([]);
+  });
+
+  test(`Operations screens keep company context and fit ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const { errors } = await fixture(page);
+    await mailFixture(page);
+    for (const [path, name, selector] of [
+      ['/business/home', 'dashboard', '[data-testid="business-home-mail"] .ui-row'],
+      ['/business', 'company', '.business-hero'],
+      ['/business/operations', 'tasks', '.business-task'],
+      ['/business/operations?stage=formation', 'formation', '.business-stage-guide'],
+      ['/business/cashbook', 'cashbook', '.business-cash-totals'],
+      ['/business/trademarks', 'trademarks', '.business-trademarks .business-small-empty'],
+      ['/business/connectors', 'connectors', '.business-connector-card'],
+    ]) {
+      await page.goto(path);
+      await expect(page.locator(selector).first()).toBeVisible();
+      await expect(page).toHaveURL(/company=business-browser-company/);
+      const content = page.locator('.business-content');
+      expect(await content.evaluate(el => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(1);
+      await captureBusiness(page, name);
+      expect(errors).toEqual([]);
+    }
   });
 }

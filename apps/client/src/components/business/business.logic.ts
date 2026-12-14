@@ -17,6 +17,14 @@ export function localDay(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 export function overdue(task: BusinessTask, today = localDay()): boolean { return task.status !== 'done' && !!task.due_on && task.due_on < today; }
+// Keep the original sequence on stage pages. The all-tasks view is an operational queue.
+export function operationalOrder(a: BusinessTask, b: BusinessTask) {
+  return Number(a.status === 'done') - Number(b.status === 'done')
+    || (a.due_on || '9999').localeCompare(b.due_on || '9999')
+    || Number(b.status === 'in_progress') - Number(a.status === 'in_progress')
+    || Number(!!a.blocked_by.length) - Number(!!b.blocked_by.length)
+    || a.position - b.position;
+}
 export function nextTasks(tasks: BusinessTask[]): BusinessTask[] {
   return tasks.filter(t => t.status !== 'done' && !t.blocked_by.length).sort((a, b) =>
     Number(overdue(b)) - Number(overdue(a)) || (a.due_on || '9999').localeCompare(b.due_on || '9999') || a.position - b.position);
@@ -43,3 +51,9 @@ export function missingProfileFields(company: BusinessCompany): BusinessProfileF
   return PROFILE_FIELDS.map(f => f.key).filter(key => !String(company[key] ?? '').trim());
 }
 export function isOperating(company: BusinessCompany | null | undefined): boolean { return company?.origin === 'operating'; }
+
+export function showFormation(company: BusinessCompany | null | undefined, tasks: BusinessTask[]) {
+  if (isOperating(company)) return false;
+  const formation = tasks.filter(t => t.stage === 'formation');
+  return !formation.length || formation.some(t => t.status !== 'done');
+}

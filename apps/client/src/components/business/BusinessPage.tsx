@@ -9,7 +9,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { Button, ConfirmDialog, ErrorState, PermissionNotice } from '../common';
 import { BusinessIcon } from './BusinessIcon';
 import { CompanyForm, ConnectorForm, TaskForm } from './BusinessForms';
-import { dateTime, isOperating, missingProfileFields, money, nextTasks, overdue, PROFILE_FIELDS, STAGES, TASK_STATUS } from './business.logic';
+import { dateTime, isOperating, showFormation, missingProfileFields, money, nextTasks, operationalOrder, overdue, PROFILE_FIELDS, STAGES, TASK_STATUS } from './business.logic';
 import { CompanyPicker, companyPath, useBusinessCompany } from './CompanyContext';
 import { BusinessStageGuide } from './BusinessGuide';
 import { BusinessSelfServiceForm, BusinessSelfServiceSummary } from './BusinessSelfService';
@@ -40,12 +40,12 @@ function TaskRow({ task, busy, onOpen, onToggle }: { task: BusinessTask; busy: b
     <button type="button" className={`business-check ${task.status === 'done' ? 'checked' : ''}`} aria-label={`${task.title} ${task.status === 'done' ? translate('완료 취소') : translate('완료로 표시')}`} disabled={busy || blocked} onClick={onToggle} title={blocked ? translate('선행 업무를 먼저 완료하세요') : undefined}>
       {task.status === 'done' ? <BusinessIcon name="check" size={15} /> : blocked ? <BusinessIcon name="lock" size={13} /> : null}
     </button>
-    <button type="button" className="business-task-body" onClick={onOpen}>
+    <button type="button" className="business-task-body" title={translate('과정·결과 보기')} onClick={onOpen}>
       <span className="business-task-title">{task.title}</span>
       <span className="business-task-meta"><span style={{ color: stage.color }}>{stage.label}</span>{task.owner && <span>◉ {task.owner}</span>}{task.due_on && <span className={overdue(task) ? 'business-overdue' : ''}><BusinessIcon name="clock" size={12} />{task.due_on}{overdue(task) ? translate(' · 기한 지남') : ''}</span>}</span>
+      <span className={`business-pill ${blocked ? 'blocked' : task.status}`}>{blocked ? translate('선행 {0}건 대기', { 0: task.blocked_by.length }) : TASK_STATUS[task.status]}</span>
+      <BusinessIcon name="arrow" size={16} />
     </button>
-    <span className={`business-pill ${blocked ? 'blocked' : task.status}`}>{blocked ? translate('선행 {0}건 대기', { 0: task.blocked_by.length }) : TASK_STATUS[task.status]}</span>
-    <button type="button" className="business-ticket-link" onClick={onOpen}>{translate('과정·결과 보기')} <BusinessIcon name="arrow" size={14} /></button>
   </div>;
 }
 
@@ -94,11 +94,12 @@ export default function BusinessPage({ view }: { view: View }) {
   const stageTabsRef = useRef<HTMLDivElement>(null);
   const operating = isOperating(selected);
   const tasks = detail?.company.id === selectedId ? detail.tasks : [];
-  const formation = !operating && (!tasks.some(t => t.stage === 'formation') || tasks.some(t => t.stage === 'formation' && t.status !== 'done'));
+  const formation = showFormation(selected, tasks);
   const stages = STAGES.filter(s => formation || s.id !== 'formation');
   const defaultStage = stages[0];
-  const stage = stages.find(s => s.id === params.get('stage')) || defaultStage;
-  const allStages = !params.get('stage');
+  const requestedStage = stages.find(s => s.id === params.get('stage'));
+  const stage = requestedStage || defaultStage;
+  const allStages = !requestedStage;
 
   useEffect(() => {
     // Deep links and browser Back must reveal the selected stage without moving the page vertically.
@@ -204,7 +205,7 @@ export default function BusinessPage({ view }: { view: View }) {
   const upcoming = nextTasks(tasks);
   const late = tasks.filter(t => overdue(t));
   const connected = detail?.connections.filter(c => c.status === 'connected').length || 0;
-  const activeStageTasks = allStages ? tasks : tasks.filter(t => t.stage === stage.id);
+  const activeStageTasks = allStages ? tasks.filter(t => formation || t.stage !== 'formation').sort(operationalOrder) : tasks.filter(t => t.stage === stage.id);
   const visibleTasks = activeStageTasks.filter(t => filter === 'all' || (filter === 'open' && t.status !== 'done') || (filter === 'attention' && (overdue(t) || t.status === 'waiting')) || (filter === 'done' && t.status === 'done'));
   const openTask = (taskId: string) => {
     const task = tasks.find(item => item.id === taskId);
@@ -271,7 +272,7 @@ export default function BusinessPage({ view }: { view: View }) {
           <button onClick={() => { chooseStage(late[0]?.stage || 'accounting'); setFilter('attention'); }}><span className={`business-stat-icon ${late.length ? 'amber' : ''}`}><BusinessIcon name="clock" /></span><div><small>{translate('기한 지난 업무')}</small><strong>{late.length}<em>{translate('건')}</em></strong></div></button>
           <button onClick={() => navigate(path('connectors'))}><span className="business-stat-icon mint"><BusinessIcon name="connector" /></span><div><small>{translate('연결된 서비스')}</small><strong>{connected}<em>{translate('개')}</em></strong></div></button>
         </div>
-        <section className="business-journey-section"><div className="business-section-heading"><h2>{translate('운영 영역')}</h2><Button variant="ghost" onClick={() => chooseStage('banking')}>{translate('단계별 진행 방법')}</Button></div>
+        <section className="business-journey-section"><div className="business-section-heading"><h2>{translate('운영 영역')}</h2><Button variant="ghost" onClick={() => chooseStage(tasks.find(t => t.stage !== 'formation' && t.status === 'in_progress')?.stage || defaultStage.id)}>{translate('단계별 진행 방법')}</Button></div>
           <div className="business-journey">{stages.map((s, index) => {
             const stageTasks = tasks.filter(t => t.stage === s.id); const finished = stageTasks.filter(t => t.status === 'done').length;
             const allDone = stageTasks.length > 0 && finished === stageTasks.length;

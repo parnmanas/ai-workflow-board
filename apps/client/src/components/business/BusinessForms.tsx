@@ -8,7 +8,7 @@ import type { MarketingCampaign } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Button, Input, Modal, Select, Textarea } from '../common';
-import { STAGES, TASK_STATUS } from './business.logic';
+import { showFormation, STAGES, TASK_STATUS } from './business.logic';
 import { BusinessIcon } from './BusinessIcon';
 
 function FormError({ error }: { error: string }) {
@@ -119,7 +119,7 @@ export function TaskForm({ company, task, tasks, stage, onClose, onSaved }: { co
     <div className="business-form">
       <Input label={translate('업무 이름')} aria-label={translate('업무 이름')} value={input.title} maxLength={200} onChange={e => setInput({ ...input, title: e.target.value })} />
       <div className="business-form-grid">
-        <Select label={translate('영역')} aria-label={translate('업무 영역')} value={input.stage} options={STAGES.filter(s => s.id !== 'formation' || company.origin !== 'operating' || task?.stage === 'formation').map(s => ({ value: s.id, label: s.label }))} onChange={e => setInput({ ...input, stage: e.target.value as BusinessStage })} />
+        <Select label={translate('영역')} aria-label={translate('업무 영역')} value={input.stage} options={STAGES.filter(s => s.id !== 'formation' || showFormation(company, tasks) || task?.stage === 'formation').map(s => ({ value: s.id, label: s.label }))} onChange={e => setInput({ ...input, stage: e.target.value as BusinessStage })} />
         <Select label={translate('진행 상태')} aria-label={translate('진행 상태')} value={input.status} options={Object.entries(TASK_STATUS).map(([value, label]) => ({ value, label }))} onChange={e => setInput({ ...input, status: e.target.value as BusinessTask['status'] })} />
       </div>
       <div className="business-form-grid">

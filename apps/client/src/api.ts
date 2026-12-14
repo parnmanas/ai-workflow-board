@@ -257,6 +257,10 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+function marketingPath(path: string, companyId?: string) {
+  return companyId ? path + '?company_id=' + encodeURIComponent(companyId) : path;
+}
+
 /**
  * Headers for a `/accounts/:accountId/...` call: the server requires the path and
  * X-Account-Id to name the same account, so the call carries its own.
@@ -2906,13 +2910,15 @@ export const api = {
   // 목록은 접근 가능한 계정을 합치고, 상세·쓰기는 서버(AccountAccessService)가 객체의 실제 소유
   // 계정으로 묶는다. 새 캠페인은 고른 Project 의 계정, 없으면 기본 접근 계정에 귀속되므로 본문에
   // account_id 를 싣지 않는다. 승인 · 결제 경로는 사람(로그인 세션)만 — MCP 에는 없다.
-  listMarketingCampaigns: () => request<MarketingCampaign[]>('/marketing/campaigns'),
+  listMarketingCampaigns: (companyId?: string) => request<MarketingCampaign[]>(marketingPath('/marketing/campaigns', companyId)),
   /** 사람을 기다리는 수(이 사용자가 처리할 수 있는 것만) — 사이드바 배지 · 목록이 캠페인마다 묻지 않고 한 번에 읽는다. */
-  getMarketingInbox: () => request<MarketingInboxSummary>('/marketing/inbox'),
-  getMarketingCampaign: (id: string) =>
-    request<MarketingCampaign>(`/marketing/campaigns/${encodeURIComponent(id)}`),
-  createMarketingCampaign: (data: MarketingCampaignInput & { name: string }) =>
-    request<MarketingCampaign>('/marketing/campaigns', { method: 'POST', body: JSON.stringify(data) }),
+  getMarketingInbox: (companyId?: string) => request<MarketingInboxSummary>(marketingPath('/marketing/inbox', companyId)),
+  getMarketingCampaign: (id: string, companyId?: string) =>
+    request<MarketingCampaign>(marketingPath(`/marketing/campaigns/${encodeURIComponent(id)}`, companyId)),
+  createMarketingCampaign: (data: MarketingCampaignInput & { name: string }, company?: BusinessCompany) =>
+    request<MarketingCampaign>(marketingPath('/marketing/campaigns', company?.id), {
+      method: 'POST', ...(company && { headers: accountHeaders(company.account_id) }), body: JSON.stringify(data),
+    }),
   updateMarketingCampaign: (id: string, data: MarketingCampaignInput) =>
     request<MarketingCampaign>(`/marketing/campaigns/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
   setMarketingCampaignStatus: (id: string, status: MarketingCampaignStatus) =>

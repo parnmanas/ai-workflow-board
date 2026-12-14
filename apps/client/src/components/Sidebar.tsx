@@ -183,9 +183,10 @@ export default function Sidebar({
   // 이고 세션 자체는 그 장비에 있다. 권한이 없는 사용자에겐 섹션을 그리지 않는다.
   const canUseSessions = hasPermission('agent_sessions.use');
   // Marketing(docs/marketing.md) — 캠페인 운영(manage) 또는 지출 승인(approve_spend) 중 하나면 행을 그린다.
-  // 배지는 이 사용자가 처리할 수 있는 승인 대기 수(서버 GET /api/marketing/inbox 가 계정을 합쳐 센다).
+  const selection = useBusinessCompany();
+  const company = selection?.company;
   const canUseMarketing = hasPermission('marketing.manage') || hasPermission('marketing.approve_spend');
-  const marketingPending = useMarketingInbox(canUseMarketing).summary?.total ?? 0;
+
   // Operators(이름 붙은 Agent Session) — 등록돼 있으면 맨 위에서 어디서든 바로 연다. 머리의 스위치가
   // 음성 지원("헤이 <이름>" 듣기 + 답 낭독)을 켠다(docs/voice-operator.md "음성 지원 · 잠들기").
   const operators = useVoiceOperators(canUseSessions && hasPermission('voice.use'));
@@ -230,7 +231,8 @@ export default function Sidebar({
   // src/modes/registry.ts 하나에서 온다. 행을 그리지 않는 것은 편의일 뿐이고, 각 화면과 API 는
   // 자기 권한 검사를 그대로 한다.
   const { workspace } = useWorkspace();
-  const company = useBusinessCompany()?.company;
+  const pendingSelection = hasPermission('business.manage') && selection?.companies === null;
+  const marketingPending = useMarketingInbox(canUseMarketing && workspace.id === 'business' && !pendingSelection, company?.id).summary?.total ?? 0;
   const workspaceItems = workspace.nav.filter((item) => navItemVisible(item, hasPermission));
   // Reports (docs/reports.md): the user's own topics and those shared with them — read only in the Assistant.
   const reportTopicsNav = useReportTopics(accountId, workspace.id === 'assistant');

@@ -1,3 +1,4 @@
+import { useBusinessCompany } from '../business/CompanyContext';
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useState } from 'react';
@@ -123,11 +124,13 @@ interface CampaignFormModalProps {
 export function CampaignFormModal({ mode, campaign: campaignProp, canApproveSpend, onClose, onSaved, notify }: CampaignFormModalProps) {
   useLocale();
   const { currentAccountId } = useAuth();
+  const company = useBusinessCompany()?.company;
+  const owner = campaignProp?.account_id || company?.account_id || currentAccountId || '';
   // 연 순간의 캠페인과 비교한다 — 열려 있는 동안 다른 사람이 바꾼 값(기능 · 상한 …)을, 이 화면에서 건드리지 않은
   // 칸이 "바뀜" 으로 잡혀 예전 값으로 되돌리지 않게(캠페인 객체는 marketing_update 마다 새로 온다).
   const [campaign] = useState(() => campaignProp || null);
   const editing = mode === 'edit' && !!campaign;
-  const { projects } = useProjects(currentAccountId || '');
+  const { projects } = useProjects(owner);
   const [name, setName] = useState(campaign?.name || '');
   const [projectId, setProjectId] = useState(campaign?.project_id || '');
   const [brief, setBrief] = useState(campaign?.product_brief || '');
@@ -154,7 +157,7 @@ export function CampaignFormModal({ mode, campaign: campaignProp, canApproveSpen
 
   const selectedProject = projects.find((p) => p.id === projectId) || null;
   // 실행 선언(credential · 폴더)을 고를 때 싣는 실행 키 — 수정이면 캠페인의 것, 새로 만들면 고른 Project 의 것.
-  const runtimeAccountId = editing ? campaign!.account_id : selectedProject?.account_id || currentAccountId || '';
+  const runtimeAccountId = editing ? campaign!.account_id : selectedProject?.account_id || owner;
 
   const submit = async () => {
     if (!name.trim()) { setError(translate('이름을 입력하세요')); return; }
@@ -211,7 +214,7 @@ export function CampaignFormModal({ mode, campaign: campaignProp, canApproveSpen
           ...(agent ? { agent_runtime: agent } : {}),
           ...(canApproveSpend ? { currency: normalizeCurrencyCode(currency) } : {}),
         };
-        saved = await api.createMarketingCampaign(canApproveSpend ? body : withoutMoneySettings(body));
+        saved = await api.createMarketingCampaign(canApproveSpend ? body : withoutMoneySettings(body), company);
         notify(translate('캠페인 "{0}" 을 만들었습니다', { 0: saved.name }), 'success');
       }
       onSaved(saved);

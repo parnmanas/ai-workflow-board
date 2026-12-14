@@ -1,5 +1,5 @@
 import { t as translate } from '../../i18n/core';
-import type { TrademarkInput, TrademarkMailPayload, TrademarkPhase } from '../../business.types';
+import type { TrademarkMailPayload, TrademarkPhase } from '../../business.types';
 
 export const TRADEMARK_PHASES: Array<{ value: TrademarkPhase; label: string; icon: string }> = [
   { value: 'preparing', get label() { return translate('자료 · 선행 조사'); }, icon: 'workflow' },
@@ -19,11 +19,7 @@ export const MAIL_DELIVERY: Record<string, string> = { get accepted() { return t
 export function isForeignTrademarkDomicile(country: string): boolean {
   return !!country && !['US', 'AS', 'GU', 'MP', 'PR', 'VI', 'UM'].includes(country);
 }
-export function emptyTrademark(owner: string): TrademarkInput {
-  return { mark: '', mark_type: 'word', owner_name: owner, domicile_country: '', goods_services: '', classes: [], filing_basis: 'undecided',
-    evidence_notes: '', phase: 'preparing', attorney_name: '', attorney_email: '', attorney_notes: '', engagement_url: '', serial_number: '',
-    registration_number: '', next_due_on: '', deadline_source: '', notes: '' };
-}
+export { emptyTrademark } from './trademark.defaults';
 export function trademarkMailto(payload: TrademarkMailPayload): string {
   return `mailto:${encodeURIComponent(payload.to)}?subject=${encodeURIComponent(payload.subject)}&body=${encodeURIComponent(payload.text)}`;
 }

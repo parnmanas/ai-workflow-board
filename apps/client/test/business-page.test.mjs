@@ -8,7 +8,7 @@ import { AuthProvider } from '../src/contexts/AuthContext.tsx';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
 import BusinessPage from '../src/components/business/BusinessPage.tsx';
 import BusinessLayout from '../src/components/business/BusinessLayout.tsx';
-import { money, nextTasks, overdue } from '../src/components/business/business.logic.ts';
+import { money, nextTasks, operationalOrder, overdue, showFormation } from '../src/components/business/business.logic.ts';
 import { emptyTrademark } from '../src/components/business/trademark.logic.ts';
 // Client CI runs with tsx and does not build server/dist first.
 import { TRADEMARK_CONNECTORS } from '../../server/src/modules/business/connectors/trademark-registry.ts';
@@ -711,4 +711,17 @@ test('the add-company form opened before the company list loads stays open with 
   const dialog = document.querySelector('[role="dialog"]');
   assert.ok(dialog, 'the form is still open after the list loaded');
   assert.equal(field(dialog, '회사 이름').value, 'Typed Before Load');
+});
+
+test('operations prioritize deadlines and in-progress work, and retire the finished formation section', () => {
+  const rows = [
+    task({ id: 'filed', status: 'done', due_on: '2024-01-01' }),
+    task({ id: 'todo', stage: 'support' }),
+    task({ id: 'active', stage: 'growth', status: 'in_progress' }),
+    task({ id: 'due', stage: 'accounting', due_on: '2026-12-01' }),
+  ];
+  assert.deepEqual(rows.slice().sort(operationalOrder).map(r => r.id), ['due', 'active', 'todo', 'filed']);
+  assert.equal(showFormation(company, rows), false);
+  assert.equal(showFormation(company, [...rows, task()]), true);
+  assert.equal(showFormation({ ...company, origin: 'operating' }, []), false);
 });

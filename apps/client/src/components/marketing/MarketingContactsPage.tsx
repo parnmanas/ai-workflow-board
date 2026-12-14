@@ -1,3 +1,4 @@
+import { companyPath, useBusinessCompany } from '../business/CompanyContext';
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -42,7 +43,8 @@ export default function MarketingContactsPage() {
   const { showToast } = useToast();
   const canManage = hasPermission('marketing.manage');
   const [searchParams] = useSearchParams();
-  const accountId = searchParams.get('account') || null;
+  const company = useBusinessCompany()?.company;
+  const accountId = company?.account_id || searchParams.get('account') || null;
   const campaignId = searchParams.get('campaign') || '';
   // 목록 · 검색 칸은 "검색"(또는 Enter)을 눌러야 적용한다 — 글자마다 묻지 않게.
   const [list, setList] = useState(searchParams.get('list') || '');
@@ -91,9 +93,9 @@ export default function MarketingContactsPage() {
   useEffect(() => {
     if (!campaignId || !canManage) return;
     let cancelled = false;
-    api.getMarketingCampaign(campaignId).then((c) => { if (!cancelled) setCampaignName(c.name); }).catch(() => {});
+    api.getMarketingCampaign(campaignId, company?.id).then((c) => { if (!cancelled) setCampaignName(c.name); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [campaignId, canManage]);
+  }, [campaignId, canManage, company?.id]);
 
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -160,10 +162,11 @@ export default function MarketingContactsPage() {
         description={translate('마케팅 메일을 받는 동의 연락처 — 동의 증거와 함께 사람이 넣고, 수신거부 · 바운스 · 스팸 신고 · 삭제된 주소는 다시 가져와도 억제됩니다.')}
         actions={<Button variant="primary" aria-label={translate('CSV 가져오기')} title={translate('CSV 가져오기')} onClick={() => setImporting(true)}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('CSV 가져오기')}</span></Button>}
         moreActions={close => campaignId
-          ? <Link to={`/marketing/${encodeURIComponent(campaignId)}?tab=channels`} onClick={close}>← {campaignName || translate('캠페인')}</Link>
-          : <Link to="/marketing" onClick={close}>{translate('← 캠페인 목록')}</Link>}
+          ? <Link to={companyPath(`/marketing/${encodeURIComponent(campaignId)}?tab=channels`, company?.id)} onClick={close}>← {campaignName || translate('캠페인')}</Link>
+          : <Link to={companyPath('/marketing', company?.id)} onClick={close}>{translate('← 캠페인 목록')}</Link>}
       />
-      <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="business-marketing-content business-contacts-content">
+        {company && <Hint>{translate('마케팅 수신 동의는 같은 계정의 회사들이 공유하며 브랜드별로 관리합니다.')}</Hint>}
         <ConsentNoticePanel accountId={accountId} />
         <MarketingContactReplies key={accountId || 'default'} accountId={accountId} brands={brands} onContact={(email) => { setQuery(email); setAppliedQuery(email); setList(''); setAppliedList(''); setStatus(''); setOffset(0); }} />
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
@@ -173,7 +176,7 @@ export default function MarketingContactsPage() {
           <Button disabled={busy || !brandId || !selected.length} onClick={() => setMigrating(true)}>{translate('선택')} {selected.length}{translate('명 기존 동의 이관')}</Button>
         </div>
         <Hint>{translate('기존 동의의 실제 발신자가 확인된 연락처만 선택해 브랜드 하나에 이관하세요. 이관 전 연락처는 브랜드 발송에서 제외됩니다. 목록은 분류이고, 같은 브랜드의 여러 목록은 동의를 공유합니다.')}</Hint>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(140px, 1fr) minmax(140px, 1fr) minmax(200px, 2fr) auto', gap: 8, alignItems: 'end' }}>
+        <div className="business-contacts-filters">
           <Input
             label={translate('수신 목록')}
             value={list}

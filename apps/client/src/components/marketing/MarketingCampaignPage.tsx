@@ -1,3 +1,4 @@
+import { companyPath, useBusinessCompany } from '../business/CompanyContext';
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -94,7 +95,7 @@ const PART_LABELS = ['캠페인', '채널', '초안', '승인된 글', '예산 �
  * 결과 불명 결제나 수동 결제 기록이 목록 밖으로 밀려 사람 눈에서 사라진다. 캠페인 · 채널 · 돈은 두 권한 모두
  * 읽을 수 있고, 게시물은 운영 권한(manage)에만 묻는다 — 그 사람이 부를 수 없는 경로는 아예 부르지 않는다.
  */
-function useCampaignData(campaignId: string, canManage: boolean, canViewMoney: boolean, refreshKey: number): CampaignData {
+function useCampaignData(campaignId: string, canManage: boolean, canViewMoney: boolean, refreshKey: number, companyId?: string): CampaignData {
   useLocale();
   const [data, setData] = useState<CampaignData>(EMPTY);
   const seq = useRef(0);
@@ -111,8 +112,9 @@ function useCampaignData(campaignId: string, canManage: boolean, canViewMoney: b
     const none = <T,>(value: T) => Promise.resolve(value);
     const posts = (status: string) => api.listMarketingPosts(campaignId, { status, limit: 200 });
     const spend = (status: string) => api.listMarketingSpendRequests(campaignId, { status, limit: 200 });
-    void Promise.allSettled([
-      api.getMarketingCampaign(campaignId),
+    // Check the campaign link before requesting channels, budgets or spend for a scoped deep link.
+    const campaign = api.getMarketingCampaign(campaignId, companyId);
+    const rest = () => [
       api.listMarketingChannels(campaignId),
       canManage ? posts('draft') : none([] as MarketingPost[]),
       canManage ? posts('approved') : none([] as MarketingPost[]),
@@ -121,9 +123,13 @@ function useCampaignData(campaignId: string, canManage: boolean, canViewMoney: b
       canViewMoney ? spend('unknown') : none([] as MarketingSpendRequest[]),
       canViewMoney ? spend('approved') : none([] as MarketingSpendRequest[]),
       canViewMoney ? api.getMarketingBudget(campaignId) : none(null),
-    ]).then((results) => {
+    ];
+    const requests = companyId
+      ? campaign.then(() => rest(), () => []).then(related => Promise.allSettled([campaign, ...related]))
+      : Promise.allSettled([campaign, ...rest()]);
+    void requests.then((results) => {
       if (mine !== seq.current) return;
-      const value = <T,>(i: number, fallback: T): T => (results[i].status === 'fulfilled' ? (results[i] as PromiseFulfilledResult<T>).value ?? fallback : fallback);
+      const value = <T,>(i: number, fallback: T): T => (results[i]?.status === 'fulfilled' ? (results[i] as PromiseFulfilledResult<T>).value ?? fallback : fallback);
       const campaignResult = results[0];
       let campaignError: CampaignData['campaignError'] = null;
       if (campaignResult.status === 'rejected') {
@@ -145,7 +151,7 @@ function useCampaignData(campaignId: string, canManage: boolean, canViewMoney: b
         budget: value<MarketingBudgetSummary | null>(8, null),
       });
     });
-  }, [campaignId, canManage, canViewMoney, refreshKey]);
+  }, [campaignId, canManage, canViewMoney, refreshKey, companyId]);
   return data;
 }
 
@@ -162,9 +168,11 @@ export default function MarketingCampaignPage() {
   const spendOnly = !canManage && canApproveSpend;
 
   const [refreshKey, setRefreshKey] = useState(0);
-  const data = useCampaignData(campaignId, canManage, canViewMoney, refreshKey);
+  const company = useBusinessCompany()?.company;
+  const listPath = companyPath('/marketing', company?.id);
+  const data = useCampaignData(campaignId, canManage, canViewMoney, refreshKey, company?.id);
   const { campaign, budget } = data;
-  const { projects } = useProjects(canViewMoney ? currentAccountId || '' : '');
+  const { projects } = useProjects(canViewMoney ? company?.account_id || currentAccountId || '' : '');
 
   const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -250,7 +258,7 @@ export default function MarketingCampaignPage() {
           message={data.campaignError.message}
           onRetry={refresh}
         />
-        <div style={{ textAlign: 'center' }}><Link to="/marketing" style={{ color: tokens.colors.accentLight, fontSize: 13 }}>{translate('← 캠페인 목록')}</Link></div>
+        <div style={{ textAlign: 'center' }}><Link to={listPath} style={{ color: tokens.colors.accentLight, fontSize: 13 }}>{translate('← 캠페인 목록')}</Link></div>
       </div>
     );
   }
@@ -290,7 +298,7 @@ export default function MarketingCampaignPage() {
     try {
       await api.deleteMarketingCampaign(campaign.id);
       showToast(translate('캠페인 "{0}" 을 삭제했습니다', { 0: campaign.name }), 'success');
-      navigate('/marketing');
+      navigate(listPath);
     } catch (err) {
       const e = err as Error & { status?: number };
       setDeleting(false);
@@ -332,9 +340,9 @@ export default function MarketingCampaignPage() {
           actions={campaign && canManage && <Button variant="secondary" disabled={busy || campaign.status !== 'active'} title={campaign.status !== 'active' ? translate('진행 중인 캠페인만 실행할 수 있습니다') : translate('예약과 같은 경로로 사이클을 지금 시작합니다')} onClick={() => void runNow()}>{translate('지금 실행')}</Button>}
           moreActions={close => (
             <>
-              <Link to="/marketing" onClick={close}>{translate('← 목록')}</Link>
+              <Link to={listPath} onClick={close}>{translate('← 목록')}</Link>
               {hasEmail && campaign && (
-                <Link to={contactsPath(campaign.account_id, { campaignId: campaign.id })} onClick={close}>{translate('연락처')}</Link>
+                <Link to={companyPath(contactsPath(campaign.account_id, { campaignId: campaign.id }), company?.id)} onClick={close}>{translate('연락처')}</Link>
               )}
               {statusActions.map((action) => {
                 const blocked = action.to === 'active' ? blocker : null;
@@ -371,7 +379,7 @@ export default function MarketingCampaignPage() {
               pending={pendingForMe}
               project={project}
               refreshKey={refreshKey}
-              onOpenInbox={() => navigate('?tab=inbox')}
+              onOpenInbox={() => navigate(companyPath('?tab=inbox', company?.id))}
             />
           )}
           {tab === 'inbox' && <MarketingInboxTab inbox={inbox} budget={budget} />}

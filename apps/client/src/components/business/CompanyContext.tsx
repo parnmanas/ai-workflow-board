@@ -32,6 +32,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const [saved, setSaved] = useState('');
   const version = useRef(0);
   const pending = useRef(Promise.resolve());
+  const lastRequested = useRef('');
   const key = `business.company.${user?.id}`;
   const reloadCompanies = useCallback(async () => {
     const request = ++version.current;
@@ -51,7 +52,8 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
   const params = new URLSearchParams(search);
   const requested = params.get('company') || params.get('company_id');
-  const company = companies?.find(c => c.id === (requested || saved)) || companies?.[0];
+  const explicit = companies?.find(c => c.id === requested);
+  const company = explicit || companies?.find(c => c.id === saved) || companies?.[0];
   const id = company?.id;
   const switchCompany = (next: string) => {
     // Never carry a resource id, a draft, OAuth parameters or a mailbox filter across companies.
@@ -74,7 +76,6 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     } catch { /* Browser storage is optional. */ }
   }, [active, companies, id, key, navigate, pathname, requested, search]);
 
-  const lastRequested = useRef('');
   useEffect(() => {
     if (!active || !id) { lastRequested.current = ''; return; }
     if (lastRequested.current === id) return;
@@ -84,12 +85,21 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     // Keep rapid switches ordered, even while a previous write is still in flight.
     pending.current = pending.current.then(async () => {
       if (lastRequested.current !== id) return;
-      try { await api.selectBusinessCompany(id); setSaved(id); }
-      catch (e) { if (lastRequested.current === id) setError((e as Error).message); }
+      try {
+        await api.selectBusinessCompany(id);
+        if (lastRequested.current === id) { setSaved(id); setError(''); }
+      } catch (e) {
+        if (lastRequested.current === id) {
+          lastRequested.current = '';
+          setError((e as Error).message);
+        }
+      }
     });
-  }, [id, active, saved]);
+  }, [id, active, saved, companies]);
 
-  return <CompanyContext.Provider value={{ companies, company, error, reloadCompanies, switchCompany }}>{children}</CompanyContext.Provider>;
+  // Hold the outlet while a removed company and its resource parameters are being replaced.
+  const resolving = requested && companies && !explicit;
+  return <CompanyContext.Provider value={{ companies: resolving ? null : companies, company: resolving ? undefined : company, error, reloadCompanies, switchCompany }}>{children}</CompanyContext.Provider>;
 }
 
 export function CompanyPicker({ sidebar, onPick }: { sidebar?: boolean; onPick?(): void }) {

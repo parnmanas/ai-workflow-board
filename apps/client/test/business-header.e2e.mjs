@@ -1,4 +1,5 @@
 // Headers need height, hit-target and clipped-control checks, not just document scrollWidth.
+import { captureBusiness } from './business-screenshots.mjs';
 import { test, expect } from '@playwright/test';
 import { cliCatalog } from '../src/cli/catalog.ts';
 import english from '../src/i18n/locales/en.json' with { type: 'json' };
@@ -434,3 +435,21 @@ test('a work item that runs in an Agent Session shows the session beside the cur
   })).toBe(true);
   expect(f.errors).toEqual([]);
 });
+
+for (const width of [1280, 390]) {
+  test(`Task and marketing detail screenshots at ${width}px`, async ({ page }) => {
+    test.skip(!process.env.BUSINESS_SCREENSHOTS);
+    activeLocale = 'ko';
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const { errors } = await fixture(page);
+    for (const [path, name] of [
+      ['/business/operations?company=company-header&stage=formation&task=task-header', 'task-detail'],
+      ['/marketing', 'marketing'], ['/marketing/contacts', 'contacts'], ['/marketing/campaign-header?tab=audit', 'campaign'],
+    ]) {
+      await page.goto(path);
+      await expect(page.locator('.business-page-heading h1')).toBeVisible();
+      await captureBusiness(page, name);
+      expect(errors).toEqual([]);
+    }
+  });
+}
