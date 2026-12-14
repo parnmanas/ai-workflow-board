@@ -478,6 +478,7 @@ for (const width of [1280, 390]) {
     await expect(picker).toHaveValue(company.id);
     await expect.poll(() => saved).toBe(company.id);
     await expect(page.locator('.business-unassigned')).toContainText('help@example.test');
+    await expect(page.locator('.business-mail-page .business-header-action-label')).toBeVisible();
     await captureBusiness(page, 'mail-accounts');
     await page.getByRole('button', { name: '이 회사에 연결' }).click();
     const dialog = page.getByRole('dialog');
@@ -533,6 +534,19 @@ for (const width of [1280, 390]) {
       await expect(page).toHaveURL(/company=business-browser-company/);
       const content = page.locator('.business-content');
       expect(await content.evaluate(el => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(1);
+      if (name === 'connectors') {
+        const actions = page.locator('.business-connector-bottom .business-card-actions > :is(button, a)');
+        expect(await actions.evaluateAll(controls => controls.filter(control => {
+          const text = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          while (text.nextNode()) {
+            if (!text.currentNode.textContent.trim()) continue;
+            range.selectNodeContents(text.currentNode);
+            if (range.getClientRects().length > 1) return true;
+          }
+          return control.scrollWidth > control.clientWidth + 1;
+        }).map(control => control.textContent))).toEqual([]);
+      }
       await captureBusiness(page, name);
       expect(errors).toEqual([]);
     }

@@ -82,7 +82,7 @@ export function BusinessMailConnectionForm({ row, catalog, company, onClose, onS
       </div>
       <Select aria-label={translate('메일 커넥터')} label={translate('메일 커넥터')} value={input.provider} disabled={!!row} options={catalog.connectors.map(c => ({ value: c.id, label: c.name }))} onChange={e => patch({ provider: e.target.value as MailConnectionInput['provider'], config: e.target.value === 'jmap' ? { addresses: [], jmap_url: '' } : { addresses: [], imap: { host: '', port: 993, tls: 'implicit', username: '', folder: 'INBOX' }, smtp: { host: '', port: 587, tls: 'starttls', username: '' } } })} />
       <p className="business-muted">{catalog.connectors.find(c => c.id === input.provider)?.note}</p>
-      <Input aria-label={translate('메일 주소')} label={translate('메일 주소')} value={addresses} placeholder={translate('ops@example.com, support@example.com')} onChange={e => setAddresses(e.target.value)} />
+      <Input aria-label={translate('메일 주소')} label={translate('메일 주소')} value={addresses} placeholder="ops@example.com" onChange={e => setAddresses(e.target.value)} />
       <p className="business-muted">{translate('서버에서 사용 권한을 설정한 주소와 별칭을 쉼표로 구분하세요.')}</p>
       {input.provider === 'smtp_imap' ? <>{endpoint('imap')}{endpoint('smtp')}</> : <>
         <Input aria-label={translate('JMAP Session URL')} label={translate('JMAP Session URL')} value={input.config.jmap_url || ''} disabled={!!row} placeholder="https://mail.example.com/.well-known/jmap" onChange={e => patch({ config: { ...input.config, jmap_url: e.target.value } })} />

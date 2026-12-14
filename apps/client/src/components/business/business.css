@@ -165,7 +165,10 @@
 .business-capabilities span { color: var(--awb-text-muted); background: color-mix(in srgb, var(--awb-border) 30.2%, transparent); padding: 4px 6px; border-radius: 4px; font-size: 10px; }
 .business-connector-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
 .business-card-actions { gap: 8px; }
-.business-external { margin-left: auto; padding: 7px; }
+.business-connector-bottom .business-card-actions { flex-wrap: wrap; }
+.business-connector-bottom .business-card-actions > * { flex-shrink: 0; max-width: 100%; min-height: 40px; word-break: keep-all; overflow-wrap: anywhere; }
+.business-connector-bottom .business-card-actions > button:first-of-type:not(:last-of-type) { flex-basis: 100%; }
+.business-external { display: inline-flex; align-items: center; margin-left: auto; padding: 7px; }
 .business-link-button { display: inline-flex; align-items: center; gap: 9px; border: 1px solid var(--awb-border-strong); border-radius: 6px; padding: 8px 12px; font-size: 12px; }
 .business-sandbox { color: var(--awb-warning); font-size: 9px; letter-spacing: .6px; }
 .business-inline-error { font-size: 11px; line-height: 1.6; color: var(--awb-danger-light); }
@@ -295,6 +298,9 @@
   .business-journey { grid-template-columns: repeat(2, minmax(0, 1fr)); }.business-stage-card:nth-child(3)::after { display: block; }.business-stage-card:nth-child(2n)::after { display: none; }
   .business-form-grid { grid-template-columns: 1fr; }
   .business-header-action-label { display: none; }
+}
+@container business (min-width: 360px) and (max-width: 420px) {
+  .business-mail-page .business-header-action-label { display: inline; font-size: 12px; }
 }
 /* Forms are portalled outside the shell, so they still follow viewport width. */
 @media (max-width: 420px) { .business-form-grid { grid-template-columns: 1fr; } }
