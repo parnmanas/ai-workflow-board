@@ -71,7 +71,7 @@ test('Business mail keeps the selected company through filters and resets the pr
   assert.equal(calls.some(c => c[0] === 'listBusinessMail'), false);
   assert.equal(button(container, ui('대화별')).getAttribute('aria-pressed'), 'true');
   click(button(container, ui("필터"))); await flush();
-  assert.equal(container.querySelector(`[aria-label="${ui("모든 회사")}"]`), null);
+  assert.equal(Boolean(container.querySelector(`[aria-label="${ui("모든 회사")}"]`)), false);
   const purpose = container.querySelector(`[aria-label="${ui("모든 업무 용도")}"]`);
   run(() => { purpose.value = 'accounting'; purpose.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); await flush();
   assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], { company_id: 'co1', purpose: 'accounting' });
@@ -81,7 +81,7 @@ test('Business mail keeps the selected company through filters and resets the pr
   const company = container.querySelector('.business-company-picker');
   run(() => { company.value = 'co2'; company.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); await flush();
   assert.deepEqual(calls.filter(c => c[0] === 'listBusinessMailThreads').at(-1)[1], { company_id: 'co2' });
-  assert.equal(container.querySelector('.business-mail-conversation'), null);
+  assert.equal(Boolean(container.querySelector('.business-mail-conversation')), false);
   assert.deepEqual(calls.filter(c => c[0] === 'selectBusinessCompany').at(-1), ['selectBusinessCompany', 'co2']);
 });
 

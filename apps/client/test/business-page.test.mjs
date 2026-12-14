@@ -696,7 +696,7 @@ test('an operating company overview offers operations instead of formation work'
   assert.ok(button(container, '운영 화면 열기'));
   assert.equal([...container.querySelectorAll('button')].some(b => b.textContent.includes(ui('회사 설립 맡기기'))), false);
   const formationCard = container.querySelector('.business-stage-card.not-applicable');
-  assert.equal(formationCard, null);
+  assert.equal(Boolean(formationCard), false);
   assert.equal(container.querySelectorAll('.business-stage-card').length, 6);
 });
 
