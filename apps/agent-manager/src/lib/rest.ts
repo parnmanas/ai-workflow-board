@@ -1000,8 +1000,9 @@ export async function postChatRoomSessionStatus(
   config: AwbConfig,
   roomId: string,
   agentId: string,
-  body: { keep_alive_until_ms: number | null; background_task_count: number },
-): Promise<void> {
+  body: { keep_alive_until_ms: number | null; background_task_count: number }
+    | { report_turn: { report_id: string; status: string; reset?: string } },
+): Promise<string | undefined> {
   if (!roomId || !agentId) return;
   try {
     const url = `${trimSlash(config.url)}/api/agent/chat-rooms/${encodeURIComponent(roomId)}/session-status`;
@@ -1021,6 +1022,7 @@ export async function postChatRoomSessionStatus(
       && config.retryApiKey && config.retryApiKey !== config.apiKey) {
       resp = await send(config.retryApiKey);
     }
+    if (resp.ok && 'report_turn' in body) return (await resp.json() as { status: string }).status;
     if (!resp.ok) {
       log(`session-status POST failed: ${resp.status} ${resp.statusText} (room=${roomId})`);
     }

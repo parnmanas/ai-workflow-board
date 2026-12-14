@@ -347,6 +347,7 @@ export interface SessionRecord {
    *  strays are reaped visibly, instead of stranding the run until the ~45-min
    *  liveness reaper. Cleared once the run is finalized so the sweep is one-shot. */
   _run?: RunSessionBinding;
+  onReportEnd?: import('./report-turn.js').ReportEnd;
   /** ticket 89716f04 — pending turn-end orphan-sweep timer for `_run` sessions.
    *  Armed on the result line, cancelled when a new turn begins or the child
    *  exits. Mirrors the `idleTimer` lifecycle idiom. */

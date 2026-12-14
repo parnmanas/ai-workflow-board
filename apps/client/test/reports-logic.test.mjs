@@ -103,6 +103,8 @@ test('which report opens: the requested one if listed, else the newest written o
 });
 
 test('titles and states a reader sees', () => {
+  assert.equal(reportTitle({ title: '', status: 'cancelled' }), 'Report stopped');
+  assert.equal(topicStatusView({ enabled: true, last_status: 'cancelled' }).label, 'Stopped');
   assert.equal(reportTitle({ title: 'Week 12', status: 'succeeded' }), 'Week 12');
   assert.equal(reportTitle({ title: '', status: 'running' }), 'Report being written…');
   assert.equal(reportTitle({ title: '', status: 'failed' }), 'Run failed');

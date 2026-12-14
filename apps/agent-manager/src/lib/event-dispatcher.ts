@@ -8,6 +8,7 @@
 // fail closed and are logged.
 
 import { log } from './logging.js';
+import { reportTurn, type ReportEnd } from './report-turn.js';
 import { validateRuntimeApiKey } from './runtime-api-key.js';
 import type { AgentSessionRunner, AgentSessionRequest } from './agent-session-runner.js';
 import type { TerminalRunner, TerminalRequest } from './terminal-runner.js';
@@ -668,6 +669,7 @@ export interface AgentExecutionContext {
 // Concrete implementations land in ST-2 phase C.
 
 export interface SubagentSpawnArgs {
+  onReportEnd?: ReportEnd;
   kind: 'trigger' | 'chat';
   taskText: string;
   rolePrompt: string;
@@ -770,6 +772,7 @@ export interface SubagentManager {
 }
 
 export interface ChatDispatchArgs {
+  onReportEnd?: ReportEnd;
   /** Open an idle process; replay the room context when its first real message arrives. */
   warmup?: boolean;
   roomId: string;
@@ -5236,14 +5239,26 @@ export class EventDispatcher {
           ? await this.#resolveRuntimeContext(spec, p.account_id)
           : this.#resolveAgentContext(id);
       } catch (err) {
-        if (!(err instanceof RuntimeContextRefusedError)) throw err;
+        if (!(err instanceof RuntimeContextRefusedError)) {
+          if (p.report_id) await reportTurn(this.#config, p.room_id, id, p.report_id).end('failed', String(err));
+          throw err;
+        }
         refused ??= { err, id };
         continue;
       }
       if (agentContext) break;
     }
     if (!agentContext && refused) {
+      if (p.report_id) await reportTurn(this.#config, p.room_id, refused.id, p.report_id).end('failed', refused.err.message);
       await this.#noticeRuntimeRefused(refused.err, { roomId: p.room_id, agentId: refused.id });
+      return;
+    }
+    if (!agentContext && p.report_id) {
+      const writer = memberIds.find(id => {
+        const spec = parseTriggerRuntime(rtSpecs?.[id]);
+        return spec && this.#runtimeBelongsToThisHost(spec);
+      });
+      if (writer) await reportTurn(this.#config, p.room_id, writer, p.report_id).end('missing');
       return;
     }
     // A broadcast is also delivered for history updates. When all eligible
@@ -5253,7 +5268,12 @@ export class EventDispatcher {
       this.#chatSessionManager?.recordRoomMessage(p);
       return;
     }
+    const resolvedId = agentContext?.agent_id;
     agentContext = await this.#scopeAgentContext(agentContext, p.account_id);
+    if (p.report_id && resolvedId && !agentContext) {
+      await reportTurn(this.#config, p.room_id, resolvedId, p.report_id).end('missing');
+      return;
+    }
 
     // Two early-exit cases for agent-sent messages — both still record into
     // the chat ring so future dispatches see complete history:
@@ -5323,6 +5343,18 @@ export class EventDispatcher {
     // never its agent_id, so hoisting this here is safe.
     const roomResponderId =
       runContext?.agent_id || agentContext?.agent_id || loadAgentInfo()?.agent_id || '';
+    const report = p.report_id && p.sender_type === 'user' && p.sender_id === 'system'
+      ? reportTurn(this.#config, p.room_id, roomResponderId, p.report_id) : undefined;
+    // Ignore replayed events for closed runs. A temporary transport failure is inconclusive.
+    const currentStatus = await report?.started();
+    if (currentStatus && currentStatus !== 'running') return;
+    // A stop can race model preparation. Check again once the child is registered.
+    const verifyStarted = async () => {
+      if (report && await report.started() === 'cancelled') {
+        await this.#chatSessionManager?.stopForRoom?.(p.room_id, roomResponderId);
+        await this.#subagentManager?.stopForRoom?.(p.room_id, roomResponderId);
+      }
+    };
     const runProvision = parseRunProvision(p.run_provision);
     // ticket e9d0e8bc: run-lifetime folder lock for a QA/security run. Acquired
     // below (before provisioning) and held until the spawned run subagent's
@@ -5573,6 +5605,7 @@ export class EventDispatcher {
           `Chat room dispatched through Hermes ACP: room=${p.room_id || ''} ` +
           `run=${runId} session=${result.sessionId} stop=${result.stopReason}`,
         );
+        await report?.end(result.stopReason === 'end_turn' ? 'completed' : result.stopReason === 'cancelled' ? 'interrupted' : 'failed', result.stopReason);
         await this.#reportHermesDispatchOutcome(
           'Hermes room dispatch',
           p.room_id,
@@ -5582,6 +5615,7 @@ export class EventDispatcher {
         );
       } catch (err: any) {
         if (p.room_id) await this.#setChatRoomTyping(p.room_id, false, '', roomResponderId).catch(() => {});
+        await report?.end('failed', String(err?.code || '') + ' ' + String(err?.message || ''));
         await this.#reportHermesDispatchFailure(
           'Hermes room dispatch',
           p.room_id,
@@ -5603,6 +5637,7 @@ export class EventDispatcher {
         const result = await this.#chatSessionManager.dispatch({
           roomId: p.room_id,
           agentId: responderAgentId,
+          ...(report ? { onReportEnd: report.end } : {}),
           // 실행 승인(docs/orchestration.md "실행 승인") — 서버가 미션 방에만 싣는다.
           approvalBridge: this.#approvalBridgeFor(p, responderAgentId, runContext),
           senderId: p.sender_id || '',
@@ -5645,6 +5680,7 @@ export class EventDispatcher {
         // history rather than self-referencing the message that triggered it.
         this.#chatSessionManager?.recordRoomMessage(p);
         if (result.dispatched) {
+          if (report) await verifyStarted();
           // The session now owns the run lock; its exit hook releases it.
           runLockTransferred = !!runLock;
           log(
@@ -5726,6 +5762,7 @@ export class EventDispatcher {
           ticketId: '',
           agentId: agentContext?.agent_id || '',
           roomId: p.room_id || '',
+          ...(report ? { onReportEnd: report.end } : {}),
           isActionRoom: !!p.is_action_room,
           agentContext: runContext,
           runtimeProfile,
@@ -5751,6 +5788,7 @@ export class EventDispatcher {
         });
 
         if (result.spawned) {
+          if (report) await verifyStarted();
           // The oneshot now owns the run lock; its exit hook releases it.
           runLockTransferred = !!runLock;
           await this.#setChatRoomTyping(p.room_id, true, 'composing reply', roomResponderId);
@@ -5759,6 +5797,7 @@ export class EventDispatcher {
           );
           return;
         }
+        if (report && result.reason === 'duplicate_chat') return;
         log(
           `Chat room subagent spawn declined (${result.reason}); no further fallback in standalone mode`,
         );
@@ -5767,6 +5806,7 @@ export class EventDispatcher {
       }
     }
 
+    await report?.end('missing');
     log(
       `Chat room message dropped (no delegation path): room=${p.room_id} sender=${p.sender_name || p.sender_id}`,
     );

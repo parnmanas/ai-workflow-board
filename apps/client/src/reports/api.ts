@@ -53,6 +53,8 @@ export const reportsApi = {
     call<ReportAgentChoices>(accountId, `/topics/${id(topicId)}/agent-choices`),
   runNow: (accountId: string | null, topicId: string) =>
     call<ReportSummary>(accountId, `/topics/${id(topicId)}/run`, json('POST')),
+  stopReport: (accountId: string | null, topicId: string, reportId: string) =>
+    call<ReportSummary & { stop_confirmed: boolean }>(accountId, `/topics/${id(topicId)}/reports/${id(reportId)}/stop`, json('POST')),
   listReports: (accountId: string | null, topicId: string, options: { limit?: number; before?: string } = {}) => {
     const qs = new URLSearchParams();
     if (options.limit) qs.set('limit', String(options.limit));

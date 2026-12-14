@@ -1228,6 +1228,10 @@ export class SubagentManager implements SubagentManagerContract {
       // drop-first kill paths (restart_agent / stopForAgent / TTL #sweep) that
       // remove the record first and make the lookup below early-return.
       this.#progressMeta.delete(pid);
+      if (rec0 && rec0.kind !== 'reservation' && rec0.respawnSpec?.onReportEnd && rec0.stopReason !== 'credential_rotation') {
+        const interrupted = signal || rec0.stopReason || this.#map.get(pid) !== rec0;
+        void rec0.respawnSpec.onReportEnd(interrupted ? 'interrupted' : code === 0 ? 'completed' : 'failed', this.#collectTail(rec0));
+      }
       const record = this.#map.get(pid);
       if (!record || record.kind === 'reservation') return;
       const durationSec = Math.round((Date.now() - record.started_at) / 1000);
@@ -1420,7 +1424,7 @@ export class SubagentManager implements SubagentManagerContract {
     // child that DID call send_chat_room_message / report_orchestration_step
     // and then crashed is a post-hoc crash — the deliverable is already in the
     // room — so `chatReplySent` suppresses the warning (commentSent parity).
-    if (!record.captureOutput && record.room_id && !record.ticket_id && !record.chatReplySent) {
+    if (!record.captureOutput && record.room_id && !record.ticket_id && !record.chatReplySent && !record.respawnSpec?.onReportEnd) {
       let body: string | null = null;
       if (code !== 0) {
         const tail = this.#collectTail(record);
@@ -2166,6 +2170,11 @@ export class SubagentManager implements SubagentManagerContract {
       obj = JSON.parse(trimmed);
     } catch {
       return;
+    }
+    // Codex announces a terminal turn before closing stdout. An item failure alone is recoverable.
+    if (record.respawnSpec?.onReportEnd && (obj?.type === 'turn.failed' || obj?.type === 'turn.completed')) {
+      void record.respawnSpec.onReportEnd(obj.type === 'turn.completed' ? 'completed' : 'failed',
+        String(obj.error?.message ?? obj.message ?? ''));
     }
     let ev: CliProgressEvent | null = null;
     try {

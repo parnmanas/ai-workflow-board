@@ -356,6 +356,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   list_report_topics: 'read',
   get_report_topic: 'read',
   update_report_topic: 'non-ticket',
+  stop_report: 'non-ticket',
   list_reports: 'read',
   get_report: 'read',
   submit_report: 'non-ticket',

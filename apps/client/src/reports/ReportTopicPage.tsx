@@ -49,6 +49,8 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
   const [reportsError, setReportsError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const confirm = useConfirm();
   const [details, setDetails] = useState<Record<string, Detail>>({});
 
   const loadTopic = useCallback(async () => {
@@ -146,12 +148,35 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
     }
   };
 
+  const stopWriting = async (reportId: string) => {
+    const ok = await confirm({
+      title: translate('Stop writing this report?'),
+      message: translate('This run will end without saving a report. The next scheduled run is unchanged.'),
+      confirmLabel: translate('Stop writing'),
+      danger: true,
+    });
+    if (!ok) return;
+    setStopping(true);
+    try {
+      const result = await reportsApi.stopReport(currentAccountId, topicId, reportId);
+      if (result.stop_confirmed) showToast(translate('Report stopped'), 'success');
+      else showToast(translate('Report cancelled. The host did not confirm that the writer stopped.'), 'error');
+      notifyReportTopicsChanged();
+    } catch (err) {
+      showToast(reportErrorText(err), 'error');
+    } finally {
+      await Promise.all([loadTopic(), loadReports()]);
+      setStopping(false);
+    }
+  };
+
   const runNow = async () => {
     setStarting(true);
     try {
       const report = await reportsApi.runNow(currentAccountId, topicId);
       setList((current) => ({ rows: [report, ...(current?.rows ?? []).filter((r) => r.id !== report.id)], hasMore: current?.hasMore ?? false }));
-      showToast(translate('Writing a report. You will be notified when it is ready.'), 'success');
+      if (report.status === 'running') showToast(translate('Writing a report. You will be notified when it is ready.'), 'success');
+      if (report.status === 'failed') showToast(report.error || translate('Run failed'), 'error');
       notifyReportTopicsChanged();
       void loadTopic();
     } catch (err) {
@@ -214,9 +239,14 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
         <>
           {/* "Paused" is already in the line under the name; the badge is for a run in progress or one that failed. */}
           {(running || topic.last_status === 'failed') && <StatusBadge tone={status.tone} label={status.label} />}
-          {canEdit && (
-            <button type="button" className="ui-btn ui-btn-primary" onClick={() => { void runNow(); }}
-              disabled={starting || running} title={running ? translate('A report is being written') : undefined}>
+          {canEdit && running && topic.last_report_id && (
+            <button type="button" className="ui-btn rp-danger" disabled={stopping}
+              onClick={() => { void stopWriting(topic.last_report_id!); }}>
+              {stopping ? translate('Stopping…') : translate('Stop writing')}
+            </button>
+          )}
+          {canEdit && !running && (
+            <button type="button" className="ui-btn ui-btn-primary" onClick={() => { void runNow(); }} disabled={starting || stopping}>
               {starting ? translate('Starting…') : translate('Run now')}
             </button>
           )}
@@ -348,6 +378,8 @@ function ReportReader({ topicId, accountId, report, detail, onBack }: {
       </div>
       {report.status === 'running' ? (
         <div className="ui-callout">{translate('The agent is writing this report. It appears here when it is ready.')}</div>
+      ) : report.status === 'cancelled' ? (
+        <div className="ui-callout">{translate('Writing was stopped. The next scheduled run is unchanged.')}</div>
       ) : report.status === 'failed' ? (
         <div className="ui-callout" data-tone="fail">
           <strong>{translate('This run failed.')}</strong> {report.error || translate('No reason was given.')}

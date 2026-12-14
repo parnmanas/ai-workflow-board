@@ -592,6 +592,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         // instruction and tell the subagent to do the work directly. Omit when
         // absent so ordinary chat turns keep the wire byte-for-byte unchanged.
         is_action_room: event.is_action_room ? true : undefined,
+        report_id: event.report_id || undefined,
         // 실행 승인 경로(docs/orchestration.md "실행 승인") — 미션 방·step 방에만. 조건부 생략.
         approval_route: event.approval_route === 'orchestration' ? 'orchestration' : undefined,
         // F-1 (ticket 24694916): structured ticket-action refs. RoomMessagingService

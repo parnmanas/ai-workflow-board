@@ -61,6 +61,11 @@ export class ReportsController {
     return this.reports.runNow(await this.principal(req), id);
   }
 
+  @Post('topics/:id/reports/:reportId/stop')
+  async stopReport(@Param('id') id: string, @Param('reportId') reportId: string, @Req() req: any) {
+    return this.reports.stopReport(await this.principal(req), id, reportId);
+  }
+
   @Get('topics/:id/reports') @Header('Cache-Control', 'no-store')
   async listReports(@Param('id') id: string, @Query() query: any, @Req() req: any) {
     return this.reports.listReports(await this.principal(req), id, { limit: query?.limit, before: query?.before });

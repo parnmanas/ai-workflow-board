@@ -116,6 +116,7 @@ const EXPECTED_TOOLS = [
   'list_report_topics',
   'get_report_topic',
   'update_report_topic',
+  'stop_report',
   'list_reports',
   'get_report',
   'submit_report',

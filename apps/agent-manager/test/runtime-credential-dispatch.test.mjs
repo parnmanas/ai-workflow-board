@@ -45,6 +45,7 @@ beforeEach(() => {
     provisions: [],
     credentialTargets: [],
     chatPosts: [],
+    reportTurns: [],
     comments: [],
     acks: [],
     commandAcks: [],
@@ -85,6 +86,11 @@ beforeEach(() => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       const { status, body } = server.credential;
       return status === 200 ? Response.json(body) : new Response(null, { status });
+    }
+    if (/\/chat-rooms\/[^/]+\/session-status$/.test(u) && method === 'POST') {
+      const body = JSON.parse(init.body);
+      if (body.report_turn) server.reportTurns.push(body);
+      return Response.json({ status: server.reportStatus?.shift() || 'running' });
     }
     if (/\/chat-rooms\/[^/]+\/messages$/.test(u) && method === 'POST') {
       server.chatPosts.push(JSON.parse(init.body));
@@ -350,6 +356,26 @@ function roomEvent(runtimes, overrides = {}) {
     ...overrides,
   });
 }
+
+test('report dispatch binds the writer to the run, skips closed runs and stops a child cancelled during startup', async () => {
+  const { dispatcher, chatSpawns, stops } = host();
+  const runtime = spec('cred-1');
+  const event = id => roomEvent([runtime], { room_id: 'room-' + id, report_id: id, sender_id: 'system', is_action_room: true });
+  server.reportStatus = ['running', 'running', 'failed', 'cancelled', 'running', 'cancelled'];
+  await dispatcher.dispatch('chat_room_message', event('one'));
+  assert.equal(chatSpawns.length, 1);
+  await chatSpawns[0].onReportEnd('completed');
+  assert.deepEqual(server.reportTurns[2], {
+    agent_id: runtimeIdentityKey(runtime), report_turn: { report_id: 'one', status: 'completed' },
+  });
+  await dispatcher.dispatch('chat_room_message', event('two'));
+  assert.equal(chatSpawns.length, 1);
+  await dispatcher.dispatch('chat_room_message', event('three'));
+  assert.equal(chatSpawns.length, 2);
+  assert.deepEqual(stops.map(s => [s.type, s.room, s.agent]), [
+    ['chat', 'room-three', runtimeIdentityKey(runtime)], ['oneshot', 'room-three', runtimeIdentityKey(runtime)],
+  ]);
+});
 
 for (const mode of ['targeted', 'group']) {
   test(`${mode} chat applies the selected credential before its first turn`, async () => {

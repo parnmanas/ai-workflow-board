@@ -11,6 +11,7 @@ import { TicketAttachment } from '../../entities/TicketAttachment';
 import { ActivityLog } from '../../entities/ActivityLog';
 import { AgentApiController } from './agent-api.controller';
 import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
+import { ReportsModule } from '../reports/reports.module';
 import { ChatRoomsModule } from '../chat-rooms/chat-rooms.module';
 import { AgentsModule } from '../agents/agents.module';
 
@@ -22,6 +23,7 @@ import { AgentsModule } from '../agents/agents.module';
   imports: [
     TypeOrmModule.forFeature([Ticket, Comment, ChatRoom, ChatRoomParticipant, ChatRoomMessage, User, UserMention, TicketAttachment, ActivityLog]),
     ChatRoomsModule,
+    ReportsModule,
     // TicketService (ordinary-work / operational fallback tickets).
     AgentsModule,
   ],

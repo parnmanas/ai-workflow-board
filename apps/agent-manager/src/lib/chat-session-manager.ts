@@ -309,6 +309,7 @@ export class ChatSessionManager
       // the run binding in case this dispatch carries updated run identity.
       this.#cancelOrphanSweep(sess);
       if (spec.run) sess._run = spec.run;
+      if (spec.onReportEnd) sess.onReportEnd = spec.onReportEnd;
       // Acceptance criterion: explicit "reused existing pid=…" log so the
       // log stream clearly distinguishes follow-ups from fresh spawns.
       log(
@@ -466,6 +467,7 @@ export class ChatSessionManager
         // ticket 89716f04 — mark one-shot QA/security run sessions so their
         // turn end is swept for orphaned background tasks.
         if (spec.run) spawned._run = spec.run;
+        if (spec.onReportEnd) spawned.onReportEnd = spec.onReportEnd;
         // ticket e9d0e8bc / 9a28bf53: run-lifetime folder-lock release. Fired
         // from the turn-end orphan sweep once the folder is confirmed idle (fast
         // path) and from _onChildExit on process exit (backstop). Set
@@ -495,7 +497,11 @@ export class ChatSessionManager
     if (parsed.isResult) {
       // A persistent CLI can fail a turn without exiting. Waiting for child
       // exit hides API/auth errors until the idle reaper eventually runs.
-      if (parsed.isError === true || parsed.raw?.is_error === true) {
+      if (sess.onReportEnd) {
+        const detail = [parsed.raw?.result, ...(Array.isArray(parsed.raw?.errors) ? parsed.raw.errors : [])].join(' ');
+        const failed = parsed.isError || parsed.raw?.is_error || /you.ve hit your (weekly|session|usage) limit/i.test(detail);
+        void sess.onReportEnd(failed ? 'failed' : 'completed', detail);
+      } else if (parsed.isError === true || parsed.raw?.is_error === true) {
         this.#reportTurnError(sess, parsed);
       }
       this.#progressMeta.delete(sess.pid);
@@ -656,6 +662,10 @@ export class ChatSessionManager
     code: number | null,
     _signal: NodeJS.Signals | null,
   ): Promise<void> {
+    if (sess.onReportEnd && sess.stopReason !== 'credential_rotation') {
+      await sess.onReportEnd(sess.stopReason || _signal ? 'interrupted' : code === 0 ? 'completed' : 'failed',
+        this._collectOutputTail(sess.pid, FALLBACK_MAX_CHARS));
+    }
     // ticket e18be8ff — clear the room's status badge on EVERY exit path
     // (normal reply, idle-reap, unhealthy-kill, keep-alive-ceiling), not just
     // forced termination. Without this a badge showing "keep-alive 잔여 8분"
@@ -731,7 +741,7 @@ export class ChatSessionManager
     // must not fail the run or publish an error from the revoked connection.
     // A superseded step attempt is the same: its room is no longer the step's,
     // and the new attempt already runs in a room of its own.
-    const sent = credentialRotated
+    const sent = !!sess.onReportEnd || credentialRotated
       || sess.turnCount === 0
       || sess.stopReason === 'superseded'
       || this.#chatSent.has(sess.pid)

@@ -50,7 +50,7 @@ export function registerReportTools(server: McpServer, ctx: ToolContext): void {
     }))(extra));
 
   server.tool('list_reports',
-    'Reports of a topic, newest first: status (running|succeeded|failed), title, summary, error, agent and model. Page with before=<created_at of the last row>.' + READ,
+    'Reports of a topic, newest first: status (running|succeeded|failed|cancelled), title, summary, error, agent and model. Page with before=<created_at of the last row>.' + READ,
     { topic_id: uuid, limit: z.number().int().min(1).max(100).optional(), before: z.string().max(40).optional() },
     (args, extra) => call(async (reports, x) => reports.listReports(await principal(reports, x), args.topic_id, args))(extra));
 
@@ -58,6 +58,11 @@ export function registerReportTools(server: McpServer, ctx: ToolContext): void {
     'One report with its full Markdown body and run_timeout_ms. Owners also see last_writer_activity for running and failed reports.' + READ,
     { report_id: uuid },
     (args, extra) => call(async (reports, x) => reports.getReport(await principal(reports, x), args.report_id))(extra));
+
+  server.tool('stop_report',
+    'Cancel a writing run and stop its writer in this room. Requires a full-scope Host key and owner or edit access. Leaves the schedule unchanged.',
+    { topic_id: uuid, report_id: uuid },
+    (args, extra) => call(async (reports, x) => reports.stopReport(await principal(reports, x), args.topic_id, args.report_id))(extra));
 
   server.tool('submit_report',
     'Deliver the report you were asked to write (report_id is in your prompt). Call exactly once: body_markdown is the whole report; title and a 1-3 sentence summary are shown in lists and notifications. Only the agent the run was given to can submit; the owner and shared readers are notified.',

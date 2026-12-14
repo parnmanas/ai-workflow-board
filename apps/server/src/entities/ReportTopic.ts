@@ -82,7 +82,7 @@ export class ReportTopic {
   @Column({ type: 'varchar', nullable: true, default: null })
   last_report_id: string | null;
 
-  /** running | succeeded | failed — the latest run, for menus and lists. */
+  /** running | succeeded | failed | cancelled — the latest run, for menus and lists. */
   @Column({ type: 'varchar', nullable: true, default: null })
   last_status: string | null;
 

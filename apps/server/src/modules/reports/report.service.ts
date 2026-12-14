@@ -26,7 +26,8 @@ import { InstanceQuiesceService } from '../../services/instance-quiesce.service'
 import { LogService } from '../../services/log.service';
 import { UserChannelDispatcherService } from '../../services/notification-providers';
 import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
-import { InstanceRegistryService } from '../agent-manager/instance-registry.service';
+import { AgentManagerCommandService } from '../agent-manager/agent-manager-command.service';
+import { InstanceRegistryService, type InstanceRecord } from '../agent-manager/instance-registry.service';
 import { HostModelsService, type HostModelsView } from '../agent-manager/host-models.service';
 import { effortLevelsFor } from '../agent-manager/host-effort-options';
 import { resolveCallerAccountId } from '../mcp/shared/authz';
@@ -134,10 +135,20 @@ const NOTIFY_TIMEOUT_MS = 15_000;
 // Never copy the manager's raw CLI output into reports or notifications.
 const EXIT_NOTICE = '⚠️ Agent가 응답하지 못했습니다 (cli=';
 function writerExit(content: string) {
-  if (!content.startsWith(EXIT_NOTICE)) return null;
+  const unsaved = /^⚠️ Agent가 AWB 보고 툴\(report_orchestration_step \/ send_chat_room_message\)을 호출하지 않고 종료했습니다 \(cli=([\w-]+), exit code 0\)\./.exec(content);
+  if (unsaved || content === '⚠️ Agent가 응답하지 못했습니다 (출력 없음).') {
+    return { cli: unsaved?.[1] ?? '', code: unsaved ? '0' : null, reason: 'no submission', auth: null, reset: null };
+  }
+  if (content.startsWith('⚠️ **Hermes 런타임 실행 실패** (')) {
+    return { cli: 'hermes', code: null, reason: 'runtime error', auth: null, reset: null };
+  }
+  // Persistent CLI failures are reported at the result boundary, before process exit.
+  const turn = /^⚠️ Agent 실행 턴이 실패했습니다 \(cli=([\w-]+)\)\./.exec(content);
+  if (!turn && !content.startsWith(EXIT_NOTICE)) return null;
   const match = /^([\w-]+), exit code ([1-9]\d{0,2})\)\./.exec(content.slice(EXIT_NOTICE.length));
-  if (!match) return null;
-  const [, cli, code] = match;
+  if (!turn && !match) return null;
+  const cli = turn?.[1] ?? match![1];
+  const code = match?.[2] ?? null;
   let reason = '';
   if (/usage limit|session limit|rate limit|quota exceeded|insufficient_quota|too many requests|weekly limit|\b429\b/i.test(content)) reason = 'usage or rate limit';
   else if (/unauthorized|forbidden|authentication failed|not logged in|login required|invalid api key|missing.{0,30}api key|refresh token|please (?:run .{0,20})?login|\b(?:401|403)\b/i.test(content)) reason = 'authentication or access error';
@@ -145,7 +156,40 @@ function writerExit(content: string) {
   else if (/model.{0,100}(?:not supported|not found|not available|does not exist)|unsupported model/i.test(content)) reason = 'model unavailable';
   else if (/not inside a trusted directory|not a git repository/i.test(content)) reason = 'untrusted working directory';
   else if (/connection refused|stream disconnected|connection reset|error sending request|failed to connect/i.test(content)) reason = 'connection error';
-  return { cli, code, reason };
+  // Only fixed labels may leave the private room. No CLI tail or credential identifier.
+  const auth = /refresh_token_reused|refresh token.{0,60}(?:already|reused)/i.test(content) ? 'refresh_token_reused'
+    : /invalid_grant/i.test(content) ? 'invalid_grant'
+    : /token_expired|(?:credential|token|session).{0,40}expired/i.test(content) ? 'expired'
+    : /invalidated|revoked|deactivated/i.test(content) ? 'revoked'
+    : /missing bearer|no api key|missing.{0,30}api key|not logged in|login required/i.test(content) ? 'missing_login'
+    : /(?:incorrect|invalid).api.key|invalid authentication/i.test(content) ? 'invalid_key'
+    : /\b403\b|forbidden|permission denied/i.test(content) ? 'access_denied'
+    : /\b401\b|unauthorized/i.test(content) ? 'unauthorized' : null;
+  if (auth && !reason) reason = 'authentication or access error';
+  const reset = /resets?\s+((?:[A-Za-z]{3,9} \d{1,2},? |\d{1,2}\/\d{1,2} )?\d{1,2}:\d{2}(?:am|pm)?(?: \([A-Za-z_]+\/[A-Za-z_]+\))?)/i.exec(content)?.[1];
+  return { cli, code, reason, auth, reset };
+}
+
+function turnFailure(status: unknown, reset: unknown, writer: string, cli: string): string | null {
+  const when = typeof reset === 'string' && /^(?:[A-Za-z]{3,9} \d{1,2},? |\d{1,2}\/\d{1,2} )?\d{1,2}:\d{2}(?:am|pm)?(?: \([A-Za-z_]+\/[A-Za-z_]+\))?$/i.test(reset) ? ` · 초기화 시각 ${reset}` : '';
+  switch (status) {
+    case 'completed': return '작성 에이전트가 결과를 저장하지 않고 끝났습니다.';
+    case 'usage_limit': return `${cli} 사용 한도에 도달했습니다${when} (${writer}).`;
+    case 'auth_failure': return `작성 에이전트 인증 또는 접근 오류 (${writer}).`;
+    case 'interrupted': return `작성 세션이 중단됐습니다 (${writer}).`;
+    case 'missing': return `작성 세션을 찾거나 시작할 수 없습니다 (${writer}).`;
+    case 'acp_internal_error': return `작성 에이전트 요청 실패 (ACP -32603, ${writer}).`;
+    case 'acp_request_error': return `작성 에이전트 요청 실패 (ACP -32003, ${writer}).`;
+    case 'failed': return `작성 에이전트 실행 오류 (${writer}).`;
+    default: return null;
+  }
+}
+
+function exitMessage(run: Report, exit: NonNullable<ReturnType<typeof writerExit>>) {
+  if (exit.reason === 'no submission') return turnFailure('completed', null, run.agent_label, exit.cli)!;
+  if (exit.reason === 'usage or rate limit') return turnFailure('usage_limit', exit.reset, run.agent_label, exit.cli)!;
+  if (!exit.code) return turnFailure(exit.reason === 'authentication or access error' ? 'auth_failure' : 'failed', null, run.agent_label, exit.cli)!;
+  return `The ${exit.cli} writer (${run.agent_label}) exited before submitting the report (exit code ${exit.code}${exit.reason ? ', ' + exit.reason : ''}).`;
 }
 
 function timeoutMinutes(value: unknown): number | null {
@@ -204,6 +248,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     private readonly connectivity: AgentConnectivityRegistry,
     private readonly logService: LogService,
     private readonly instanceQuiesce: InstanceQuiesceService,
+    private readonly commands: AgentManagerCommandService,
     @Optional() private readonly notifications?: UserChannelDispatcherService,
     @Optional() private readonly instances?: InstanceRegistryService,
     @Optional() private readonly hostModels?: HostModelsService,
@@ -215,7 +260,41 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
   private get rooms() { return this.ds.getRepository(ChatRoom); }
   private get participants() { return this.ds.getRepository(ChatRoomParticipant); }
 
+  // Older managers still post terminal chat notices without a structured turn event.
+  private readonly writerNotice = (message: ChatRoomMessage) => {
+    if (message.sender_type !== 'agent' || message.type !== 'message' || !message.content?.startsWith('⚠️ ')) return;
+    if (!message.sender_id || !message.account_id || !isUuid(message.room_id)) return;
+    const exit = writerExit(message.content);
+    if (!exit) return;
+    void this.closeWriterNotice(message, exit).catch(e => this.logService.warn('Reports', 'writer notice failed', { err: String(e) }));
+  };
+
+  private async closeWriterNotice(message: ChatRoomMessage, exit: NonNullable<ReturnType<typeof writerExit>>) {
+    const run = await this.reports.findOneBy({
+      status: 'running', room_id: message.room_id, account_id: message.account_id, agent_id: message.sender_id,
+    });
+    if (run) await this.closeRun(run.id, 'failed', { error: exitMessage(run, exit) });
+  }
+
+  private readonly managerChanged = ({ action, instance }: { action: string; instance: InstanceRecord }) => {
+    if (action !== 'registered' || instance.mode !== 'manager' || !instance.account_id) return;
+    void this.checkRestart(instance).catch(e => this.logService.warn('Reports', 'manager restart check failed', { err: String(e) }));
+  };
+
+  private async checkRestart(instance: InstanceRecord) {
+    const runs = await this.reports.findBy({ status: 'running', account_id: instance.account_id!, manager_instance_id: Not(instance.instance_id) });
+    for (const run of runs) {
+      const host = parseRuntimeSpec(run.agent_runtime)?.manager_agent_id;
+      // A temporary disconnect, a server restart, or a missing legacy instance id proves nothing.
+      if (!host || !run.manager_instance_id || (host !== instance.host_id && host !== instance.agent_id)) continue;
+      if (this.commands.resolveLiveManagerInstance(host)?.instance_id !== instance.instance_id) continue;
+      await this.closeRun(run.id, 'failed', { error: '작성 중 Agent Manager가 재시작되어 세션이 중단됐습니다.' });
+    }
+  }
+
   onModuleInit(): void {
+    activityEvents.on('agent_instance_update', this.managerChanged);
+    activityEvents.on('chat_room_message', this.writerNotice);
     if (!this.enabled) {
       this.logService.info('Reports', 'scheduler disabled via REPORT_SCHEDULER_ENABLED=false');
       return;
@@ -227,6 +306,8 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    activityEvents.off('agent_instance_update', this.managerChanged);
+    activityEvents.off('chat_room_message', this.writerNotice);
     if (this.tickHandle) clearInterval(this.tickHandle);
     this.tickHandle = null;
   }
@@ -337,6 +418,8 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       agent_label: r.agent_label,
       model: r.model,
       run_timeout_ms: r.run_timeout_ms,
+      cancelled_by: r.cancelled_by,
+      cancelled_at: r.status === 'cancelled' ? iso(r.finished_at) : null,
       started_at: iso(r.started_at),
       finished_at: iso(r.finished_at),
       created_at: iso(r.created_at),
@@ -737,6 +820,8 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
         warning: /^_?⚠/.test(last.content),
         cli_exit_code: exit?.code ?? null,
         cli_failure: exit?.reason || null,
+        auth_error: exit?.auth ?? null,
+        credential_source: parseRuntimeSpec(report.agent_runtime)?.credential_id ? 'selected' : 'host_default',
         last_search_at: iso(progress.find(row => /웹 검색|WebSearch/.test(row.content))?.created_at),
         last_submission_at: iso(progress.find(row => /submit\\?_report/.test(row.content))?.created_at),
       } : null,
@@ -805,8 +890,9 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
           room_id: room.id, participant_type: 'user', participant_id: 'system', last_read_at: joinedAt, left_at: null,
         }),
       ]);
-      await this.reports.update({ id: report.id }, { room_id: room.id });
-      await this.messaging.sendMessage(room.id, topic.account_id, 'user', 'system', 'Reports', prompt, undefined, undefined, 'message', { bypassContentLimit: true });
+      const linked = await this.reports.update({ id: report.id, status: 'running' }, { room_id: room.id });
+      if (!linked.affected) return this.reports.findOneByOrFail({ id: report.id });
+      await this.messaging.sendMessage(room.id, topic.account_id, 'user', 'system', 'Reports', prompt, undefined, undefined, 'message', { bypassContentLimit: true, reportId: report.id });
       this.logService.info('Reports', 'report run dispatched', { topic_id: topic.id, report_id: report.id, room_id: room.id, trigger });
     } catch (e: any) {
       const message = String(e?.message || e).slice(0, REASON_MAX);
@@ -824,6 +910,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       topic_id: topic.id,
       account_id: topic.account_id,
       status: 'running',
+      manager_instance_id: spec ? this.commands.resolveLiveManagerInstance(spec.manager_agent_id)?.instance_id ?? null : null,
       trigger_type: trigger,
       triggered_by: triggeredBy || 'system',
       title: '',
@@ -868,14 +955,14 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     for (const run of runs) if (run.room_id) rooms.set(run.room_id, run);
     if (!rooms.size) return failures;
     const notices = await this.ds.getRepository(ChatRoomMessage).find({
-      where: { room_id: In([...rooms.keys()]), sender_type: 'agent', type: 'message', content: Like(EXIT_NOTICE + '%') },
+      where: { room_id: In([...rooms.keys()]), sender_type: 'agent', type: 'message', content: Like('⚠️ %') },
       select: ['room_id', 'account_id', 'sender_id', 'content'],
     });
     for (const notice of notices) {
       const run = rooms.get(notice.room_id);
       if (!run || run.account_id !== notice.account_id || run.agent_id !== notice.sender_id) continue;
       const exit = writerExit(notice.content);
-      if (exit) failures.set(run.id, `The ${exit.cli} writer exited before submitting the report (exit code ${exit.code}${exit.reason ? ', ' + exit.reason : ''}).`);
+      if (exit) failures.set(run.id, exitMessage(run, exit));
     }
     return failures;
   }
@@ -899,8 +986,8 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
    */
   private async closeRun(
     reportId: string,
-    status: 'succeeded' | 'failed',
-    fields: { title?: string; summary?: string; body?: string; model?: string; error?: string },
+    status: 'succeeded' | 'failed' | 'cancelled',
+    fields: { cancelled_by?: string; title?: string; summary?: string; body?: string; model?: string; error?: string },
   ): Promise<Report | null> {
     const finishedAt = new Date();
     const result = await this.reports.update(
@@ -913,8 +1000,38 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     await this.topics.update({ id: report.topic_id, last_report_id: report.id }, { last_status: status });
     await this.flush();
     const topic = await this.topics.findOne({ where: { id: report.topic_id } });
-    if (topic) await this.notifyOutcome(topic, report);
+    if (topic && status === 'cancelled') await this.emitToReaders(topic, { action: 'report_finished', report_id: report.id });
+    else if (topic) await this.notifyOutcome(topic, report);
     return report;
+  }
+
+  async stopReport(p: ReportPrincipal, topicId: string, reportId: string) {
+    const { topic, access } = await this.requireTopic(p, topicId, 'edit');
+    const run = isUuid(reportId) ? await this.reports.findOneBy({ id: reportId, topic_id: topic.id, account_id: topic.account_id }) : null;
+    if (!run) throw new ReportError(404, 'report not found');
+    // Win the same guarded transition as submit_report before signalling the process.
+    const closed = await this.closeRun(run.id, 'cancelled', { cancelled_by: p.actorId });
+    if (!closed) throw new ReportError(409, 'This report is no longer being written.');
+    const spec = parseRuntimeSpec(closed.agent_runtime);
+    const stopped = closed.room_id && spec
+      ? await this.commands.stopChatSession(spec.manager_agent_id, {
+          agent_id: closed.agent_id, room_id: closed.room_id,
+        }, { accountId: closed.account_id, issuedBy: p.actorId, waitForAckMs: 5000 })
+      : null;
+    return { ...this.reportView(closed, access, false), stop_confirmed: !closed.room_id || !!stopped?.ok };
+  }
+
+  /** Host session-status event. Submissions, manual stops and duplicate end events all race on status=running. */
+  async writerTurn(hostId: string, accountId: string, roomId: string, agentId: string, event: any) {
+    if (!hostId || !accountId || typeof agentId !== 'string' || !agentId || !isUuid(event?.report_id) || !isUuid(roomId)) return null;
+    const run = await this.reports.findOneBy({ id: event.report_id, room_id: roomId, account_id: accountId, agent_id: agentId });
+    const spec = parseRuntimeSpec(run?.agent_runtime);
+    if (!run || !spec || spec.manager_agent_id !== hostId) return null;
+    if (run.status !== 'running' || event.status === 'started') return { status: run.status };
+    const error = turnFailure(event.status, event.reset, run.agent_label, spec.cli);
+    if (!error) return null;
+    const closed = await this.closeRun(run.id, 'failed', { error });
+    return { status: closed?.status ?? (await this.reports.findOneBy({ id: run.id }))?.status };
   }
 
   /** The writer agent hands the report back (MCP submit_report). */
@@ -980,7 +1097,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       // Apply the batch limit after checking each deadline. Older long runs must not hide shorter ones.
       const running = await this.reports.find({
         where: { status: 'running' },
-        select: ['id', 'started_at', 'created_at', 'run_timeout_ms', 'room_id', 'account_id', 'agent_id'],
+        select: ['id', 'started_at', 'created_at', 'run_timeout_ms', 'room_id', 'account_id', 'agent_id', 'agent_label'],
         order: { started_at: 'ASC' },
       });
       const failures = await this.writerFailures(running);

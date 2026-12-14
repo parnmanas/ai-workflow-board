@@ -36,7 +36,7 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 | --- | :---: | :---: | :---: | :---: |
 | 메뉴에 보임 · 설정과 레포트 읽기 | ✓ | ✓ | ✓ | ✗ (404) |
 | 이름 · 지시 · 주기 · 작성 제한 시간 바꾸기, 일시 중지 · 다시 시작 | ✓ | ✓ | ✗ (403) | ✗ |
-| 지금 실행 | ✓ | ✓ | ✗ | ✗ |
+| 지금 실행 · 작성 중지 | ✓ | ✓ | ✗ | ✗ |
 | 작성 에이전트의 CLI · 모델 · Effort 바꾸기 | ✓ | ✓ | ✗ | ✗ |
 | 작성 에이전트 전체 바꾸기(Runtime Host · 폴더 · 로그인 · 권한) | ✓ | ✗ | ✗ | ✗ |
 | 공유 관리 · 주제 삭제 | ✓ | ✗ | ✗ | ✗ |
@@ -66,6 +66,28 @@ AWB에 저장하고 읽는 사람에게 알린다. 화면은 비서(Assistant) �
 수동 실행과 예약 실행 모두 시작 시점에 적용한 값을 `reports.run_timeout_ms`로 저장하고 작성자에게 마감 시각을 알린다.
 주제 설정이나 서버 기본값을 바꿔도 이미 시작한 실행은 저장된 시간을 쓴다. 배포 전에 시작해 저장된 값이 없는 실행에는
 서버 기본값을 적용한다. 정기 점검과 같은 주제의 재실행은 동일한 기준으로 시간 초과를 판단하고 실패 사유에 적용 시간을 표시한다.
+
+## 작성 중지와 턴 종료
+
+소유자와 편집자는 주제 상단의 **작성 중지**를 누르고 확인해 현재 실행 하나만 취소할 수 있다.
+서버는 제출과 같은 `status = 'running'` 조건으로 상태를 `cancelled`로 바꾼다. `cancelled_by`는 사용자 또는
+MCP 호출자의 실행 신원이고 `finished_at`이 중지 시각이다. 응답의 `cancelled_at`에도 같은 시각이 들어간다.
+취소된 실행의 뒤늦은 제출은 409다. 다음 예약 시각은 유지한다.
+
+서버는 실행 당시의 Host, 작성자, 실행 방으로 `stop_chat_session`을 보내 지속 세션, 단발 프로세스 또는 ACP 실행을 멈춘다.
+응답의 `stop_confirmed`가 false이면 서버가 취소를 기록했지만 호스트에서 중지를 확인하지 못했다.
+매니저는 실행을 준비하던 중 중지가 들어온 경우 프로세스 등록 직후에도 취소 상태를 확인한다.
+
+- 실행 방을 여는 시스템 메시지의 `chat_room_message`에만 `report_id`가 있다. 매니저가
+  `POST /api/agent/chat-rooms/:roomId/session-status`로 `agent_id`와 `report_turn { report_id, status, reset? }`를 보낸다.
+  서버는 호출 Host, 계정, 실행 방, 작성자, 레포트가 모두 일치하는지 검사한다.
+- `started`는 현재 상태를 확인한다. 턴이 정상 종료돼도 `submit_report` 없이 작성 중이면 즉시 실패한다.
+  한도, 인증 오류, 중단, 세션 없음도 종료 이벤트에서 처리한다. 한도 초기화 시각은 CLI가 알려 준 경우만 표시한다.
+  이미 제출하거나 중지한 실행은 바꾸지 않는다.
+- 같은 Host에 새 매니저 인스턴스가 등록되면 이전 인스턴스에서 시작한 실행만 중단으로 처리한다.
+  연결이 잠시 끊기거나 같은 인스턴스가 다시 등록된 경우에는 유지한다.
+  이전 매니저의 CLI 종료 오류와 턴 실패 안내도 실행 방 메시지 이벤트에서 처리한다.
+  종료 신호가 유실되면 정기 점검과 작성 제한 시간이 남은 실행을 정리한다.
 
 ## 주기
 
@@ -206,7 +228,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
    “직접 하라”는 지시를 받는 방(`is_action_room`: mail · business · report)이다.
 4. 에이전트는 AWB MCP `submit_report`(본문 · 제목 · 요약 · 모델)로 제출하거나 `fail_report`(사유)로 실패를 알린다. 방에 쓴 글은
    레포트가 아니다.
-5. 제출 · 실패 · 시간 초과는 모두 `status = 'running'` 조건부 갱신이라 한 번만 닫힌다. 닫힌 뒤 알림을 보낸다.
+5. 제출 · 작성 중지 · 실패 · 시간 초과는 모두 `status = 'running'` 조건부 갱신이라 한 번만 닫힌다. 닫힌 뒤 알림을 보낸다.
 
 - **프롬프트**(`report-prompt.ts`): 주제 · 실행 종류 · 그 시간대의 현재 시각 · 주기 · 소유자, 소유자의 지시, 직전 완성 레포트의
   제목 · 날짜 · 요약(없으면 본문 앞 1,500자)과 “달라진 점을 써라”, 그 전 레포트 목록(`get_report` · `list_reports` 로 읽을 수
@@ -216,7 +238,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
   기다리지 않는다). 보고가 없으면(오프라인 · 구버전 매니저) 막지 않는다.
 - **Host 오프라인**: 지금 실행은 409(`host_offline`, 행을 만들지 않음). 예약 실행은 10분까지 기다렸다가 실패 행
   (“Runtime Host was offline”)을 남긴다.
-- 작성 CLI가 0이 아닌 코드로 종료해 매니저가 실행 방에 종료 안내를 남기면 다음 점검 또는 수동 재실행에서 실패로 닫는다.
+- 작성 CLI가 0이 아닌 코드로 종료해 매니저가 실행 방에 종료 안내를 남기면 즉시 실패로 닫는다. 놓친 안내는 다음 점검 또는 수동 재실행에서 처리한다.
   계정, 실행 방, 지정 작성자가 일치하는 종료 안내만 인정한다. 개별 도구의 진행 경고는 무시한다.
   종료 코드와 식별 가능한 오류 유형만 표시하며 CLI 출력 원문은 레포트와 알림에 넣지 않는다.
 - **실패와 재시도**: 실패는 사유와 함께 행으로 남고, 다음 주기에 다시 돈다(즉시 재시도하지 않는다).
@@ -230,7 +252,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | --- | --- |
 | `report_topics` | `account_id`, `owner_user_id`, `name`(120자), `instructions`(20,000자), `schedule_kind`, `cron`, `timezone`, `agent_runtime`(RuntimeSpec), `run_timeout_minutes`, `enabled`, `next_run_at`, `last_run_at`, `last_status`, `last_report_id`, 만든 · 고친 사람 |
 | `report_topic_shares` | `topic_id`, `user_id`(주제마다 유일), `permission`(`view` \| `edit`), `created_by` |
-| `reports` | `topic_id`, `account_id`, `status`(`running` \| `succeeded` \| `failed`), `trigger_type`(`schedule` \| `manual`), `triggered_by`, `title`, `summary`, `body`(Markdown, 500,000자), `error`, `agent_label`, `agent_runtime`, `agent_id`, `model`, `room_id`, `run_timeout_ms`, `started_at`, `finished_at` |
+| `reports` | `topic_id`, `account_id`, `status`(`running` \| `succeeded` \| `failed` \| `cancelled`), `cancelled_by`, `manager_instance_id`, `trigger_type`(`schedule` \| `manual`), `triggered_by`, `title`, `summary`, `body`(Markdown, 500,000자), `error`, `agent_label`, `agent_runtime`, `agent_id`, `model`, `room_id`, `run_timeout_ms`, `started_at`, `finished_at` |
 | `report_conversations` | `topic_id`, `report_id`, `user_id`(레포트 · 사용자마다 유일), `account_id`(답하는 에이전트의 계정), `room_id`, `agent_label`, `agent_runtime`, `agent_id` — [대화 저장](#대화-저장) |
 
 - 두 제한 시간 열은 모두 nullable이며 TypeORM이 부팅할 때 추가한다. 인덱스는 엔티티에 선언했고 네 엔티티 모두 `MIGRATION_ENTITY_ORDER` 에 있다.
@@ -241,6 +263,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | 결과 | 소유자 | 공유받은 사용자 |
 | --- | --- | --- |
 | 완성 | 앱 알림 + 외부 채널 | 앱 알림 + 외부 채널 |
+| 작성 중지 | 목록 갱신 | 목록 갱신 |
 | 실패 | 앱 알림 + 외부 채널(사유 포함) | 목록만 갱신(조용한 `report_finished`) |
 
 - 앱 안: SSE `report_update`(사용자 범위 — `user_id` 만 있고 `account_id` 가 없다. 공유받은 사람은 소유자 계정에 접근할 수 없기
@@ -262,6 +285,7 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | `GET /topics/:id/agent-choices` | 편집 | 작성 에이전트 호스트의 CLI · 모델 · Effort 목록 `{ host, clis, models, current }` |
 | `DELETE /topics/:id` | 소유자 | 레포트 · 공유와 함께 삭제 |
 | `POST /topics/:id/run` | 편집 | 지금 실행 → `running` 레포트 |
+| `POST /topics/:id/reports/:reportId/stop` | 편집 | 현재 실행 중지 |
 | `GET /topics/:id/reports?limit=&before=` | 보기 | 최신순, 본문 없음 `{ reports, has_more }`. `before` 는 `created_at` |
 | `GET /topics/:id/reports/:reportId` | 보기 | 본문 포함 |
 | `GET /topics/:id/shares` | 소유자 | 공유 목록 |
@@ -288,16 +312,17 @@ Host 의 에이전트**와 이야기한다(처음 한 번 고르면 그 주제�
 | `update_report_topic` | `topic_id`로 지정한 주제의 `run_timeout_minutes`만 변경 | full 범위 Host 키와 소유자 또는 편집 권한 |
 | `list_reports` | 주제의 레포트(본문 없음) | 보기 |
 | `get_report` | 레포트 하나(본문 포함) | 보기 |
+| `stop_report` | `topic_id`와 `report_id`로 지정한 실행의 작성 중지 | full 범위 Host 키와 소유자 또는 편집 권한 |
 | `submit_report` | 작성 중인 레포트 제출(제목 · 요약 · 본문 · 모델) | **그 실행에 지정된 에이전트만**, 실행 중일 때 한 번 |
 | `fail_report` | 작성 중인 레포트를 사유와 함께 실패로 | 같음 |
 
 - 에이전트의 주체는 키의 계정과 그 계정의 사용자다. OAuth(ChatGPT · Claude 앱) 연결은 계정 소유자일 때만 읽을 수 있고,
   제출 · 실패는 할 수 없다.
 - 작성 중이거나 실패한 레포트의 상세 조회(REST와 `get_report`)에는 소유자에게만 `last_writer_activity`가 있다.
-  실행 방의 최근 작성자 메시지 최대 50개에서 마지막 활동 시각과 유형, 경고 여부, CLI 종료 코드와 검색·제출 도구의 진행 표시 시각을
+  작성 당시 자격 증명 선택 여부를 표시한다. 실행 방의 최근 작성자 메시지 최대 50개에서 마지막 활동 시각과 유형, 경고 여부, CLI 종료 코드와 검색·제출 도구의 진행 표시 시각을
   추린다. 대화 내용과 도구 인자는 노출하지 않는다. 진행 표시에는 횟수 제한이 있어 기록이 없어도 중단을 단정할 수 없다.
-- 도구 권한 등급은 `update_report_topic`만 `full`이고 나머지는 `caller`(`tool-authz-gate.ts`)이고, 계정 앱 접근 규칙은 읽기만 허용한다(`account-app-access.ts`).
-  `submit_report` · `fail_report` 는 compact 프로필에 있다. 매니저의 티켓 참조 분류: 읽기 4개는 `read`, 제한 시간 변경 · 제출 · 실패는 `non-ticket`.
+- 도구 권한 등급은 `update_report_topic`과 `stop_report`는 `full`이고 나머지는 `caller`(`tool-authz-gate.ts`)이고, 계정 앱 접근 규칙은 읽기만 허용한다(`account-app-access.ts`).
+  `submit_report` · `fail_report` 는 compact 프로필에 있다. 매니저의 티켓 참조 분류: 읽기 4개는 `read`, 제한 시간 변경 · 작성 중지 · 제출 · 실패는 `non-ticket`.
 
 ## 검사
 

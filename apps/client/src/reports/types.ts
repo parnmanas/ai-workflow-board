@@ -4,7 +4,7 @@ import type { HostModelsView } from '../cli/hostModels';
 
 export type ReportAccess = 'owner' | 'edit' | 'view';
 export type ReportScheduleKind = 'daily' | 'weekly' | 'monthly' | 'cron';
-export type ReportStatus = 'running' | 'succeeded' | 'failed';
+export type ReportStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface ReportSchedule {
   kind: ReportScheduleKind;
@@ -55,6 +55,8 @@ export interface ReportSummary {
   agent_label: string;
   model: string;
   run_timeout_ms: number | null;
+  cancelled_by: string | null;
+  cancelled_at: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string | null;

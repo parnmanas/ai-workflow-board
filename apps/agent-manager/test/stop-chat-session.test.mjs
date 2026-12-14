@@ -148,3 +148,27 @@ test('stop_chat_session without a room is an error, not a wider stop', async () 
   assert.equal(ack.status, 'error');
   assert.match(ack.detail, /room_id is required/);
 });
+
+test('a report closes once at the persistent turn boundary and sends only a safe failure category', async () => {
+  const { reportTurn, reportOutcome } = await import('../dist/lib/report-turn.js');
+  const mgr = new ChatSessionManager(config());
+  const session = chatSession(4_190_005, 'room-report', 'rt-writer');
+  const events = [];
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /room-report\/session-status$/);
+    events.push(JSON.parse(init.body));
+    return new Response('{"status":"failed"}');
+  };
+  session.onReportEnd = reportTurn(config(), 'room-report', 'rt-writer', 'one').end;
+  mgr._onStdoutParsed(session, { isResult: true, isError: true, raw: { result: "You've hit your weekly limit · resets 12/16 09:00 private" } }, '');
+  await session.onReportEnd('completed');
+  assert.deepEqual(events, [{ agent_id: 'rt-writer', report_turn: { report_id: 'one', status: 'usage_limit', reset: '12/16 09:00' } }]);
+  for (const code of ['-32603', '-32003']) {
+    assert.equal(reportOutcome('failed', code + ' usage limit').status, 'usage_limit');
+    assert.match(reportOutcome('failed', code).status, /^acp_/);
+  }
+  assert.equal(reportOutcome('failed', '401 Unauthorized').status, 'auth_failure');
+  assert.equal(reportOutcome('failed', 'session_not_found').status, 'missing');
+  assert.equal(reportOutcome('failed', 'acp_closed').status, 'interrupted');
+  assert.equal(reportOutcome('completed').status, 'completed');
+});

@@ -541,6 +541,101 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   const activity = (await writerMcp.callTool('get_report', { report_id: dead.id })).last_writer_activity;
   assert.equal(activity.cli_exit_code, '1');
   assert.equal(activity.cli_failure, 'authentication or access error');
+  assert.equal(activity.auth_error, 'unauthorized');
+  // Only editors may cancel, and cancellation races late delivery on the same row.
+  const nextRun = () => topicRepo.findOneBy({ id: topic.id }).then(t => t.next_run_at.toISOString());
+  const beforeStop = await nextRun();
+  const start = async () => {
+    const result = await api(owner, `/topics/${topic.id}/run`, { method: 'POST' });
+    assert.equal(result.status, 201);
+    return result.body;
+  };
+  const cancel = (user, id) => api(user, `/topics/${topic.id}/reports/${id}/stop`, { method: 'POST' });
+  const dispatches = [];
+  const capture = event => dispatches.push(event);
+  activityEvents.on('chat_room_message', capture);
+  const legacy = await start();
+  activityEvents.off('chat_room_message', capture);
+  assert.ok(dispatches.some(event => event.report_id === legacy.id && event.room_id === legacy.room_id && event.sender_id === 'system'));
+  await app.get(RoomMessagingService).sendMessage(legacy.room_id, ownerAcc.id, 'agent', writer.id, 'Writer',
+    "⚠️ Agent 실행 턴이 실패했습니다 (cli=claude). You've hit your weekly limit · resets 12/16 09:00");
+  for (let i = 0; i < 80 && (await runs.findOneBy({ id: legacy.id })).status === 'running'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.match((await runs.findOneBy({ id: legacy.id })).error, /사용 한도.*12\/16 09:00/);
+  const calls = [];
+  const stopCommand = t.mock.method(service.commands, 'stopChatSession', async (...args) => {
+    calls.push(args);
+    return { ok: true, reason: 'stopped' };
+  });
+  const writing = await start();
+  assert.equal((await cancel(viewer, writing.id)).status, 403);
+  assert.equal((await cancel(stranger, writing.id)).status, 404);
+  const stopArgs = { topic_id: topic.id, report_id: writing.id };
+  assert.equal(TOOL_AUTHZ_TABLE.stop_report, 'full');
+  assert.equal((await viewerMcp.callTool('stop_report', stopArgs)).isError, true);
+  assert.equal(calls.length, 0);
+  const cancelled = await cancel(editor, writing.id);
+  assert.equal(cancelled.body.status, 'cancelled');
+  assert.equal(cancelled.body.cancelled_by, editor.id);
+  assert.equal(cancelled.body.cancelled_at, cancelled.body.finished_at);
+  assert.ok(cancelled.body.cancelled_at && cancelled.body.stop_confirmed);
+  assert.equal(calls[0][0], hostId);
+  assert.deepEqual(calls[0][1], { room_id: writing.room_id, agent_id: writer.id });
+  assert.equal(calls[0][2].accountId, ownerAcc.id);
+  assert.equal((await cancel(owner, writing.id)).status, 409);
+  assert.equal(calls.length, 1);
+  const late = await writerMcp.callTool('submit_report', { report_id: writing.id, body_markdown: 'late' });
+  assert.equal(late.isError, true);
+  assert.match(JSON.stringify(late.error), /already cancelled/);
+  assert.equal((await runs.findOneBy({ id: writing.id })).body, '');
+  assert.equal(await nextRun(), beforeStop);
+  assert.equal((await topicRepo.findOneBy({ id: topic.id })).last_status, 'cancelled');
+  const againWriting = await start();
+  const viaMcp = await editorMcp.callTool('stop_report', { ...stopArgs, report_id: againWriting.id });
+  assert.equal(viaMcp.status, 'cancelled');
+  assert.ok(viaMcp.cancelled_by);
+  stopCommand.mock.restore();
+
+  // Real manager HTTP status ingress. No scheduler tick anywhere in these cases.
+  const hostKey = await createApiKey(app, token, hostId, { accountId: ownerAcc.id, label: 'report-host' });
+  const wrongHost = await createApiKey(app, token, colleague.id, { accountId: ownerAcc.id, label: 'other-host' });
+  const turn = (run, status, key = hostKey) => fetch(`${base}/api/agent/chat-rooms/${run.room_id}/session-status`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Key': key.raw_key },
+    body: JSON.stringify({ agent_id: writer.id, report_turn: { report_id: run.id, status, reset: '12/16 09:00' } }),
+  });
+  assert.equal((await (await turn(writing, 'completed')).json()).status, 'cancelled');
+  for (const [status, expected] of [
+    ['usage_limit', /사용 한도.*12\/16 09:00/], ['failed', /실행 오류/], ['auth_failure', /인증/],
+    ['interrupted', /중단/], ['missing', /찾거나 시작/], ['completed', /저장하지 않고/],
+    ['acp_internal_error', /-32603/], ['acp_request_error', /-32003/],
+  ]) {
+    const run = await start();
+    assert.equal((await turn(run, status, wrongHost)).status, 403);
+    assert.equal((await (await turn(run, 'started')).json()).status, 'running');
+    assert.equal((await turn(run, status)).status, 201);
+    const row = await runs.findOneBy({ id: run.id });
+    assert.equal(row.status, 'failed');
+    assert.match(row.error, expected);
+    assert.equal((await topicRepo.findOneBy({ id: topic.id })).last_status, 'failed');
+    await turn(run, 'completed');
+    assert.equal((await runs.findOneBy({ id: run.id })).error, row.error);
+  }
+  const current = { mode: 'manager', account_id: ownerAcc.id, agent_id: hostId, instance_id: randomUUID() };
+  const instance = t.mock.method(service.commands, 'resolveLiveManagerInstance', () => current);
+  const interrupted = await start();
+  const registration = () => activityEvents.emit('agent_instance_update', { action: 'registered', instance: { ...current } });
+  registration();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal((await runs.findOneBy({ id: interrupted.id })).status, 'running', 'a reconnect is not a restart');
+  current.instance_id = randomUUID();
+  registration();
+  for (let i = 0; i < 80 && (await runs.findOneBy({ id: interrupted.id })).status === 'running'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.match((await runs.findOneBy({ id: interrupted.id })).error, /재시작/);
+  instance.mock.restore();
+
   // Host 가 꺼져 있으면 잠시 기다렸다가 실패로 남기고, 다음 주기로 넘어간다.
   registry.noteDisconnected('reports-test-session');
   await topicRepo.update({ id: topic.id }, { next_run_at: new Date(now.getTime() - 60_000) });

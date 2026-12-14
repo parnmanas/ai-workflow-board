@@ -29,6 +29,7 @@ import { Project } from '../../entities/Project';
 import { findOrFail } from '../../common/find-or-fail';
 import { resolveAgentDisplayName } from '../../utils/agent-name';
 import { lockTicketCommentWrites } from '../../common/ticket-comment-write-lock';
+import { ReportService } from '../reports/report.service';
 import { setChatRoomSessionStatus } from './chat-session-status.store';
 import { TicketDispatchService } from '../agents/ticket-dispatch.service';
 import { createHash } from 'node:crypto';
@@ -48,6 +49,7 @@ export class AgentApiController {
     private readonly activityService: ActivityService,
     private readonly tickets: TicketService,
     private readonly ticketDispatch: TicketDispatchService,
+    private readonly reports: ReportService,
   ) {}
 
   @Post('tickets/:id/mention-audit-runs/start')
@@ -811,6 +813,12 @@ export class AgentApiController {
     const { agent_id, keep_alive_until_ms, background_task_count } = body;
     if (!agent_id) return res.status(400).json({ error: 'agent_id is required' });
     if (this.scopeRejects(req, await this.resolveRoomAccountId(roomId))) return this.denyScope(res);
+    if (body.report_turn) {
+      const auth = req as any;
+      if (auth.apiKey?.scope !== 'full' || (auth.currentRuntimeKey && auth.currentRuntimeKey !== agent_id)) return this.denyScope(res);
+      const result = await this.reports.writerTurn(auth.currentHostId, auth.currentAccountId, roomId, agent_id, body.report_turn);
+      return result ? res.json(result) : this.denyScope(res);
+    }
     // Same display-name resolution as setChatRoomTyping — the badge must be
     // attributed to the responding agent's resolved `<Manager>/<Agent>` name.
     const resolvedName =

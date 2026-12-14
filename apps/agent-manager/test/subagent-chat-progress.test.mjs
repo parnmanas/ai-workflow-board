@@ -264,3 +264,23 @@ test('repeated failures after the cap flood do not — only one terminal 실패 
   assert.equal(failures.length, 1, 'the terminal error slot dedupes repeated failures');
   assert.match(failures[0].body.content, /boom-1/);
 });
+
+test('report writer acts on Codex terminal turns, including a failure before process exit', async () => {
+  const mgr = new SubagentManager(makeConfig());
+  const child = makeChild();
+  const calls = [];
+  mgr._wireStdioForTest(makeChatRecord(child, {
+    respawnSpec: { onReportEnd: async (...args) => { calls.push(args); } },
+  }));
+  await feed(child, [
+    JSON.stringify({ type: 'item.completed', item: { type: 'web_search', status: 'failed' } }),
+    JSON.stringify({ type: 'turn.failed', error: { message: '401 Unauthorized' } }),
+  ]);
+  assert.deepEqual(calls, [['failed', '401 Unauthorized']]);
+  const clean = makeChild();
+  mgr._wireStdioForTest(makeChatRecord(clean, {
+    respawnSpec: { onReportEnd: async (...args) => { calls.push(args); } },
+  }));
+  await feed(clean, [JSON.stringify({ type: 'turn.completed' })]);
+  assert.equal(calls[1][0], 'completed');
+});

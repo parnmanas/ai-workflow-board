@@ -203,6 +203,7 @@ export function timezoneOptions(current: string): string[] {
 
 export function reportStatusView(status: ReportStatus): { tone: StatusTone; label: string } {
   if (status === 'running') return { tone: 'run', label: translate('Writing') };
+  if (status === 'cancelled') return { tone: 'wait', label: translate('Stopped') };
   if (status === 'failed') return { tone: 'fail', label: translate('Failed') };
   return { tone: 'done', label: translate('Written') };
 }
@@ -218,6 +219,7 @@ export function topicStatusView(topic: Pick<ReportTopic, 'enabled' | 'last_statu
 export function reportTitle(report: Pick<ReportSummary, 'title' | 'status'>): string {
   if (report.title) return report.title;
   if (report.status === 'running') return translate('Report being written…');
+  if (report.status === 'cancelled') return translate('Report stopped');
   return report.status === 'failed' ? translate('Run failed') : translate('Report');
 }
 

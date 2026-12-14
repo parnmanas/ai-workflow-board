@@ -395,6 +395,7 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   list_report_topics: 'caller',
   get_report_topic: 'caller',
   update_report_topic: 'full',
+  stop_report: 'full',
   list_reports: 'caller',
   get_report: 'caller',
   submit_report: 'caller',

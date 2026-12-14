@@ -25,7 +25,7 @@ export class Report {
   @Column({ type: 'varchar' })
   account_id: string;
 
-  /** running | succeeded | failed */
+  /** running | succeeded | failed | cancelled */
   @Column({ type: 'varchar', default: 'running' })
   status: string;
 
@@ -69,6 +69,14 @@ export class Report {
   /** Effective timeout at dispatch. Null only for pre-migration runs. */
   @Column({ type: 'integer', nullable: true, default: null })
   run_timeout_ms: number | null;
+
+  /** Manager process which received this run. A new instance on this host cannot resume its turn. */
+  @Column({ type: 'varchar', nullable: true })
+  manager_instance_id: string | null;
+
+  /** User or runtime identity. finished_at is also the time of cancellation. */
+  @Column({ type: 'varchar', nullable: true })
+  cancelled_by: string | null;
 
   /** Chat room the run was dispatched into (debugging; not shown to shared users). */
   @Column({ type: 'varchar', nullable: true, default: null })

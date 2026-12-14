@@ -472,6 +472,8 @@ export interface ChatRoomMessagePayload {
   // the wire (absent for ordinary chat turns) so the legacy shape is byte-for-byte
   // unchanged for non-Action rooms.
   is_action_room?: boolean;
+  /** Only the system dispatch that starts a report writer. */
+  report_id?: string;
   // 실행 승인(docs/orchestration.md "실행 승인"): `'orchestration'` 이면 이 방의 CLI 가
   // `approve` 등급에서 띄우는 권한 요청을 매니저가 `POST /api/agent/orchestration/approvals`
   // 로 올려 답을 기다릴 수 있다(멤버 → 신뢰된 오케스트레이터 또는 사용자). 미션 방·step 방에만

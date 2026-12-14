@@ -398,6 +398,7 @@ export class RoomMessagingService {
     opts?: {
       runProvision?: RunProvision | null;
       bypassContentLimit?: boolean;
+      reportId?: string;
       metadata?: ChatRoomMessageMetadata | null;
       /** Internal commit boundary hook; never exposed by REST/MCP payloads. */
       onPersisted?: (messageId: string) => void;
@@ -785,6 +786,8 @@ export class RoomMessagingService {
       room_name: roomForName?.name ?? '',
       account_id: accountId,
       message_id: savedMsg.id,
+      ...(opts?.reportId && roomForName?.run_kind === 'report' && senderType === 'user' && senderId === 'system'
+        ? { report_id: opts.reportId } : {}),
       sender_type: senderType,
       sender_id: senderId,
       sender_name: senderName,
