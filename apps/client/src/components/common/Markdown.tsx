@@ -3,6 +3,8 @@ import { useLocale } from '../../i18n/react';
 import React, { useMemo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import rehypeKatex from 'rehype-katex';
 import { visit } from 'unist-util-visit';
 import type { Root, PhrasingContent } from 'mdast';
@@ -13,6 +15,7 @@ import { splitMarkdownFences } from '../../utils/markdownFences';
 import { markdownMathRanges } from '../../utils/markdownMath';
 import { ARTIFACT_TOKEN_RE } from '../../utils/artifactRef';
 import { tokens } from '../../tokens';
+import { readingNodes, remarkReadingUnits, type ReadingKind } from './markdownReading';
 
 export { handleMentionAwareCopy, type MentionParticipant } from './markdownRefs';
 
@@ -131,18 +134,47 @@ function prepareMarkdown(text: string) {
       });
     };
   }
-  return { source, remarkContent };
+  return { source, remarkContent, restoreLiteral };
+}
+
+export interface MarkdownReadingUnit {
+  /** Same number as the rendered block's `data-read-unit` (Markdown with `readingUnits`). */
+  index: number;
+  kind: ReadingKind;
+  /** The unit's own Markdown, as written. */
+  markdown: string;
+}
+
+/**
+ * The document cut into reading units (markdownReading.ts) — parsed from the same source and with the same block
+ * grammar as the rendered Markdown, so the numbering matches the blocks on screen.
+ */
+export function markdownReadingUnits(text: string): MarkdownReadingUnit[] {
+  if (!text) return [];
+  const { source, restoreLiteral } = prepareMarkdown(text);
+  const tree = unified().use(remarkParse).use(remarkGfm).parse(source);
+  return readingNodes(tree).map(({ kind, node }, index) => {
+    const start = node.position?.start.offset ?? 0;
+    const end = node.position?.end.offset ?? start;
+    return { index, kind, markdown: restoreLiteral(source.slice(start, end)) };
+  });
 }
 
 /** Shared Markdown for sessions, chat, tickets, mission conversations and memory. Raw HTML is
  * never executed; KaTeX also keeps trust disabled for agent-authored formulas.
  */
-export default function Markdown({ text, participants, renderLink }: { text: string; participants?: MentionParticipant[]; renderLink?: MarkdownLinkRenderer }) {
+export default function Markdown({ text, participants, renderLink, readingUnits }: {
+  text: string;
+  participants?: MentionParticipant[];
+  renderLink?: MarkdownLinkRenderer;
+  /** Number the reading units' blocks (`data-read-unit`) — report read-aloud marks the one being read. */
+  readingUnits?: boolean;
+}) {
   useLocale();
   const { source, remarkContent } = useMemo(() => prepareMarkdown(text), [text, getLocale()]);
   const components = useMemo(() => markdownComponents(participants, renderLink), [participants, renderLink, getLocale()]);
   return <div className="awb-markdown">
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkContent]}
+    <ReactMarkdown remarkPlugins={readingUnits ? [remarkGfm, remarkContent, remarkReadingUnits] : [remarkGfm, remarkContent]}
       rehypePlugins={[[rehypeKatex, { trust: false, strict: false, maxExpand: 1000, maxSize: 20 }]]}
       components={components}>{source}</ReactMarkdown>
   </div>;

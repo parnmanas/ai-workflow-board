@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Put, Query, Req, UseFilters, UseGuards } from '@nestjs/common';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { ReportService } from './report.service';
+import { ReportConversationService } from './report-conversation.service';
 import { ReportErrorFilter } from './report-error.filter';
 
 /**
@@ -13,7 +14,7 @@ import { ReportErrorFilter } from './report-error.filter';
 @UseGuards(PermissionGuard)
 @UseFilters(ReportErrorFilter)
 export class ReportsController {
-  constructor(private readonly reports: ReportService) {}
+  constructor(private readonly reports: ReportService, private readonly conversations: ReportConversationService) {}
 
   private principal(req: any) {
     return this.reports.principalForUser(req.currentUser, req.currentAccountId);
@@ -68,6 +69,22 @@ export class ReportsController {
   @Get('topics/:id/reports/:reportId') @Header('Cache-Control', 'no-store')
   async getReport(@Param('id') id: string, @Param('reportId') reportId: string, @Req() req: any) {
     return this.reports.getReport(await this.principal(req), reportId, id);
+  }
+
+  /** The caller's own "리포터" conversation about a report (docs/reports.md "리포터 대화") — view access is enough. */
+  @Get('topics/:id/reports/:reportId/conversation') @Header('Cache-Control', 'no-store')
+  async getConversation(@Param('id') id: string, @Param('reportId') reportId: string, @Req() req: any) {
+    return this.conversations.get(await this.principal(req), id, reportId);
+  }
+
+  @Post('topics/:id/reports/:reportId/conversation/messages')
+  async askReport(@Param('id') id: string, @Param('reportId') reportId: string, @Body() body: any, @Req() req: any) {
+    return this.conversations.send(await this.principal(req), id, reportId, body && typeof body === 'object' ? body : {});
+  }
+
+  @Delete('topics/:id/reports/:reportId/conversation')
+  async deleteConversation(@Param('id') id: string, @Param('reportId') reportId: string, @Req() req: any) {
+    return this.conversations.remove(await this.principal(req), id, reportId);
   }
 
   @Get('topics/:id/shares') @Header('Cache-Control', 'no-store')

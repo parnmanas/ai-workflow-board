@@ -19,6 +19,7 @@ import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAccount, createAgent, createApiKey, createUser } from './helpers/fixtures.mjs';
 import { McpClient } from './helpers/mcp-client.mjs';
 import { ReportService } from '../dist/modules/reports/report.service.js';
+import { RoomMessagingService } from '../dist/modules/chat-rooms/room-messaging.service.js';
 import { AgentConnectivityRegistry } from '../dist/services/agent-connectivity.registry.js';
 import { InstanceRegistryService } from '../dist/modules/agent-manager/instance-registry.service.js';
 import { UserChannelDispatcherService } from '../dist/services/notification-providers/index.js';
@@ -329,8 +330,100 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   assert.equal((await foreignMcp.callTool('get_report', { report_id: run1.body.id })).isError, true);
   for (const name of REPORT_TOOLS) assert.equal(TOOL_AUTHZ_TABLE[name], 'caller', name);
 
+  // ── 9b. 리포터 대화: 묻는 사람의 에이전트가 답한다 — 소유자는 작성자, 공유받은 사람은 자기 Runtime Host 의 에이전트 ──
+  const conv = (user, path = '', init) => api(user, `/topics/${topic.id}/reports/${run1.body.id}/conversation${path}`, init);
+  const roomMessages = async (roomId) => ds.getRepository('ChatRoomMessage').find({ where: { room_id: roomId }, order: { created_at: 'ASC' } });
+  const ownerFresh = await conv(owner);
+  assert.equal(ownerFresh.status, 200, JSON.stringify(ownerFresh.body));
+  assert.deepEqual([ownerFresh.body.conversation, ownerFresh.body.needs_agent, ownerFresh.body.agent.source], [null, false, 'writer']);
+  assert.match(ownerFresh.body.agent.label, /rep-writer/);
+  const ownerAsk = await conv(owner, '/messages', { method: 'POST', body: { text: '소식 하나의 출처는 어디야?', reading: { unit: 2, total: 3, text: '소식 하나 출처' } } });
+  assert.equal(ownerAsk.status, 201, JSON.stringify(ownerAsk.body));
+  assert.equal(ownerAsk.body.message.text, '소식 하나의 출처는 어디야?', 'the screen shows what was asked, not the context');
+  const ownerConv = await ds.getRepository('ReportConversation').findOneBy({ id: ownerAsk.body.conversation.id });
+  assert.deepEqual([ownerConv.report_id, ownerConv.user_id, ownerConv.account_id, ownerConv.agent_id], [run1.body.id, owner.id, ownerAcc.id, writer.id]);
+  const qaRoom = await ds.getRepository('ChatRoom').findOneBy({ id: ownerConv.room_id });
+  assert.deepEqual([qaRoom.run_kind, qaRoom.account_id], ['report_chat', ownerAcc.id]);
+  const qaSeats = await ds.getRepository('ChatRoomParticipant').find({ where: { room_id: qaRoom.id } });
+  assert.deepEqual(qaSeats.map((s) => `${s.participant_type}:${s.participant_id}`).sort(), [`agent:${writer.id}`, `user:${owner.id}`].sort());
+  const firstQuestion = (await roomMessages(qaRoom.id)).find((m) => m.sender_type === 'user').content;
+  assert.ok(firstQuestion.includes(body1), 'the first question carries the report');
+  assert.ok(firstQuestion.includes('지난 주기 이후의 AI 업계 소식'), 'and the topic\'s instructions');
+  assert.match(firstQuestion, /paragraph 2 of 3: "소식 하나 출처"/, 'and where the listener stopped');
+  assert.match(firstQuestion, /send_chat_room_message/);
+  assert.match(firstQuestion, /\[\[resume\]\]/);
+  assert.match(firstQuestion, /my guess|guess/i, 'facts and guesses are kept apart');
+  assert.ok(firstQuestion.trimEnd().endsWith('소식 하나의 출처는 어디야?'));
+  const roomList = await fetch(`${base}/api/chat-rooms`, { headers: { Authorization: `Bearer ${sessions.get(owner.id)}`, 'X-Account-Id': ownerAcc.id } }).then((r) => r.json());
+  const listedRooms = Array.isArray(roomList) ? roomList : (roomList.rooms ?? roomList.items ?? []);
+  assert.ok(!listedRooms.some((r) => r.id === qaRoom.id), 'the Q&A room stays out of the chat list');
+  // The answer arrives as the writer's room message; a follow-up carries one short line, not the report again.
+  await app.get(RoomMessagingService).sendMessage(qaRoom.id, ownerAcc.id, 'agent', writer.id, 'rep-writer', '레포트에 따르면 example.com 입니다. [[resume]]');
+  await conv(owner, '/messages', { method: 'POST', body: { text: '고마워, 하나 더' } });
+  const ownerView = await conv(owner);
+  assert.deepEqual(ownerView.body.messages.map((m) => `${m.role}:${m.text}`), [
+    'user:소식 하나의 출처는 어디야?', 'agent:레포트에 따르면 example.com 입니다. [[resume]]', 'user:고마워, 하나 더',
+  ]);
+  assert.ok(ownerView.body.waiting_since, 'the last question waits for its answer');
+  const followUp = (await roomMessages(qaRoom.id)).filter((m) => m.sender_type === 'user').at(-1).content;
+  assert.ok(!followUp.includes(body1), 'a follow-up does not repeat the report');
+  assert.ok(followUp.includes(run1.body.id));
+
+  // A viewer reads and talks, but never prompts the owner's writer: they choose an agent on their own host.
+  const viewerFresh = await conv(viewer);
+  assert.equal(viewerFresh.status, 200);
+  assert.deepEqual([viewerFresh.body.conversation, viewerFresh.body.messages, viewerFresh.body.needs_agent], [null, [], true], 'the owner\'s conversation is the owner\'s');
+  const noAgent = await conv(viewer, '/messages', { method: 'POST', body: { text: '이거 무슨 뜻이야?' } });
+  assert.equal(noAgent.status, 409);
+  assert.equal(noAgent.body.code, 'conversation_agent_required');
+  const notYours = await conv(viewer, '/messages', { method: 'POST', body: { text: '이거 무슨 뜻이야?', agent_runtime: writer.runtime_spec } });
+  assert.equal(notYours.status, 400, 'the owner\'s writer is not the viewer\'s to prompt');
+  assert.equal(notYours.body.code, 'conversation_agent_not_yours');
+  assert.equal((await conv(viewer, '/messages', { method: 'POST', body: { text: '이거?', agent_runtime: foreignAgent.runtime_spec } })).body.code, 'conversation_agent_not_yours');
+  const viewerHost = viewerAgent.runtime_spec.manager_agent_id;
+  const viewerOffline = await conv(viewer, '/messages', { method: 'POST', body: { text: '이거 무슨 뜻이야?', agent_runtime: viewerAgent.runtime_spec } });
+  assert.equal(viewerOffline.status, 409);
+  assert.equal(viewerOffline.body.code, 'host_offline');
+  registry.noteConnected('reports-test-viewer-host', viewerHost);
+  const viewerAsk = await conv(viewer, '/messages', { method: 'POST', body: { text: '이거 무슨 뜻이야?', agent_runtime: viewerAgent.runtime_spec } });
+  assert.equal(viewerAsk.status, 201, JSON.stringify(viewerAsk.body));
+  const viewerConv = await ds.getRepository('ReportConversation').findOneBy({ id: viewerAsk.body.conversation.id });
+  assert.deepEqual([viewerConv.account_id, viewerConv.agent_id], [viewerAcc.id, viewerAgent.id], 'the viewer\'s own account and agent');
+  const viewerRoom = await ds.getRepository('ChatRoom').findOneBy({ id: viewerConv.room_id });
+  assert.deepEqual([viewerRoom.run_kind, viewerRoom.account_id], ['report_chat', viewerAcc.id]);
+  assert.ok((await roomMessages(viewerRoom.id))[0].content.includes(body1), 'reading is enough to talk about the report');
+  // Conversations are private to the asker; the chosen agent is remembered for the topic.
+  assert.equal((await conv(owner)).body.messages.length, 3, 'the owner does not see the viewer\'s questions');
+  assert.deepEqual((await conv(viewer)).body.messages.map((m) => m.text), ['이거 무슨 뜻이야?']);
+  assert.equal((await conv(viewer)).body.agent.source, 'conversation');
+  // Another edition of the topic: the viewer's agent is remembered from their conversation about this one.
+  const reportRepo = ds.getRepository('Report');
+  const { id: _firstId, created_at: _created, ...firstRest } = await reportRepo.findOneBy({ id: run1.body.id });
+  const twin = await reportRepo.save(reportRepo.create({ ...firstRest, room_id: null }));
+  const twinConv = (user) => api(user, `/topics/${topic.id}/reports/${twin.id}/conversation`);
+  const remembered = await twinConv(viewer);
+  assert.deepEqual([remembered.body.conversation, remembered.body.needs_agent, remembered.body.agent.source], [null, false, 'previous']);
+  assert.match(remembered.body.agent.label, /rep-viewer-agent/);
+  // Forgetting the conversation forgets the choice with it.
+  assert.equal((await conv(viewer, '', { method: 'DELETE' })).body.deleted, true);
+  assert.equal((await twinConv(viewer)).body.needs_agent, true);
+  assert.equal((await conv(viewer, '', { method: 'DELETE' })).body.deleted, false);
+  // Talking about a report changes nothing about the topic: the viewer still cannot edit it.
+  assert.equal((await api(viewer, `/topics/${topic.id}`, { method: 'PATCH', body: { instructions: 'x' } })).status, 403);
+  // The editor, too, uses their own agent (editing settings is not prompting the owner's agent).
+  assert.equal((await conv(editor)).body.needs_agent, true);
+  // Strangers, other reports of other topics, and unfinished reports.
+  assert.equal((await conv(stranger)).status, 404);
+  assert.equal((await conv(stranger, '/messages', { method: 'POST', body: { text: 'hi' } })).status, 404);
+  assert.equal((await api(owner, `/topics/${topic.id}/reports/${randomUUID()}/conversation`)).status, 404);
+  assert.equal((await conv(owner, '/messages', { method: 'POST', body: { text: '   ' } })).status, 400);
+  assert.equal((await conv(owner, '/messages', { method: 'POST', body: { text: 'x'.repeat(4001) } })).status, 400);
+
   // ── 10. 실패: 소유자에게만 알리고, 읽는 사람의 목록은 갱신 ──
   const run2 = (await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).body;
+  const tooEarly = await api(owner, `/topics/${topic.id}/reports/${run2.id}/conversation/messages`, { method: 'POST', body: { text: '어때?' } });
+  assert.equal(tooEarly.status, 409, 'nothing to talk about while the report is being written');
+  assert.equal(tooEarly.body.code, 'report_not_ready');
   const prompt2 = (await ds.getRepository('ChatRoomMessage').find({ where: { room_id: (await ds.getRepository('Report').findOneBy({ id: run2.id })).room_id } })).find((m) => m.sender_type === 'user').content;
   assert.match(prompt2, /## Previous report/);
   assert.ok(prompt2.includes('두 가지 소식.'), 'the previous summary is carried over');
@@ -418,10 +511,12 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   await api(owner, `/topics/${topic.id}/shares/${viewer.id}`, { method: 'DELETE' });
   assert.deepEqual(await names(viewer), []);
   assert.equal((await api(viewer, `/topics/${topic.id}`)).status, 404);
+  assert.equal((await api(viewer, `/topics/${topic.id}/reports/${run1.body.id}/conversation`)).status, 404, 'no access, no conversation');
   events.length = 0;
   assert.equal((await api(owner, `/topics/${topic.id}`, { method: 'DELETE' })).status, 200);
   assert.equal(await ds.getRepository('Report').countBy({ topic_id: topic.id }), 0);
   assert.equal(await ds.getRepository('ReportTopicShare').countBy({ topic_id: topic.id }), 0);
+  assert.equal(await ds.getRepository('ReportConversation').countBy({ topic_id: topic.id }), 0, 'conversations go with the topic');
   assert.deepEqual(await names(editor), []);
   assert.ok(events.some((e) => e.action === 'topic_deleted' && e.user_id === editor.id));
 });

@@ -215,3 +215,4 @@ export { WellnessMetric } from './WellnessMetric';
 export { ReportTopic } from './ReportTopic';
 export { ReportTopicShare } from './ReportTopicShare';
 export { Report } from './Report';
+export { ReportConversation } from './ReportConversation';

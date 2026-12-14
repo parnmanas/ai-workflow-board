@@ -197,6 +197,21 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
   });
   assert.equal(speakable.status, 200);
   assert.deepEqual(speakable.body.chunks, ['결과. 배포 끝났어요. 커밋 반영.']);
+  // 레포트 읽어주기: 단위 배열 → 단위마다 조각(순서 · 개수 그대로, 표는 빈 칸)
+  const units = await call(`${base}/api/voice/speakable`, {
+    method: 'POST', headers: { ...adminAuth, ...json },
+    body: JSON.stringify({ units: ['# 주간 매출', '| a | b |\n|---|---|\n| 1 | 2 |', '매출이 늘었습니다.'] }),
+  });
+  assert.equal(units.status, 200);
+  assert.deepEqual(units.body.units, [['주간 매출.'], [], ['매출이 늘었습니다.']]);
+  for (const bad of [{ units: 'text' }, { units: [1] }]) {
+    const refused = await call(`${base}/api/voice/speakable`, { method: 'POST', headers: { ...adminAuth, ...json }, body: JSON.stringify(bad) });
+    assert.equal(refused.status, 400, JSON.stringify(bad));
+  }
+  const tooMany = await call(`${base}/api/voice/speakable`, {
+    method: 'POST', headers: { ...adminAuth, ...json }, body: JSON.stringify({ units: Array.from({ length: 2001 }, () => 'a') }),
+  });
+  assert.equal(tooMany.status, 413);
   const speech = await call(`${base}/api/voice/speech`, {
     method: 'POST', headers: { ...adminAuth, ...json }, body: JSON.stringify({ text: speakable.body.chunks[0] }),
   });

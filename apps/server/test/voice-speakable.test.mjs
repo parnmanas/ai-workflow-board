@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SPOKEN_SUMMARY_CHARS, splitSpeakable, toSpeakable, toSpokenSummary } from '../dist/modules/voice/speakable.js';
+import { READING_UNIT_MAX_CHARS, SPOKEN_SUMMARY_CHARS, splitSpeakable, toReadingChunks, toSpeakable, toSpokenSummary } from '../dist/modules/voice/speakable.js';
 
 test('drops code, tables, URLs, images and identifiers; keeps the sentences', () => {
   const md = [
@@ -103,4 +103,32 @@ test('an operator answer is read only up to its first paragraph, cut short at a 
   assert.ok(spoken.length <= SPOKEN_SUMMARY_CHARS && spoken.endsWith('.'), 'one long paragraph is still cut at a sentence');
   assert.ok(toSpeakable(long).length > spoken.length, 'ordinary reading keeps the longer limit');
   assert.equal(toSpokenSummary('```\nonly code\n```'), '', 'nothing to say stays empty');
+});
+
+// 레포트 읽어주기(docs/reports.md "읽어주기") — 화면이 나눈 단위마다 같은 규칙, 순서와 개수는 그대로.
+test('report read-aloud: each unit becomes its own chunks; tables and code leave an empty slot', () => {
+  const units = [
+    '# 주간 매출',
+    '이번 주 매출은 **12%** 늘었습니다.[^1] [대시보드](https://example.com/d)와 [원문][src]을 보세요.',
+    '- @[ticket:3f2c3761-aaaa-4bbb-8ccc-0123456789ab|재고 점검] 은 끝났습니다',
+    '| 지역 | 매출 |\n|---|---|\n| 서울 | 42 |',
+    '```js\nconsole.log(1)\n```',
+    '> 다음 주에는 apps/server/src/report.ts 를 다시 봅니다',
+  ];
+  const chunks = toReadingChunks(units);
+  assert.equal(chunks.length, units.length, 'one entry per unit — the screen marks unit N');
+  assert.deepEqual(chunks[0], ['주간 매출.']);
+  assert.deepEqual(chunks[1], ['이번 주 매출은 12% 늘었습니다. 대시보드와 원문을 보세요.'], 'footnote marks, links and reference links read as their words');
+  assert.deepEqual(chunks[2], ['재고 점검 은 끝났습니다.'], 'an AWB reference reads as its label');
+  assert.deepEqual(chunks[3], [], 'a table is skipped');
+  assert.deepEqual(chunks[4], [], 'code is skipped');
+  assert.deepEqual(chunks[5], ['다음 주에는 report.ts 를 다시 봅니다.']);
+  assert.equal(toSpeakable('@[agent:rt-1234]'), '', 'an unnamed reference is not read as an id');
+  // A long paragraph is read to its end (the answer limit of 1500 does not apply), in several chunks.
+  const long = Array.from({ length: 120 }, (_, i) => `${i + 1}번째 문장입니다.`).join(' ');
+  const parts = toReadingChunks([long])[0];
+  assert.ok(parts.length > 1);
+  assert.equal(parts.join(' ').replace(/\s+/g, ' '), long);
+  assert.ok(READING_UNIT_MAX_CHARS > long.length);
+  assert.deepEqual(toReadingChunks([]), []);
 });

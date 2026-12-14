@@ -21,7 +21,7 @@ export const WAKE_PREFIXES = [
 /** 이름 뒤에 붙는 부름 조사 — "자비스야", "민준아". */
 const VOCATIVES = ['야', '아'];
 
-interface Compacted {
+export interface Compacted {
   /** 글자·숫자만 남긴 소문자 문자열. */
   chars: string;
   /** chars 의 i 번째 글자가 원문(NFC)에서 시작하는 위치. */
@@ -51,12 +51,18 @@ function compact(norm: string): Compacted {
   return { chars, start, end };
 }
 
+/** 글자·숫자만 남기고 원문 위치를 함께 준다 — 다른 부르는 말(레포트의 "리포터")도 같은 규칙으로 맞춘다. */
+export function compactWithPositions(text: string): Compacted & { norm: string } {
+  const norm = (text || '').normalize('NFC');
+  return { ...compact(norm), norm };
+}
+
 /** 이름 비교 키 — 서버 `operator-config.ts` `operatorNameKey` 와 같은 규칙. */
 export function compactKey(value: string): string {
   return compact(value.normalize('NFC')).chars;
 }
 
-const PREFIX_KEYS = [...new Set(WAKE_PREFIXES.map(compactKey))].sort((a, b) => b.length - a.length);
+export const PREFIX_KEYS = [...new Set(WAKE_PREFIXES.map(compactKey))].sort((a, b) => b.length - a.length);
 
 // 음절을 **소리 나는 대로** 자모로 푼다. 엔진은 같은 소리를 다르게 적는다 — "자비스" 를 "잡이스" 로(연음).
 // 그래서 받침과 초성을 같은 자음으로 쓰고, 소리 없는 초성 ㅇ 은 뺀다(잡이스 → ㅈㅏㅂㅣㅅㅡ = 자비스).

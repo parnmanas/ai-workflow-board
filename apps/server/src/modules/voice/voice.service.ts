@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { LogService } from '../../services/log.service';
-import { splitSpeakable, toSpeakable, toSpokenSummary, stableSpeechPrefix } from './speakable';
+import { splitSpeakable, toReadingChunks, toSpeakable, toSpokenSummary, stableSpeechPrefix } from './speakable';
 import {
   STT_PROVIDERS,
   TTS_PROVIDERS,
@@ -23,6 +23,8 @@ import { readSpeakerProfile, saveSpeakerProfile, deleteSpeakerProfile, speakerPr
 export const MAX_SPEECH_TEXT_CHARS = 2000;
 /** 읽을 문장으로 바꿀 원문 상한. 에이전트 답은 길 수 있지만 무한하지는 않다. */
 export const MAX_SPEAKABLE_INPUT_CHARS = 200_000;
+/** Report read-aloud sends a report's units in batches of at most this many. */
+export const MAX_READING_UNITS = 2_000;
 const TRANSCRIBE_TIMEOUT_MS = 60_000;
 const SYNTHESIZE_TIMEOUT_MS = 30_000;
 
@@ -355,6 +357,21 @@ export class VoiceService {
     }
     const ready = partial ? stableSpeechPrefix(text) : text;
     return splitSpeakable(summary ? toSpokenSummary(ready) : toSpeakable(ready));
+  }
+
+  /** Report read-aloud: each unit (a paragraph, heading, list item …) → its speech chunks, in order (docs/reports.md). */
+  speakableUnits(units: unknown): string[][] {
+    if (!Array.isArray(units) || units.some((u) => typeof u !== 'string')) {
+      throw new VoiceError(400, 'voice_units_invalid', 'units must be an array of strings.');
+    }
+    if (units.length > MAX_READING_UNITS) {
+      throw new VoiceError(413, 'voice_text_too_long', `At most ${MAX_READING_UNITS} units per request.`);
+    }
+    const total = (units as string[]).reduce((n, u) => n + u.length, 0);
+    if (total > MAX_SPEAKABLE_INPUT_CHARS) {
+      throw new VoiceError(413, 'voice_text_too_long', `Text is longer than ${MAX_SPEAKABLE_INPUT_CHARS} characters.`);
+    }
+    return toReadingChunks(units as string[]);
   }
 
   /** Keep the timeout and caller cancellation alive through the last audio byte. */

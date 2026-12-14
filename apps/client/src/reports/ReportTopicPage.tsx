@@ -15,6 +15,7 @@ import {
 } from './logic';
 import { AgentText, ReportTopicForm } from './ReportTopicForm';
 import { ReportSharing } from './ReportSharing';
+import { ReportReadAloud } from './ReportReadAloud';
 import type { ReportDetail, ReportSummary, ReportTopic, ReportTopicInput, ReportUpdateEvent } from './types';
 import './reports.css';
 
@@ -236,6 +237,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
         {tab === 'reports' && (
           <ReportsTab
             topic={topic}
+            accountId={currentAccountId}
             reports={reports}
             error={reportsError}
             hasMore={list?.hasMore ?? false}
@@ -261,9 +263,10 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
 // ─── Reports tab ─────────────────────────────────────────────────────────────
 
 function ReportsTab({
-  topic, reports, error, hasMore, loadingOlder, selected, detail, reading, onOpen, onBack, onOlder, onRetry,
+  topic, accountId, reports, error, hasMore, loadingOlder, selected, detail, reading, onOpen, onBack, onOlder, onRetry,
 }: {
   topic: ReportTopic;
+  accountId: string | null;
   reports: ReportSummary[] | null;
   error: string | null;
   hasMore: boolean;
@@ -314,14 +317,21 @@ function ReportsTab({
         )}
       </section>
       <section className="ui-section rp-reader-pane" aria-label={translate('Report')}>
-        {selected && <ReportReader report={selected} detail={detail} onBack={onBack} />}
+        {selected && <ReportReader topicId={topic.id} accountId={accountId} report={selected} detail={detail} onBack={onBack} />}
       </section>
     </div>
   );
 }
 
-function ReportReader({ report, detail, onBack }: { report: ReportSummary; detail: Detail | null; onBack(): void }) {
+function ReportReader({ topicId, accountId, report, detail, onBack }: {
+  topicId: string;
+  accountId: string | null;
+  report: ReportSummary;
+  detail: Detail | null;
+  onBack(): void;
+}) {
   useLocale();
+  const body = useRef<HTMLDivElement | null>(null);
   const view = reportStatusView(report.status);
   const full = detail?.state === 'ready' ? detail.report : null;
   const when = report.finished_at ?? report.started_at ?? report.created_at;
@@ -349,8 +359,12 @@ function ReportReader({ report, detail, onBack }: { report: ReportSummary; detai
         <ErrorRows message={detail.message} />
       ) : (
         <>
+          {/* Read aloud and the Reporter conversation — one per report, nothing carries over to the next. */}
+          {full && report.status === 'succeeded' && (
+            <ReportReadAloud key={full.id} topicId={topicId} accountId={accountId} report={full} content={body} />
+          )}
           {full?.summary && <p className="rp-summary">{full.summary}</p>}
-          <Markdown text={full?.body || ''} />
+          <div ref={body}><Markdown text={full?.body || ''} readingUnits /></div>
         </>
       )}
     </article>

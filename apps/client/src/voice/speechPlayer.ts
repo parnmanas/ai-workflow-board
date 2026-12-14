@@ -23,6 +23,24 @@ export interface TextSpeechStream {
  * 깨워 둔다. 같은 요소를 계속 쓰는 이유가 그것이다.
  */
 
+/**
+ * 긴 글을 조각마다 읽는 쪽(레포트 읽어주기)이 쥐는 목소리. 쥐고 있는 동안 낭독기는 "읽는 중" 이고 음성 알림은 줄을
+ * 선다. 다른 낭독(operator 대화의 답, 말하기 시작한 사용자의 stop)이 끼어들면 잃는다 — `onLost` 가 불린다.
+ */
+export interface ReadingVoice {
+  /** 조각 하나를 튼다 — 끝까지 들리면 'ended', 잃었거나 놓았으면 'cut'. */
+  play(blob: Blob): Promise<'ended' | 'cut'>;
+  /** 그 자리에서 멈춘다. 멈춘 동안은 목소리를 비워 둔다(줄 선 알림이 나올 수 있다 — 그러면 잃는다). */
+  pause(): void;
+  /** 멈춘 자리부터 잇는다. 그 사이 목소리를 잃었으면 false — 그 조각을 처음부터 다시 튼다. */
+  resume(): Promise<boolean>;
+  /** 지금 조각만 끊는다 — 목소리는 쥔 채(다른 문단으로 건너뛸 때). */
+  stopClip(): void;
+  /** 목소리를 돌려준다(줄 선 알림이 나온다). */
+  release(): void;
+  readonly lost: boolean;
+}
+
 export interface SpeechState {
   speaking: boolean;
   /** 지금(또는 마지막으로) 읽은 것의 키 — 어느 답을 읽는지 화면이 알 수 있게. */
@@ -46,6 +64,7 @@ class SpeechPlayer {
   #state: SpeechState = { speaking: false, key: null, error: null };
   #listeners = new Set<Listener>();
   #queue: Array<{ key: string; fetch: () => Promise<Blob>; onEnded?: () => void }> = [];
+  #reading: { onLost: () => void } | null = null;
 
   get state(): SpeechState {
     return this.#state;
@@ -87,8 +106,10 @@ class SpeechPlayer {
     this.#interrupt();
   }
 
-  /** 지금 나오는 소리만 끊는다(줄 선 알림은 남는다). */
+  /** 지금 나오는 소리만 끊는다(줄 선 알림은 남는다). 긴 글을 읽던 쪽은 목소리를 잃는다. */
   #interrupt(): void {
+    const reading = this.#reading;
+    this.#reading = null;
     this.#generation += 1;
     this.#abort?.abort();
     this.#abort = null;
@@ -103,6 +124,56 @@ class SpeechPlayer {
     this.#endCurrent?.();
     this.#endCurrent = null;
     if (this.#state.speaking) this.#set({ speaking: false, key: this.#state.key, error: null });
+    reading?.onLost();
+  }
+
+  /**
+   * 긴 글을 조각마다 읽는다(레포트 읽어주기). 앞의 낭독은 끊는다. 화면이 조각을 고르고(이전 · 다음 문단) 받아 온 소리를
+   * `play` 로 넘긴다 — 멈춤 · 이어 듣기는 같은 `<audio>` 에서 한다(iOS 가 제스처로 깨운 그 요소).
+   */
+  beginReading(key: string, onLost: () => void): ReadingVoice {
+    this.#interrupt();
+    const generation = this.#generation;
+    const reading = { onLost };
+    this.#reading = reading;
+    this.#set({ speaking: true, key, error: null });
+    const alive = () => this.#reading === reading && this.#generation === generation;
+    return {
+      get lost() { return !alive(); },
+      play: async (blob) => {
+        if (!alive()) return 'cut';
+        await this.#play(blob, generation);
+        return alive() ? 'ended' : 'cut';
+      },
+      pause: () => {
+        if (!alive()) return;
+        this.#audio?.pause();
+        this.#set({ speaking: false, key, error: null });
+        void this.#drain();
+      },
+      resume: async () => {
+        if (!alive()) return false;
+        this.#set({ speaking: true, key, error: null });
+        const el = this.#audio;
+        if (!el?.src || el.ended) return true; // 조각 사이에서 멈췄다 — 다음 조각을 틀면 된다
+        try { await el.play(); return alive(); } catch { return false; }
+      },
+      stopClip: () => {
+        if (!alive()) return;
+        const el = this.#audio;
+        if (el) { el.pause(); el.removeAttribute('src'); el.load(); }
+        this.#releaseUrl();
+        this.#endCurrent?.();
+        this.#endCurrent = null;
+        this.#set({ speaking: true, key, error: null });
+      },
+      release: () => {
+        if (this.#reading !== reading) return;
+        this.#reading = null; // 스스로 놓는 것이다 — onLost 를 부르지 않는다
+        if (this.#generation === generation) this.#interrupt();
+        void this.#drain();
+      },
+    };
   }
 
   #releaseUrl(): void {

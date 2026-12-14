@@ -1,7 +1,8 @@
 import { apiErrorMessage, type ApiError } from '../api';
 import { getApiBase } from '../serverConfig';
 import type {
-  ReportAgentChoices, ReportDetail, ReportShare, ReportShareCandidate, ReportSummary, ReportTopic, ReportTopicInput,
+  ReportAgentChoices, ReportConversationMessage, ReportConversationView, ReportDetail, ReportReadingPosition, ReportShare,
+  ReportShareCandidate, ReportSummary, ReportTopic, ReportTopicInput,
 } from './types';
 
 /**
@@ -61,6 +62,16 @@ export const reportsApi = {
   },
   getReport: (accountId: string | null, topicId: string, reportId: string) =>
     call<ReportDetail>(accountId, `/topics/${id(topicId)}/reports/${id(reportId)}`),
+  getConversation: (accountId: string | null, topicId: string, reportId: string) =>
+    call<ReportConversationView>(accountId, `/topics/${id(topicId)}/reports/${id(reportId)}/conversation`),
+  askReport: (
+    accountId: string | null, topicId: string, reportId: string,
+    input: { text: string; reading?: ReportReadingPosition | null; agent_runtime?: Record<string, any> },
+  ) => call<{ conversation: NonNullable<ReportConversationView['conversation']>; message: ReportConversationMessage }>(
+    accountId, `/topics/${id(topicId)}/reports/${id(reportId)}/conversation/messages`, json('POST', input),
+  ),
+  deleteConversation: (accountId: string | null, topicId: string, reportId: string) =>
+    call<{ deleted: boolean }>(accountId, `/topics/${id(topicId)}/reports/${id(reportId)}/conversation`, json('DELETE')),
   listShares: (accountId: string | null, topicId: string) =>
     call<{ shares: ReportShare[] }>(accountId, `/topics/${id(topicId)}/shares`).then((r) => r.shares),
   setShare: (accountId: string | null, topicId: string, userId: string, permission: 'view' | 'edit') =>

@@ -2123,6 +2123,9 @@ export const api = {
    */
   voiceSpeakable: (text: string, summary = false, partial = false, signal?: AbortSignal) =>
     request<{ chunks: string[] }>('/voice/speakable', { method: 'POST', signal, body: JSON.stringify({ text, summary, partial }) }),
+  /** 레포트 읽어주기 — 문단 단위 마크다운들 → 단위마다 읽을 조각(같은 서버 규칙, 순서 그대로). 표·코드만인 단위는 []. */
+  voiceSpeakableUnits: (units: string[], signal?: AbortSignal) =>
+    request<{ units: string[][] }>('/voice/speakable', { method: 'POST', signal, body: JSON.stringify({ units }) }),
   /** 이미 읽을 문장으로 다듬은 조각 하나를 소리로. */
   synthesizeVoice: async (text: string, signal?: AbortSignal): Promise<Blob> =>
     (await fetchOk('/voice/speech', { method: 'POST', body: JSON.stringify({ text }), contentType: 'application/json', signal })).blob(),

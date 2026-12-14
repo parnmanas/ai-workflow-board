@@ -124,3 +124,36 @@ export interface ReportUpdateEvent {
   notification_id?: string;
   timestamp: string;
 }
+
+/** The "리포터" conversation about one report (docs/reports.md "리포터 대화") — the asker's own. */
+export interface ReportConversationAgent {
+  label: string;
+  cli: string | null;
+  model: string | null;
+  /** writer — the topic's writer (the owner); previous — the agent the asker used last on this topic. */
+  source: 'writer' | 'previous' | 'conversation';
+}
+
+export interface ReportConversationMessage {
+  id: string;
+  role: 'user' | 'agent';
+  text: string;
+  created_at: string | null;
+}
+
+export interface ReportConversationView {
+  conversation: { id: string; report_id: string; room_id: string; agent: Omit<ReportConversationAgent, 'source'>; created_at: string | null; updated_at: string | null } | null;
+  messages: ReportConversationMessage[];
+  /** The last question has no answer yet (since then). */
+  waiting_since: string | null;
+  /** Who answers the next question, or null when the asker has to choose an agent first (`needs_agent`). */
+  agent: ReportConversationAgent | null;
+  needs_agent: boolean;
+}
+
+/** Where the listener stopped the reading — sent with a question so the agent knows what "this" is. */
+export interface ReportReadingPosition {
+  unit: number;
+  total: number;
+  text: string;
+}

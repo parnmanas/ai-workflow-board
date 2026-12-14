@@ -201,6 +201,11 @@ Realtime 낭독은 STT·실시간 대화·전화와 독립적이다. 대화나 �
    `operator_reply` · `operator_report` 알림 글이 이 규칙을 쓴다. operator 가 다른 세션의 작업 결과를 통째로 옮겨 적은 답을
    그대로 읽으면 길고 장황했다(2026-10-08 사용자 지적). 지침과 보고 프롬프트가 "첫 문단은 1~2문장 요약" 을 가르친다.
    operator 가 아닌 세션의 "Read aloud" 는 그대로(`toSpeakable`, 1500자) 읽는다.
+4. **레포트 읽어주기는 문단 단위** — 화면이 레포트 본문을 문단 · 제목 · 목록 항목으로 나눠 `POST /api/voice/speakable {units}`
+   로 보내면, 단위마다 같은 `toSpeakable` 규칙(한 단위 8,000자)을 지난 조각을 돌려준다(`toReadingChunks`). 읽는 동안 온 음성
+   알림은 줄을 서고, operator 의 답이 오면 읽기는 그 자리에서 멈춘다. 읽는 중 “리포터”라고 부르면 그 레포트에 대한 대화가
+   열린다 — operator 와 다른 부름이고, 이 화면이 마이크를 쥔 동안 상시 청취는 비켜선다. 자세한 것은
+   [Reports — 읽어주기 · 리포터 대화](reports.md#읽어주기--리포터-대화).
 
 - 대화 답은 턴 종료를 기다리지 않고 **완성된 문장부터** 합성한다. 미완성 문장·링크·인라인 코드·코드 펜스는
   서버 `stableSpeechPrefix()`에서 보류한다. 일반 낭독 정리는 계속 `toSpeakable()`/`toSpokenSummary()`가 담당한다.

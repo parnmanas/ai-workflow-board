@@ -113,7 +113,11 @@ function speakPath(match: string): string {
 function stripInline(line: string): string {
   let s = line;
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ''); // 이미지
+  s = s.replace(/\[\^[^\]\s]+\]/g, ''); // 각주 번호 [^1]
   s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'); // 링크 → 글자만
+  s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1'); // 참조 링크 [글자][1] → 글자만
+  // AWB 참조 토큰(@[ticket:<id>|제목] …) — 이름이 있으면 이름, 없으면 버린다.
+  s = s.replace(/@\[(?:user|agent|role|slot|ticket):[\w-]+(?:\|([^\]]*))?\]/g, (_m, label?: string) => label || '');
   s = s.replace(/<\/?[a-z][^>]*>/gi, ''); // HTML 태그
   // 인라인 코드: 짧은 것(명령·이름)은 글자만 남기고, 긴 것(코드 조각)은 버린다.
   s = s.replace(/`([^`]*)`/g, (_m, code: string) => (code.length <= 40 ? code : ''));
@@ -181,6 +185,21 @@ export function toSpokenSummary(markdown: string, maxChars: number = SPOKEN_SUMM
     if (spoken) return spoken;
   }
   return '';
+}
+
+/**
+ * 한 단위(레포트의 문단 · 제목 · 목록 항목)를 읽을 때의 상한. 답 낭독(1500자)과 달리 레포트 읽어주기는 본문을 끝까지
+ * 읽는 기능이라 한 문단을 자르지 않는다 — 이보다 긴 문단만 문장 경계에서 자른다(docs/reports.md "읽어주기").
+ */
+export const READING_UNIT_MAX_CHARS = 8000;
+
+/**
+ * 레포트 읽어주기 — 화면이 마크다운을 문단 단위(제목 · 문단 · 목록 항목 · 인용 · 표 · 코드)로 나눠 보내면, 단위마다
+ * 같은 `toSpeakable` 규칙으로 읽을 문장을 만들고 합성 조각으로 나눈다. 표 · 코드만 있는 단위는 빈 배열 — 화면은
+ * 그 단위를 건너뛴다. 단위의 순서와 개수는 그대로 둔다(화면이 지금 읽는 문단을 강조하는 기준이다).
+ */
+export function toReadingChunks(units: readonly string[]): string[][] {
+  return units.map((unit) => splitSpeakable(toSpeakable(typeof unit === 'string' ? unit : '', READING_UNIT_MAX_CHARS)));
 }
 
 function truncateAtSentence(text: string, maxChars: number): string {

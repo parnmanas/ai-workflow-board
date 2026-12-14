@@ -70,6 +70,56 @@
 .rp-manage-row:first-child { border-top: 0; }
 .rp-manage-row > div { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
 
+/* Read aloud and the Reporter (ReportReadAloud.tsx). Idle it is one row of two buttons; reading, the row sticks to
+   the top so the controls stay at hand, and the paragraph being read is tinted. */
+.rp-visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.rp-listen { margin-bottom: 12px; }
+.rp-listen[data-active="true"] {
+  position: sticky; top: 0; z-index: 3; margin: 0 -20px 12px; padding: 8px 20px;
+  background: var(--awb-surface-card); border-bottom: 1px solid var(--awb-border);
+}
+.rp-listen-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rp-listen-gap { flex: 1 1 auto; }
+.rp-icon { width: 18px; height: 18px; flex: none; fill: currentColor; }
+.rp-icon-btn { width: 36px; padding: 0; }
+.rp-listen-pos { margin-left: 4px; font-size: 12px; color: var(--awb-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rp-listen-note { margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--awb-text-muted); }
+.rp-listen-bar > * { flex: none; }
+.rp-listen-bar > .rp-listen-gap { flex: 1 1 auto; }
+.rp-mic { min-width: 0; flex: 0 1 auto !important; white-space: nowrap; }
+.rp-mic-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rp-mic .rp-icon { width: 15px; height: 15px; }
+.rp-mic-dot { display: none; width: 8px; height: 8px; border-radius: 50%; background: var(--awb-text-muted); }
+/* The microphone is open: a red dot, as everywhere a microphone records; it pulses while someone speaks. */
+.rp-mic[aria-pressed="true"]:not([data-mic="off"]) .rp-mic-dot { display: inline-block; }
+.rp-mic[data-mic="listening"] .rp-mic-dot, .rp-mic[data-mic="hearing"] .rp-mic-dot { background: var(--awb-danger); }
+.rp-mic[data-mic="hearing"] .rp-mic-dot { animation: rp-mic-pulse 1s ease-in-out infinite; }
+.rp-mic[data-mic="checking"] .rp-mic-dot { background: var(--awb-warning); }
+.rp-mic[data-mic="error"] { border-color: var(--awb-danger); }
+@keyframes rp-mic-pulse { 50% { transform: scale(1.5); opacity: .6; } }
+
+.rp-reading-active [data-read-unit] { cursor: pointer; }
+/* The accent's text tone, not the accent: it is light on a dark theme, so the mark shows on both. */
+.rp-reading-active .rp-reading-now { --rp-now: color-mix(in srgb, var(--awb-accent-text) 14%, transparent); border-radius: 4px; background: var(--rp-now); box-shadow: 0 0 0 4px var(--rp-now); }
+
+.rp-talk { display: grid; gap: 8px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--awb-border); border-radius: var(--awb-radius-lg); background: var(--awb-surface); }
+.rp-talk-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.rp-talk-agent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--awb-text-muted); }
+.rp-talk-log { display: grid; gap: 8px; max-height: min(40vh, 360px); overflow-y: auto; font-size: 13.5px; line-height: 1.55; }
+.rp-talk-msg { min-width: 0; overflow-wrap: anywhere; }
+.rp-talk-msg[data-role="user"] { justify-self: end; max-width: 85%; padding: 6px 10px; border-radius: 12px; background: var(--awb-surface-hover); }
+.rp-talk-msg p { margin: 0; }
+.rp-talk-msg .awb-markdown { font-size: 13.5px; }
+.rp-talk-status { font-size: 12px; color: var(--awb-text-muted); }
+.rp-talk-agent-pick { display: grid; gap: 8px; }
+.rp-talk-form { display: flex; gap: 8px; }
+.rp-talk-form .ui-input { flex: 1 1 auto; min-width: 0; padding: 8px 10px; }
+.rp-talk-form .ui-btn, .rp-talk-head .ui-btn { flex: none; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rp-mic[data-mic="hearing"] .rp-mic-dot { animation: none; }
+}
+
 @media (max-width: 900px) {
   .rp-split { grid-template-columns: minmax(0, 1fr); }
   .rp-split[data-reading="true"] > .rp-list-pane { display: none; }
@@ -78,6 +128,10 @@
 }
 @media (max-width: 767px) {
   .rp-reader { padding: 12px 14px 16px; }
+  .rp-listen[data-active="true"] { margin: 0 -14px 12px; padding: 6px 14px; }
+  .rp-listen-bar { gap: 4px; }
+  .rp-icon-btn { width: var(--awb-touch); }
+  .rp-mic { padding: 0 10px; }
   .rp-detail { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .rp-detail dd { margin-bottom: 10px; }
   .rp-share-row, .rp-share-add { gap: 6px; padding-left: 12px; padding-right: 12px; }
@@ -86,4 +140,11 @@
   .rp-manage-row { flex-wrap: wrap; padding: 12px; }
   .rp-manage-row > .ui-btn { margin-left: auto; }
   .rp-agent-head .ui-link { min-height: var(--awb-touch); }
+}
+/* A phone's bar: the marked paragraph already shows where the reading is, so the counter gives way to the controls. */
+@media (max-width: 480px) {
+  .rp-listen-pos { display: none; }
+}
+@media (max-width: 360px) {
+  .rp-mic-name { display: none; }
 }

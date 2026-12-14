@@ -4,6 +4,7 @@ import { DataSource, In, IsNull, LessThan, LessThanOrEqual, Not } from 'typeorm'
 import { ReportTopic } from '../../entities/ReportTopic';
 import { ReportTopicShare } from '../../entities/ReportTopicShare';
 import { Report } from '../../entities/Report';
+import { ReportConversation } from '../../entities/ReportConversation';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { User } from '../../entities/User';
 import { ChatRoom } from '../../entities/ChatRoom';
@@ -418,6 +419,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     const readers = await this.readerIds(topic, true);
     await this.ds.transaction(async manager => {
       await manager.getRepository(Report).delete({ topic_id: topic.id });
+      await manager.getRepository(ReportConversation).delete({ topic_id: topic.id });
       await manager.getRepository(ReportTopicShare).delete({ topic_id: topic.id });
       await manager.getRepository(ReportTopic).delete({ id: topic.id });
     });
@@ -537,7 +539,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The writer agent must be a RuntimeSpec on an active Runtime Host of the topic's Account. */
-  private async validateAgent(accountId: string, raw: unknown): Promise<RuntimeSpec> {
+  async validateAgent(accountId: string, raw: unknown): Promise<RuntimeSpec> {
     if (raw === undefined || raw === null || raw === '') throw new ReportError(400, 'choose the agent that writes the report');
     let spec: RuntimeSpec;
     try {
@@ -572,7 +574,7 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
    * this CLI and no report says it has native MCP, a run could only end in a timeout — say so now. Unknown
    * (host offline, an older manager that reports no capabilities) is not a "no".
    */
-  private mcpProblem(spec: RuntimeSpec): string | null {
+  mcpProblem(spec: RuntimeSpec): string | null {
     const cli = String(spec.cli || '').trim().toLowerCase();
     const reported = (this.instances?.listForAgent(String(spec.manager_agent_id || '')) ?? [])
       .map((instance) => instance.runtime_capabilities?.[cli]?.capabilities)
@@ -652,6 +654,17 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       reports: rows.slice(0, limit).map(r => this.reportView(r, access, false)),
       has_more: rows.length > limit,
     };
+  }
+
+  /**
+   * A report of a topic the caller may read, with the topic and the caller's access — the conversation about a
+   * report (report-conversation.service.ts) starts here, so it follows the same rule as reading the report.
+   */
+  async requireReadableReport(p: ReportPrincipal, topicId: string, reportId: string): Promise<{ topic: ReportTopic; report: Report; access: ReportAccess }> {
+    const { topic, access } = await this.requireTopic(p, topicId, 'view');
+    const report = isUuid(reportId) ? await this.reports.findOne({ where: { id: reportId, topic_id: topic.id } }) : null;
+    if (!report) throw new ReportError(404, 'report not found');
+    return { topic, report, access };
   }
 
   /** One report with its body. `topicId`, when given (the REST path), must be the report's topic. */
