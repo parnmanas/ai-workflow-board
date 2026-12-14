@@ -10,12 +10,30 @@
 
 | 할 일 | 메모 |
 |---|---|
-| Play Console 개발자 계정 | 등록비(25 USD) · 신원 · 주소 · 전화 인증. 오래 쓰지 않아 해지된 계정은 되살릴 수 없다 — 새로 만든다(같은 Google 계정으로 안 되면 다른 계정). |
+| Play Console 개발자 계정 | 등록비(25 USD) · 신원 · 주소 · 전화 인증. `parnmanas@gmail.com` 의 옛 계정(2021-10-20 비활성 해지)은 되살릴 수 없고, **그 Google 계정으로는 새 개발자 계정도 만들 수 없다** — 가입 주소가 모두 해지된 계정으로 돌아가고 계정 선택에 만들기가 없다(2026-12-14 확인). 다른 Google 계정으로 `https://play.google.com/console/signup` 에서 가입 · 결제하고, 사용자 및 권한에서 `parnmanas@gmail.com` 을 관리자로 초대하면 나머지는 에이전트가 이어서 한다. |
 | 개인 계정의 프로덕션 조건 | 2023-11-13 이후 만든 **개인** 계정은 프로덕션 신청 전에 비공개 테스트에 **12명 이상이 14일 연속** 참여해야 한다. 조직 계정은 이 조건이 없지만 D-U-N-S 번호가 필요하다. 내부 테스트는 조건 없이 바로 쓸 수 있다. |
-| 개발자 배포 계약 · Firebase 약관 | 처음 한 번 동의. |
+| 개발자 배포 계약 | Play 가입 흐름 안에서 처음 한 번 동의. Firebase 약관은 동의했다(아래 "Firebase 프로젝트"). |
 | 공개 연락 이메일 | 스토어 등록정보에 필수. 개인정보처리방침의 문의처와 맞춘다(지금은 GitHub 이슈). |
 | 계정 삭제 요청 경로 | 앱 안에서 가입할 수 있는 앱은 **앱 안의 삭제 요청 경로와 웹 주소**를 함께 내야 한다(Play 계정 삭제 정책). AWB 는 가입(관리자 승인) · Google 로그인 가입이 있으므로 프로덕션 전에 정한다. |
 | 실기기 푸시 확인 | 실제 사내 알림을 켜기 전에 테스트 휴대폰으로 잠금 화면 · 딥링크 · 중복을 본다 — [실제 알림 전](#실제-알림-전--실기기-푸시-확인). |
+
+## Firebase 프로젝트
+
+2026-12-14 에 만들었다. 무료(Spark) 요금제이고 결제 계정을 붙이지 않았다.
+
+- **프로젝트** — `awb-android`(번호 `133255038169`, 이름 AWB Android). Google 애널리틱스와 Firebase 의 Gemini 는 껐다.
+- **Android 앱** — `com.parnmanas.awb`. SHA 지문은 release 키(SHA-1 `35:96:8A:…:62:03`, SHA-256 `6A:EE:93:…:A8:13`)와
+  Rolf 의 debug 키(SHA-1 `0B:86:48:…:E0:09`)다. 설정 파일은 `apps/android/app/google-services.json` 이다.
+- **서버가 보내는 키** — 서비스 계정 `awb-fcm-sender@awb-android.iam.gserviceaccount.com` 에 `Firebase Cloud Messaging API 관리자`
+  역할 하나만 준다. Firebase 기본 `firebase-adminsdk` 계정은 프로젝트 전체 권한이라 쓰지 않는다. JSON 키는 AWB 전역 credential
+  `Firebase.FCM.AWB` 에만 두고, 내려받은 파일은 지운다. 키를 바꿀 때는 Cloud 콘솔 → IAM → 서비스 계정 → 키에서 새 키를 만들어
+  credential 을 고친 뒤, 옛 키를 지운다.
+- **앱의 API 키**(`Android key (auto created by Firebase)`) — 애플리케이션은 Android 앱 `com.parnmanas.awb` 와 위 두 SHA-1 로,
+  API 는 FCM Registration API · Firebase Installations API 둘로 제한한다. 다른 PC 의 debug 빌드로 푸시를 시험하려면 그 PC 의
+  debug SHA-1 을 여기와 Firebase 앱 설정에 추가한다. `Browser key (auto created by Firebase)` 는 쓰지 않는다.
+- **확인** — 2026-12-14 에뮬레이터에서 release 빌드로 확인했다. 임시 서버가 Google FCM 으로 보낸 테스트 알림을 받았다(`sent:1`).
+  잠금 화면에서는 공개 버전만 보이고, 알림을 누르면 `/settings` 가 열렸다. 에뮬레이터의 Play 서비스(25.26)가 SDK 요구(26.12)보다
+  낮아 경고가 남지만 받는 데는 문제가 없었다. 실제 휴대폰 확인은 아래 "실제 알림 전" 에 따른다.
 
 ## 서명 — 기존 키를 Play 앱 서명 키로
 
