@@ -171,14 +171,18 @@ test('Business groups company workflows and Marketing while preserving permissio
   assert.ok(business > 0 && business < inventory);
   const section = registrySource.slice(business, inventory);
   assert.match(section, /anyPermission: \['business\.manage', 'marketing\.manage', 'marketing\.approve_spend'\]/, 'the workspace is offered only with a business or marketing permission');
-  for (const path of ['business', 'business/operations', 'business/mail', 'business/connectors']) {
+  assert.ok(appSource.includes('path="business/home"'));
+  assert.match(section, /path: '\/business\/home',[^\n]*anyPermission: \['business\.manage', 'marketing\.manage', 'marketing\.approve_spend'\]/);
+  for (const path of ['business/operations', 'business/mail', 'business/cashbook', 'business/trademarks', 'business/connectors', 'business']) {
     assert.ok(appSource.includes(`path="${path}"`));
     assert.match(section, new RegExp(`path: '/${path}',[^\\n]*anyPermission: \\['business\\.manage'\\]`), `${path} is in the Business menu, only with business.manage`);
   }
   assert.match(section, /key: 'marketing', path: '\/marketing',[^\n]*anyPermission: \['marketing\.manage', 'marketing\.approve_spend'\]/, '권한이 없으면 행 자체를 그리지 않는다');
   assert.ok(appSource.includes('element={<BusinessLayout />}'));
-  // 배지는 서버 승인함 합계(이 사용자가 처리할 수 있는 것) — 렌더 계약은 marketing-inbox-badge.test.mjs 가 본다.
-  assert.match(sidebarSource, /useMarketingInbox\(canUseMarketing\)/);
+  // 회사 선택이 끝난 뒤 메뉴와 승인 배지에 같은 회사 ID를 전달한다.
+  assert.match(sidebarSource, /<CompanyPicker sidebar\b/);
+  assert.match(sidebarSource, /companyPath\(item\.path, company\?\.id\)/);
+  assert.match(sidebarSource, /useMarketingInbox\(canUseMarketing && workspace\.id === 'business' && !pendingSelection, company\?\.id\)/);
   assert.match(sidebarSource, /badgeLabel: translate\(["\x27]승인 대기 \{0\}건["\x27], \{ 0: marketingPending \}\)/);
   assert.match(appSource, /path="marketing" element=\{<MarketingPage \/>\}/);
   assert.match(appSource, /path="marketing\/contacts" element=\{<MarketingContactsPage \/>\}/);
