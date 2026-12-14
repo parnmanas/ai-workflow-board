@@ -1,6 +1,6 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, LessThan, LessThanOrEqual, Not } from 'typeorm';
+import { DataSource, In, IsNull, LessThan, LessThanOrEqual, Like, Not } from 'typeorm';
 import { ReportTopic } from '../../entities/ReportTopic';
 import { ReportTopicShare } from '../../entities/ReportTopicShare';
 import { Report } from '../../entities/Report';
@@ -128,6 +128,25 @@ const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000;
 const DEFAULT_OFFLINE_GRACE_MS = 10 * 60_000;
 const TICK_BATCH = 50;
 const NOTIFY_TIMEOUT_MS = 15_000;
+
+// SubagentManager posts this terminal notice after a one-shot writer exits.
+// A progress warning can instead be a single failed search followed by a retry.
+// Never copy the manager's raw CLI output into reports or notifications.
+const EXIT_NOTICE = '⚠️ Agent가 응답하지 못했습니다 (cli=';
+function writerExit(content: string) {
+  if (!content.startsWith(EXIT_NOTICE)) return null;
+  const match = /^([\w-]+), exit code ([1-9]\d{0,2})\)\./.exec(content.slice(EXIT_NOTICE.length));
+  if (!match) return null;
+  const [, cli, code] = match;
+  let reason = '';
+  if (/usage limit|session limit|rate limit|quota exceeded|insufficient_quota|too many requests|weekly limit|\b429\b/i.test(content)) reason = 'usage or rate limit';
+  else if (/unauthorized|forbidden|authentication failed|not logged in|login required|invalid api key|missing.{0,30}api key|refresh token|please (?:run .{0,20})?login|\b(?:401|403)\b/i.test(content)) reason = 'authentication or access error';
+  else if (/reasoning[_ ]effort|unsupported effort/i.test(content)) reason = 'unsupported reasoning effort';
+  else if (/model.{0,100}(?:not supported|not found|not available|does not exist)|unsupported model/i.test(content)) reason = 'model unavailable';
+  else if (/not inside a trusted directory|not a git repository/i.test(content)) reason = 'untrusted working directory';
+  else if (/connection refused|stream disconnected|connection reset|error sending request|failed to connect/i.test(content)) reason = 'connection error';
+  return { cli, code, reason };
+}
 
 function timeoutMinutes(value: unknown): number | null {
   if (value == null) return null;
@@ -709,13 +728,15 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     });
     const last = recent[0];
     const progress = recent.filter(row => row.type === 'progress');
+    const exit = recent.filter(row => row.type === 'message').map(row => writerExit(row.content)).find(Boolean);
     return {
       ...view,
       last_writer_activity: last ? {
         at: iso(last.created_at),
         type: last.type,
         warning: /^_?⚠/.test(last.content),
-        cli_exit_code: /^⚠.*?exit code (\d+)\)/.exec(last.content)?.[1] ?? null,
+        cli_exit_code: exit?.code ?? null,
+        cli_failure: exit?.reason || null,
         last_search_at: iso(progress.find(row => /웹 검색|WebSearch/.test(row.content))?.created_at),
         last_submission_at: iso(progress.find(row => /submit\\?_report/.test(row.content))?.created_at),
       } : null,
@@ -752,10 +773,11 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
     }
     const running = await this.reports.findOne({ where: { topic_id: topic.id, status: 'running' }, order: { started_at: 'DESC' } });
     if (running) {
-      if (!this.isExpired(running, now)) {
+      const failure = (await this.writerFailures([running])).get(running.id);
+      if (!failure && !this.isExpired(running, now)) {
         throw new ReportError(409, 'a report for this topic is still being written', 'already_running');
       }
-      await this.closeRun(running.id, 'failed', { error: this.timeoutMessage(running) });
+      await this.closeRun(running.id, 'failed', { error: failure ?? this.timeoutMessage(running) });
     }
     const { report, spec, host } = await this.openRun(topic, trigger, triggeredBy, now);
     void this.emitToReaders(topic, { action: 'run_started', report_id: report.id });
@@ -837,6 +859,25 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       previous: previous[0] ? { id: previous[0].id, title: previous[0].title, summary: previous[0].summary, body: previous[0].body, finished_at: previous[0].finished_at } : null,
       earlier: previous.slice(1).map(r => ({ title: r.title, finished_at: r.finished_at })),
     });
+  }
+
+  /** Match the run's own writer, room and account, even after a topic's agent has changed. */
+  private async writerFailures(runs: Report[]): Promise<Map<string, string>> {
+    const failures = new Map<string, string>();
+    const rooms = new Map<string, Report>();
+    for (const run of runs) if (run.room_id) rooms.set(run.room_id, run);
+    if (!rooms.size) return failures;
+    const notices = await this.ds.getRepository(ChatRoomMessage).find({
+      where: { room_id: In([...rooms.keys()]), sender_type: 'agent', type: 'message', content: Like(EXIT_NOTICE + '%') },
+      select: ['room_id', 'account_id', 'sender_id', 'content'],
+    });
+    for (const notice of notices) {
+      const run = rooms.get(notice.room_id);
+      if (!run || run.account_id !== notice.account_id || run.agent_id !== notice.sender_id) continue;
+      const exit = writerExit(notice.content);
+      if (exit) failures.set(run.id, `The ${exit.cli} writer exited before submitting the report (exit code ${exit.code}${exit.reason ? ', ' + exit.reason : ''}).`);
+    }
+    return failures;
   }
 
   private isExpired(report: Report, now: Date): boolean {
@@ -939,13 +980,17 @@ export class ReportService implements OnModuleInit, OnModuleDestroy {
       // Apply the batch limit after checking each deadline. Older long runs must not hide shorter ones.
       const running = await this.reports.find({
         where: { status: 'running' },
-        select: ['id', 'started_at', 'created_at', 'run_timeout_ms'],
+        select: ['id', 'started_at', 'created_at', 'run_timeout_ms', 'room_id', 'account_id', 'agent_id'],
         order: { started_at: 'ASC' },
       });
+      const failures = await this.writerFailures(running);
+      let closed = 0;
       for (const report of running) {
-        if (!this.isExpired(report, now)) continue;
-        if (await this.closeRun(report.id, 'failed', { error: this.timeoutMessage(report) })) out.timed_out.push(report.id);
-        if (out.timed_out.length >= TICK_BATCH) break;
+        const failure = failures.get(report.id);
+        if (!failure && !this.isExpired(report, now)) continue;
+        if (!await this.closeRun(report.id, 'failed', { error: failure ?? this.timeoutMessage(report) })) continue;
+        if (!failure) out.timed_out.push(report.id);
+        if (++closed >= TICK_BATCH) break;
       }
 
       // An enabled topic without a cursor (legacy row, resumed while the cursor was cleared) gets one — without running.

@@ -521,6 +521,26 @@ test('Reports: per-user menus, owner/edit/view permissions, runs, MCP delivery, 
   await runs.update({ id: replacement.body.id }, { run_timeout_ms: null, started_at: new Date(now.getTime() - 2 * 3600_000) });
   assert.deepEqual((await service.runOnce(now)).timed_out, [replacement.body.id], 'pre-migration rows inherit the server timeout');
   assert.match((await runs.findOneBy({ id: replacement.body.id })).error, /within 2 hours/);
+  // A real manager exit notice ends the wait without disclosing CLI output.
+  const dead = (await api(owner, `/topics/${topic.id}/run`, { method: 'POST' })).body;
+  const notice = {
+    room_id: dead.room_id, account_id: ownerAcc.id, sender_type: 'agent', sender_id: writer.id, type: 'message',
+    content: '⚠️ Agent가 응답하지 못했습니다 (cli=codex, exit code 1).\n\nLast CLI output:\n401 Unauthorized private details',
+  };
+  await messages.save(messages.create({ ...notice, sender_id: colleague.id }));
+  await messages.save(messages.create({ ...notice, type: 'progress' }));
+  await messages.save(messages.create({ ...notice, content: '_⚠️ 웹 검색 실패_' }));
+  await service.runOnce();
+  assert.equal((await runs.findOneBy({ id: dead.id })).status, 'running');
+  await messages.save(messages.create(notice));
+  assert.deepEqual((await service.runOnce()).timed_out, []);
+  const stopped = await runs.findOneBy({ id: dead.id });
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.error, /exit code 1, authentication or access error/);
+  assert.doesNotMatch(stopped.error, /private details/);
+  const activity = (await writerMcp.callTool('get_report', { report_id: dead.id })).last_writer_activity;
+  assert.equal(activity.cli_exit_code, '1');
+  assert.equal(activity.cli_failure, 'authentication or access error');
   // Host 가 꺼져 있으면 잠시 기다렸다가 실패로 남기고, 다음 주기로 넘어간다.
   registry.noteDisconnected('reports-test-session');
   await topicRepo.update({ id: topic.id }, { next_run_at: new Date(now.getTime() - 60_000) });
