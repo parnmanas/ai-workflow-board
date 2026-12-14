@@ -520,6 +520,10 @@ for (const width of [1280, 390]) {
       ['/business', 'company', '.business-hero'],
       ['/business/operations', 'tasks', '.business-task'],
       ['/business/operations?stage=formation', 'formation', '.business-stage-guide'],
+      ...(process.env.BUSINESS_SCREENSHOTS
+        ? ['banking', 'payments', 'accounting', 'trademark', 'support', 'growth'].map(stage =>
+          ['/business/operations?stage=' + stage, 'tasks-' + stage, '.business-stage-guide'])
+        : []),
       ['/business/cashbook', 'cashbook', '.business-cash-totals'],
       ['/business/trademarks', 'trademarks', '.business-trademarks .business-small-empty'],
       ['/business/connectors', 'connectors', '.business-connector-card'],
