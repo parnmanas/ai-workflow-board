@@ -172,6 +172,19 @@ test.describe('bottom notification gestures', () => {
   test('swipe dismisses just one toast without activating its session link', async ({ page }) => {
     await fixture(page);
     await expect(page.getByText(message(79), { exact: true })).toBeVisible();
+    // 스와이프 대상은 touchend가 전파될 때까지 DOM에 남아 있어야 한다.
+    await page.evaluate(() => {
+      window.endedToasts = [];
+      window.toastNavigations = [];
+      const pushState = history.pushState.bind(history);
+      history.pushState = (...args) => {
+        window.toastNavigations.push(String(args[2]));
+        return pushState(...args);
+      };
+      document.addEventListener('touchend', event => {
+        if (event.target.closest('.awb-toasts')) window.endedToasts.push(event.target.textContent);
+      }, true);
+    });
     const initial = page.url();
     const notify = async id => {
       await page.evaluate(id => {
@@ -203,6 +216,7 @@ test.describe('bottom notification gestures', () => {
     const second = await notify('second-proposal');
     await swipe(first, -115);
     await expect(first).toHaveCount(0);
+    expect(await page.evaluate(() => window.endedToasts.some(text => text.includes('first-proposal')))).toBe(true);
     await expect(second).toBeVisible();
     await swipe(second, 125, true);
     await expect(second).toHaveCSS('transform', 'none');
@@ -217,6 +231,15 @@ test.describe('bottom notification gestures', () => {
     const keyboard = await notify('key-proposal');
     await keyboard.press('Enter');
     await expect(page).toHaveURL(/\/key-proposal$/);
+    expect(await page.evaluate(() => window.toastNavigations.filter(url => url.endsWith('/tap-proposal')))).toHaveLength(1);
+    const withoutClick = await notify('no-click-proposal');
+    // Chromium의 합성 click 누락을 결정적으로 재현해 정상 터치 경로를 검증한다.
+    await page.evaluate(() => document.addEventListener('click', event => {
+      if (event.target.closest('.awb-toasts')) event.stopImmediatePropagation();
+    }, { capture: true, once: true }));
+    await withoutClick.tap();
+    await expect(page).toHaveURL(/\/no-click-proposal$/);
+    expect(await page.evaluate(() => window.toastNavigations.filter(url => url.endsWith('/no-click-proposal')))).toHaveLength(1);
   });
 });
 

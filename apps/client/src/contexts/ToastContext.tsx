@@ -1,3 +1,4 @@
+import { afterTouchEnds } from '../utils/afterTouchEnds';
 import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
@@ -124,6 +125,7 @@ function ToastItem({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
   const color = { success: tokens.colors.successLight, error: tokens.colors.danger, info: tokens.colors.info }[toast.type];
   const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const dragged = useRef(false);
+  const activated = useRef(false);
   const [offset, setOffset] = useState<number | null>(null);
   const held = offset !== null;
 
@@ -134,6 +136,9 @@ function ToastItem({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
   }, [dismiss, toast, held]);
 
   function activate() {
+    // 터치 완료와 브라우저의 합성 click이 모두 와도 한 번만 이동한다.
+    if (activated.current) return;
+    activated.current = true;
     toast.onClick?.();
     dismiss(toast.id);
   }
@@ -153,7 +158,16 @@ function ToastItem({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
     pointer.current = null;
     setOffset(null);
     const threshold = Math.min(64, Math.max(36, event.currentTarget.offsetWidth / 4));
-    if (horizontal && Math.abs(dx) >= threshold) dismiss(toast.id);
+    if (horizontal && Math.abs(dx) >= threshold) {
+      // touchend 전에 대상을 지우면 Chromium이 다음 탭의 click을 누락할 수 있다.
+      const remove = () => dismiss(toast.id);
+      if (event.pointerType === 'touch') afterTouchEnds(remove);
+      else remove();
+    } else if (event.pointerType === 'touch' && !dragged.current && toast.onClick) {
+      // Chromium은 스와이프 직후 첫 탭의 click을 생략하기도 한다.
+      // 정상 탭은 포인터 이동·취소 여부로 판별하고 터치가 끝난 뒤 직접 연다.
+      afterTouchEnds(activate);
+    }
   }
 
   function cancel(event: React.PointerEvent<HTMLDivElement>) {
