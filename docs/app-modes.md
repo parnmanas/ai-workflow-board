@@ -161,10 +161,10 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 화면 | 하위 상태(URL) | 소유 경로 |
 | --- | --- | --- |
 | Business 상단 탭(`BusinessLayout`) | 홈 · 업무 · 메일 · 커넥터 · 회사 · 마케팅은 `?company=` 를 이어 붙인다 | 각 경로 그대로 |
-| 운영 단계 | `stage=formation|trademark|banking|payments|accounting|support|growth` | `/business/operations` |
+| 운영 단계 | 전체 업무가 기본이며 `stage=`에 formation, trademark, banking, payments, accounting, support, growth 중 하나를 지정 | `/business/operations` |
 | 업무 상세·과정·결과·수정 요청 | `task=<id>` | `/business/operations` |
-| 입출금 장부 | 왼쪽 메뉴와 회계 단계 | `/business/operations?stage=accounting` |
-| 상표·계약(DocuSign·Clio·USPTO) | 왼쪽 메뉴와 상표 단계 | `/business/operations?stage=trademark` |
+| 입출금 장부 | 왼쪽 메뉴와 회계 단계 | `/business/cashbook`, `/business/operations?stage=accounting` |
+| 상표·계약(DocuSign·Clio·USPTO) | 왼쪽 메뉴와 상표 단계 | `/business/trademarks`, `/business/operations?stage=trademark` |
 | 고객지원 | 고객지원 단계 | `/business/operations?stage=support` |
 | 메일 보기 | `view=messages`, 필터, `message=` | `/business/mail` |
 | 공급자 MCP 로그인 복귀 | `mcp=`, `integration=connected` | `/business/connectors`, `/business/operations` |
@@ -205,7 +205,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 티켓 참조·알림(`ticketPath`) | `/tickets?ticket=<id>[&comment=]` | 개발 |
 | 미션 승인·확인 알림 | `/missions/<id>` | 자동화·AI |
 | 채팅 알림 | `/chat/<room>?message=`, `/chat?…` | 공통 |
-| 비즈니스 메일 알림 | `/business/mail?message=` | 회사 운영 |
+| 비즈니스 메일 알림 | `/business/mail?message=<id>&company=<id>` | 회사 운영 |
 | `authorize_business_mcp_connector`, OAuth 복귀 | `/business/connectors?…`, `/business/operations?…` | 회사 운영 |
 | 마케팅 승인 다이제스트 | `/marketing[/<id>]` | 회사 운영 |
 | 레포트 완성 · 실패 알림(`reportTopicPath`) | `/assistant/reports/<topic>?report=<id>` | 비서 |
