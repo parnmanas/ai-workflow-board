@@ -9,6 +9,7 @@ import { AccountAccessService } from '../../services/account-access.service';
 import { AuthService } from '../../services/auth.service';
 import { AgentSessionError, AgentSessionsService } from './agent-sessions.service';
 import { parseByteRange } from './agent-sessions.controller';
+import { reportFrame, reportFrameHeaders } from './report-frame';
 
 const ROUTE = 'hosts/:managerId/:cli/sessions/:sessionId/report-media';
 const IDLE_MS = 15 * 60_000;
@@ -26,6 +27,7 @@ interface View {
   session: string;
   report: string;
   files: Map<string, string>;
+  dynamic?: Set<string>;
   expires: number;
 }
 
@@ -35,9 +37,8 @@ function validAsset(name: unknown): name is string {
     && name.split('/').every(part => !!part && !part.startsWith('.') && !/[. ]$/.test(part));
 }
 
-// A sandboxed <video> cannot send the parent's Authorization header. Give each
-// referenced file an independent, revocable URL. No login token or path in the URL,
-// no user-selected path on GET, and never serve HTML through this controller.
+// The opaque frame has no AWB credentials. Static reports get individual file
+// keys. An empty manifest requests a base for names computed at runtime.
 @Controller('api/agent-sessions')
 export class ReportMediaController implements OnModuleDestroy {
   private readonly views = new Map<string, View>();
@@ -55,6 +56,11 @@ export class ReportMediaController implements OnModuleDestroy {
     this.views.clear();
   }
 
+  @Get('report-frame')
+  frame(@Res() res: Response) {
+    return res.set(reportFrameHeaders).type('html').send(reportFrame);
+  }
+
   @Post(ROUTE)
   @UseGuards(PermissionGuard)
   @RequirePermission(PERMISSIONS.USE_AGENT_SESSIONS)
@@ -62,7 +68,7 @@ export class ReportMediaController implements OnModuleDestroy {
     res.set('Cache-Control', 'private, no-store');
     const { report, assets } = body ?? {};
     if (typeof report !== 'string' || report.length > 4096 || !/\.html?$/i.test(report)
-      || !Array.isArray(assets) || !assets.length || assets.length > 256 || !assets.every(validAsset)) {
+      || !Array.isArray(assets) || assets.length > 256 || !assets.every(validAsset)) {
       return res.status(400).json({ error: 'invalid_report_media' });
     }
     const managerId = String(req.params.managerId);
@@ -82,7 +88,8 @@ export class ReportMediaController implements OnModuleDestroy {
     }
     const id = key();
     const files = new Map(assets.map(name => [key(), name]));
-    this.views.set(id, { account, user, login, manager: managerId, cli, session: sessionId, report, files, expires: Date.now() + IDLE_MS });
+    this.views.set(id, { account, user, login, manager: managerId, cli, session: sessionId, report, files,
+      dynamic: assets.length ? undefined : new Set(), expires: Date.now() + IDLE_MS });
     return res.status(201).json({ id, files: [...files.keys()] });
   }
 
@@ -98,19 +105,27 @@ export class ReportMediaController implements OnModuleDestroy {
     return res.status(204).end();
   }
 
-  @Get('report-media/:id/:file')
-  async media(@Param('id') id: string, @Param('file') file: string, @Req() req: Request, @Res() res: Response) {
+  @Get(['report-media/:id/:file', 'report-media/:id/assets/*asset'])
+  async media(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     res.set({
       'Cache-Control': 'private, no-store, no-transform', 'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "sandbox; default-src 'none'",
-      // An empty iframe sandbox has an opaque origin, including on the same AWB site.
+      // The frame has an opaque origin, including on the same AWB site.
       'Cross-Origin-Resource-Policy': 'cross-origin',
     });
     const v = this.views.get(id);
-    const name = v?.files.get(file);
+    // Express has already decoded each wildcard segment. Reject encoded path
+    // separators as well as traversal, devices/schemes and non-media extensions.
+    const parts = req.params.asset;
+    const name = v?.dynamic && Array.isArray(parts) && parts.every(part => !part.includes('/'))
+      ? parts.join('/') : v?.files.get(String(req.params.file));
     const dest = req.headers['sec-fetch-dest'];
-    if (!v || !name || (req.headers.authorization && req.headers.authorization !== 'Bearer ' + v.login)
+    if (!v || !validAsset(name) || (req.headers.authorization && req.headers.authorization !== 'Bearer ' + v.login)
       || (dest && dest !== (video.test(name) ? 'video' : 'image'))) return res.status(404).end();
+    if (v.dynamic) {
+      if (v.dynamic.size >= 256 && !v.dynamic.has(name)) return res.status(429).end();
+      v.dynamic.add(name);
+    }
     const range = parseByteRange(req.headers.range);
     if (!range) return res.status(416).end();
     const current = () => this.views.get(id) === v && v.expires > Date.now() && this.auth.validateSession(v.login)?.userId === v.user;

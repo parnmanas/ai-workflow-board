@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import helmet from 'helmet';
+import { reportFrame, reportFrameHeaders } from '../../server/src/modules/agent-sessions/report-frame.ts';
 import { cliCatalog } from '../src/cli/catalog.ts';
 
 const message = (index) => `History message ${String(index).padStart(3, '0')}`;
@@ -248,12 +249,20 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
   // renderer. Serve its media on a real socket and pass the app through to Vite.
   const media = [];
   let assetRequests = 0;
+  const dynamic = [];
+  const blocked = [];
   let clip;
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const server = createServer((req, res) => {
+    if (req.url === '/api/agent-sessions/report-frame') {
+      return res.writeHead(200, { ...reportFrameHeaders, 'Content-Type': 'text/html; charset=utf-8' }).end(reportFrame);
+    }
+    if (req.url.includes('forbidden')) blocked.push(req.url);
     if (req.url.endsWith('/synthetic-preview-asset.svg')) assetRequests++;
     if (!req.url.startsWith('/api/agent-sessions/report-media/')) return res.writeHead(404).end();
-    const index = Number(req.url.at(-1));
+    const interactive = req.url.includes('/assets/');
+    if (interactive) dynamic.push(req.url.split('/assets/')[1]);
+    const index = interactive ? (req.url.endsWith('.webm') ? 2 : 0) : Number(req.url.at(-1));
     media.push({ index, dest: req.headers['sec-fetch-dest'], range: req.headers.range,
       private: !!req.headers.authorization || req.url.includes('history-test') || req.url.includes('?') });
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -303,12 +312,12 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
     stream.getTracks().forEach(track => track.stop());
     return Array.from(new Uint8Array(await blob.arrayBuffer()));
   }));
-  const report = '<!doctype html><meta charset="utf-8"><h1>검증 결과</h1>'
+  let report = '<!doctype html><meta charset="utf-8"><h1>검증 결과</h1>'
     + '<img id="photo" src="./assets/a%20b.png?v=1"><style>h1{background-image:url(assets/bg.png)}</style>'
     + '<div style="background-image:url(./assets/bg.png)">Cover</div>'
     + '<video controls poster="assets/a%20b.png"><source src="./film.webm" type="video/webm"></video>'
     + '<img src="../outside.png"><img src="%2e%2e/other.png"><img src="file:///home/private.png">'
-    + '<img src="/synthetic-preview-asset.svg"><script>document.querySelector("h1").textContent="Script ran"</script>';
+    + '<img src="/synthetic-preview-asset.svg"><script src="/forbidden.js"></script>';
   const id = 'f'.repeat(48);
   const names = ['assets/a b.png', 'assets/bg.png', 'film.webm'];
   const opened = [];
@@ -326,6 +335,8 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
     return route.fulfill({ json: { id, files: body.assets.map(asset => String(names.indexOf(asset)).repeat(48)) } });
   });
   await page.route('**/api/agent-sessions/report-media/**', route => route.continue());
+  await page.route('**/api/agent-sessions/report-frame', route => route.continue());
+  await page.route('**/*forbidden*', route => { blocked.push(route.request().url()); return route.abort(); });
   const requested = [];
   await page.route('**/synthetic-preview-asset.svg', route => { assetRequests++; return route.abort(); });
   await page.route('**/api/agent-sessions/hosts/history-host/codex/sessions/history-session/local-image?*', async route => {
@@ -358,6 +369,67 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
   const [download] = await Promise.all([page.waitForEvent('download'), preview.getByRole('link').click()]);
   expect(download.suggestedFilename()).toBe('report.html');
   expect(await readFile(await download.path(), 'utf8')).toBe(report);
+  // The comparison report creates its images only when the script runs.
+  const windows = 'D:/Repository/Example/.local/Scan1215/compare.html';
+  report = `<!doctype html><meta charset="utf-8"><base href="https://forbidden.example/">
+    <select aria-label="보기"><option value="first">전후</option><option value="second">함종</option></select>
+    <style>img{display:block;width:64px;height:36px}</style>
+    <main></main><a id="original" target="_blank"><img></a><dialog id="custom" onclick="this.close()"><img></dialog>
+    <video muted src="film.webm"></video>
+    <img src="../forbidden.png"><img src="/api/forbidden.png"><img src="https://forbidden.example/p.png">
+    <script>
+      const view = document.querySelector('select'), main = document.querySelector('main');
+      const dialog = document.querySelector('#custom');
+      const link = document.querySelector('#original');
+      link.querySelector('img').src = link.href = 'pics/linked.png';
+      view.onchange = () => main.innerHTML = '<img src="pics/' + view.value + '.png">';
+      view.onchange();
+      main.onclick = () => {
+        dialog.querySelector('img').src = 'file:///d:/repository/example/.local/Scan1215/pics/full.png';
+        dialog.showModal();
+      };
+      for (const [key, read] of Object.entries({
+        parent: () => parent.document, top: () => top.document, cookie: () => document.cookie,
+        storage: () => localStorage.getItem('auth_token')
+      })) { try { read() } catch { main.dataset[key] = 'blocked' } }
+      fetch('${origin}/api/forbidden').catch(() => main.dataset.api = 'blocked');
+      fetch('https://forbidden.example/').catch(() => main.dataset.external = 'blocked');
+      new Image().src = '${origin}/api/agent-sessions/report-media/' + 'b'.repeat(48) + '/assets/forbidden.png';
+    </script>`;
+  await session.emit(81, '**[비교 페이지](' + windows + ')**');
+  const shell = page.locator('iframe[title="비교 페이지"]');
+  await expect(shell).toHaveAttribute('sandbox', 'allow-scripts');
+  const inside = shell.contentFrame().frameLocator('iframe');
+  const grid = inside.locator('main');
+  await expect.poll(() => grid.locator('img').evaluate(img => img.naturalWidth)).toBe(1);
+  expect(opened.at(-1)).toEqual({ report: windows, assets: [] });
+  for (const key of ['parent', 'top', 'cookie', 'storage', 'api', 'external']) {
+    await expect(grid).toHaveAttribute('data-' + key, 'blocked');
+  }
+  await expect.poll(() => inside.locator('video').evaluate(el => el.videoWidth)).toBe(32);
+  await inside.getByLabel('보기').selectOption('second');
+  await expect.poll(() => grid.locator('img').evaluate(img => img.naturalWidth)).toBe(1);
+  await grid.locator('img').click();
+  await expect(inside.locator('dialog')).toBeVisible();
+  await expect.poll(() => inside.locator('dialog img').evaluate(img => img.naturalWidth)).toBe(1);
+  await inside.locator('dialog img').click();
+  await expect(inside.locator('dialog')).not.toBeVisible();
+  const linked = inside.locator('#original img');
+  await expect.poll(() => linked.evaluate(img => img.naturalWidth)).toBe(1);
+  await linked.click();
+  const enlarged = inside.locator('dialog[open] img');
+  await expect(enlarged).toBeVisible();
+  await expect.poll(() => enlarged.evaluate(img => img.naturalWidth)).toBe(1);
+  await expect(enlarged).toHaveAttribute('src', /\/assets\/pics\/linked.png$/);
+  await enlarged.click();
+  await expect(enlarged).toHaveCount(0);
+  expect(dynamic).toEqual(expect.arrayContaining(['pics/first.png', 'pics/second.png', 'pics/full.png', 'film.webm']));
+  expect(media.some(req => req.private)).toBe(false);
+  await grid.evaluate((el, origin) => { el.ownerDocument.location.href = origin + '/api/forbidden-navigation'; }, origin);
+  await page.waitForTimeout(150);
+  expect(blocked).toEqual([]);
+  expect(assetRequests).toBe(0);
+
   await page.evaluate(() => { history.pushState({}, '', '/sessions'); window.dispatchEvent(new PopStateEvent('popstate')); });
   await expect.poll(() => closed).toBe(true);
 });

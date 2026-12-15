@@ -176,7 +176,13 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
       if (!image) continue;
       target = image.target;
     }
-    if (m.index > cursor) out.push({ kind: 'text', text: text.slice(cursor, m.index) });
+    // A bold report link becomes a block of its own. Leaving either marker
+    // behind would render literal asterisks above and below the preview.
+    const bold = fileKind === 'html' && m.index >= cursor + 2 &&
+      text.slice(m.index - 2, m.index) === '**' && text.startsWith('**', end);
+    const start = bold ? m.index - 2 : m.index;
+    if (bold) end += 2;
+    if (start > cursor) out.push({ kind: 'text', text: text.slice(cursor, start) });
     if (fileKind) {
       out.push({ kind: 'file', alt, target: read.target, source: 'local', fileKind });
     } else if (video) {

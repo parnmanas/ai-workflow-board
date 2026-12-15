@@ -99,14 +99,15 @@ test('report media only rewrites relative images, posters, source sets and video
   const names = [];
   const html = '<base href="https://external.example/"><picture><source srcset="./작업/a%20b.png 1x, 작업/b.webp 2x">'
     + '<img src="작업/a%20b.png?rev=7"></picture><style>body{background: url( "작업/a%20b.png" )}</style>'
-    + '<video autoplay src="film.mp4#t=3" poster="./작업/b.webp"></video><script>throw 1</script>';
-  const preview = await reportPreview(html, 'out/index.htm', async (path, assets, controller) => {
+    + '<video autoplay src="film.mp4#t=3" poster="./작업/b.webp"></video><script src="external.js"></script>';
+  const { html: preview, mediaBase } = await reportPreview(html, 'out/index.htm', async (path, assets, controller) => {
     assert.equal(path, 'out/index.htm');
     assert.equal(controller, signal);
     names.push(...assets);
     return { base, files: assets.map((_, index) => String(index).repeat(48)) };
   }, signal);
   assert.deepEqual(names, ['작업/a b.png', '작업/b.webp', 'film.mp4']);
+  assert.equal(mediaBase, undefined);
   assert.ok(preview.includes(base + '0'.repeat(48) + ' 1x, ' + base + '1'.repeat(48) + ' 2x'));
   assert.ok(preview.includes(base + '2'.repeat(48) + '#t=3'));
   assert.doesNotMatch(preview, /autoplay|<script|<base|external\.example|작업/);
@@ -115,9 +116,54 @@ test('report media only rewrites relative images, posters, source sets and video
     assert.equal(reportAsset(path, false), null, path);
   }
   const inline = '<img src="data:image/png;base64,AA=="><img src="../a.png">';
-  const plain = await reportPreview(inline, 'index.html', () => assert.fail('no grant needed'), signal);
+  const { html: plain } = await reportPreview(inline, 'index.html', () => assert.fail('no grant needed'), signal);
   assert.ok(plain.includes('img-src data:;'));
-  assert.ok(plain.endsWith(inline));
+  assert.ok(plain.includes(inline));
+});
+
+test('Windows and POSIX absolute media paths must be children of the exact report folder', () => {
+  const report = 'D:/Repository/Example/.local/Scan1215/compare.html';
+  assert.deepEqual(splitMarkdownImages('설명\n**[비교 페이지](' + report + ')**\n끝'), [
+    { kind: 'text', text: '설명' },
+    { kind: 'file', alt: '비교 페이지', target: report, source: 'local', fileKind: 'html' },
+    { kind: 'text', text: '끝' },
+  ]);
+  for (const raw of ['D:\\Repository\\Example\\.local\\Scan1215\\pics\\a b.png',
+    '/d:/repository/example/.local/scan1215/pics/a%20b.png', 'file:///D:/Repository/Example/.local/Scan1215/pics/a%20b.png']) {
+    assert.equal(reportAsset(raw, false, report), 'pics/a b.png');
+  }
+  assert.equal(reportAsset('pics\\a.png', false, report), 'pics/a.png');
+  assert.equal(reportAsset('C:/out/image.png', false, 'file:///c:/out/result.html'), 'image.png');
+  assert.equal(reportAsset('file:///Users/a/.local/out/a.mp4', true, '/Users/a/.local/out/r.html'), 'a.mp4');
+  assert.equal(reportAsset('/tmp/.report/p.png', false, '/tmp/.report/r.html'), 'p.png');
+  assert.equal(reportAsset('/tmp/.REPORT/p.png', false, '/tmp/.report/r.html'), null);
+  for (const wrong of ['../a.png', '..\\a.png', 'C:/Repository/Example/.local/Scan1215/a.png',
+    'D:/Repository/Example/.local/Scan12150/a.png', 'file://remote/share/a.png', '//server/a.png',
+    'file:///D:/Repository/Example/.local/Scan1215/%2E%2E/a.png', 'a%252f..%252fa.png']) {
+    assert.equal(reportAsset(wrong, false, report), null, wrong);
+  }
+});
+
+test('script-only and inline event reports retain interaction with or without the media service', async t => {
+  const dom = setupDom();
+  t.after(() => dom.cleanup());
+  const signal = new AbortController().signal;
+  const base = 'https://awb.example/api/agent-sessions/report-media/' + 'a'.repeat(48) + '/';
+  const source = '<base href="https://outside.example/"><script src="outside.js"></script>'
+    + '<script>document.body.append(new Image())</script><img src="file:///d:/OUT/img/a%20b.png">';
+  const preview = await reportPreview(source, 'D:\\out\\index.htm', async (_, assets) => {
+    assert.deepEqual(assets, []);
+    return { base, files: [] };
+  }, signal);
+  assert.equal(preview.mediaBase, base + 'assets/');
+  assert.ok(preview.html.includes('<base href="' + preview.mediaBase + '">'));
+  assert.match(preview.html, /<img src="img\/a%20b.png">/);
+  assert.ok(preview.html.includes('document.body.append(new Image())'));
+  assert.doesNotMatch(preview.html, /outside/);
+  const fallback = await reportPreview('<button onclick="this.remove()">x</button>', 'x.html', undefined, signal);
+  assert.equal(fallback.mediaBase, '');
+  assert.match(fallback.html, /onclick=/);
+  assert.doesNotMatch(fallback.html, /<base/);
 });
 
 test('로컬 html/md 는 이미지와 같은 자리에서 파일 미리보기로 떼어 낸다 — `!` 유무와 무관', () => {

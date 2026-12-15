@@ -1,4 +1,5 @@
 import { reportPreview, type OpenReportMedia } from './reportMedia';
+import { getServerUrl } from '../../serverConfig';
 import { queueSessionMedia } from './sessionMediaQueue';
 import { getLocaleTag } from '../../i18n/core';
 import { t as translate, getLocale } from '../../i18n/core';
@@ -352,8 +353,10 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
   );
   // 인증된 이미지·파일·영상 미리보기 자리를 먼저 떼고, 나머지는 세션 Markdown으로 그린다.
   // 이미지와 로컬 html/md 는 같은 통(`local_image` RPC)으로 받으므로 로더도 하나를 공유한다.
+  const segments = useMemo(() => splitMarkdownImages(text), [text]);
+  const hasReport = segments.some(seg => seg.kind === 'file' && seg.fileKind === 'html');
   const nodes = useMemo(
-    () => splitMarkdownImages(text).map((seg, i) => {
+    () => segments.map((seg, i) => {
       if (seg.kind === 'text') return <Markdown key={i} text={seg.text} renderLink={renderLink} />;
       if (seg.kind === 'file') {
         return <MarkdownFile key={i} alt={seg.alt} target={seg.target} fileKind={seg.fileKind} loadLocalFile={loadLocalImage} openReportMedia={openReportMedia} />;
@@ -375,7 +378,7 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
       }
       return <MarkdownImage key={i} alt={seg.alt} target={seg.target} source={seg.source} original={seg.original} loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />;
     }),
-    [text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
+    [segments, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
   );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
@@ -385,7 +388,8 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
         style={{
           // 내용 폭으로 크는 말풍선이라 860 만으로는 막히지 않는다 — 코드 블록의 긴 줄(white-space: pre)이
           // 말풍선을 화면 밖으로 밀어 전사 전체가 가로로 스크롤됐다. 폭을 전사에 묶어 코드가 제자리에서 스크롤되게 한다.
-          maxWidth: 'min(860px, 100%)',
+          width: hasReport ? '100%' : undefined,
+          maxWidth: hasReport ? 1280 : 'min(860px, 100%)',
           color: tokens.colors.textPrimary,
           fontSize: 13.5,
           lineHeight: 1.6,
@@ -1176,9 +1180,8 @@ function downloadName(target: string, fallbackExt: string): string {
  * 에이전트 답 속의 로컬 html/md 미리보기(`![결과](./report.html)`, `[보고서](./notes.md)`).
  * 이미지와 같은 통(`local_image` RPC)으로 바이트를 받아 그 자리에서 펼친다.
  *
- * - html: `sandbox=""` iframe — 스크립트·같은-origin 취급을 전부 막아 AWB origin 으로
- *   돌 수 없게 한다. 새 탭 열기 대신 다운로드 링크를 둔다(새 탭 Blob URL 은 샌드박스가
- *   안 걸려 스크립트가 AWB origin 으로 돌 수 있다).
+ * - html: 정적 문서는 스크립트 없는 srcDoc, 인라인 JS가 필요한 문서는 별도 CSP를 받는
+ *   report-frame 안에서 연다. 둘 다 opaque origin이고 원본은 다운로드로만 제공한다.
  * - md: 텍스트로 받아 세션 Markdown 렌더러로 그린다(원문 HTML 실행 없음).
  *
  * 못 읽으면 이미지와 똑같이 경로와 사유를 그 자리에 보인다.
@@ -1199,7 +1202,7 @@ function MarkdownFile({
   useLocale();
   const visibilityRef = useRef<HTMLDivElement | null>(null);
   const near = useNearViewport(visibilityRef);
-  const [file, setFile] = useState<{ text: string; downloadUrl: string } | null>(null);
+  const [file, setFile] = useState<{ text: string; mediaBase?: string; downloadUrl: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const filePath = target.split(/[?#]/, 1)[0];
 
@@ -1215,20 +1218,21 @@ function MarkdownFile({
       try {
         const blob = await queueSessionMedia(() => loadLocalFile(filePath, controller.signal), controller.signal);
         let text = await blob.text();
+        let mediaBase: string | undefined;
         if (revoked) return;
         if (fileKind === 'html') {
           const original = text;
           try {
-            text = await reportPreview(original, filePath, openReportMedia, controller.signal);
+            ({ html: text, mediaBase } = await reportPreview(original, filePath, openReportMedia, controller.signal));
           } catch {
             if (revoked) return;
             // A disconnected or older server must not hide the report itself.
-            text = await reportPreview(original, filePath, undefined, controller.signal);
+            ({ html: text, mediaBase } = await reportPreview(original, filePath, undefined, controller.signal));
           }
           if (revoked) return;
           objectUrl = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
         }
-        setFile({ text, downloadUrl: objectUrl });
+        setFile({ text, mediaBase, downloadUrl: objectUrl });
       } catch (err: any) {
         if (!revoked) setError(err?.message || translate('파일을 가져오지 못했습니다'));
       }
@@ -1265,17 +1269,28 @@ function MarkdownFile({
     );
   }
   if (fileKind === 'html') {
+    const interactive = file.mediaBase !== undefined;
     return (
       <figure data-block="markdown-file" style={{ margin: '6px 0', whiteSpace: 'normal' }}>
         <iframe
-          srcDoc={file.text}
-          sandbox=""
+          key={file.downloadUrl}
+          src={interactive ? getServerUrl('/api/agent-sessions/report-frame') : undefined}
+          srcDoc={interactive ? undefined : file.text}
+          sandbox={interactive ? 'allow-scripts' : ''}
+          onLoad={interactive ? event => {
+            const frame = event.currentTarget;
+            if (frame.dataset.sent) return;
+            frame.dataset.sent = 'true';
+            // The receiver is opaque. Only this frame gets the document, once,
+            // with no return channel into the authenticated application.
+            frame.contentWindow?.postMessage({ type: 'awb-report', html: file.text, base: file.mediaBase, title: frame.title }, '*');
+          } : undefined}
           referrerPolicy="no-referrer"
           title={alt || target}
           style={{
             display: 'block',
             width: '100%',
-            height: 480,
+            height: 'clamp(320px, 62dvh, 720px)',
             borderRadius: tokens.radii.md,
             border: `1px solid ${tokens.colors.border}`,
             background: '#fff',

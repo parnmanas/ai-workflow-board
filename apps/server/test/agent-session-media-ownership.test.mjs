@@ -119,6 +119,11 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
   });
 
   await t.test('HTML media is scoped to a login, report, host and exact file, including byte ranges', async () => {
+    const frame = await fetch(base + '/api/agent-sessions/report-frame');
+    assert.equal(frame.status, 200);
+    assert.match(frame.headers.get('content-security-policy'), /sandbox allow-scripts;/);
+    assert.match(frame.headers.get('content-security-policy'), /connect-src 'none'; frame-src 'none'/);
+    assert.doesNotMatch(frame.headers.get('content-security-policy'), /allow-same-origin|unsafe-eval/);
     const route = base + sessionPath + '/report-media';
     const open = (auth, assets = ['images/a.png', 'movie.webm']) => fetch(route, {
       method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
@@ -138,6 +143,7 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
     const image = url(id, files[0]);
     const video = url(id, files[1]);
     assert.equal((await fetch(url(id, 'movie.webm'))).status, 404);
+    assert.equal((await fetch(url(id, 'assets/images/a.png'))).status, 404, 'static grants cannot resolve names');
     assert.equal((await fetch(image, { headers: strangerHeaders })).status, 404);
     assert.equal((await fetch(video, { headers: { 'Sec-Fetch-Dest': 'document' } })).status, 404);
     assert.equal((await fetch(video, { headers: { Range: 'bytes=7-5' } })).status, 416);
@@ -178,6 +184,24 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
 
     assert.equal((await fetch(route + '/' + id, { method: 'DELETE', headers })).status, 204);
     assert.equal((await fetch(image)).status, 404);
+    assert.equal((await open(strangerHeaders, [])).status, 403);
+    const dynamic = await (await open(headers, [])).json();
+    assert.deepEqual(dynamic.files, []);
+    const media = name => url(dynamic.id, 'assets/' + name);
+    const previous = requests.length;
+    for (const name of ['%2e%2e%2foutside.png', '..%5Coutside.png', 'x%2fy.png', '%252e%252e/foo.png',
+      '.secret/a.png', 'D%3A/private.jpg', 'x.png%3Aother.png', 'x.svg', 'index.html']) {
+      assert.equal((await fetch(media(name))).status, 404, name);
+    }
+    const asset = media('photos/scan%201.png');
+    assert.equal((await fetch(asset, { headers: strangerHeaders })).status, 404);
+    assert.equal((await fetch(asset, { headers: { 'Sec-Fetch-Dest': 'script' } })).status, 404);
+    assert.equal(requests.length, previous);
+    const render = fetch(asset, { headers: { 'Sec-Fetch-Dest': 'image' } });
+    await respond('photos/scan 1.png', 0, chunk, png, 'image/png');
+    assert.deepEqual(Buffer.from(await (await render).arrayBuffer()), png);
+    assert.equal((await fetch(route + '/' + dynamic.id, { method: 'DELETE', headers })).status, 204);
+    assert.equal((await fetch(asset)).status, 404);
     const login = app.get(AuthService).createSession(owner.id);
     const second = await (await open({ Authorization: 'Bearer ' + login })).json();
     app.get(AuthService).destroySession(login);
