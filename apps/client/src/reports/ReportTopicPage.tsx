@@ -7,7 +7,7 @@ import { useToast } from '../contexts/ToastContext';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useBoardStreamEvent } from '../contexts/BoardStreamContext';
 import Markdown from '../components/common/Markdown';
-import { EmptyRows, ErrorRows, LoadingRows, StatusBadge, WorkspacePage, relativeTime } from '../components/workspace/WorkspacePage';
+import { EmptyRows, ErrorRows, LoadingRows, StatusBadge, relativeTime } from '../components/workspace/WorkspacePage';
 import { reportsApi } from './api';
 import {
   accessLabel, canEditTopic, describeSchedule, writingTimeLabel, formatReportTime, isTopicOwner, mergeFirstPage, notifyReportTopicsChanged,
@@ -17,7 +17,7 @@ import { AgentText, ReportTopicForm } from './ReportTopicForm';
 import { ReportSharing } from './ReportSharing';
 import { ReportReadAloud } from './ReportReadAloud';
 import type { ReportDetail, ReportSummary, ReportTopic, ReportTopicInput, ReportUpdateEvent } from './types';
-import './reports.css';
+import { ReportsPage } from './ReportsPage';
 
 /**
  * One report topic (docs/reports.md): its reports (list + reader), its settings and — for the owner — its
@@ -193,7 +193,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
   if (!topic) {
     const missing = topicError?.status === 404 || topicError?.status === 403;
     return (
-      <WorkspacePage workspace="assistant" eyebrow={crumb} title={translate('Report topic')} testId="report-topic">
+      <ReportsPage eyebrow={crumb} title={translate('Report topic')} testId="report-topic">
         <section className="ui-section">
           {!topicError ? <LoadingRows /> : missing ? (
             <EmptyRows
@@ -202,7 +202,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
             />
           ) : <ErrorRows message={topicError.message} onRetry={() => { void loadTopic(); void loadReports(); }} />}
         </section>
-      </WorkspacePage>
+      </ReportsPage>
     );
   }
 
@@ -221,8 +221,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
   ];
 
   return (
-    <WorkspacePage
-      workspace="assistant"
+    <ReportsPage
       eyebrow={(
         <>
           {crumb}
@@ -263,7 +262,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
         ))}
       </div>
 
-      <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="rp-panel">
+      <div key={tab} role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="rp-panel">
         {tab === 'reports' && (
           <ReportsTab
             topic={topic}
@@ -286,7 +285,7 @@ function ReportTopicPage({ topicId }: { topicId: string }) {
         )}
         {tab === 'sharing' && owner && <ReportSharing topic={topic} accountId={currentAccountId} onChanged={() => { void loadTopic(); }} />}
       </div>
-    </WorkspacePage>
+    </ReportsPage>
   );
 }
 
@@ -347,18 +346,18 @@ function ReportsTab({
         )}
       </section>
       <section className="ui-section rp-reader-pane" aria-label={translate('Report')}>
-        {selected && <ReportReader topicId={topic.id} accountId={accountId} report={selected} detail={detail} onBack={onBack} />}
+        <button type="button" className="ui-link rp-back" onClick={onBack}>← {translate('Report list')}</button>
+        {selected && <ReportReader key={selected.id} topicId={topic.id} accountId={accountId} report={selected} detail={detail} />}
       </section>
     </div>
   );
 }
 
-function ReportReader({ topicId, accountId, report, detail, onBack }: {
+function ReportReader({ topicId, accountId, report, detail }: {
   topicId: string;
   accountId: string | null;
   report: ReportSummary;
   detail: Detail | null;
-  onBack(): void;
 }) {
   useLocale();
   const body = useRef<HTMLDivElement | null>(null);
@@ -368,7 +367,6 @@ function ReportReader({ topicId, accountId, report, detail, onBack }: {
   const agent = [report.agent_label, report.model].filter(Boolean).join(' · ');
   return (
     <article className="rp-reader" aria-live="polite">
-      <button type="button" className="ui-link rp-back" onClick={onBack}>← {translate('Report list')}</button>
       <h2 className="rp-reader-title">{reportTitle(full ?? report)}</h2>
       <div className="rp-reader-meta">
         {report.status !== 'succeeded' && <StatusBadge tone={view.tone} label={view.label} />}
@@ -487,37 +485,36 @@ function SettingsTab({ topic, accountId, onSaved, onDeleted }: {
   }
 
   return (
-    <>
-      <section className="ui-section" aria-label={translate('Settings')}>
-        <ReportTopicForm key={version} topic={topic} accountId={accountId} busy={saving} error={error}
-          submitLabel={translate('Save changes')} onSubmit={(input) => { void save(input); }} />
-      </section>
-      <section className="ui-section" aria-label={translate('Manage topic')}>
-        <div className="rp-manage-row">
-          <div>
-            <strong>{topic.enabled ? translate('Automatic reports are on') : translate('Automatic reports are paused')}</strong>
-            <span className="rp-hint">
-              {topic.enabled
-                ? translate('Pausing stops scheduled reports. Run now still works.')
-                : translate('No scheduled reports are written until you resume.')}
-            </span>
-          </div>
-          <button type="button" className="ui-btn" onClick={() => { void toggle(); }} disabled={toggling}>
-            {topic.enabled ? translate('Pause') : translate('Resume')}
-          </button>
-        </div>
-        {owner && (
+    <section className="ui-section rp-editor" aria-label={translate('Settings')}>
+      <ReportTopicForm key={version} topic={topic} accountId={accountId} busy={saving} error={error}
+        submitLabel={translate('Save changes')} onSubmit={(input) => { void save(input); }}>
+        <section className="rp-manage" aria-label={translate('Manage topic')}>
           <div className="rp-manage-row">
             <div>
-              <strong>{translate('Delete topic')}</strong>
-              <span className="rp-hint">{translate('Deletes the topic with all of its reports and shares. This cannot be undone.')}</span>
+              <strong>{topic.enabled ? translate('Automatic reports are on') : translate('Automatic reports are paused')}</strong>
+              <span className="rp-hint">
+                {topic.enabled
+                  ? translate('Pausing stops scheduled reports. Run now still works.')
+                  : translate('No scheduled reports are written until you resume.')}
+              </span>
             </div>
-            <button type="button" className="ui-btn rp-danger" onClick={() => { void remove(); }} disabled={deleting}>
-              {translate('Delete topic')}
+            <button type="button" className="ui-btn" onClick={() => { void toggle(); }} disabled={toggling}>
+              {topic.enabled ? translate('Pause') : translate('Resume')}
             </button>
           </div>
-        )}
-      </section>
-    </>
+          {owner && (
+            <div className="rp-manage-row">
+              <div>
+                <strong>{translate('Delete topic')}</strong>
+                <span className="rp-hint">{translate('Deletes the topic with all of its reports and shares. This cannot be undone.')}</span>
+              </div>
+              <button type="button" className="ui-btn rp-danger" onClick={() => { void remove(); }} disabled={deleting}>
+                {translate('Delete topic')}
+              </button>
+            </div>
+          )}
+        </section>
+      </ReportTopicForm>
+    </section>
   );
 }

@@ -3,11 +3,11 @@ import { Link } from 'react-router-dom';
 import { getLocale, t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { useAuth } from '../contexts/AuthContext';
-import { EmptyRows, ErrorRows, LoadingRows, RowLink, Section, StatusBadge, WorkspacePage, relativeTime } from '../components/workspace/WorkspacePage';
+import { EmptyRows, ErrorRows, LoadingRows, RowLink, Section, StatusBadge, relativeTime } from '../components/workspace/WorkspacePage';
 import { accessLabel, describeSchedule, NEW_REPORT_TOPIC_PATH, reportTopicPath, topicStatusView } from './logic';
 import { useReportTopics } from './useReportTopics';
 import type { ReportTopic } from './types';
-import './reports.css';
+import { ReportsPage } from './ReportsPage';
 
 /**
  * Assistant › Reports (docs/reports.md): the user's own report topics, then the topics others shared
@@ -23,8 +23,7 @@ export default function ReportsHome() {
   const newTopic = <Link className="ui-btn ui-btn-primary" to={NEW_REPORT_TOPIC_PATH}>{translate('New topic')}</Link>;
 
   return (
-    <WorkspacePage
-      workspace="assistant"
+    <ReportsPage
       eyebrow={<><span aria-hidden="true">✦</span>{translate('Assistant')}</>}
       title={translate('Reports')}
       description={translate('An agent writes a report on each topic on its schedule. New reports appear here and in your notifications.')}
@@ -51,7 +50,7 @@ export default function ReportsHome() {
           )}
         </>
       )}
-    </WorkspacePage>
+    </ReportsPage>
   );
 }
 

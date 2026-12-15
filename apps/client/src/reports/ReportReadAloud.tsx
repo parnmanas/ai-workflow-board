@@ -89,8 +89,20 @@ function useReadingMarks(content: React.RefObject<HTMLElement | null>, controlle
     if (!el) return;
     el.classList.add('rp-reading-now');
     if (state.status !== 'playing') return;
+    const reader = root.closest<HTMLElement>('.rp-reader');
+    if (!reader) return;
+    const frame = reader.getBoundingClientRect();
+    const toolbar = reader.querySelector('.rp-listen');
+    const top = frame.top + (toolbar?.getBoundingClientRect().height ?? 0) + 12;
+    const bottom = frame.bottom - 16;
     const box = el.getBoundingClientRect();
-    if (box.top < 96 || box.bottom > window.innerHeight - 24) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (box.top < top || box.bottom > bottom) {
+      // Center a short paragraph, or expose the beginning of a long one. Never scroll the outer workspace.
+      reader.scrollBy({
+        top: box.top - top - Math.max(0, (bottom - top - box.height) / 2),
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      });
+    }
   }, [content, unit, active, state.status, state.position]);
 
   useEffect(() => () => {
@@ -298,6 +310,10 @@ export function ReportReadAloud({ topicId, accountId, report, content }: {
   useReadingMarks(content, controller, state);
 
   const [talk, setTalk] = useState<Talk>('closed');
+  const talking = talk !== 'closed';
+  useEffect(() => {
+    if (talking) content.current?.closest('.rp-reader')?.querySelector('.rp-talk')?.scrollIntoView({ block: 'nearest' });
+  }, [content, talking]);
   const [callOn, setCallOn] = useState(readCallSetting);
   const wake = useWakeState();
   const operators = useVoiceOperators(!!config);

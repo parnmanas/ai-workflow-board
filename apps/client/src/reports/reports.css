@@ -1,6 +1,24 @@
 /* Reports (docs/reports.md) — Assistant workspace. Built on design/ui.css; only what the report screens add. */
 
-.rp-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--awb-border); overflow-x: auto; }
+/* The shell already accounts for 100dvh, the app bar and safe viewport height. */
+.rp-workspace, .rp-workspace > .ui-page { height: 100%; min-height: 0; overflow: clip; }
+.rp-workspace .ui-page-head { flex: none; flex-wrap: nowrap; align-items: center; padding-block: 16px; }
+.rp-workspace .ui-page-head h1 {
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.rp-workspace .ui-page-actions { flex: none; align-items: center; justify-content: end; }
+.rp-workspace .ui-page-body, .rp-panel {
+  flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 16px;
+  overflow: auto; overscroll-behavior: contain;
+}
+.rp-workspace .ui-page-body {
+  max-width: none; padding-block: 16px max(16px, env(safe-area-inset-bottom));
+}
+.rp-workspace .ui-page-body:has(> .rp-tabs) { padding-top: 6px; gap: 12px; overflow: clip; }
+.rp-workspace :is(.ui-page-body, .rp-panel):has(> :is(.rp-split, .rp-editor)) { overflow: clip; }
+.rp-workspace .ui-section { flex: none; }
+.rp-workspace .ui-section:only-child { flex-grow: 1; }
+.rp-tabs { flex: none; display: flex; gap: 4px; border-bottom: 1px solid var(--awb-border); overflow-x: auto; }
 .rp-tab {
   min-height: 40px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent;
   color: var(--awb-text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -8,21 +26,31 @@
 .rp-tab[aria-selected="true"] { color: var(--awb-text-primary); border-bottom-color: var(--awb-accent); }
 .rp-tab:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: -2px; }
 
-.rp-split { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.rp-split .ui-section { min-width: 0; }
+.rp-split {
+  flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: clamp(240px, 26%, 348px) minmax(0, 1fr); gap: 16px;
+}
+.rp-list-pane, .rp-reader, .rp-form-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.rp-reader-pane { display: flex; flex-direction: column; min-height: 0; overflow: clip; }
 .rp-list-item { display: grid; gap: 2px; width: 100%; min-height: 52px; padding: 8px 14px; border: 0; border-top: 1px solid var(--awb-border); border-left: 3px solid transparent; background: transparent; color: var(--awb-text-primary); font: inherit; text-align: left; cursor: pointer; }
 .ui-list > li:first-child > .rp-list-item { border-top: 0; }
 .rp-list-item:hover, .rp-list-item:focus-visible { background: var(--awb-surface-hover); }
 .rp-list-item[aria-current="true"] { border-left-color: var(--awb-accent); background: var(--awb-surface-hover); }
-.rp-list-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-list-title {
+  font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 .rp-list-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11.5px; color: var(--awb-text-muted); }
 
-.rp-reader { padding: 16px 20px 20px; min-width: 0; }
-.rp-reader h2.rp-reader-title { margin: 0 0 4px; font-size: 18px; font-weight: 750; line-height: 1.3; overflow-wrap: anywhere; }
-.rp-reader-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; font-size: 12px; color: var(--awb-text-muted); }
+.rp-reader {
+  flex: 1; padding: 0 max(24px, (100% - 54rem) / 2) 32px; min-width: 0; scroll-padding-top: 72px;
+  overflow-wrap: anywhere;
+}
+.rp-reader h2.rp-reader-title { margin: 20px 0 4px; font-size: 18px; font-weight: 750; line-height: 1.3; overflow-wrap: anywhere; }
+.rp-reader-meta { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; font-size: 12px; color: var(--awb-text-muted); }
 /* Reports are long reading: break between words (Korean words stay whole), and let a wide table scroll in its
    own wrapper instead of squeezing every cell to one syllable (the shared Markdown breaks anywhere). */
-.rp-reader .awb-markdown { font-size: 14px; line-height: 1.65; overflow-wrap: break-word; word-break: keep-all; }
+.rp-reader .awb-markdown { font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; word-break: keep-all; }
 .rp-reader .awb-markdown th, .rp-reader .awb-markdown td { min-width: 3.5em; }
 .rp-back { display: none; }
 
@@ -30,7 +58,21 @@
 .rp-meta-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-chip-quiet { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid var(--awb-border); border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 20px; color: var(--awb-text-muted); white-space: nowrap; }
 
-.rp-form { display: grid; gap: 16px; padding: 16px; }
+.rp-workspace .rp-editor { display: flex; min-height: 0; flex: 1; overflow: clip; }
+.rp-form { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rp-form-scroll { flex: 1; container-type: inline-size; scroll-padding-block: 16px; }
+.rp-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px 32px; padding: 20px; }
+.rp-fields > .ui-field { min-width: 0; }
+.rp-manage, .rp-actions { border-top: 1px solid var(--awb-border); }
+.rp-actions { flex: none; padding: 12px 16px; }
+.rp-form > .ui-callout { max-height: 20dvh; overflow: auto; }
+@container (min-width: 850px) {
+  .rp-fields { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
+  .rp-schedule { grid-column: 2; grid-row: 1 / span 2; }
+  .rp-timeout { grid-column: 2; grid-row: 3; }
+  .rp-writer { grid-column: 1 / -1; }
+  .rp-fields > .ui-field:has(textarea) { grid-row: 2 / span 2; }
+}
 .rp-form .ui-field > .rp-hint, .rp-hint { font-size: 12px; color: var(--awb-text-muted); line-height: 1.5; }
 .rp-segment { display: flex; flex-wrap: wrap; gap: 6px; }
 .rp-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
@@ -50,12 +92,9 @@
 .rp-share-row .ui-select, .rp-share-add .ui-select { min-height: 36px; padding: 6px 8px; font-size: 13px; }
 .rp-select-compact { width: auto; }
 
-/* A status beside the header buttons keeps its own height instead of stretching to theirs. */
-[data-testid="report-topic"] .ui-page-actions { align-items: center; }
 .rp-crumb { color: inherit; text-decoration: none; }
 .rp-crumb:hover, .rp-crumb:focus-visible { text-decoration: underline; }
 .ui-page-eyebrow .rp-chip-quiet { margin-left: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.rp-panel { display: grid; gap: 16px; min-width: 0; }
 .rp-label { font-size: 12px; font-weight: 700; color: var(--awb-text-secondary); }
 .rp-mono { font-family: var(--awb-font-mono); }
 .rp-agent { display: grid; gap: 2px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -70,14 +109,13 @@
 .rp-manage-row:first-child { border-top: 0; }
 .rp-manage-row > div { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
 
-/* Read aloud and the Reporter (ReportReadAloud.tsx). Idle it is one row of two buttons; reading, the row sticks to
-   the top so the controls stay at hand, and the paragraph being read is tinted. */
+/* Keep playback in the reader. An expanded conversation must be able to scroll past the top. */
 .rp-visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.rp-listen { margin-bottom: 12px; }
-.rp-listen[data-active="true"] {
-  position: sticky; top: 0; z-index: 3; margin: 0 -20px 12px; padding: 8px 20px;
+.rp-listen {
+  position: sticky; top: 0; z-index: 3; margin-bottom: 14px; padding: 10px 0;
   background: var(--awb-surface-card); border-bottom: 1px solid var(--awb-border);
 }
+.rp-listen:has(.rp-talk) { position: static; }
 .rp-listen-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rp-listen-gap { flex: 1 1 auto; }
 .rp-icon { width: 18px; height: 18px; flex: none; fill: currentColor; }
@@ -105,7 +143,7 @@
 .rp-talk { display: grid; gap: 8px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--awb-border); border-radius: var(--awb-radius-lg); background: var(--awb-surface); }
 .rp-talk-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .rp-talk-agent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--awb-text-muted); }
-.rp-talk-log { display: grid; gap: 8px; max-height: min(40vh, 360px); overflow-y: auto; font-size: 13.5px; line-height: 1.55; }
+.rp-talk-log { display: grid; gap: 8px; font-size: 13.5px; line-height: 1.55; }
 .rp-talk-msg { min-width: 0; overflow-wrap: anywhere; }
 .rp-talk-msg[data-role="user"] { justify-self: end; max-width: 85%; padding: 6px 10px; border-radius: 12px; background: var(--awb-surface-hover); }
 .rp-talk-msg p { margin: 0; }
@@ -124,11 +162,20 @@
   .rp-split { grid-template-columns: minmax(0, 1fr); }
   .rp-split[data-reading="true"] > .rp-list-pane { display: none; }
   .rp-split[data-reading="false"] > .rp-reader-pane { display: none; }
-  .rp-back { display: inline-flex; margin-bottom: 8px; }
+  .rp-back {
+    display: inline-flex; flex: none; align-items: center; min-height: var(--awb-touch);
+    padding-inline: 14px; border-bottom: 1px solid var(--awb-border);
+  }
 }
 @media (max-width: 767px) {
-  .rp-reader { padding: 12px 14px 16px; }
-  .rp-listen[data-active="true"] { margin: 0 -14px 12px; padding: 6px 14px; }
+  .rp-workspace .ui-page-head { padding-block: 10px; gap: 8px; }
+  .rp-workspace .ui-page-actions { flex-direction: column; gap: 4px; align-items: end; }
+  .rp-workspace .ui-page-body { padding-block: 10px max(10px, env(safe-area-inset-bottom)); }
+  .rp-workspace .ui-page-body:has(> .rp-tabs) { padding-top: 0; gap: 8px; }
+  .rp-tab { min-height: var(--awb-touch); }
+  .rp-reader { padding: 0 14px 20px; }
+  .rp-reader h2.rp-reader-title { margin-top: 12px; }
+  .rp-listen { padding-block: 6px; }
   .rp-listen-bar { gap: 4px; }
   .rp-icon-btn { width: var(--awb-touch); }
   .rp-mic { padding: 0 10px; }
@@ -136,7 +183,8 @@
   .rp-detail dd { margin-bottom: 10px; }
   .rp-share-row, .rp-share-add { gap: 6px; padding-left: 12px; padding-right: 12px; }
   .rp-share-row .ui-select, .rp-share-add .ui-select { min-height: var(--awb-touch); }
-  .rp-form { padding: 12px; }
+  .rp-fields { padding: 12px; }
+  .rp-actions { padding: 8px 12px; }
   .rp-manage-row { flex-wrap: wrap; padding: 12px; }
   .rp-manage-row > .ui-btn { margin-left: auto; }
   .rp-agent-head .ui-link { min-height: var(--awb-touch); }

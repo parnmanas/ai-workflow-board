@@ -119,7 +119,9 @@ export function ReportTopicForm({
   submitLabel,
   onSubmit,
   onCancel,
+  children,
 }: {
+  children?: React.ReactNode;
   /** The topic being changed; absent when creating one. */
   topic?: ReportTopic | null;
   /** Account a new topic (and its agent) belongs to. */
@@ -185,8 +187,8 @@ export function ReportTopicForm({
     weekdays: schedule.weekdays.includes(day) ? schedule.weekdays.filter((d) => d !== day) : [...schedule.weekdays, day],
   });
 
-  return (
-    <form className="rp-form" onSubmit={submit} noValidate>
+  const fields = (
+    <>
       <div className="ui-field">
         <label htmlFor={`${ids}-name`}>{translate('Topic')}</label>
         <input id={`${ids}-name`} className="ui-input" value={name} maxLength={120} autoComplete="off"
@@ -201,7 +203,7 @@ export function ReportTopicForm({
         <span className="rp-hint">{translate('The agent also reads the previous reports, so it can say what changed.')}</span>
       </div>
 
-      <div className="ui-field" role="group" aria-labelledby={`${ids}-schedule`}>
+      <div className="ui-field rp-schedule" role="group" aria-labelledby={`${ids}-schedule`}>
         <span id={`${ids}-schedule`} className="rp-label">{translate('Frequency')}</span>
         <div className="rp-segment">
           {KINDS.map(({ kind, label }) => (
@@ -252,7 +254,7 @@ export function ReportTopicForm({
         {schedule.kind === 'cron' && <span className="rp-hint">{translate('Minute, hour, day of month, month, weekday. At most once an hour.')}</span>}
       </div>
 
-      <div className="ui-field">
+      <div className="ui-field rp-timeout">
         <div className="rp-row">
           <div className="ui-field">
             <label htmlFor={`${ids}-timeout`}>{translate('Writing time limit')}</label>
@@ -274,7 +276,7 @@ export function ReportTopicForm({
         <span className="rp-hint">{translate('Changes apply from the next run.')}</span>
       </div>
 
-      <div className="ui-field" role="group" aria-labelledby={`${ids}-agent`}>
+      <div className="ui-field rp-writer" role="group" aria-labelledby={`${ids}-agent`}>
         <div className="rp-agent-head">
           <span id={`${ids}-agent`} className="rp-label">{translate('Writer agent')}</span>
           {owner && initialAgent && (
@@ -310,7 +312,15 @@ export function ReportTopicForm({
           </>
         )}
       </div>
+    </>
+  );
 
+  return (
+    <form className="rp-form" onSubmit={submit} noValidate>
+      <div className="rp-form-scroll">
+        <div className="rp-fields">{fields}</div>
+        {children}
+      </div>
       {(problem || error) && <div className="ui-callout" data-tone="fail" role="alert">{problem || error}</div>}
       <div className="rp-actions">
         {onCancel && <button type="button" className="ui-btn" onClick={onCancel} disabled={busy}>{translate('Cancel')}</button>}

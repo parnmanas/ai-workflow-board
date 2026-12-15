@@ -742,3 +742,77 @@ for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { 
     await page.screenshot({ path: testInfo.outputPath('ticket-detail.png') });
   });
 }
+
+for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [390, 844]]) {
+  test(`Reports keep navigation visible and scroll only the selected pane at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const { errors } = await fixture(page, { locale: 'ko' });
+    const topic = {
+      id: 'news', name: title, owner: { id: 'user-test', name: 'Test user' }, account_id: account.id, access: 'owner',
+      agent_runtime: { manager_agent_id: host.manager_id, cli: 'codex', label: 'Writer' },
+      schedule: { kind: 'daily', time: '07:00', timezone: 'Asia/Seoul' }, enabled: true,
+      last_status: 'running', last_report_id: 'running', instructions: 'Research',
+    };
+    const reports = Array.from({ length: 30 }, (_, i) => ({
+      id: 'report-' + i, title: title + ' ' + i, status: 'succeeded', created_at: live.updated_at,
+    }));
+    await page.route('**/api/reports/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      const row = reports.find(r => path.endsWith('/' + r.id));
+      const json = row ? { ...row, body: (title + '\n\n').repeat(70) }
+        : path.endsWith('/reports') ? { reports, has_more: false }
+        : path.endsWith('/topics') ? { topics: [topic] } : topic;
+      return route.fulfill({ json });
+    });
+    await page.goto('/assistant/reports');
+    const body = page.locator('.ui-page-body');
+    const outer = page.locator('.awb-content');
+    await page.getByTestId('reports-own').locator('a').waitFor();
+    expect((await body.boundingBox()).width).toBe((await outer.boundingBox()).width);
+    await page.getByTestId('reports-own').locator('a').click();
+    const list = page.locator('.rp-list-pane');
+    const reader = page.locator('.rp-reader');
+    const mobile = width <= 900;
+    await expect(list).toBeInViewport();
+    if (mobile) await expect(reader).toBeHidden();
+    const tabs = page.locator('.rp-tabs');
+    const top = await tabs.boundingBox();
+    const items = page.locator('.rp-list-item');
+    await items.nth(20).click();
+    await expect(reader.locator('.rp-reader-title')).toHaveText(reports[20].title);
+    await expect(reader.locator('.awb-markdown')).toBeVisible();
+    if (mobile) await expect(list).toBeHidden();
+    const bottom = await reader.evaluate(el => el.getBoundingClientRect().bottom);
+    expect(bottom).toBeGreaterThan(height - 26);
+    expect(bottom).toBeLessThanOrEqual(height);
+    await reader.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    expect(await reader.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await expect(page.locator('.rp-listen-start')).toBeInViewport();
+    const bar = await page.locator('.rp-listen').boundingBox();
+    expect(Math.abs(bar.y - (await reader.boundingBox()).y)).toBeLessThan(1);
+    expect(await outer.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    expect(await tabs.boundingBox()).toEqual(top);
+    await expect(page.locator('.ui-page-actions .rp-danger')).toBeInViewport();
+    if (mobile) {
+      await page.locator('.rp-back').click();
+      await expect(list).toBeVisible();
+      await expect(reader).toBeHidden();
+    }
+    expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await items.nth(21).click();
+    await expect(reader.locator('.rp-reader-title')).toHaveText(reports[21].title);
+    expect(await reader.evaluate(el => el.scrollTop)).toBe(0);
+    if (mobile) {
+      await page.goBack();
+      await expect(list).toBeVisible();
+      await page.setViewportSize({ width, height: height - 100 });
+    }
+    await tabs.getByRole('tab').nth(1).click();
+    await page.locator('.rp-form-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(page.locator('.rp-actions [type=submit]')).toBeInViewport({ ratio: 1 });
+    await expect(tabs).toBeInViewport();
+    expect(await outer.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    await expectFits(page);
+    expect(errors).toEqual([]);
+  });
+}

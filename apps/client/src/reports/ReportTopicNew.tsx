@@ -4,12 +4,11 @@ import { t as translate } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { WorkspacePage } from '../components/workspace/WorkspacePage';
 import { reportsApi } from './api';
 import { notifyReportTopicsChanged, REPORTS_PATH, reportErrorText, reportTopicPath } from './logic';
 import { ReportTopicForm } from './ReportTopicForm';
 import type { ReportTopicInput } from './types';
-import './reports.css';
+import { ReportsPage } from './ReportsPage';
 
 /** Assistant › Reports › New topic (docs/reports.md). The topic belongs to the current Account. */
 export default function ReportTopicNew() {
@@ -35,13 +34,12 @@ export default function ReportTopicNew() {
   };
 
   return (
-    <WorkspacePage
-      workspace="assistant"
+    <ReportsPage
       eyebrow={<><span aria-hidden="true">✦</span><Link className="rp-crumb" to={REPORTS_PATH}>{translate('Reports')}</Link></>}
       title={translate('New report topic')}
       testId="report-topic-new"
     >
-      <section className="ui-section" aria-label={translate('New report topic')}>
+      <section className="ui-section rp-editor" aria-label={translate('New report topic')}>
         <ReportTopicForm
           accountId={currentAccountId}
           busy={busy}
@@ -51,6 +49,6 @@ export default function ReportTopicNew() {
           onCancel={() => navigate(REPORTS_PATH)}
         />
       </section>
-    </WorkspacePage>
+    </ReportsPage>
   );
 }
