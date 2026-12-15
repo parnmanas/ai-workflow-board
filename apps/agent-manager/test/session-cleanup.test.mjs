@@ -11,10 +11,20 @@ import { validSessionPath } from '../dist/lib/session-cleanup-scan.js';
 const day = 86400000;
 const setup = async t => {
   const root = await mkdtemp(join(tmpdir(), 'cleanup-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // Windows keeps the SQLite file locked until the fixture connection closes.
+  let db;
+  t.after(async () => {
+    db?.close();
+    await rm(root, { recursive: true, force: true });
+  });
   const manager = join(root, 'manager');
   const store = new AgentSessionStore({ indexPath: join(manager, 'index.json'), codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') });
   const databases = { opencode: join(root, 'opencode.db'), hermes: join(root, 'state.db') };
+  const openDatabase = async cli => {
+    const { DatabaseSync } = await import('node:sqlite');
+    db = new DatabaseSync(databases[cli]);
+    return db;
+  };
   const busy = new Set();
   const now = Date.now();
   const file = async (path, data, age = 12) => {
@@ -33,7 +43,7 @@ const setup = async t => {
     clock = now + days * day;
     return job.execute('test/account', { action, days: 10, trash_days: 7, enabled: true, protected: [], issued_at: clock, ...options });
   };
-  return { run, session, busy, root, store, databases, manager, file, now };
+  return { run, session, busy, root, store, openDatabase, manager, file, now };
 };
 
 test('only idle sessions beyond retention are moved, and only the transcript and image cache', async t => {
@@ -115,10 +125,8 @@ test('Windows paths, traversal, symlinks and malformed indices', async t => {
 });
 
 test('OpenCode archives in place, restores, purges only owned rows and leaves shared settings alone', async t => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const { databases, run, now } = await setup(t);
-  const db = new DatabaseSync(databases.opencode);
-  t.after(() => db.close());
+  const { openDatabase, run, now } = await setup(t);
+  const db = await openDatabase('opencode');
   db.exec(`CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, time_archived INTEGER, time_updated INTEGER, parent_id TEXT, time_compacting INTEGER, share_url TEXT);
     CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT REFERENCES session(id) ON DELETE CASCADE, time_updated INTEGER, data TEXT);
     CREATE TABLE part(message_id TEXT REFERENCES message(id) ON DELETE CASCADE, session_id TEXT, time_updated INTEGER, data TEXT);
@@ -139,10 +147,8 @@ test('OpenCode archives in place, restores, purges only owned rows and leaves sh
 });
 
 test('Hermes handles indexed ACP sessions only, preserving native pins, subagents and other profiles', async t => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const { databases, run, now, file, store } = await setup(t);
-  const db = new DatabaseSync(databases.hermes);
-  t.after(() => db.close());
+  const { openDatabase, run, now, file, store } = await setup(t);
+  const db = await openDatabase('hermes');
   const timestamp = (now - day * 15) / 1000;
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, source TEXT, archived INTEGER, pinned INTEGER,
     ended_at REAL, parent_session_id TEXT, handoff_state TEXT);
