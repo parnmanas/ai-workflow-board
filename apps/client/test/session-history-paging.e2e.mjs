@@ -412,6 +412,9 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
   await grid.locator('img').click();
   await expect(inside.locator('dialog')).toBeVisible();
   await expect.poll(() => inside.locator('dialog img').evaluate(img => img.naturalWidth)).toBe(1);
+  // 중첩 프레임의 모달은 보고서 뷰포트 중앙에 열린다. 대화 스크롤로 그 중앙이
+  // 가려질 수 있으므로 바깥 프레임부터 화면에 넣고 실제 포인터로 닫는다.
+  await shell.scrollIntoViewIfNeeded();
   await inside.locator('dialog img').click();
   await expect(inside.locator('dialog')).not.toBeVisible();
   const linked = inside.locator('#original img');
@@ -421,6 +424,7 @@ test('session HTML preview renders under the deployed CSP and downloads the orig
   await expect(enlarged).toBeVisible();
   await expect.poll(() => enlarged.evaluate(img => img.naturalWidth)).toBe(1);
   await expect(enlarged).toHaveAttribute('src', /\/assets\/pics\/linked.png$/);
+  await shell.scrollIntoViewIfNeeded();
   await enlarged.click();
   await expect(enlarged).toHaveCount(0);
   expect(dynamic).toEqual(expect.arrayContaining(['pics/first.png', 'pics/second.png', 'pics/full.png', 'film.webm']));
