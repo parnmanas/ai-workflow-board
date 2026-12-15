@@ -1412,6 +1412,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         operator_instructions: event.operator_instructions,
         force: event.force,
         project_check: event.project_check,
+        session_cleanup: event.session_cleanup,
         driver_user_id: event.driver_user_id,
         issued_at: event.issued_at,
       };
@@ -1424,7 +1425,7 @@ export const EVENT_TYPES: EventDefinition[] = [
     filter: (env, identity) => {
       if (identity.type !== 'agent') return false;
       const { op } = env.payload as AgentSessionRequestPayload;
-      if (op === 'workspace_list' || op === 'workspace_upload' || op === 'report_media') {
+      if (op === 'session_cleanup' || op === 'workspace_list' || op === 'workspace_upload' || op === 'report_media') {
         return identity.isFullHostKey === true && identity.hostId === env.scope.agent_id
           && !!env.scope.account_id && identity.accountIds?.has(env.scope.account_id) === true;
       }

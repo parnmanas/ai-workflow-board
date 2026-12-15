@@ -727,12 +727,21 @@ async function runRuntime(
     for (const s of subagentManager._snapshot()) if (s.ticket_id) slugs.add(worktreeSlug(s.ticket_id));
     return [...slugs];
   };
+  // Delivery of interrupted turns races the first cleanup heartbeat. Protect
+  // those sessions through the first day, including while the operator decides.
+  const interrupted = readRestartResume();
+  const resumeUntil = Date.now() + 86_400_000;
   const agentSessionRunner = new AgentSessionRunner(config, {
     getManagerId: () => loadAgentInfo()?.agent_id || '',
     idleMinutes: Number((config as any)?.agent_sessions?.idle_minutes) || undefined,
     clientVersion: version,
     // Project check: a ticket run working in its worktree keeps that repository "in use".
     activeWorktreeSlugs: () => activeTicketWorktreeSlugs(),
+    activeWorkSessions: () => [
+      ...(interrupted && Date.now() < resumeUntil ? interrupted.sessions.map(s => s.session_id) : []),
+      ...ticketSessionManager._snapshot().map(s => s.sessionKey),
+      ...chatSessionManager._snapshot().flatMap(s => [s.roomId, s.roomId + '|' + (s.agentId || '_')]),
+    ],
   });
   // Terminal(Runtime Host 셸) — 이 장비의 PTY 를 소유하고 출력을 서버로 중계한다
   // (docs/terminals.md). `terminal_request` SSE 만 소비하며, 세션 러너와 독립적이다.
@@ -839,7 +848,7 @@ async function runRuntime(
   });
   // What the previous process's planned restart interrupted — handed to AWB on
   // the first connect, kept for the next one while AWB cannot be reached.
-  let restartResume = readRestartResume();
+  let restartResume = interrupted;
   let restartResumeSending = false;
   const deliverPendingRestartResume = (): void => {
     if (!restartResume || restartResumeSending) return;

@@ -143,7 +143,7 @@ export function claudeToolKind(name: string): string {
   }
 }
 
-async function claudeMeta(path: string, size: number): Promise<{ sessionId: string; cwd: string; title: string; createdAt: string | null } | null> {
+export async function claudeMeta(path: string, size: number): Promise<{ sessionId: string; cwd: string; title: string; createdAt: string | null } | null> {
   const headLen = Math.min(size, HEAD_BYTES);
   const head = parseLines(await readChunk(path, 0, headLen), false, size > headLen);
   // Claude resumes <id>.jsonl. Forks can begin with records copied from a parent session.

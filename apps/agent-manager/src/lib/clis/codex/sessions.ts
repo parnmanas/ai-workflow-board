@@ -177,7 +177,7 @@ interface CodexMeta {
   settings: Pick<CliSessionRecordSettings, 'cli_version' | 'git_branch' | 'client'>;
 }
 
-async function codexMeta(path: string, size: number): Promise<CodexMeta | null> {
+export async function codexMeta(path: string, size: number): Promise<CodexMeta | null> {
   const headLen = Math.min(size, HEAD_BYTES);
   const head = parseLines(await readChunk(path, 0, headLen), false, size > headLen);
   let sessionId = '';

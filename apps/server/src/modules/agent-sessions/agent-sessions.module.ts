@@ -1,3 +1,4 @@
+import { SessionCleanupService } from './session-cleanup.service';
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { RuntimeHost } from '../../entities/RuntimeHost';
@@ -18,8 +19,8 @@ import { WebAppFrameController } from './web-app-frame.controller';
 import { WebPreviewService } from './web-preview.service';
 
 /**
- * Agent Session(CLI 직접 세션) — 상태 없는 중계 모듈. 엔티티가 없다: 세션 목록과
- * 기록은 Runtime Host 장비의 CLI 홈에 있고(reverse RPC 로 읽음), 라이브 상태만 메모리.
+ * Agent Session(CLI 직접 세션) — 세션 목록과
+ * 기록은 Runtime Host 장비의 CLI 홈에 있고(reverse RPC 로 읽음), 라이브 상태는 메모리, 정책과 고정은 SessionRetention에 둔다.
  * InstanceRegistryService 는 @Global 모듈이 제공한다. docs/agent-sessions.md 참조.
  */
 @Module({
@@ -30,8 +31,8 @@ import { WebPreviewService } from './web-preview.service';
     forwardRef(() => AgentManagerModule),
   ],
   controllers: [AgentSessionsController, AgentSessionsAgentController, WebAppFrameController, ReportMediaController],
-  providers: [AgentSessionsService, ProjectCheckService, WebPreviewService, SessionWebAppsService, AuthGuard, PermissionGuard, AgentAuthGuard],
+  providers: [SessionCleanupService, AgentSessionsService, ProjectCheckService, WebPreviewService, SessionWebAppsService, AuthGuard, PermissionGuard, AgentAuthGuard],
   // ProjectCheckService — MCP 의 check_host_projects 와 operator 의 정기 project check 가 쓴다(docs/project-check.md).
-  exports: [AgentSessionsService, ProjectCheckService],
+  exports: [SessionCleanupService, AgentSessionsService, ProjectCheckService],
 })
 export class AgentSessionsModule {}

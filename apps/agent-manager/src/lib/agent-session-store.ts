@@ -331,7 +331,8 @@ export class AgentSessionStore {
       const existing = byId.get(e.session_id);
       if (existing) {
         // AWB 가 만든 세션: 인덱스의 제목이 파일의 첫 프롬프트보다 낫다(사용자 지정).
-        byId.set(e.session_id, { ...existing, source: 'awb', title: e.title || existing.title });
+        byId.set(e.session_id, { ...existing, source: 'awb', title: e.title || existing.title,
+          updated_at: Date.parse(e.updated_at) > Date.parse(existing.updated_at) ? e.updated_at : existing.updated_at });
       } else {
         byId.set(e.session_id, {
           cli, session_id: e.session_id, cwd: e.cwd, title: e.title,
@@ -464,7 +465,8 @@ export class AgentSessionStore {
     return {
       // listSessions 와 같은 합치기 — AWB 가 만든 세션은 인덱스 제목(사용자 지정)이 이긴다.
       session: indexEntry
-        ? { ...read.summary, cli, source: 'awb', title: indexEntry.title || read.summary.title }
+        ? { ...read.summary, cli, source: 'awb', title: indexEntry.title || read.summary.title,
+          updated_at: Date.parse(indexEntry.updated_at) > Date.parse(read.summary.updated_at) ? indexEntry.updated_at : read.summary.updated_at }
         : { ...read.summary, cli },
       settings: read.settings,
     };
@@ -542,6 +544,42 @@ export class AgentSessionStore {
     });
   }
 
+  /** Expiry must never replace a malformed or unreadable shared index with an empty one. */
+  async cleanupIndex(): Promise<AwbSessionIndexEntry[]> {
+    await this.#indexWrites;
+    return this.#strictIndex();
+  }
+
+  async #strictIndex(): Promise<AwbSessionIndexEntry[]> {
+    const raw = await readFile(this.indexPath, 'utf8').catch(err => {
+      if (err.code === 'ENOENT') return '{"sessions":[]}';
+      throw err;
+    });
+    const { sessions } = JSON.parse(raw);
+    if (!Array.isArray(sessions) || sessions.some(e => !e || typeof e.session_id !== 'string' || typeof e.cli !== 'string')) {
+      throw new Error('Invalid manager session index');
+    }
+    return sessions;
+  }
+
+  /** Serialize with title and turn updates. Refuse to remove a session used since the scan. */
+  changeCleanupIndex(entry: AwbSessionIndexEntry, restore: boolean): Promise<void> {
+    const next = this.#indexWrites.then(async () => {
+      const rows = await this.#strictIndex();
+      const i = rows.findIndex(e => e.cli === entry.cli && e.session_id === entry.session_id);
+      if (restore) {
+        if (i >= 0) throw new Error('Session already exists');
+        rows.push({ ...entry, updated_at: new Date().toISOString() });
+      } else {
+        if (i < 0 || rows[i].updated_at !== entry.updated_at) throw new Error('Session changed');
+        rows.splice(i, 1);
+      }
+      await this.#writeIndex(rows, false);
+    });
+    this.#indexWrites = next.catch(() => undefined);
+    return next;
+  }
+
   /** Title notifications and turn completion can write concurrently, across sessions too. */
   #updateIndex(update: (index: AwbSessionIndexEntry[]) => boolean): Promise<void> {
     const next = this.#indexWrites.then(async () => {
@@ -567,11 +605,11 @@ export class AgentSessionStore {
     }
   }
 
-  async #writeIndex(entries: AwbSessionIndexEntry[]): Promise<void> {
+  async #writeIndex(entries: AwbSessionIndexEntry[], trim = true): Promise<void> {
     await mkdir(join(this.indexPath, '..'), { recursive: true });
     const temporary = `${this.indexPath}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify({ version: 1, sessions: entries.slice(-500) }, null, 2), { mode: 0o600 });
+      await writeFile(temporary, JSON.stringify({ version: 1, sessions: trim ? entries.slice(-500) : entries }, null, 2), { mode: 0o600 });
       await rename(temporary, this.indexPath);
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined);

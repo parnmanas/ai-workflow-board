@@ -25,6 +25,7 @@ import PageHeader from '../PageHeader';
 import CliSettingsPanel from './CliSettingsPanel';
 import NewSessionModal from './NewSessionModal';
 import RuntimeOptionControl from '../runtime/RuntimeOptionControl';
+import { SessionPin } from './SessionCleanupPanel';
 import SessionHeaderMenu, { SessionMenuItem, SessionMenuSection } from './SessionHeaderMenu';
 import SessionProcessSettings from './SessionProcessSettings';
 import SessionProposalCards from './SessionProposalCards';
@@ -1154,6 +1155,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
                     </SessionMenuSection>
                   )}
                   <SessionMenuSection title={translate('Actions')}>
+                    <SessionPin key={managerId + cli + sessionId} managerId={managerId} cli={cli} sessionId={sessionId} />
                     <SessionMenuItem icon="↗" label={translate('Local web preview')} onSelect={() => {
                       closeMenu();
                       window.open(webPreviewPath, '_blank', 'noopener,noreferrer');

@@ -423,6 +423,7 @@ export const MANAGER_CAPABILITY_MISSION_APPROVALS = 'mission_approvals';
  *  `SESSION_OPTIONS_CAPABILITY`(modules/agent-manager/host-models.service.ts)와 같아야 한다. */
 export const MANAGER_CAPABILITY_SESSION_OPTIONS = 'session_options';
 export const MANAGER_CAPABILITIES: readonly string[] = [
+  'session_cleanup',
   'chat_session_restart',
   MANAGER_CAPABILITY_CONTEXT_WINDOW_CLAMP,
   MANAGER_CAPABILITY_ACP_ADAPTER_UPDATE,

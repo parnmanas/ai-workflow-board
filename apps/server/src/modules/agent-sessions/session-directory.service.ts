@@ -5,6 +5,7 @@ import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
 import { Credential } from '../../entities/Credential';
 import { Project } from '../../entities/Project';
 import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
+import { SessionRetention } from '../../entities/SessionRetention';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { cliDescriptor } from '../../common/cli-catalog';
 import type { AgentSessionConfigOption, AgentSessionRecordSettings, AgentSessionSummary } from '../../common/types/agent-sessions';
@@ -249,6 +250,9 @@ export class SessionDirectoryService {
     const rows = await this.dataSource.getRepository(RuntimeHost).find({ where: { account_id: who.accountId, is_active: 1 } });
     const online = new Map((await this.sessions.listHosts(who.accountId)).map((h) => [h.manager_id, h]));
     const folders = await this.projectFolders(who.accountId, rows.map((r) => r.id));
+    const previews = new Map((await this.dataSource.getRepository(SessionRetention).find({
+      where: { account_id: who.accountId, cli: '' }, select: ['manager_id', 'first_preview'],
+    })).map(row => [row.manager_id, row.first_preview]));
     return {
       hosts: rows
         .map((row) => {
@@ -263,6 +267,7 @@ export class SessionDirectoryService {
             last_seen_at: live?.last_seen_at ?? (row.last_seen_at ? new Date(row.last_seen_at).toISOString() : null),
             ...(live?.plugin_version ? { agent_manager_version: live.plugin_version } : {}),
             project_folders: folders.get(row.id) ?? [],
+            ...(previews.get(row.id) ? { first_cleanup_preview: previews.get(row.id) } : {}),
           };
         })
         .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)),

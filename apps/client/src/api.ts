@@ -1871,6 +1871,8 @@ export const api = {
   // ─── Agent Sessions (CLI 직접 세션) ────────────────────────────────────
   // 서버: apps/server/src/modules/agent-sessions. 모든 경로가 (Runtime Host, CLI)
   // 아래에 있고, 목록/기록은 매니저 장비의 CLI 홈에서 reverse RPC 로 온다.
+  sessionCleanup: <T>(body: Record<string, unknown>) =>
+    request<T>('/agent-sessions/cleanup', { method: 'POST', body: JSON.stringify(body) }),
   listAgentSessionHosts: (accountId?: string) => {
     const init: RequestInit = {};
     if (accountId) init.headers = { ...getAuthHeaders(), 'X-Account-Id': accountId };

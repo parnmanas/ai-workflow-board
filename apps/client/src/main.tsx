@@ -5,6 +5,7 @@ import './wellness/wellness.css';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
+import './components/sessions/SessionCleanup.css';
 import './responsive.css';
 import './components/admin/inspection.css';
 import './components/sessions/sessionWorkspaceFiles.css';

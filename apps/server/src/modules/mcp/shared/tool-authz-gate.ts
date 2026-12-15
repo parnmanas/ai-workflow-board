@@ -112,6 +112,12 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   cancel_voice_phone_call: 'full',
   // Session directory: resolveSessionCaller (full-scope Host key + owner permission) on every call.
   list_session_hosts: 'full',
+  get_session_cleanup: 'full',
+  set_session_cleanup: 'full',
+  preview_session_cleanup: 'full',
+  run_session_cleanup: 'full',
+  list_session_trash: 'full',
+  restore_session: 'full',
   list_session_folders: 'full',
   list_sessions: 'full',
   get_session_info: 'full',

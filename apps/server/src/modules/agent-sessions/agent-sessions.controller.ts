@@ -1,3 +1,4 @@
+import { SessionCleanupService } from './session-cleanup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
@@ -38,6 +39,7 @@ export class AgentSessionsController {
     private readonly sessions: AgentSessionsService,
     private readonly previews: WebPreviewService,
     private readonly webApps: SessionWebAppsService,
+    private readonly cleanup: SessionCleanupService,
   ) {}
 
   private accountId(req: Request, res: Response): string | null {
@@ -136,6 +138,14 @@ export class AgentSessionsController {
       }
       throw err;
     }
+  }
+
+  @Post('cleanup')
+  cleanupSessions(@Req() req: Request, @Res() res: Response, @Body() body: unknown) {
+    const account = this.accountId(req, res);
+    if (!account) return;
+    res.set('Cache-Control', 'no-store');
+    return this.run(res, 200, () => this.cleanup.execute(account, this.userId(req), body));
   }
 
   @Get('hosts')

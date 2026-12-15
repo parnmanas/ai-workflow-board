@@ -267,6 +267,7 @@ export interface ToolContext {
   sessionDirectoryService?: SessionDirectoryService;
   // Project check(docs/project-check.md) — Host 들에 RPC 를 보내야 해서 standalone context 에는 없다.
   projectCheckService?: ProjectCheckService;
+  sessionCleanupService?: import('../../agent-sessions/session-cleanup.service').SessionCleanupService;
   // Marketing(docs/marketing.md) — 캠페인 에이전트의 MCP 표면(marketing-tools.ts). 사이클 · 승인 · 외부 발신이
   // NestJS 프로세스의 서비스에 있으므로 standalone context 에는 없다 — 도구가 그 사유로 거절한다.
   businessMailService?: BusinessMailService;

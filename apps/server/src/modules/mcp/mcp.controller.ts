@@ -1,3 +1,4 @@
+import { SessionCleanupService } from '../agent-sessions/session-cleanup.service';
 import { EventSubscriptionsService } from '../event-subscriptions/event-subscriptions.service';
 import { ApiTags } from '@nestjs/swagger';
 import { Controller, All, Req, Res, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
@@ -207,6 +208,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly sessionDirectoryService: SessionDirectoryService,
     // Project check — check_host_projects (AgentSessionsModule, docs/project-check.md).
     private readonly projectCheckService: ProjectCheckService,
+    private readonly sessionCleanupService: SessionCleanupService,
     // Shared lifecycle services keep REST and MCP ownership/review checks aligned.
     private readonly businessMailService: BusinessMailService,
     private readonly businessWorkflowService: BusinessWorkflowService,
@@ -336,6 +338,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       sessionOpenService: this.sessionOpenService,
       sessionDirectoryService: this.sessionDirectoryService,
       projectCheckService: this.projectCheckService,
+      sessionCleanupService: this.sessionCleanupService,
       operatorSessionContinuationService: this.operatorSessionContinuationService,
       interruptedSessionsService: this.interruptedSessionsService,
       businessMailService: this.businessMailService,

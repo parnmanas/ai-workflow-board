@@ -18,6 +18,59 @@ Claude Code 는 `~/.claude/projects/<cwd>/<id>.jsonl`, Codex 는 `~/.codex/sessi
 매니저는 이 지침을 매 일반 prompt에 전달한다. Git 저장소가 없는 폴더와 기존 네이티브 세션도
 동일하며, 어댑터로 전달하는 슬래시 명령에는 이 지침을 덧붙이지 않는다. 기존 티켓 작업을 요청받으면 해당 티켓을 사용한다.
 
+## 호스트의 오래된 세션 정리
+
+계정 소유자가 **HOSTS → 세션 정리**에서 계정 기본값을 정한다. 호스트를 선택한 뒤
+**계정 기본값 사용**을 해제하면 그 호스트만 다르게 설정할 수 있다. 기본은 매일 한 번,
+마지막 사용 후 10일이 지난 세션을 휴지통에 7일 보관한다. 자동 정리를 끄면 휴지통의
+영구 삭제도 멈춘다. 수동 실행은 가능하다. 사용 기간은 1~365일, 휴지통은 0~365일이다.
+0일은 즉시 영구 삭제하되 첫 실행은 7일 동안 복구할 수 있다. 휴지통에 들어갈 때 만료
+시각이 정해진다. 이미 옮긴 항목은 설정을 바꿔도 만료 시각을 유지한다.
+
+- **정리 미리보기**로 대상과 용량을 확인한 뒤 **지금 정리**를 누른다. 화면에서 확인한
+  목록에 없던 세션은 옮기지 않는다. **최근 실행**에서 개수, 크기와 건너뛴 이유를 본다.
+  크기는 파일 길이와 SQLite 메시지 본문 등의 논리 크기다. 휴지통 이동으로 디스크 여유 공간이
+  늘어나지는 않는다. SQLite에서 영구 삭제한 페이지도 파일 내부에서 재사용된다.
+- **휴지통 → 복원**은 원래 위치가 비어 있는지 확인하고 마지막 사용 시각을 갱신한다.
+  세션의 헤더 메뉴에서 **보관(고정)**을 켜면 계속 보존한다.
+- 서버는 계정 소유자와 호스트를 확인하고 등록된 오퍼레이터, 승인·질문 대기, 미결 제안과
+  위임, 고정, 진행 중인 티켓·미션·보고서·비즈니스 작업의 연결을 보호한다. 매니저는 열고
+  있거나 실행 중인 프로세스와 파일 변경을 재확인한다. 식별이 불명확하거나 공유 중인
+  항목은 건너뛴다. 생성 시각은 사용하지 않는다. 매니저 인덱스와 CLI의 마지막 활동 중
+  더 최근 값을 쓰며 파일 기반 CLI의 활동 시각은 파일 수정 시각이다.
+
+| CLI | 정리 범위 |
+| --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` 또는 `~/.claude` 아래 `projects/<project>/<uuid>.jsonl` |
+| Codex | `CODEX_HOME` 또는 `~/.codex` 아래 `sessions/**/rollout-*-<uuid>.jsonl`. 독립 세션으로 확인되지 않는 하위 기록은 제외 |
+| OpenCode | `$XDG_DATA_HOME/opencode/opencode.db` (기본 `~/.local/share/opencode/opencode.db`)의 공유되지 않은 최상위 세션. 연결된 자식과 미처리 입력이 있으면 제외 |
+| Hermes | `HERMES_HOME/state.db` (기본 `~/.hermes`, Windows는 `%LOCALAPPDATA%/hermes`)에서 매니저에 등록된 ACP 세션만 처리. 프로필, 기본 메모리, 하위 에이전트는 제외 |
+
+매니저 홈은 `AWB_AGENT_MANAGER_HOME`, Windows의 `%APPDATA%/awb-agent-manager`, 그 외
+`$XDG_CONFIG_HOME/awb-agent-manager` 또는 `~/.config/awb-agent-manager` 순으로 정한다.
+`session-homes/<cli>/<credential_id>`는 같은 인증을 쓰는 세션들의 공유 홈이다.
+`projects`, `sessions` 등은 운영자 홈으로 향하는 링크나 junction일 수 있다. 정리기는
+홈이나 프로젝트 폴더를 통째로 옮기지 않는다. 설정·인증·메모리·스킬·저장소·worktree와
+`session-workspaces`를 보존한다. 이벤트는 서버로 중계하며 별도의 세션별 이벤트 로그를
+삭제하지 않는다. 공유 로그와 첨부 원본도 유지한다.
+
+`session-trash`에 계정·호스트별 복구 명세와 `agent-sessions.json`의 해당 행, 본문 파일,
+`session-images/<cli>/<id>`의 이미지 캐시만 보관한다. 다른 볼륨이거나 하드 링크를 지원하지
+않아 안전하게 이동할 수 없는 파일은 원본을 유지한다. SQLite는 공유 DB를 이동하지 않고
+세션에 보관 표시를 한다. 만료 때 보관 표시와 마지막 활동을 다시 검사하고 해당 세션 행과
+연관 기록만 트랜잭션으로 지운다. 지원하지 않는 DB 형식은 건너뛴다.
+
+서버는 매니저가 `session_cleanup` 기능을 하트비트로 알리면 시작 직후와 이후 하루 간격으로
+같은 이름의 reverse RPC를 보낸다. 매니저는 최근 실행을 디스크에 기록해 재접속 중 중복
+실행을 막는다. 서버와 연결되지 않거나 보호 목록을 얻지 못하면 실행하지 않는다. 처음에는
+읽기 전용 검사를 먼저 마쳐야 하며 요약은 `list_session_hosts`의 `first_cleanup_preview`로 확인한다.
+
+소유자용 MCP 도구는 `get_session_cleanup`, `set_session_cleanup`, `preview_session_cleanup`,
+`run_session_cleanup`, `list_session_trash`, `restore_session`이다. 설정 도구에서 `manager_id`를
+생략하면 계정 기본값을 다룬다. 호스트에 `policy: null`을 보내면 기본값으로 돌아간다.
+나머지는 `manager_id`, 복원은 휴지통의 `trash_id`도 받는다. HTTP 화면은 같은 서비스의
+`POST /api/agent-sessions/cleanup`을 사용한다.
+
 ## MCP에서 세션 열기
 
 `open_session`은 화면과 같은 네이티브 세션 생성·재연결 경로를 사용한다. 새 세션에는 `cli`와

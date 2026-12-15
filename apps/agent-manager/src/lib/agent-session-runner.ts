@@ -1,3 +1,6 @@
+import { SessionCleanup, type CleanupRequest } from './session-cleanup.js';
+import { sessionDatabases } from './session-cleanup-db.js';
+import { resolveClaudeSessionId } from './cli-adapters/claude.js';
 import { SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY, validateSessionLaunchOptions } from './session-launch-options.js';
 import { SessionWorkspaces, sessionWorkflowInstruction, type SessionWorkspace } from './session-workspace.js';
 import { DIRECT_WORK_POLICY, isDirectWorkPolicyTitle } from './ticket-creation-policy.js';
@@ -89,7 +92,8 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check' | 'session_cleanup';
+  session_cleanup?: CleanupRequest;
   web_preview?: LocalWebRequest;
   /** project_check — the host's registered project folders, and whether to ask remotes for their branch tips (project-check.ts). */
   project_check?: { folders?: ProjectCheckFolderInput[]; remote?: boolean; session_days?: number };
@@ -177,6 +181,7 @@ export interface AgentSessionRunnerOptions {
   mcpServers?: (sessionId: string) => AcpMcpServer[];
   /** credential 이 묶인 세션의 전용 cli-home 루트. 기본 `$AWB_AGENT_MANAGER_HOME/session-homes`. */
   sessionHomesDir?: string;
+  activeWorkSessions?: () => string[];
   /** 테스트용 credential 조회 override. */
   credentialFetcher?: (credentialId: string, accountId: string) => Promise<SessionCredential | null>;
   /** stdout 한 줄 상한 override — 테스트가 64MiB 를 쓰지 않고 초과 경로를 돌기 위한 주입점. */
@@ -612,6 +617,7 @@ export class AgentSessionRunner {
   readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
     & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes' | 'activeWorktreeSlugs'>;
   readonly #store: AgentSessionStore;
+  readonly #cleanup: SessionCleanup;
   readonly #workspaces: SessionWorkspaces;
   #workspaceBrowser?: FsBrowser;
   readonly #live = new Map<string, LiveSession>();
@@ -623,6 +629,11 @@ export class AgentSessionRunner {
     this.#config = config;
     this.#workspaces = new SessionWorkspaces(join(options.sessionHomesDir ?? join(AGENT_MANAGER_HOME, 'session-homes'), '..', 'session-workspaces'));
     this.#store = options.store ?? new AgentSessionStore();
+    this.#cleanup = new SessionCleanup({
+      store: this.#store, manager: options.sessionHomesDir ? dirname(options.sessionHomesDir) : AGENT_MANAGER_HOME,
+      databases: sessionDatabases(options.baseEnv ?? process.env),
+    }, (cli, id) => this.#live.has(this.#key(cli, id)) || this.#opening.has(this.#key(cli, id))
+      || !!options.activeWorkSessions?.().some(key => key === id || (cli === 'claude' && resolveClaudeSessionId(key) === id)));
     // 기록에서 다시 읽은 이미지도 라이브와 같은 scratch·같은 참조 규칙으로 보관한다.
     this.#store.setImageSink?.((cli, sessionId, base64) => this.storeHistoryImage(cli, sessionId, base64));
     this.#options = {
@@ -898,6 +909,15 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result });
           return;
         }
+        case 'session_cleanup': {
+          if (!request.account_id || request.account_id !== this.#config.account_id || !request.manager_id
+              || request.manager_id !== this.#options.getManagerId()) {
+            throw Object.assign(new Error('Cleanup owner mismatch.'), { code: 'account_access_denied' });
+          }
+          const result = await this.#cleanup.execute(request.account_id + '/' + request.manager_id, request.session_cleanup);
+          await this.#reply(requestId, op, { ok: true, result });
+          return;
+        }
         case 'project_check': {
           // What is left unfinished in this host's project repositories — read-only (project-check.ts).
           if (!request.account_id || request.account_id !== this.#config.account_id
@@ -1057,7 +1077,7 @@ export class AgentSessionRunner {
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
     const short = ['list', 'info', 'usage_limits', 'workspace_list', 'workspace_upload'].includes(op);
-    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options' || op === 'project_check';
+    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options' || op === 'project_check' || op === 'session_cleanup';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;
     let failures = 0;
@@ -1134,6 +1154,7 @@ export class AgentSessionRunner {
   }
 
   async #open(cli: string, requestedSessionId: string, requestedCwd: string, title: string, request: AgentSessionRequest, sourceId?: string): Promise<LiveSession> {
+    if (this.#cleanup.isLocked(cli, requestedSessionId)) throw Object.assign(new Error('Session cleanup in progress'), { code: 'session_busy' });
     let cwd = requestedCwd.trim();
     if (requestedSessionId) {
       // Restore metadata even when the caller already supplied a working directory.

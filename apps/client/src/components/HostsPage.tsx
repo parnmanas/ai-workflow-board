@@ -9,14 +9,15 @@ import PageHeader from './PageHeader';
 import PageTabs from './PageTabs';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { PermissionNotice } from './common';
+import SessionCleanupPanel from './sessions/SessionCleanupPanel';
 import AgentManagerPage from './admin/AgentManagerPage';
 
 export default function HostsPage() {
   useLocale();
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentAccountId } = useAuth();
   const canManage = hasPermission('admin.access');
   const [searchParams] = useSearchParams();
-  const activeTab = searchParams.get('tab') === 'templates' ? 'templates' : 'hosts';
+  const activeTab = searchParams.get('tab') === 'cleanup' ? 'cleanup' : searchParams.get('tab') === 'templates' ? 'templates' : 'hosts';
   const isMobile = useMediaQuery('(max-width: 767px)');
 
   return (
@@ -27,12 +28,13 @@ export default function HostsPage() {
       />
       {canManage && <PageTabs activeId={activeTab} tabs={[
         { id: 'hosts', label: translate('Runtime Hosts'), to: '?tab=hosts' },
+        { id: 'cleanup', label: translate('Session cleanup'), to: '?tab=cleanup' },
         { id: 'templates', label: translate('Agent 템플릿'), to: '?tab=templates' },
       ]} />}
-      <div role={canManage ? 'tabpanel' : undefined} aria-label={canManage ? (activeTab === 'hosts' ? translate('Runtime Hosts') : translate('Agent 템플릿')) : undefined}
+      <div role={canManage ? 'tabpanel' : undefined} aria-label={canManage ? (activeTab === 'cleanup' ? translate('Session cleanup') : activeTab === 'hosts' ? translate('Runtime Hosts') : translate('Agent 템플릿')) : undefined}
         style={{ flex: 1, minHeight: 0, overflow: activeTab === 'hosts' && canManage ? 'hidden' : 'auto', padding: isMobile ? 12 : 24, background: tokens.colors.surface }}>
         {canManage ? (
-          activeTab === 'templates' ? <AgentTemplatesPanel /> : <AgentManagerPage />
+          activeTab === 'cleanup' ? <SessionCleanupPanel key={currentAccountId} /> : activeTab === 'templates' ? <AgentTemplatesPanel /> : <AgentManagerPage />
         ) : (
           <PermissionNotice title={translate('관리자 권한이 필요합니다')} message={translate('Runtime Host 관리에는 관리자 권한이 필요합니다.')} />
         )}
