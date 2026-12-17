@@ -37,7 +37,11 @@ export default defineConfig({
   plugins: [react(), serveVadAssetsRaw()],
   server: {
     port: 7700,
-    host: '0.0.0.0',
+    // host 는 지정하지 않는다 — Vite 기본값(localhost)으로만 연다. 개발 서버는 요청을 받아 소스를
+    // 변환·실행하는 서버라, 네트워크에 열면 그 서버의 버그가 곧 원격 공격면이 된다
+    // (GHSA-p4f5-76q4-ffq7: `--host`/`server.host` 로 노출된 dev 서버의 원격 코드 실행).
+    // `vite preview` 도 server.host 를 물려받는다. 다른 기기에서 열어야 할 때만
+    // `npm run dev -w client -- --host <주소>` 로 그 실행에 한해 연다.
     proxy: {
       '/api': {
         target: 'http://localhost:7701',

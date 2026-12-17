@@ -127,6 +127,8 @@ npx turbo run dev --filter=server --filter=client
 
 Vite proxies `/api` and `/mcp` to NestJS. SQLite files are created under the repository's `database/` directory. Stop the process normally to flush pending writes.
 
+The Vite development server listens on localhost only. A development server compiles and runs source on request, so do not leave it open to a network. To reach it from another device, open it for that run only on a network you trust: `npm run dev -w client -- --host <address>`. Production does not run Vite; the server serves the built `apps/client/dist`.
+
 You can also run `npm run dev:server` and `npm run dev:client` in separate terminals. The root `npm run dev` starts **all three workspaces**, including agent-manager, and its `predev` script clears ports 7700, 7701, and 7702. Use the filtered command above when you only want the web application.
 
 ### Complete initial setup

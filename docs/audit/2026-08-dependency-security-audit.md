@@ -5044,3 +5044,60 @@ lockfile에 반영하고, 나머지 항목은 유지했다. `npm audit fix`는 �
 
 정기 실패를 고쳤는지 확인할 때는 push CI의 성공 여부와 함께 **기준 없는 전체 감사** 결과를 확인한다.
 실패한 이전 실행을 재실행하면 이전 SHA의 취약한 lockfile을 다시 검사하므로, 수정된 SHA로 검증해야 한다.
+
+## 2026-12-18 — 정기 CI의 Vite 원격 코드 실행(critical)·semver ReDoS 해소
+
+`main`의 [2026-12-17 정기 실행 #1785](https://github.com/parnmanas/ai-workflow-board/actions/runs/50036948512)는
+`dependency audit`의 전체 lockfile 검사에서 2건으로 실패했다. 같은 커밋 `156b1f0d`의 push CI는 통과했는데,
+두 advisory가 push보다 늦게(12-15, 12-16) 공개됐기 때문이다. push 검사는 기존 버전에 새로 공개된 advisory를 경고로만 남긴다.
+
+| 패키지 | lockfile 이전 → 이후 | 선언 범위 | 해소한 advisory |
+| --- | --- | --- | --- |
+| `vite` | 8.2.4 → 8.2.6 | `apps/client` devDependency `^8.2.4` → `^8.2.6` | [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) (critical) |
+| `rolldown`, `@rolldown/binding-*` | 1.2.8 → 1.2.19 | vite 8.2.6이 요구하는 `~1.2.18` | 위 advisory의 실제 수정 위치 |
+| `semver` | 7.8.5 → 7.8.6 | `fork-ts-checker-webpack-plugin`의 `^7.3.5` (변경 없음) | [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) (moderate) |
+
+- advisory는 8.2 계열의 첫 패치를 8.2.5로 적지만 레지스트리에는 8.2.5가 없다. 8.2.4 다음 버전은 8.2.6(2026-11-09)이다.
+  8.3·8.4로 올리지 않고 같은 minor의 패치만 택했다.
+- Vite 8의 취약 코드는 Rolldown 바이너리 안에 있다. advisory는 "8.2.5는 Rolldown 1.2.17의 수정에 의존한다"고 적는다.
+  레지스트리에 1.2.17이 없고, vite 8.2.6의 `~1.2.18`은 1.2.19로 해석됐다. rolldown 1.2.19가 새로 선언한
+  `@rolldown/binding-wasm32-wasi`와 그 의존성 5개(`@emnapi/core`·`runtime`·`wasi-threads`, `@napi-rs/wasm-runtime`,
+  `@tybys/wasm-util`)가 lockfile에 들어왔다. 모두 dev·optional이다. 바인딩은 `cpu: wasm32`라서 x64·arm64 설치에는
+  포함되지 않고, install script도 없다.
+- semver에는 `npm update semver`를 쓰지 않았다. 이 명령이 루트 overrides의
+  `fork-ts-checker-webpack-plugin` → `tools/minimatch-compat` 연결을 풀어 버렸기 때문이다.
+  대신 `node_modules/semver` 항목의 version·resolved·integrity만 레지스트리 값으로 바꿨다.
+  이후 `npm install --package-lock-only`를 실행해도 lockfile이 한 바이트도 바뀌지 않는 것을 확인했다.
+  `npm audit fix`는 쓰지 않았고 감사 기준·예외·CI 조건도 바꾸지 않았다.
+
+### 노출 판정 — Rolf와 운영
+
+이 advisory는 dev 서버가 `--host`나 `server.host`로 네트워크에 열린 경우에만 해당한다. 다음은 2026-12-18 설정·프로세스 수준에서만 확인한 결과다.
+공격 재현이나 외부 스캔은 하지 않았다.
+
+- **저장소 설정**: `apps/client/vite.config.ts`에는 초기 커밋부터 `server.host: '0.0.0.0'`이 있었다.
+  그래서 `npm run dev`만 실행해도 LAN과 tailnet 전체에 열렸다. 취약 조건 그대로였다.
+  `vite preview`도 이 값을 물려받는다.
+- **Rolf 프로세스**: 실행 중인 vite 프로세스는 0개였다. 7700(기본 dev 포트)에도 리스너가 없었다.
+- **운영**: awb-server(`/mnt/data/awb-deploy`)는 빌드된 `apps/client/dist`를 NestJS로 서빙하고 Vite를 실행하지 않는다.
+  `/`의 index.html은 `/assets/index-*.js`를 참조하고 `/@vite/client`는 없다.
+  Cloudflare Tunnel ingress는 원격 관리되며, 로컬 cloudflared의 `/config`로 읽었다.
+  대상은 `localhost:7701`(awb-server)과 nginx 포트들뿐이고 Vite 포트는 없다.
+- **결론**: 확인 시점에 노출된 Vite dev 서버는 없었다. 다만 기본값 자체가 노출이었으므로 `server.host`를 지웠다.
+  이제 Vite 기본값대로 localhost에서만 연다. 다른 기기에서 열 때는 그 실행에 한해 `npm run dev -w client -- --host <주소>`를 쓴다.
+  Playwright 설정과 ontology 스모크는 이미 `127.0.0.1`을 명시하므로 영향이 없다.
+- **미검증**: 과거에 dev 서버가 열린 채 떠 있던 적이 있는지는 남은 기록이 없어 확인하지 못했다.
+  다른 Host(Ralf·Ragnar·개발 PC)에서 띄운 AWB dev 서버와 다른 저장소의 Vite도 보지 않았다.
+
+### 확인한 결과
+
+- `node scripts/audit-lockfile-advisories.mjs --audit-level=moderate` — 기준 없는 전체 감사에서 **moderate 이상 2건 → 0건**.
+  검사 대상은 759 → 765개 패키지, 800 → 806개 버전이다. 위 wasm 바인딩 체인 6개가 늘었다.
+- install-script·액션 SHA·배포 브랜치·정기 감사 커버리지 가드와 `audit-published-deps.mjs --offline`이 통과했다.
+  감사 가드 회귀 테스트 **121개**도 통과했다.
+- `npm install` — 6개 패키지만 바뀌었고 lockfile은 그대로였다. 설치본은 vite 8.2.6, rolldown 1.2.19, semver 7.8.6이다.
+- 클라이언트 빌드(`tsc && vite build`, vite v8.2.6)와 서버 빌드가 통과했다.
+- 기본 설정으로 띄운 dev 서버는 `127.0.0.1`에만 바인딩됐다. Vite도 `Network: use --host to expose`라고 표시했다.
+- vite 8.2.6 dev 서버로 도는 브라우저 스모크가 통과했다. CI와 같은 `test:e2e:responsive`는 **198개 통과**했고,
+  환경변수로만 켜는 2개는 건너뛰었다. `test:e2e:ontology`는 1개 통과했다.
+  클라이언트 단위 테스트는 **1523개 + 72개** 통과했다. 테스트 DB는 SQLite 임시 파일만 썼다.
