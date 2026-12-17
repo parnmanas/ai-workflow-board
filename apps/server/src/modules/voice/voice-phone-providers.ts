@@ -1,6 +1,7 @@
 import { WebSocket } from 'undici';
 import type { PhoneOutcome, PhoneProvider, PhoneStatus, VoicePhoneCall } from '../../entities/VoicePhoneCall';
 import type { VoiceConfig } from './voice-config';
+import { LIVE_DEFAULT_VOICES } from './live-voices';
 
 export class PhoneProviderError extends Error {
   constructor(
@@ -50,7 +51,8 @@ export function phoneOptions(cfg: VoiceConfig) {
     phone.katResultSecret.length >= 32;
   return {
     enabled: phone.enabled,
-    default_provider: live.provider,
+    // 엔진 설정(STT → operator → TTS)은 브라우저 대화 전용이다 — 전화의 기본값이 될 수 없다.
+    default_provider: live.provider === 'engines' ? 'none' : live.provider,
     monthly_call_limit: phone.monthlyCallLimit,
     providers: {
       openai: Boolean(phone.enabled && live.openaiKey && sipReady),
@@ -60,6 +62,15 @@ export function phoneOptions(cfg: VoiceConfig) {
       ),
     },
   };
+}
+
+/**
+ * 통화에 쓸 목소리. OpenAI SIP 는 전화 목소리를 따로 정하지 않았으면 실시간 대화 목소리(기본 noeul)다.
+ * ElevenLabs 는 고른 목소리가 있을 때만 통화별 override 로 보낸다 — 비우면 에이전트에 설정된 목소리.
+ */
+export function phoneVoice(cfg: VoiceConfig, provider: 'openai' | 'elevenlabs'): string {
+  if (provider === 'openai') return cfg.phone.openaiVoice || cfg.live.voices?.openai || LIVE_DEFAULT_VOICES.openai;
+  return cfg.phone.elevenlabsVoice;
 }
 
 export function dialNumber(input: unknown, provider: PhoneProvider): string {
@@ -157,7 +168,7 @@ async function openAiCall(cfg: VoiceConfig, row: VoicePhoneCall) {
     session: {
       model: 'gpt-live-1.1',
       instructions,
-      audio: { output: { voice: 'noeul' } },
+      audio: { output: { voice: phoneVoice(cfg, 'openai') } },
       input: [
         {
           type: 'message',
@@ -205,12 +216,17 @@ async function elevenLabsCall(cfg: VoiceConfig, row: VoicePhoneCall) {
   if (agent.conversation_config?.realtime_model !== 'eleven_realtime_v1_max') {
     throw new PhoneProviderError('eleven_realtime_max_agent_required');
   }
+  // 고른 전화 목소리는 통화별 override 로 보낸다. 에이전트가 허용하지 않으면 ElevenLabs 가 오류를 내므로
+  // 걸기 전에 멈춘다 — 다른 목소리로 몰래 걸지 않는다.
+  const voice = phoneVoice(cfg, 'elevenlabs');
+  if (voice && !elevenVoiceOverrideAllowed(agent)) throw new PhoneProviderError('elevenlabs_voice_override_not_allowed');
   const result = await request(ELEVEN + '/sip-trunk/outbound-call', elevenHeaders(cfg), 'POST', {
     agent_id: agentId,
     agent_phone_number_id: cfg.phone.elevenlabsPhoneNumberId,
     to_number: row.destination,
     conversation_initiation_client_data: {
       dynamic_variables: { awb_objective: row.objective, awb_conditions: row.conditions },
+      ...(voice ? { conversation_config_override: { tts: { voice_id: voice } } } : {}),
     },
   });
   if (result.success === false) throw new PhoneProviderError('provider_rejected_call');
@@ -242,6 +258,68 @@ async function katCall(cfg: VoiceConfig, row: VoicePhoneCall) {
   );
   if (result.code && result.code !== '0') throw new PhoneProviderError('provider_rejected_call');
   return providerId(result.result?.requestId);
+}
+
+/** 에이전트 보안 설정의 "Voice ID" override 허용 — `platform_settings.overrides.conversation_config_override.tts.voice_id`. */
+function elevenVoiceOverrideAllowed(agent: any): boolean {
+  return agent?.platform_settings?.overrides?.conversation_config_override?.tts?.voice_id === true;
+}
+
+/** KAT 에이전트 목소리 — 통화별로 바꿀 수 없고 에이전트에 고정된다(null 이면 그룹 음성). */
+export const KAT_AGENT_VOICES = ['HIGH_FEMALE', 'LOW_FEMALE', 'HIGH_MALE', 'LOW_MALE'] as const;
+
+export interface PhoneAgentVoices {
+  /** 연결 정보가 없으면 null. */
+  /** error 는 영어 문장, error_status 는 공급자의 HTTP 상태(화면은 이 값으로 번역한다). */
+  elevenlabs: null | { voice_id: string; voice_name: string; override_allowed: boolean; error?: string; error_status?: number };
+  kat: null | { voice: string | null; error?: string; error_status?: number };
+}
+
+function agentReadError(err: unknown): { error: string; error_status?: number } {
+  const status = err instanceof PhoneProviderError && err.code.startsWith('provider_http_')
+    ? Number(err.code.slice('provider_http_'.length)) : NaN;
+  return Number.isInteger(status)
+    ? { error: `Could not read the agent (HTTP ${status}).`, error_status: status }
+    : { error: 'Could not read the agent.' };
+}
+
+/**
+ * Admin → Voice 의 전화 목소리 — 에이전트에 설정된 목소리를 읽기만 한다(무료 GET). 통화를 걸지 않는다.
+ * ElevenLabs 는 목소리 이름(`GET /v1/voices/{id}`)과 통화별 override 허용 여부를 함께 읽는다.
+ */
+export async function readPhoneAgentVoices(cfg: VoiceConfig): Promise<PhoneAgentVoices> {
+  const out: PhoneAgentVoices = { elevenlabs: null, kat: null };
+  const jobs: Promise<void>[] = [];
+  if (cfg.live.elevenlabsKey && cfg.live.elevenlabsAgentId) {
+    jobs.push((async () => {
+      try {
+        const agent = await request(ELEVEN + '/agents/' + encodeURIComponent(cfg.live.elevenlabsAgentId), elevenHeaders(cfg));
+        const voiceId = typeof agent?.conversation_config?.tts?.voice_id === 'string' ? agent.conversation_config.tts.voice_id : '';
+        let voiceName = '';
+        if (voiceId) {
+          voiceName = await request('https://api.elevenlabs.io/v1/voices/' + encodeURIComponent(voiceId), elevenHeaders(cfg))
+            .then((voice) => (typeof voice?.name === 'string' ? voice.name : ''))
+            .catch(() => '');
+        }
+        out.elevenlabs = { voice_id: voiceId, voice_name: voiceName, override_allowed: elevenVoiceOverrideAllowed(agent) };
+      } catch (err) {
+        out.elevenlabs = { voice_id: '', voice_name: '', override_allowed: false, ...agentReadError(err) };
+      }
+    })());
+  }
+  if (cfg.phone.katApiKey && cfg.phone.katGroupId && cfg.phone.katAgentId) {
+    jobs.push((async () => {
+      try {
+        const agent = (await request(katBase(cfg) + '/agent/' + encodeURIComponent(cfg.phone.katAgentId), katHeaders(cfg))).result;
+        const voice = typeof agent?.voice === 'string' ? agent.voice : null;
+        out.kat = { voice };
+      } catch (err) {
+        out.kat = { voice: null, ...agentReadError(err) };
+      }
+    })());
+  }
+  await Promise.all(jobs);
+  return out;
 }
 
 export function placePhoneCall(cfg: VoiceConfig, row: VoicePhoneCall): Promise<string> {

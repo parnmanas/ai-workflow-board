@@ -1,7 +1,7 @@
 import type { VoiceConfig } from '../voice-config';
 import { audioBlob, audioFileName } from './audio-file';
-import type { SttProvider, TtsProvider, VoiceOption } from './types';
-import { upstreamFailure } from './types';
+import type { ProviderContext, SttProvider, TtsProvider, VoiceListing, VoiceOption } from './types';
+import { VoiceProviderError, uniqueLanguages, upstreamFailure, genderOf } from './types';
 
 /**
  * 셀프호스팅 음성 서버(docs/voice-operator.md "셀프호스팅 엔진") — 기본은 ragnar 의 `awb-voice-server`.
@@ -89,18 +89,34 @@ export const localTts: TtsProvider = {
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
   },
 
-  async listVoices(_languages, ctx) {
-    const res = await ctx.fetch(`${ctx.config.localBaseUrl}/audio/voices`, { headers: headers(ctx.config), signal: ctx.signal });
-    if (!res.ok) throw await upstreamFailure('local', res);
-    const body = await res.json();
-    const list = Array.isArray(body?.voices) ? body.voices : [];
-    return list
-      .map((v: any): VoiceOption => ({
-        id: String(v?.id || ''),
-        name: String(v?.name || v?.id || ''),
-        language: v?.language ? String(v.language) : undefined,
-        gender: v?.gender ? String(v.gender) : undefined,
-      }))
-      .filter((v: VoiceOption) => v.id);
+  /** 서버의 목소리 카탈로그(`voices.json`). 백엔드 요청 내용(`request`)은 서버 밖으로 내지 않는다. */
+  async listVoices(_model, ctx) {
+    return listServerVoices('local', ctx.config.localBaseUrl, headers(ctx.config), ctx);
   },
 };
+
+/** `GET {base}/audio/voices` → `{ voices: [{ id, name, language?, gender?, description? }], default? }`. */
+export async function listServerVoices(provider: string, baseUrl: string, auth: Record<string, string>, ctx: ProviderContext): Promise<VoiceListing> {
+  const res = await ctx.fetch(`${baseUrl}/audio/voices`, { headers: auth, signal: ctx.signal });
+  if (!res.ok) throw await upstreamFailure(provider, res);
+  const body = await res.json().catch(() => null);
+  if (!body || !Array.isArray(body.voices)) {
+    throw new VoiceProviderError(provider, 502, `${provider}: the server did not return a voice list from /audio/voices.`);
+  }
+  const voices = body.voices
+    .map((v: any): VoiceOption | null => {
+      const id = String(v?.id || '').trim();
+      if (!id) return null;
+      const description = typeof v?.description === 'string' ? v.description.trim().slice(0, 160) : '';
+      return {
+        id,
+        name: String(v?.name || id).trim(),
+        languages: uniqueLanguages(Array.isArray(v?.languages) ? v.languages : [v?.language]),
+        ...genderOf(v?.gender),
+        ...(description ? { description } : {}),
+      };
+    })
+    .filter((v: VoiceOption | null): v is VoiceOption => !!v);
+  const fallback = typeof body.default === 'string' ? body.default.trim() : '';
+  return { voices, source: 'server', complete: true, ...(fallback ? { default: fallback } : {}) };
+}

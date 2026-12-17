@@ -49,13 +49,35 @@ export interface TtsOutput {
   estimatedUsd?: number;
 }
 
+/** 목소리 하나 — 공급자마다 다른 모양을 이 모양으로 맞춘다(Admin → Voice 의 목소리 고르기). */
 export interface VoiceOption {
   id: string;
   name: string;
-  /** 공급자가 알려 준 언어/로캘(있을 때만). */
-  language?: string;
-  gender?: string;
+  /**
+   * 이 목소리가 말하는 언어(BCP-47 로캘 또는 ISO 639-1), 주 언어가 먼저. 비어 있으면 공급자가 언어를
+   * 정하지 않은 다국어 목소리다(OpenAI · Typecast).
+   */
+  languages: string[];
+  gender?: 'female' | 'male' | 'neutral';
+  /** 스타일 · 억양 · 나이 · 쓰임새 같은 짧은 설명(공급자가 준 그대로). */
+  description?: string;
+  /** 공급자가 주는 견본 소리(있을 때만). 미리듣기는 이것이 아니라 실제 합성 경로를 쓴다. */
   preview_url?: string;
+}
+
+/**
+ * 공급자가 알려 준 목소리 목록.
+ * - `api`: 공급자의 목록 API · `server`: 셀프호스팅 서버의 목록 · `docs`: 목록 API 가 없어 공식 문서의 목록을
+ *   코드에 적어 둔 것(`reference` 에 출처와 확인 날짜).
+ */
+export interface VoiceListing {
+  voices: VoiceOption[];
+  source: 'api' | 'server' | 'docs';
+  reference?: string;
+  /** 서버가 정한 기본 목소리(셀프호스팅 서버). */
+  default?: string;
+  /** 페이지를 다 읽지 못했으면 false — 목록에 없다고 "사라진 목소리" 로 판정하지 않는다. */
+  complete: boolean;
 }
 
 export interface TtsProvider {
@@ -72,8 +94,41 @@ export interface TtsProvider {
   synthesize(input: TtsInput, ctx: ProviderContext): Promise<TtsOutput>;
   /** Raw signed little-endian 16-bit PCM, mono, 24 kHz. Body stays live until consumed/cancelled. */
   stream?(input: TtsInput, ctx: ProviderContext): Promise<ReadableStream<Uint8Array>>;
-  /** 공급자 API 가 알려 주는 목소리. `languages` 로 거를 수 있으면 거른다. 목록 API 가 없으면 생략. */
-  listVoices?(languages: string[], ctx: ProviderContext): Promise<VoiceOption[]>;
+  /**
+   * 이 엔진에서 고를 수 있는 목소리 전부(언어로 거르지 않는다 — 화면이 언어별로 묶는다). `model` 은 이 엔진에
+   * 설정된(또는 기본) 모델이다. 목록을 줄 수 없으면 사유를 담아 던진다.
+   */
+  listVoices(model: string, ctx: ProviderContext): Promise<VoiceListing>;
+}
+
+/** 공급자마다 다른 성별 표기(`FEMALE` · `Female` · `f`)를 맞춘다. 모르는 값은 버린다. */
+export function voiceGender(raw: unknown): VoiceOption['gender'] {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'female' || value === 'f' || value === 'woman') return 'female';
+  if (value === 'male' || value === 'm' || value === 'man') return 'male';
+  if (value === 'neutral') return 'neutral';
+  return undefined;
+}
+
+/** 알 수 있는 성별만 싣는다(`{ gender }` 또는 `{}`). */
+export function genderOf(raw: unknown): Pick<VoiceOption, 'gender'> {
+  const gender = voiceGender(raw);
+  return gender ? { gender } : {};
+}
+
+/** `young_adult` → `young adult` — 공급자 라벨을 읽을 수 있게. */
+export function voiceLabel(raw: unknown): string {
+  return String(raw ?? '').trim().replace(/[_-]+/g, ' ');
+}
+
+/** 중복 없이, 빈 값 없이 — 언어 목록용. */
+export function uniqueLanguages(values: unknown[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    const code = String(value ?? '').trim();
+    if (code && !out.some((seen) => seen.toLowerCase() === code.toLowerCase())) out.push(code);
+  }
+  return out;
 }
 
 /** 공급자가 돌려준 실패. 상태 코드와 공급자 메시지를 그대로 싣는다 — 운영자가 키·쿼터 문제를 바로 알아보게. */

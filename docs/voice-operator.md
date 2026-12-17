@@ -8,6 +8,74 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 
 **관리 → Voice**에서 실시간 대화의 기본 모델을 선택하고 해당 공급자의 키를 저장한다. 여러 공급자를 등록하면 **음성 비서**(`/voice`)에서 대화할 때 모델을 바꿀 수 있다. 웹에서 마이크를 쓰려면 HTTPS 또는 localhost와 마이크 권한이 필요하다.
 
+### 화면 배치 (2026-12-17)
+
+**관리 → Voice**는 위에서부터 **음성 출력**(TTS 엔진 카드) · **음성 입력** · **실시간 대화** · **전화 발신** · 작업 보고 알림음 ·
+**음성 실험실** 순이다. 실시간 대화는 모델마다 상자 하나(키 상태 · 목소리 · 연결 확인 · 접어 둔 키 칸), 전화 발신은 공급자마다
+상자 하나(준비 상태와 빠진 칸 · 통화 목소리 · 접어 둔 연결 칸)다. 음성 실험실은 처음에 접혀 있고, 펼친 상태는 이 브라우저가
+기억한다. 펼친 뒤 다시 접어도 만든 클립과 평가는 남는다. 바꾼 값은 모두 아래의 저장 막대로 한 번에 저장한다.
+
+### 실시간 대화 목소리
+
+**관리 → Voice → 실시간 대화**의 모델 상자에서 목소리를 고르고 **저장**한다.
+
+- **GPT-Live** — `voice.live.openai.voice`. 초기 선택은 노을(`noeul`)이고 Marin, Cedar 등
+  [Live API의 기본 목소리 38개](https://developers.openai.com/api/reference/resources/live/methods/create/) 중 하나를 고른다. OpenAI가 한국어 음성으로
+  소개하는 목소리는 노을이다. [목소리별 언어와 억양 안내](https://developers.openai.com/api/docs/guides/live-conversations#voice-options)
+- **Gemini Live** — `voice.live.gemini.voice`. [기본 목소리 30개](https://ai.google.dev/gemini-api/docs/live-guide#change-voice-and-language) 중 하나를 고르거나,
+  **모델 기본 목소리**로 두면 공급자에게 목소리를 지정하지 않는다.
+- **Eleven Realtime** — `voice.live.elevenlabs.voice`. 음성 출력에 ElevenLabs를 연결하면 그 계정의 목소리 목록에서 고른다(검색 · 언어별 묶음은
+  음성 출력 카드와 같다). 초기값은 Brian이다.
+- 저장한 목소리는 새 대화부터 적용된다. **음성 비서 → 이번 대화 목소리**에서 GPT-Live와 Gemini Live의 목소리를 한 번만 바꿀 수 있다.
+  대화 중에는 선택이 잠기고, 모델을 바꾸거나 대화를 끝내면 저장값으로 돌아간다. 이 선택은 서버 기본값 · 전화 · 낭독 설정을 바꾸지 않는다.
+- 음성 출력 카드와 음성 실험실의 미리듣기는 낭독용이다. 실시간 대화 목소리는 해당 모델로 새 대화를 시작해 확인한다.
+
+### 연결 확인
+
+모델 상자의 **연결 확인**은 서버가 저장된 키로 공급자에 무료 요청 하나를 보내 그 키가 실시간 모델을 쓸 수 있는지 본다
+([live-check.ts](../apps/server/src/modules/voice/live-check.ts)). 키는 응답에 담지 않는다. 고치고 저장하지 않은 키는 확인할 수 없다.
+
+| 모델 | 확인 요청 | 실패 표시 |
+|---|---|---|
+| GPT-Live | `GET /v1/models/gpt-live-1.1` | 401 · 403 키 거절, 404 이 키로 쓸 수 없는 모델 |
+| Gemini Live | `GET /v1beta/models/gemini-3.8-live` | 400 · 401 · 403 키 거절, 404 모델 없음 |
+| Eleven Realtime | `POST /v1/convai/realtime/client_secrets` (60초짜리 접속 자격 — 대화는 열지 않는다) | 401 · 403 키 거절 |
+
+429는 요청 한도, 그 밖의 응답은 HTTP 상태를 그대로 보인다. 10초 안에 답이 없으면 연결할 수 없다고 표시한다.
+
+### 엔진 설정 사용 (STT → AI → TTS)
+
+실시간 대화의 모델 목록에 **엔진 설정 사용 (STT → AI → TTS)**(`voice.live.provider = engines`)이 있다. 실시간 모델 대신
+**음성 입력**의 STT 엔진으로 받아 적고, 음성 비서에서 고른 **AWB operator**가 답하고, **음성 출력**의 TTS 엔진 · 목소리로 읽는다.
+말이 끝나면 VAD가 끊어 보내는 손 놓고 대화(`useHandsFreeConversation`)와 같은 경로다.
+
+- 브라우저 대화 전용이다. 전화는 이 선택을 쓰지 않는다 — 기본값이 엔진 설정이면 전화 화면은 연결된 첫 전화 공급자를 고른다.
+- 답할 때마다 operator 턴을 기다리므로 실시간 모델보다 느리다. operator 없이 대화만 하는 선택은 없다.
+- STT · TTS가 모두 준비되고(`GET /api/voice/config` 의 `live.engines.ready`) 이 계정에 operator가 있을 때만 고를 수 있다.
+  상자에는 음성 입력 · AI · 음성 출력 각각의 상태가 보인다.
+
+### 전화 목소리
+
+공급자마다 통화 목소리를 정하는 방법이 다르다. 2026-12-17에 공식 문서로 확인했고, 실제 발신으로는 확인하지 않았다.
+
+| 공급자 | 통화마다 목소리 지정 | AWB 동작 |
+|---|---|---|
+| OpenAI SIP (GPT-Live) | 된다 — SIP 세션을 열 때 목소리를 싣는다 | `voice.phone.openai.voice`. 비우면 실시간 대화의 GPT-Live 목소리(`voice.live.openai.voice`, 초기 `noeul`)를 쓴다. |
+| ElevenLabs | 에이전트가 허용하면 된다 — [`conversation_initiation_client_data.conversation_config_override.tts.voice_id`](https://elevenlabs.io/docs/api-reference/sip-trunk/outbound-call) | `voice.phone.elevenlabs.voice`. 비우면 에이전트 목소리를 쓴다. 값이 있으면 매 발신에 재정의를 싣는다. |
+| KAT Cloud (Gemini 3.8 Live) | 안 된다 — 발신 API(`ai-outbound/calls`)에 목소리 칸이 없다 | 에이전트 목소리를 읽어서 보여 주기만 한다. 바꾸려면 KAT Cloud 콘솔에서 에이전트를 고친다. |
+
+- **ElevenLabs 재정의 허용** — 에이전트의 **Security** 탭에서 **Voice ID** 재정의(`platform_settings.overrides.conversation_config_override.tts.voice_id`)를
+  켜야 한다. 꺼진 에이전트에 재정의를 보내면 공급자가 통화를 거절하므로, AWB는 에이전트를 먼저 읽어 꺼져 있으면 발신 전에
+  `elevenlabs_voice_override_not_allowed`로 멈춘다. 화면은 에이전트의 현재 목소리(`conversation_config.tts.voice_id`와 그 이름)를 보이고,
+  재정의가 꺼져 있으면 Security 탭 안내를 띄운다. Realtime(`eleven_realtime_v1_max`) 에이전트에서 목소리 재정의가 실제로 적용되는지는
+  문서에 명시돼 있지 않다 — 처음 쓸 때 시험 통화 한 번으로 확인한다.
+- **KAT 목소리** — 에이전트 조회(`GET /group/{g}/agent/{a}`)의 `voice`: `HIGH_FEMALE` · `LOW_FEMALE` · `HIGH_MALE` · `LOW_MALE`, 비어 있으면
+  그룹 목소리다. KAT는 에이전트 수정 API로 목소리를 바꿀 수 있지만 그 뒤의 모든 통화가 바뀌므로 AWB는 읽기만 한다.
+- 에이전트 목소리는 `GET /api/voice/engines/phone/agents`가 공급자에 무료 조회로 묻는다(연결 정보가 저장된 공급자만). 화면의
+  **에이전트 목소리 다시 읽기**로 다시 묻는다.
+
+### 모델과 발신 설정
+
 | Voice에서 선택할 모델 | 브라우저 대화에 필요한 설정 | 일반 전화번호로 발신할 때 필요한 추가 설정 |
 |---|---|---|
 | OpenAI GPT-Live 1.1 | GPT-Live 사용 권한이 있는 OpenAI 프로젝트 API 키. 한국어 기본 음성은 `noeul` | 발신이 허용된 SIP 트렁크 주소(`sips:호스트`), Digest 사용자명·비밀번호, 사업자에 등록된 E.164 발신번호. 사업자가 SIP TLS와 SRTP를 지원해야 한다. |
@@ -106,11 +174,55 @@ agent-manager 가 맡는 것은 **operator 세션의 실행**뿐이다(아래 Op
 
 - STT — `transcribe({ audio, mimeType, model, languages, terms }) → text`(발화 하나). 실시간 직결(v2)을 붙일 때
   공급자가 임시 토큰 발급을 추가로 구현한다.
-- TTS — `synthesize({ text, voice, model }) → 오디오 바이트`, 그리고 목소리 고르기를 돕는 `listVoices()`(목록 API 가 있는 공급자만).
+- TTS — `synthesize({ text, voice, model }) → 오디오 바이트`, 그리고 `listVoices(model) → 목소리 목록`(모든 TTS 공급자 — 아래 "목소리 고르기").
 - 공급자는 `soniox`(STT), `elevenlabs`·`local`·`openai`(STT·TTS), `typecast`·`azure`·`google`·`openai-realtime`(TTS)이다.
 - 키는 SystemSettings `voice.<provider>.*`(암호화 — `embedding.*` 와 같은 방식), 활성 공급자는 `voice.stt.provider` /
   `voice.tts.provider`. 공급자마다 키를 따로 두므로 바꿀 때 키를 다시 넣지 않고, Voice lab 이 등록된 공급자를
   나란히 비교할 수 있다.
+
+### 목소리 고르기 (2026-12-14)
+
+Admin → Voice 의 **음성 출력**은 TTS 엔진마다 카드 하나다. 카드에서 목소리를 검색해 고르고(언어별 묶음, 한국어 먼저 —
+그다음 `voice.stt.languages` 순, 다국어, 나머지 언어는 접어 둔다), ▶ 한국어 · ▶ English 로 미리 듣고, 모델을 바꾼다.
+연결이 안 된 엔진은 아래에 사유와 함께 한 줄로 접혀 있고 **연결**을 누르면 키 칸이 펼쳐진다. 바꾼 값은 아래에 떠 있는
+저장 막대로 한 번에 저장한다.
+
+**엔진마다 따로 저장한다.** `voice.tts.<engine>.voice` · `voice.tts.<engine>.model`(Realtime 은 `voice.openai_realtime.voice` ·
+`.model`, Azure · Google 은 목소리 이름에 모델이 들어 있어 모델 칸이 없다). 엔진을 바꿔도 다른 엔진의 목소리는 남는다.
+예전의 공유 키 `voice.tts.voice` · `voice.tts.model` 은 부팅 때 그때의 활성 엔진 몫으로 옮기고(이미 값이 있으면 덮지 않는다)
+지운다 — `migrateLegacyTtsSettings`.
+
+| 엔진 | 목록 출처 | 비고 |
+|---|---|---|
+| `local` | 게이트웨이 `GET /v1/audio/voices` (`services/voice-server/voices.json`) | 서버가 정한 기본 목소리를 함께 준다 |
+| `openai` (공식) | 공식 문서 목록 — [Speech 목소리](https://developers.openai.com/api/docs/guides/text-to-speech), 2026-12-14 확인 | 목록 API 가 없다. 13개, `tts-1` · `tts-1-hd` 는 9개 |
+| `openai` (호환 서버) | 그 서버의 `GET /audio/voices` | 없으면 사유를 보이고 id 를 직접 적는다 |
+| `openai-realtime` | 공식 문서 목록 — [Realtime 목소리](https://developers.openai.com/api/docs/guides/realtime-conversations), 2026-12-14 확인 | 10개 |
+| `elevenlabs` | `GET /v2/voices` (100개씩, 최대 10쪽) | 다 못 받으면 "라이브러리 일부만" 으로 표시한다 |
+| `typecast` | `GET /v3/voices?model=` | 모델마다 목록이 다르다 |
+| `azure` | `GET https://<region>.tts.speech.microsoft.com/cognitiveservices/voices/list` | 모든 언어 |
+| `google` | `GET /v1/voices` | Chirp3 HD → Chirp → Neural2 · WaveNet · Studio 순 |
+
+문서 목록은 [documented-voices.ts](../apps/server/src/modules/voice/providers/documented-voices.ts)에 출처 주소와 확인
+날짜를 함께 둔다. 공급자가 목소리를 늘리면 그 파일을 고친다.
+
+- **캐시** — 목록은 서버가 엔진 · 주소 · 키(와 목록이 모델에 따라 다른 Typecast · OpenAI 의 모델) 별로 하루 보관한다
+  ([voice-catalog.ts](../apps/server/src/modules/voice/voice-catalog.ts)). 카드의 ↻ 새로고침은 공급자에 다시 묻는다.
+  다시 묻다 실패하면 받아 둔 목록을 그대로 쓴다. 키가 없거나 엔진이 준비되지 않으면 카드 대신 사유를 보인다.
+- **미리듣기** — `POST /api/voice/engines/:provider/preview` 가 고정 예문(한국어 · 영어 한 문장씩)을 `VoiceService.synthesize`
+  로 읽는다. operator 답변과 같은 경로라 들은 소리가 실제 소리다. 같은 엔진 · 키 · 모델 · 목소리 · 언어는 하루(최대 120개)
+  캐시하고 목록 새로고침 때 비운다. 브라우저 탭도 받은 클립을 기억한다.
+- **적용 범위** — 고른 목소리는 `VoiceService.synthesize` · `streamSpeech` 를 거치는 모든 낭독에 쓰인다: operator 음성 답변,
+  레포트 읽어주기, 서버 알림 낭독(웹과 Android 앱 안의 웹 화면이 부르는 `/api/voice/speech(/stream)` 포함), 실시간 대화의
+  **엔진 설정 사용**. 실시간 모델과 전화는 각자의 목소리를 쓰는 별도 엔진이라 바뀌지 않는다(GPT-Live, Gemini Live, Eleven Realtime,
+  ElevenLabs 에이전트, KAT) — [실시간 대화 목소리](#실시간-대화-목소리) · [전화 목소리](#전화-목소리).
+- **operator 별 목소리는 없다** — operator 설정(`OperatorEntry`)에 목소리 칸이 없고 낭독 요청도 operator 를 싣지 않는다.
+  그래서 목소리는 엔진마다 하나, 서버 전체 설정이다.
+- **없어진 목소리** — 저장한 목소리가 공급자 목록(문서 목록이 아닌 API · 서버 목록, 다 받은 경우)에 없으면 기본 목소리로
+  읽는다: 서버가 정한 기본 → 엔진 기본값 → 원하는 언어(한국어 먼저)를 말하는 첫 목소리 → 다국어 → 첫 목소리. 목록을 받아
+  두지 않았는데 공급자가 400 · 404 · 422 로 거절하면 목록을 다시 확인해(1분 안에 받은 목록은 재사용) 없어진 경우에만 한 번
+  다시 읽는다. 카드와 `GET /api/voice/config` 의 `tts.voice_fallback` 이 무엇으로 대신 읽는지 보여 준다. Lab 처럼 목소리를
+  직접 지정한 요청은 바꾸지 않는다.
 
 ### OpenAI Speech 종료와 TTS 전환 (2026-12-12 확인)
 
@@ -125,9 +237,9 @@ agent-manager 가 맡는 것은 **operator 세션의 실행**뿐이다(아래 Op
 
 | `voice.tts.provider` | 경로 | 설정 |
 |---|---|---|
-| `openai` | `voice.openai.base_url` + `/audio/speech` (HTTP MP3) | `voice.tts.model`과 `voice.tts.voice`의 기본값은 `gpt-4o-mini-tts`와 `marin`. 호환 서버 고유 모델·주소·키는 그대로 둔다. 공식 API에서 기존 모델은 종료 전 비교용이다. |
+| `openai` | `voice.openai.base_url` + `/audio/speech` (HTTP MP3) | `voice.tts.openai.model`과 `voice.tts.openai.voice`의 기본값은 `gpt-4o-mini-tts`와 `marin`. 호환 서버 고유 모델·주소·키는 그대로 둔다. 공식 API에서 기존 모델은 종료 전 비교용이다. |
 | `openai-realtime` | 서버에서 `wss://api.openai.com/v1/realtime?model=…` | `voice.openai_realtime.model`과 `voice.openai_realtime.voice`의 기본값은 `gpt-realtime-2.1-mini`와 `marin`. 암호화한 전용 `voice.openai_realtime.api_key`가 우선한다. 비었으면 정규화한 주소가 정확히 `https://api.openai.com/v1`일 때만 기존 OpenAI 오디오 키를 쓴다. |
-| `local` | `voice.local.base_url` + `/audio/speech` | [Ragnar 게이트웨이](../services/voice-server/README.md)의 Qwen3-TTS-12Hz-1.7B-CustomVoice, `sohee`. 실제 모델은 게이트웨이의 `TTS_MODEL`과 vLLM-Omni의 제공 이름 `qwen3-tts`로 정한다. 기존 PCM 스트리밍도 유지한다. |
+| `local` | `voice.local.base_url` + `/audio/speech` | [Ragnar 게이트웨이](../services/voice-server/README.md)의 Qwen3-TTS-12Hz-1.7B-CustomVoice, `sohee`(`voice.tts.local.voice`). 실제 모델은 게이트웨이의 `TTS_MODEL`과 vLLM-Omni의 제공 이름 `qwen3-tts`로 정한다. 기존 PCM 스트리밍도 유지한다. |
 
 Realtime 낭독은 STT·실시간 대화·전화와 독립적이다. 대화나 전화의 전용 키는 사용하지 않는다.
 [WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?voice-api=realtime)의 `session.created` 이후
@@ -846,7 +958,7 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 | 공급자 | STT: soniox(실시간 WebSocket 에 발화 하나를 흘린다) · elevenlabs(Scribe) · openai(호환 서버 포함) · local. TTS: elevenlabs · typecast · azure · google · openai · openai-realtime · local | `modules/voice/providers/*` |
 | 낭독 정리 | `toSpeakable()`(코드·표·URL·식별자 제거, 경로는 마지막 조각) + `splitSpeakable()`(문장 경계 조각, 첫 조각은 짧게) | `modules/voice/speakable.ts` |
 | REST (`voice.use`, 기본 admin) | `GET /api/voice/config` · `POST /api/voice/transcribe`(raw 오디오 본문) · `POST /api/voice/speakable` · `POST /api/voice/speech` | `modules/voice/voice.controller.ts` |
-| REST (admin) | Voice lab — `POST /api/voice/lab/transcribe?provider=` · `POST /api/voice/lab/speech` · `GET /api/voice/lab/voices?provider=` | 같은 파일 |
+| REST (admin) | Voice lab — `POST /api/voice/lab/transcribe?provider=` · `POST /api/voice/lab/speech`. 엔진 카드 — `GET /api/voice/engines` · `GET /api/voice/engines/:provider/voices?refresh=1&model=` · `POST /api/voice/engines/:provider/preview`. 실시간 대화 연결 확인 — `POST /api/voice/engines/live/:provider/check`. 전화 에이전트 목소리 — `GET /api/voice/engines/phone/agents` | 같은 파일 |
 | 화면 — 세션 | 컴포저 🎙 = **대화 모드**(아래), 헤더 ☰ 메뉴의 "Read replies aloud"(턴이 끝나면 최종 답 낭독). **말로 물은 답은 Read aloud 가 꺼져 있어도 읽는다**(voice in → voice out). 보고 있는(visible) 화면에서만 읽고, 세션 화면을 떠나면 멈춘다 | `components/sessions/*`, `voice/*` |
 | 화면 — Admin → Voice | 엔진 설정 + STT 비교(같은 발화를 모든 공급자에, 정답을 적으면 CER) + TTS 블라인드 테스트(문장마다 다시 섞은 A/B/C, 평점 뒤 공개, "Use this voice") | `components/admin/VoicePage.tsx` |
 

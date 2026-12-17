@@ -1,5 +1,5 @@
 import type { TtsProvider, VoiceOption } from './types';
-import { upstreamFailure } from './types';
+import { upstreamFailure, genderOf, voiceLabel } from './types';
 
 /**
  * Typecast TTS — 한국어 특화 후보. 동기 응답(본문이 곧 오디오)이다.
@@ -37,21 +37,39 @@ export const typecastTts: TtsProvider = {
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
   },
 
-  async listVoices(_languages, ctx) {
-    const res = await ctx.fetch(`${BASE}/v3/voices?model=ssfm-v30`, {
+  /**
+   * GET /v3/voices?model= — 그 모델로 쓸 수 있는 목소리(배열, 사용자 목소리가 먼저). 언어 필드가 없다: Typecast
+   * 목소리는 모델이 지원하는 언어를 모두 말한다(다국어).
+   * https://typecast.ai/docs/api-reference/voices/list-voices
+   */
+  async listVoices(model, ctx) {
+    const query = new URLSearchParams({ model: model || typecastTts.defaultModel });
+    const res = await ctx.fetch(`${BASE}/v3/voices?${query.toString()}`, {
       headers: { 'X-API-KEY': ctx.config.keys.typecast },
       signal: ctx.signal,
     });
     if (!res.ok) throw await upstreamFailure('typecast', res);
     const body = await res.json();
     const list = Array.isArray(body) ? body : Array.isArray(body?.voices) ? body.voices : [];
-    return list
-      .map((v: any): VoiceOption => ({
-        id: String(v?.voice_id || ''),
-        name: String(v?.voice_name?.kor || v?.voice_name?.eng || v?.voice_id || ''),
-        gender: v?.gender ? String(v.gender) : undefined,
-        preview_url: v?.preview_url ? String(v.preview_url) : undefined,
-      }))
-      .filter((v: VoiceOption) => v.id);
+    return { voices: list.map(typecastVoice).filter((v: VoiceOption | null): v is VoiceOption => !!v), source: 'api', complete: true };
   },
 };
+
+export function typecastVoice(v: any): VoiceOption | null {
+  const id = String(v?.voice_id || '').trim();
+  if (!id) return null;
+  const kor = String(v?.voice_name?.kor || '').trim();
+  const eng = String(v?.voice_name?.eng || '').trim();
+  const name = kor && eng && kor !== eng ? `${kor} (${eng})` : kor || eng || id;
+  const useCases = Array.isArray(v?.use_cases) ? v.use_cases.map(voiceLabel).filter(Boolean).slice(0, 3) : [];
+  const description = [voiceLabel(v?.age), useCases.join(', '), v?.voice_type === 'custom' ? 'custom' : '']
+    .filter(Boolean).join(' · ');
+  return {
+    id,
+    name,
+    languages: [],
+    ...genderOf(v?.gender),
+    ...(description ? { description } : {}),
+    ...(v?.preview_url ? { preview_url: String(v.preview_url) } : {}),
+  };
+}

@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createMp3Encoder } from 'wasm-media-encoders';
 import WebSocket from 'ws';
 import { VoiceProviderError, type ProviderContext, type TtsInput, type TtsProvider } from './types';
+import { openAiRealtimeListing } from './documented-voices';
 
 const ID = 'openai-realtime';
 const MODEL = 'gpt-realtime-2.1-mini';
@@ -156,6 +157,8 @@ export const openAiRealtimeTts: TtsProvider = {
   defaultVoice: 'marin',
   missing: (config) => config.keys[ID] ? null : 'Set an official OpenAI Realtime TTS API key in Admin → Voice.',
   modelError: (model) => /^gpt-realtime-[\w.-]+$/.test(model) ? null : 'Choose a Realtime model such as gpt-realtime-2.1-mini.',
+  // Realtime 에는 목록 API 가 없다 — 문서의 목록(documented-voices.ts).
+  listVoices: async () => openAiRealtimeListing(),
   async synthesize(input, ctx) {
     try {
       const { pcm, estimatedUsd } = await collect(input, ctx);

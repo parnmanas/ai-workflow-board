@@ -1,4 +1,5 @@
 import type { VoiceConfig } from './voice-config';
+import { builtInVoice, LIVE_DEFAULT_VOICES } from './live-voices';
 
 const instructions = 'You are the AWB voice assistant. Speak naturally and concisely in Korean unless the user switches language. For explicit requests to place a phone call, collect the number, objective, and constraints across turns. Ask about unclear digits and apply the latest corrections. Use only prepare_phone_call to create an editable draft for user review. The user places the call by pressing the call button. Use ask_awb_operator for other explicitly requested AWB work. Only report actual results.';
 const operatorTool = {
@@ -23,11 +24,15 @@ export class LiveSessionError extends Error {
 }
 
 type LiveConfig = VoiceConfig['live'];
-export async function createLiveSession(config: LiveConfig, provider: unknown, sdp: unknown, fetcher = fetch) {
+export async function createLiveSession(config: LiveConfig, provider: unknown, sdp: unknown, fetcher = fetch, requestedVoice?: unknown) {
   if (config.provider === 'none') throw new LiveSessionError(409, 'voice_live_disabled', 'Live voice is disabled in Voice settings.');
   if (provider !== 'openai' && provider !== 'gemini' && provider !== 'elevenlabs') {
     throw new LiveSessionError(400, 'voice_live_provider', 'Choose a supported live voice provider.');
   }
+  if (requestedVoice !== undefined && !builtInVoice(provider, requestedVoice)) {
+    throw new LiveSessionError(400, 'voice_live_voice', 'Choose a voice supported by the selected live model.');
+  }
+  const voice = requestedVoice ?? config.voices?.[provider] ?? LIVE_DEFAULT_VOICES[provider];
   const key = { openai: config.openaiKey, gemini: config.geminiKey, elevenlabs: config.elevenlabsKey }[provider];
   if (!key) throw new LiveSessionError(409, 'voice_live_key_missing', 'Configure the selected provider API key in Voice settings.');
 
@@ -54,7 +59,7 @@ export async function createLiveSession(config: LiveConfig, provider: unknown, s
     }
     const result = await create('https://api.openai.com/v1/live/sessions', { Authorization: 'Bearer ' + key }, {
       session: {
-        model: 'gpt-live-1.1', instructions, audio: { output: { voice: 'noeul' } },
+        model: 'gpt-live-1.1', instructions, audio: { output: { voice } },
         delegation: { type: 'responses', responses: {
           model: 'gpt-6-luna', instructions, parallel_tool_calls: false,
           tools: [operatorTool, phoneTool].map(tool => ({ type: 'function', ...tool, strict: false })),
@@ -66,7 +71,10 @@ export async function createLiveSession(config: LiveConfig, provider: unknown, s
   } else if (provider === 'gemini') {
     const setup = {
       model: 'models/gemini-3.8-live',
-      generationConfig: { responseModalities: ['AUDIO'] },
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+      },
       systemInstruction: { parts: [{ text: instructions }] },
       tools: [{ functionDeclarations: [operatorTool, phoneTool] }], inputAudioTranscription: {}, outputAudioTranscription: {},
     };
@@ -85,7 +93,7 @@ export async function createLiveSession(config: LiveConfig, provider: unknown, s
         type: 'realtime', model: 'eleven_realtime_v1_max', instructions, output_modalities: ['audio'],
         audio: {
           input: { format: { type: 'audio/pcm', rate: 24000 }, transcription: { language: 'ko' }, turn_detection: { type: 'semantic_vad', eagerness: 'medium', create_response: true, interrupt_response: true } },
-          output: { format: { type: 'audio/pcm' }, voice: 'brian' },
+          output: { format: { type: 'audio/pcm' }, voice },
         },
         tools: [operatorTool, phoneTool].map(tool => ({ type: 'function', ...tool })),
       },

@@ -113,7 +113,14 @@ export function labMetrics(clips: BlindClip[]) {
   };
 }
 
-export const ttsPrefix = (id: string) => id === 'openai-realtime' ? 'voice.openai_realtime' : 'voice.tts';
+/**
+ * 엔진마다 저장하는 목소리 · 모델의 설정 키 — 서버 `ttsEngineSettingKeys`(voice-config.ts)와 같은 규칙.
+ * Realtime 은 처음부터 따로 두던 `voice.openai_realtime.*`, 나머지는 `voice.tts.<engine>.*`.
+ */
+export function ttsSettingKeys(provider: string): { voice: string; model: string } {
+  const prefix = provider === 'openai-realtime' ? 'voice.openai_realtime' : `voice.tts.${provider}`;
+  return { voice: `${prefix}.voice`, model: `${prefix}.model` };
+}
 
 export const TTS_COMPARISON = [
   { provider: 'local', model: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', voice: 'sohee' },

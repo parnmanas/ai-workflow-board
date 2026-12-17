@@ -1,19 +1,37 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { LogService } from '../../services/log.service';
 import { splitSpeakable, toReadingChunks, toSpeakable, toSpokenSummary, stableSpeechPrefix } from './speakable';
 import {
+  LIVE_PROVIDERS,
   STT_PROVIDERS,
   TTS_PROVIDERS,
   loadVoiceConfig,
+  migrateLegacyTtsSettings,
+  ttsEngineHasModel,
+  ttsEngineSettingKeys,
   type SttProviderId,
   type TtsProviderId,
   type VoiceConfig,
+  type LiveChoice,
   type LiveProvider,
 } from './voice-config';
 import { STT_PROVIDER_IMPLS, TTS_PROVIDER_IMPLS } from './providers';
-import { VoiceProviderError, type ProviderContext, type SttProvider, type TtsProvider, type VoiceOption } from './providers/types';
+import { liveVoiceChoices } from './live-voices';
+import { checkLiveProvider, type LiveCheckResult } from './live-check';
+import { readPhoneAgentVoices, type PhoneAgentVoices } from './voice-phone-providers';
+import { VoiceProviderError, type ProviderContext, type SttProvider, type TtsProvider, type VoiceListing } from './providers/types';
+import {
+  VOICE_LIST_RECHECK_MS,
+  VOICE_PREVIEW_SENTENCES,
+  VoiceCatalog,
+  defaultVoiceFor,
+  listingLacks,
+  voiceListFingerprint,
+  type VoiceFallbackNote,
+  type VoicePreviewLanguage,
+} from './voice-catalog';
 import { operatorNameKey, operatorVocabulary } from './operator-config';
 import { audioBlob, audioFileName } from './providers/audio-file';
 import { upstreamFailure } from './providers/types';
@@ -41,10 +59,49 @@ export interface VoiceEngineStatus {
   error: string | null;
 }
 
+/** Admin → Voice 의 엔진 카드 하나(TTS). 목록 자체는 `voiceList` 로 따로 받는다(Google 은 천 개가 넘는다). */
+export interface TtsEngineView {
+  provider: TtsProviderId;
+  /** 지금 낭독에 쓰는 엔진인가(`voice.tts.provider`). */
+  active: boolean;
+  /** 키 · 주소 · 모델이 갖춰졌는가. */
+  ready: boolean;
+  error: string | null;
+  /** 저장한 목소리 · 모델 — 비어 있으면 엔진 기본값. */
+  voice: string;
+  model: string;
+  default_voice: string;
+  default_model: string;
+  has_model: boolean;
+  streaming: boolean;
+  /** 저장한 목소리가 그 엔진의 목록에서 사라져 다른 목소리로 읽는다면. `used` 가 비면 대신할 목소리도 없다. */
+  voice_fallback: VoiceFallbackNote | null;
+}
+
+export interface VoiceListView extends VoiceListing {
+  provider: TtsProviderId;
+  fetched_at: string;
+  /** 목소리를 고르지 않았을 때(또는 저장한 목소리가 사라졌을 때) 읽을 목소리. */
+  default_voice: string;
+}
+
+/** 이 합성에 쓸 목소리 · 모델. `saved` 는 엔진에 저장된 목소리 — 그것만 사라졌을 때 대체할 수 있다. */
+interface TtsChoice {
+  voice: string;
+  model: string;
+  saved: string;
+}
+
 export interface VoiceStatusView {
-  live: { provider: LiveProvider | 'none'; providers: Record<LiveProvider, boolean> };
+  live: {
+    provider: LiveChoice;
+    providers: Record<LiveProvider, boolean>;
+    voices: ReturnType<typeof liveVoiceChoices>;
+    /** 엔진 설정으로 대화(STT → AWB operator → TTS) — 음성 입력과 음성 출력이 둘 다 준비돼야 한다. */
+    engines: { ready: boolean; error: string | null };
+  };
   stt: VoiceEngineStatus;
-  tts: VoiceEngineStatus & { voice: string; streaming: boolean };
+  tts: VoiceEngineStatus & { voice: string; streaming: boolean; voice_fallback?: VoiceFallbackNote };
   /** operator 를 이름으로 부르는 상시 청취를 켤 수 있는가(자체 호스팅 STT 에서만). */
   wake: { ready: boolean; error: string | null };
   lab?: { stt: string[]; tts: string[] };
@@ -103,16 +160,31 @@ function isTtsProvider(id: string): id is TtsProviderId {
  * 상태(`status`)와 오류에 그대로 싣는다 — 대체 경로가 전체 실패를 "조금 이상함" 으로 가린 전례가 있다.
  */
 @Injectable()
-export class VoiceService {
+export class VoiceService implements OnModuleInit {
   /** 테스트가 실제 네트워크 대신 끼워 넣는다. */
   fetchImpl: typeof fetch = (input, init) => fetch(input, init);
   webSocketImpl: typeof WebSocket | undefined = undefined;
   realtimeSocket: ProviderContext['realtimeSocket'];
+  /** 엔진별 목소리 목록 · 미리듣기 소리의 캐시(하루). 테스트가 시계를 바꿔 끼운다. */
+  catalog = new VoiceCatalog();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly logService: LogService,
   ) {}
+
+  /** 엔진마다 나누기 전의 공용 목소리 · 모델을 그때의 활성 엔진 몫으로 옮긴다. 실패해도 부팅은 막지 않는다. */
+  async onModuleInit(): Promise<void> {
+    try {
+      const moved = await migrateLegacyTtsSettings(this.dataSource);
+      if (moved?.moved.length) this.logService.info('Voice', `Moved the shared TTS voice settings to ${moved.provider}`, { keys: moved.moved });
+      if (moved?.dropped.length) {
+        this.logService.warn('Voice', 'Removed the shared TTS voice settings — no speech engine that used them is active; pick a voice per engine in Admin → Voice', { keys: moved.dropped });
+      }
+    } catch (err: any) {
+      this.logService.warn('Voice', 'Could not move the shared TTS voice settings', { error: err?.message || String(err) });
+    }
+  }
 
   private config(): Promise<VoiceConfig> {
     return loadVoiceConfig(this.dataSource);
@@ -162,11 +234,13 @@ export class VoiceService {
     const view: VoiceStatusView = {
       live: {
         provider: config.live.provider,
+        voices: liveVoiceChoices(config.live),
         providers: {
           openai: !!config.live.openaiKey,
           gemini: !!config.live.geminiKey,
           elevenlabs: !!config.live.elevenlabsKey,
         },
+        engines: { ready: false, error: null },
       },
       stt: this.engineStatus(() => this.resolveStt(config, config.stt.provider), config.stt.provider),
       tts: {
@@ -176,7 +250,7 @@ export class VoiceService {
           if (error) throw new VoiceError(409, 'voice_tts_invalid_model', error);
           // 목소리가 없으면 첫 낭독에서야 실패한다 — 그 전에 "준비 안 됨" 으로 보인다.
           if (!config.tts.voice && !provider.defaultVoice) {
-            throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice (voice.tts.voice).`);
+            throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice (${ttsEngineSettingKeys(provider.id).voice}).`);
           }
         }, config.tts.provider),
         voice: config.tts.voice,
@@ -184,6 +258,15 @@ export class VoiceService {
       },
       wake: { ready: false, error: null },
     };
+    view.live.engines = view.stt.ready && view.tts.ready
+      ? { ready: true, error: null }
+      : { ready: false, error: !view.stt.ready
+        ? (view.stt.error || 'Speech input is off — choose a speech-to-text provider.')
+        : (view.tts.error || 'Speech output is off — choose a speech engine.') };
+    if (isTtsProvider(config.tts.provider)) {
+      const fallback = this.fallbackView(TTS_PROVIDER_IMPLS[config.tts.provider], config);
+      if (fallback) view.tts.voice_fallback = fallback;
+    }
     try {
       this.assertWakeAllowed(config);
       view.wake.ready = view.stt.ready;
@@ -382,13 +465,22 @@ export class VoiceService {
     const config = await this.config();
     const provider = this.resolveTts(config, config.tts.provider);
     if (!provider.stream) throw new VoiceError(409, 'voice_stream_unsupported', `${provider.id} does not support streaming in AWB.`);
-    const voice = config.tts.voice || provider.defaultVoice;
-    if (!voice) throw new VoiceError(409, 'voice_tts_no_voice', 'Pick a voice in Admin → Voice.');
+    const choice = this.ttsChoice(config, provider);
+    if (!choice.voice) throw new VoiceError(409, 'voice_tts_no_voice', 'Pick a voice in Admin → Voice.');
     await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, async (timeout) => {
       const combined = AbortSignal.any([signal, timeout]);
       combined.throwIfAborted();
-      const body = await provider.stream!({ text: clean, voice, model: config.tts.model || provider.defaultModel,
-        languages: config.stt.languages }, this.context(config, combined));
+      const ctx = this.context(config, combined);
+      const open = (voice: string) => provider.stream!({ text: clean, voice, model: choice.model, languages: config.stt.languages }, ctx);
+      let body: ReadableStream<Uint8Array>;
+      try {
+        body = await open(choice.voice);
+      } catch (err) {
+        // 소리를 한 바이트도 보내기 전이다 — 저장한 목소리가 사라진 것이면 기본 목소리로 다시 연다.
+        const retry = await this.voiceAfterRejection(provider, config, choice, err, ctx);
+        if (!retry) throw err;
+        body = await open(retry);
+      }
       try { await consume(body, provider.id, combined); }
       finally { if (!body.locked) await body.cancel().catch(() => undefined); }
     });
@@ -404,31 +496,166 @@ export class VoiceService {
     const config = await this.config();
     const providerId = override?.provider || config.tts.provider;
     const provider = this.resolveTts(config, providerId);
-    // lab 이 공급자를 바꿔 부를 때 설정의 voice/model 은 다른 공급자의 것이므로 쓰지 않는다.
-    const sameAsConfigured = providerId === config.tts.provider;
-    const voice = override?.voice || (sameAsConfigured ? config.tts.voice : '') || provider.defaultVoice;
-    const model = override?.model || (sameAsConfigured ? config.tts.model : '') || provider.defaultModel;
-    const error = provider.modelError?.(model, config);
+    // 엔진마다 저장한 목소리 · 모델을 쓴다 — lab 이 다른 엔진을 부르면 그 엔진의 선택(없으면 기본값)이다.
+    const choice = this.ttsChoice(config, provider, override);
+    const error = provider.modelError?.(choice.model, config);
     if (error) throw new VoiceError(409, 'voice_tts_invalid_model', error);
-    if (!voice) {
-      throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice (voice.tts.voice).`);
+    if (!choice.voice) {
+      throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} in Admin → Voice.`);
     }
-    const out = await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, (timeout) => {
+    const out = await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, async (timeout) => {
       const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout;
       lifetime.throwIfAborted();
-      return provider.synthesize({ text: clean, model, voice, languages: config.stt.languages }, this.context(config, lifetime));
+      const ctx = this.context(config, lifetime);
+      const speak = (voice: string) => provider.synthesize({ text: clean, model: choice.model, voice, languages: config.stt.languages }, ctx);
+      try {
+        return await speak(choice.voice);
+      } catch (err) {
+        const retry = await this.voiceAfterRejection(provider, config, choice, err, ctx);
+        if (!retry) throw err;
+        return speak(retry);
+      }
     }, signal);
     if (!out.audio?.length) throw new VoiceError(502, 'voice_tts_empty', `${provider.id} returned no audio.`);
     return { ...out, provider: provider.id };
   }
 
-  /** Voice lab — 공급자 API 가 알려 주는 목소리(설정의 언어로 거른다). 목록 API 가 없는 공급자는 빈 배열. */
-  async listVoices(providerId: string): Promise<VoiceOption[]> {
+  // ─── 목소리 고르기(docs/voice-operator.md "목소리 고르기") ─────────────────────────
+
+  /**
+   * 이 합성의 목소리 · 모델. 저장한 목소리가 캐시된 목록에서 사라졌으면 미리 기본 목소리로 바꾼다(공급자에 실패할
+   * 요청을 보내지 않게). 캐시가 없으면 저장값 그대로 — 공급자가 거절할 때 `voiceAfterRejection` 이 확인한다.
+   */
+  private ttsChoice(config: VoiceConfig, provider: TtsProvider, override?: { voice?: string; model?: string }): TtsChoice {
+    const engine = config.tts.engines[provider.id] ?? { voice: '', model: '' };
+    const model = override?.model || engine.model || provider.defaultModel;
+    if (override?.voice) return { voice: override.voice, model, saved: '' };
+    const choice = { voice: engine.voice || provider.defaultVoice, model, saved: engine.voice };
+    if (engine.voice) {
+      const listing = this.catalog.cached(provider.id, voiceListFingerprint(provider.id, config, model));
+      if (listingLacks(listing, engine.voice)) choice.voice = this.substituteVoice(provider, config, engine.voice, listing!) || choice.voice;
+    }
+    return choice;
+  }
+
+  /** 사라진 저장 목소리 대신 읽을 목소리를 정하고 그 사실을 남긴다(화면이 표시한다). 대신할 것이 없으면 ''. */
+  private substituteVoice(provider: TtsProvider, config: VoiceConfig, selected: string, listing: VoiceListing): string {
+    const used = defaultVoiceFor(listing, provider.defaultVoice, config.stt.languages);
+    if (!used || used === selected) return '';
+    const known = this.catalog.fallback(provider.id, selected);
+    this.catalog.noteFallback(provider.id, selected, used);
+    if (!known || known.used !== used) {
+      this.logService.warn('Voice', `The saved ${provider.id} voice is no longer offered; reading with the default voice`, { provider: provider.id, selected, used });
+    }
+    return used;
+  }
+
+  /**
+   * 공급자가 저장한 목소리를 4xx 로 거절했을 때: 목록을 받아 정말 사라졌으면 기본 목소리를 돌려준다. 다른 이유의
+   * 거절이거나 목록을 받을 수 없으면 '' — 원래 오류를 그대로 낸다.
+   */
+  private async voiceAfterRejection(provider: TtsProvider, config: VoiceConfig, choice: TtsChoice, err: unknown, ctx: ProviderContext): Promise<string> {
+    if (!choice.saved || choice.voice !== choice.saved) return '';
+    if (!(err instanceof VoiceProviderError) || ![400, 404, 422].includes(err.upstreamStatus)) return '';
+    const fingerprint = voiceListFingerprint(provider.id, config, choice.model);
+    // 하루 캐시라도 1분이 지났으면 새로 받는다 — 그사이 지워진 목소리일 수 있다.
+    const listing = await this.catalog.load(provider.id, fingerprint, () => provider.listVoices(choice.model, ctx), VOICE_LIST_RECHECK_MS).catch(() => null);
+    if (!listing || !listingLacks(listing, choice.saved)) return '';
+    return this.substituteVoice(provider, config, choice.saved, listing);
+  }
+
+  /** 엔진의 저장 목소리가 사라졌다는 표시 — 캐시된 목록이 있으면 그것으로, 없으면 합성 때 남긴 기록으로 판단한다. */
+  private fallbackView(provider: TtsProvider, config: VoiceConfig): VoiceFallbackNote | null {
+    const engine = config.tts.engines[provider.id];
+    if (!engine?.voice) return null;
+    const model = engine.model || provider.defaultModel;
+    const listing = this.catalog.cached(provider.id, voiceListFingerprint(provider.id, config, model));
+    if (listing && !listingLacks(listing, engine.voice)) return null;
+    const note = this.catalog.fallback(provider.id, engine.voice);
+    if (note) return note;
+    if (!listing) return null;
+    return { selected: engine.voice, used: defaultVoiceFor(listing, provider.defaultVoice, config.stt.languages), at: listing.fetched_at };
+  }
+
+  /** Admin → Voice 의 실시간 대화 "연결 확인" — 저장한 키로 무료 읽기 요청 하나(live-check.ts). */
+  async checkLive(providerId: string): Promise<LiveCheckResult & { provider: LiveProvider; checked_at: string }> {
+    const provider = LIVE_PROVIDERS.find((id) => id === providerId);
+    if (!provider) throw new VoiceError(400, 'voice_live_provider', `Unknown live model "${providerId}" (expected one of: ${LIVE_PROVIDERS.join(', ')}).`);
+    const config = await this.config();
+    const result = await checkLiveProvider(config.live, provider, this.fetchImpl);
+    if (!result.ok) this.logService.warn('Voice', `Live connection check failed for ${provider}`, { provider, status: result.status ?? null });
+    return { ...result, provider, checked_at: new Date().toISOString() };
+  }
+
+  /** Admin → Voice 의 전화 목소리 — 에이전트에 설정된 목소리(읽기 전용, voice-phone-providers.ts). */
+  async phoneAgentVoices(): Promise<PhoneAgentVoices> {
+    return readPhoneAgentVoices(await this.config());
+  }
+
+  /** Admin → Voice 의 TTS 엔진 카드들 — 상태 · 저장한 선택 · 기본값. 목록은 받지 않는다(캐시만 본다). */
+  async engines(): Promise<TtsEngineView[]> {
+    const config = await this.config();
+    return TTS_PROVIDERS.map((id) => {
+      const provider = TTS_PROVIDER_IMPLS[id];
+      const engine = config.tts.engines[id];
+      let error = provider.missing(config);
+      if (!error) error = provider.modelError?.(engine.model || provider.defaultModel, config) ?? null;
+      return {
+        provider: id,
+        active: config.tts.provider === id,
+        ready: !error,
+        error,
+        voice: engine.voice,
+        model: engine.model,
+        default_voice: provider.defaultVoice,
+        default_model: provider.defaultModel,
+        has_model: ttsEngineHasModel(id),
+        streaming: !!provider.stream,
+        voice_fallback: error ? null : this.fallbackView(provider, config),
+      };
+    });
+  }
+
+  /**
+   * 엔진의 목소리 목록(하루 캐시, `refresh` 면 새로). `model` 은 화면에서 고르는 중인 모델 — 비면 저장값 · 기본값.
+   * 키가 없으면 409(사유), 공급자 실패는 502.
+   */
+  async voiceList(providerId: string, refresh = false, modelInput?: string): Promise<VoiceListView> {
     const config = await this.config();
     const provider = this.resolveTts(config, providerId);
-    if (!provider.listVoices) return [];
-    return this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, (signal) =>
-      provider.listVoices!(config.stt.languages, this.context(config, signal)));
+    const model = (modelInput || '').trim().slice(0, 120) || config.tts.engines[provider.id].model || provider.defaultModel;
+    const fingerprint = voiceListFingerprint(provider.id, config, model);
+    const listing = await this.callUpstream(provider.id, SYNTHESIZE_TIMEOUT_MS, (signal) =>
+      this.catalog.load(provider.id, fingerprint, () => provider.listVoices(model, this.context(config, signal)), refresh ? 0 : undefined));
+    // 새로고침은 "목소리가 바뀌었을 수 있다" 는 뜻이다 — 그 엔진의 미리듣기 소리도 다시 만든다.
+    if (refresh) this.catalog.clearPreviews(provider.id);
+    return { ...listing, provider: provider.id, default_voice: defaultVoiceFor(listing, provider.defaultVoice, config.stt.languages) };
+  }
+
+  /**
+   * 미리듣기 — 고르는 중인 목소리 · 모델로 짧은 예문(한국어 · 영어)을 **실제 합성 경로**(`synthesize`)로 읽는다.
+   * 같은 엔진 · 설정 · 목소리 · 문장이면 캐시한 소리를 준다(비용). 목소리를 비우면 그 엔진의 기본 목소리.
+   */
+  async previewVoice(providerId: string, input: { voice?: unknown; model?: unknown; language?: unknown }, signal?: AbortSignal) {
+    if (input.language !== 'ko' && input.language !== 'en') {
+      throw new VoiceError(400, 'voice_preview_language', 'language must be "ko" or "en".');
+    }
+    const language: VoicePreviewLanguage = input.language;
+    const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim() : '').slice(0, max);
+    const config = await this.config();
+    const provider = this.resolveTts(config, providerId);
+    const model = text(input.model, 120) || provider.defaultModel;
+    const fingerprint = voiceListFingerprint(provider.id, config, model);
+    // 비우면 엔진의 기본 목소리 — 합성이 실제로 쓸 값만(목록에서 고른 "첫 한국어 목소리" 를 들려주지 않는다).
+    const voice = text(input.voice, 200) || provider.defaultVoice;
+    if (!voice) throw new VoiceError(409, 'voice_tts_no_voice', `Pick a voice for ${provider.id} to preview.`);
+    // 모델이 목록을 바꾸지 않는 엔진도 소리는 모델마다 다르다 — 미리듣기 캐시에는 모델을 넣는다.
+    const key = this.catalog.previewKey(provider.id, fingerprint, `${model}\u0000${voice}`, language);
+    const hit = this.catalog.preview(key);
+    if (hit) return { ...hit, provider: provider.id, voice, cached: true };
+    const out = await this.synthesize(VOICE_PREVIEW_SENTENCES[language], { provider: provider.id, voice, model }, signal);
+    this.catalog.storePreview(key, out.audio, out.contentType);
+    return { audio: out.audio, contentType: out.contentType, provider: provider.id, voice, cached: false };
   }
 
   private async callUpstream<T>(provider: string, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> {

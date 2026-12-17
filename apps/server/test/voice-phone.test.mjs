@@ -15,7 +15,9 @@ import { VoicePhoneService } from '../dist/modules/voice/voice-phone.service.js'
 import { monitorOpenAiCall } from '../dist/modules/voice/voice-phone-monitor.js';
 import {
   dialNumber,
+  phoneOptions,
   placePhoneCall,
+  readPhoneAgentVoices,
   readPhoneProgress,
 } from '../dist/modules/voice/voice-phone-providers.js';
 
@@ -178,16 +180,19 @@ test('OpenAI uses a native Korean Live SIP session; ElevenLabs uses a pinned Max
   t.after(() => {
     globalThis.fetch = original;
   });
+  const callVoices = [];
   globalThis.fetch = async (url, opts) => {
     const payload = JSON.parse(opts.body);
     assert.equal(url, 'https://api.openai.com/v1/live/sessions');
     assert.equal(payload.session.model, 'gpt-live-1.1');
-    assert.equal(payload.session.audio.output.voice, 'noeul');
+    callVoices.push(payload.session.audio.output.voice);
     assert.equal(payload.transport.trunk.auth.type, 'digest');
     assert.equal(payload.transport.destination, base.destination);
     return success({ session: { id: 'live_test' } });
   };
   assert.equal(await placePhoneCall(cfg, { ...base, provider: 'openai' }), 'live_test');
+  await placePhoneCall({ ...cfg, live: { ...cfg.live, voices: { openai: 'cedar' } } }, { ...base, provider: 'openai' });
+  assert.deepEqual(callVoices, ['noeul', 'cedar']);
   let analysis = { call_successful: 'success' };
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith('/agents/agent_test'))
@@ -221,6 +226,78 @@ test('OpenAI uses a native Korean Live SIP session; ElevenLabs uses a pinned Max
     status: 'ended',
     result: { outcome: 'alternative', summary: 'Only 8 pm available.' },
   });
+});
+
+test('phone voices: OpenAI SIP uses its own voice, ElevenLabs overrides only when the agent allows it, KAT is read-only', async (t) => {
+  const cfg = (phone = {}, live = {}) => ({
+    phone: {
+      openaiSipUrl: 'sips:carrier.example', openaiCallerNumber: '+82212345678', openaiSipUsername: 'example', openaiSipPassword: 'test',
+      elevenlabsPhoneNumberId: 'pn_test', openaiVoice: '', elevenlabsVoice: '',
+      katApiKey: 'kat-test', katGroupId: '7', katAgentId: '9', ...phone,
+    },
+    live: { provider: 'openai', openaiKey: 'test', elevenlabsKey: 'test', elevenlabsAgentId: 'agent_test', voices: { openai: 'cedar' }, ...live },
+  });
+  const base = { ...request(), destination: '+82212345678', id: randomUUID() };
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+
+  // OpenAI SIP: 전화 목소리 > 실시간 대화 목소리 > noeul.
+  const openaiVoices = [];
+  globalThis.fetch = async (url, opts) => {
+    openaiVoices.push(JSON.parse(opts.body).session.audio.output.voice);
+    return success({ session: { id: 'live_test' } });
+  };
+  await placePhoneCall(cfg({ openaiVoice: 'marin' }), { ...base, provider: 'openai' });
+  await placePhoneCall(cfg(), { ...base, provider: 'openai' });
+  await placePhoneCall(cfg({}, { voices: {} }), { ...base, provider: 'openai' });
+  assert.deepEqual(openaiVoices, ['marin', 'cedar', 'noeul']);
+
+  // ElevenLabs: 고른 목소리는 통화별 override 로 — 에이전트가 허용할 때만.
+  let overrides = { conversation_config_override: { tts: { voice_id: true } } };
+  const sent = [];
+  globalThis.fetch = async (url, opts) => {
+    if (url.endsWith('/agents/agent_test')) {
+      return success({ conversation_config: { realtime_model: 'eleven_realtime_v1_max', tts: { voice_id: 'agent_voice' } }, platform_settings: { overrides } });
+    }
+    if (url.endsWith('/v1/voices/agent_voice')) return success({ voice_id: 'agent_voice', name: 'Mina' });
+    if (url.includes('api.katcloud.kr')) {
+      assert.equal(url, 'https://api.katcloud.kr/group/7/agent/9');
+      return kat({ voice: 'LOW_FEMALE', liveModel: 'gemini-3.8-live' });
+    }
+    assert.equal(url, 'https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call');
+    sent.push(JSON.parse(opts.body).conversation_initiation_client_data);
+    return success({ success: true, conversation_id: 'conv_test' });
+  };
+  const row = { ...base, provider: 'elevenlabs' };
+  await placePhoneCall(cfg({ elevenlabsVoice: 'voice_123' }), row);
+  await placePhoneCall(cfg(), row);
+  assert.deepEqual(sent.map((data) => data.conversation_config_override ?? null), [{ tts: { voice_id: 'voice_123' } }, null]);
+  assert.deepEqual(sent[0].dynamic_variables, { awb_objective: base.objective, awb_conditions: base.conditions });
+
+  // 허용하지 않는 에이전트면 걸기 전에 멈춘다 — 다른 목소리로 몰래 걸지 않는다.
+  overrides = {};
+  await assert.rejects(placePhoneCall(cfg({ elevenlabsVoice: 'voice_123' }), row), { code: 'elevenlabs_voice_override_not_allowed' });
+  assert.equal(sent.length, 2, 'no call was placed');
+  await placePhoneCall(cfg(), row);
+  assert.equal(sent.length, 3, 'the agent voice still works without an override');
+
+  // 화면용: 에이전트의 목소리(이름)와 허용 여부, KAT 에이전트 목소리. 통화를 걸지 않는다.
+  overrides = { conversation_config_override: { tts: { voice_id: true } } };
+  assert.deepEqual(await readPhoneAgentVoices(cfg()), {
+    elevenlabs: { voice_id: 'agent_voice', voice_name: 'Mina', override_allowed: true },
+    kat: { voice: 'LOW_FEMALE' },
+  });
+  assert.equal(sent.length, 3);
+  globalThis.fetch = async () => new Response('{}', { status: 401 });
+  assert.deepEqual(await readPhoneAgentVoices(cfg()), {
+    elevenlabs: { voice_id: '', voice_name: '', override_allowed: false, error: 'Could not read the agent (HTTP 401).', error_status: 401 },
+    kat: { voice: null, error: 'Could not read the agent (HTTP 401).', error_status: 401 },
+  });
+  assert.deepEqual(await readPhoneAgentVoices(cfg({ katApiKey: '' }, { elevenlabsAgentId: '' })), { elevenlabs: null, kat: null });
+
+  // 엔진 설정 대화는 브라우저 전용 — 전화의 기본 공급자가 될 수 없다.
+  assert.equal(phoneOptions(cfg({}, { provider: 'engines' })).default_provider, 'none');
+  assert.equal(phoneOptions(cfg()).default_provider, 'openai');
 });
 
 test('OpenAI sideband validates actual agreement, acknowledges tool events once and reports an interrupted transport', async () => {

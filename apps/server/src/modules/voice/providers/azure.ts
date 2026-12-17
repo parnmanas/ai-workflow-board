@@ -1,5 +1,5 @@
 import type { TtsProvider, VoiceOption } from './types';
-import { upstreamFailure } from './types';
+import { uniqueLanguages, upstreamFailure, genderOf } from './types';
 
 /**
  * Azure Speech TTS(REST). 한국어 HD 목소리(`ko-KR-SunHi:DragonHDLatestNeural` 등)는 koreacentral 에
@@ -48,25 +48,36 @@ export const azureTts: TtsProvider = {
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
   },
 
-  async listVoices(languages, ctx) {
+  /**
+   * 그 지역 리소스가 쓸 수 있는 목소리 전부. 다국어 목소리는 `SecondaryLocaleList` 의 로캘도 말한다.
+   * https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech#get-a-list-of-voices
+   */
+  async listVoices(_model, ctx) {
     const res = await ctx.fetch(`https://${ctx.config.azureRegion}.tts.speech.microsoft.com/cognitiveservices/voices/list`, {
       headers: { 'Ocp-Apim-Subscription-Key': ctx.config.keys.azure },
       signal: ctx.signal,
     });
     if (!res.ok) throw await upstreamFailure('azure', res);
     const list = await res.json();
-    const wanted = languages.map((l) => l.toLowerCase());
-    const out: VoiceOption[] = [];
-    for (const v of Array.isArray(list) ? list : []) {
-      const locale = String(v?.Locale || '');
-      if (wanted.length && !wanted.some((l) => locale.toLowerCase().startsWith(`${l}-`))) continue;
-      out.push({
-        id: String(v?.ShortName || ''),
-        name: `${v?.LocalName || v?.DisplayName || v?.ShortName}${v?.VoiceType ? ` (${v.VoiceType})` : ''}`,
-        language: locale || undefined,
-        gender: v?.Gender ? String(v.Gender) : undefined,
-      });
-    }
-    return out.filter((v) => v.id);
+    const voices = (Array.isArray(list) ? list : []).map(azureVoice).filter((v): v is VoiceOption => !!v);
+    return { voices, source: 'api', complete: true };
   },
 };
+
+export function azureVoice(v: any): VoiceOption | null {
+  const id = String(v?.ShortName || '').trim();
+  if (!id) return null;
+  const display = String(v?.DisplayName || '').trim();
+  const local = String(v?.LocalName || '').trim();
+  const name = display && local && display !== local ? `${display} (${local})` : display || local || id;
+  const styles: string[] = Array.isArray(v?.StyleList) ? v.StyleList.map(String) : [];
+  const styleText = styles.length ? `styles: ${styles.slice(0, 4).join(', ')}${styles.length > 4 ? ` +${styles.length - 4}` : ''}` : '';
+  const description = [v?.VoiceType, v?.Status && v.Status !== 'GA' ? v.Status : '', styleText].filter(Boolean).join(' · ');
+  return {
+    id,
+    name,
+    languages: uniqueLanguages([v?.Locale, ...(Array.isArray(v?.SecondaryLocaleList) ? v.SecondaryLocaleList : [])]),
+    ...genderOf(v?.Gender),
+    ...(description ? { description } : {}),
+  };
+}

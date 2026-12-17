@@ -150,7 +150,13 @@ test('live setup returns only capabilities and never forwards a custom OpenAI-co
     'voice.openai.base_url': 'https://internal.example/v1', 'voice.elevenlabs.api_key': 'eleven-secret' };
   const { service } = makeService(keys);
   const status = await service.status(false);
-  assert.deepEqual(status.live, { provider: 'openai', providers: { openai: false, gemini: false, elevenlabs: true } });
+  assert.equal(status.live.provider, 'openai');
+  assert.deepEqual(status.live.providers, { openai: false, gemini: false, elevenlabs: true });
+  assert.equal(status.live.voices.openai.selected, 'noeul');
+  assert.equal(new Set(status.live.voices.openai.options).size, 38);
+  assert.ok(status.live.voices.openai.options.includes('cedar'));
+  assert.equal(status.live.voices.gemini.selected, '');
+  assert.equal(status.live.voices.elevenlabs, undefined);
   assert.doesNotMatch(JSON.stringify(status), /custom-server-only|eleven-secret/);
   const official = makeService({ ...keys, 'voice.openai.base_url': 'https://api.openai.com/v1/' });
   assert.equal((await official.service.status(false)).live.providers.openai, true);
@@ -328,8 +334,10 @@ test('local (self-hosted awb-voice-server): own URL and key, language + prompt, 
   assert.equal(calls.at(-1).url, 'http://192.168.0.6:8410/v1/audio/speech');
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { input: '배포가 끝났어요.', voice: 'default', response_format: 'mp3', language: 'ko' });
 
-  const voices = await service.listVoices('local');
-  assert.deepEqual(voices, [{ id: 'sohee', name: 'Sohee', language: 'ko', gender: 'female' }], 'backend request details stay on the server');
+  const listed = await service.voiceList('local');
+  assert.deepEqual(listed.voices, [{ id: 'sohee', name: 'Sohee', languages: ['ko'], gender: 'female' }], 'backend request details stay on the server');
+  assert.equal(listed.source, 'server');
+  assert.equal(listed.default_voice, 'sohee');
 
   const { service: unset } = makeService({ 'voice.stt.provider': 'local' });
   assert.match((await unset.status(false)).stt.error, /Self-hosted voice server URL is not set/);

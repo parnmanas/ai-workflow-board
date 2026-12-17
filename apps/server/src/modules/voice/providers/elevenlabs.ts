@@ -1,6 +1,6 @@
 import { audioBlob, audioFileName, singleLanguage } from './audio-file';
 import type { SttProvider, TtsProvider, VoiceOption } from './types';
-import { upstreamFailure } from './types';
+import { uniqueLanguages, upstreamFailure, genderOf, voiceLabel } from './types';
 
 /**
  * ElevenLabs — Scribe(전사)와 TTS.
@@ -68,33 +68,52 @@ export const elevenLabsTts: TtsProvider = {
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
   },
 
-  /** 계정 라이브러리의 목소리. 한국어 목소리는 ElevenLabs Voice Library 에서 라이브러리로 추가해 둔다. */
-  async listVoices(languages, ctx) {
-    const query = new URLSearchParams({ page_size: '100' });
-    const res = await ctx.fetch(`${BASE}/v2/voices?${query.toString()}`, {
-      headers: { 'xi-api-key': ctx.config.keys.elevenlabs },
-      signal: ctx.signal,
-    });
-    if (!res.ok) throw await upstreamFailure('elevenlabs', res);
-    const body = await res.json();
-    const wanted = new Set(languages.map((l) => l.toLowerCase()));
+  /**
+   * 계정 라이브러리의 목소리(GET /v2/voices, 한 페이지 최대 100 — `next_page_token` 으로 넘긴다).
+   * 한국어 목소리는 ElevenLabs Voice Library 에서 라이브러리로 추가해 둔다.
+   * https://elevenlabs.io/docs/api-reference/voices/search
+   */
+  async listVoices(_model, ctx) {
     const voices: VoiceOption[] = [];
-    for (const v of Array.isArray(body?.voices) ? body.voices : []) {
-      const verified: string[] = Array.isArray(v?.verified_languages)
-        ? v.verified_languages.map((l: any) => String(l?.language || '').toLowerCase()).filter(Boolean)
-        : [];
-      const labelLanguage = String(v?.labels?.language || '').toLowerCase();
-      const langs = [...new Set([...verified, ...(labelLanguage ? [labelLanguage] : [])])];
-      voices.push({
-        id: String(v?.voice_id || ''),
-        name: String(v?.name || v?.voice_id || ''),
-        language: langs.join(', ') || undefined,
-        gender: v?.labels?.gender ? String(v.labels.gender) : undefined,
-        preview_url: v?.preview_url ? String(v.preview_url) : undefined,
+    let token = '';
+    let complete = false;
+    for (let page = 0; page < ELEVENLABS_MAX_VOICE_PAGES; page++) {
+      const query = new URLSearchParams({ page_size: '100', include_total_count: 'false' });
+      if (token) query.set('next_page_token', token);
+      const res = await ctx.fetch(`${BASE}/v2/voices?${query.toString()}`, {
+        headers: { 'xi-api-key': ctx.config.keys.elevenlabs },
+        signal: ctx.signal,
       });
+      if (!res.ok) throw await upstreamFailure('elevenlabs', res);
+      const body = await res.json();
+      for (const v of Array.isArray(body?.voices) ? body.voices : []) {
+        const option = elevenLabsVoice(v);
+        if (option) voices.push(option);
+      }
+      token = typeof body?.next_page_token === 'string' ? body.next_page_token : '';
+      if (body?.has_more !== true || !token) { complete = true; break; }
     }
-    // 원하는 언어를 확인받은 목소리를 앞에 — 나머지(다국어 기본 목소리)도 버리지 않는다.
-    const matches = (o: VoiceOption) => !!o.language && o.language.split(', ').some((l) => wanted.has(l));
-    return voices.filter((v) => v.id).sort((a, b) => Number(matches(b)) - Number(matches(a)));
+    return { voices, source: 'api', complete };
   },
 };
+
+/** 한 번에 읽을 페이지 상한 — 1,000개 넘는 라이브러리는 complete=false 로 표시한다. */
+export const ELEVENLABS_MAX_VOICE_PAGES = 10;
+
+export function elevenLabsVoice(v: any): VoiceOption | null {
+  const id = String(v?.voice_id || '').trim();
+  if (!id) return null;
+  const labels = v?.labels && typeof v.labels === 'object' ? v.labels : {};
+  const verified = Array.isArray(v?.verified_languages) ? v.verified_languages : [];
+  const description = [labels.descriptive || labels.description, labels.accent, labels.age, labels.use_case]
+    .map(voiceLabel).filter(Boolean).join(' · ') || String(v?.description || '').trim().slice(0, 160);
+  return {
+    id,
+    name: String(v?.name || id).trim(),
+    // 라벨의 언어가 주 언어, 확인받은(verified) 언어는 로캘이 있으면 로캘로.
+    languages: uniqueLanguages([labels.language, ...verified.map((l: any) => l?.locale || l?.language)]),
+    ...genderOf(labels.gender),
+    ...(description ? { description } : {}),
+    ...(v?.preview_url ? { preview_url: String(v.preview_url) } : {}),
+  };
+}

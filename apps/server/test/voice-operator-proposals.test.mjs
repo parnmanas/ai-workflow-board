@@ -231,7 +231,8 @@ test('the screen recognises the same operator-task prefix the server sends', () 
 });
 
 test('cross-host proposals: an operator on one host can task an ordinary session on another', async (t) => {
-  const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });
+  // bootApp writes the previous server's bound port to process.env.PORT.
+  const { app, port, modules } = await bootApp({ port: 0 });
   t.after(async () => { await closeTestApp(app); });
   const { getDataSourceToken, AuthService, activityEvents } = modules;
   const base = `http://localhost:${port}`;

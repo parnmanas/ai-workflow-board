@@ -7,9 +7,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useAgentSessionsNav } from '../../hooks/useAgentSessionsNav';
 import { tokens } from '../../tokens';
-import type { VoiceConfigView, VoiceOperator, VoiceOptionView, VoiceTranscript } from '../../types';
+import type { TtsEngineView, VoiceConfigView, VoiceOperator, VoiceTranscript } from '../../types';
 import { loadVoiceConfig } from '../../voice/useVoice';
-import { liveModelOptions } from '../../voice/liveModels';
 import { PROJECT_CHECK_DEFAULT_HOURS, projectCheckIntervalLabel, useVoiceOperators } from '../../voice/operator';
 import OperatorDialog from '../../voice/OperatorDialog';
 import VoiceSpeakerCard from './VoiceSpeakerCard';
@@ -23,7 +22,7 @@ import { startVoiceRecording, voiceRecordingSupported, type ActiveRecording } fr
 import { Button, Card, Input, Select, Textarea } from '../common';
 import { triggerBlobDownload } from '../chat/utils/attachments';
 import {
-  DEFAULT_BLIND_SENTENCES, TTS_COMPARISON, labMetrics, ttsPrefix,
+  DEFAULT_BLIND_SENTENCES, TTS_COMPARISON, labMetrics, ttsSettingKeys,
   characterErrorRate,
   planBlindClips,
   summarizeBlindTest,
@@ -32,6 +31,11 @@ import {
 } from './voiceLab.logic';
 import { TTS_SENTENCES } from './voiceLab.corpus';
 import { inspectLabAudio } from './voiceLabAudio';
+import VoiceEngineCards, { engineLabel } from './VoiceEngineCards';
+import VoicePicker from './VoicePicker';
+import { preferredLanguages } from './voicePicker.logic';
+import { SectionHead, grid2, sectionHint, sectionTitle, useVoiceListing, STT_OPTIONS } from './voiceSettingsUi';
+import { LiveSettingsCard, PhoneSettingsCard } from './VoiceLiveSettings';
 
 /**
  * Admin → Voice. 음성 엔진 설정과 엔진 고르기(Voice lab)를 한 화면에 둔다 — docs/voice-operator.md.
@@ -41,42 +45,8 @@ import { inspectLabAudio } from './voiceLabAudio';
  * 순서를 섞은 A/B/C 로만 들려준 뒤 평점을 매기고 나서야 누구였는지 드러낸다.
  */
 
-const STT_OPTIONS = [
-  { value: 'none', get label() { return translate('Off'); } },
-  { value: 'soniox', get label() { return translate('Soniox'); } },
-  { value: 'elevenlabs', get label() { return translate('ElevenLabs Scribe'); } },
-  { value: 'openai', get label() { return translate('OpenAI / OpenAI-compatible'); } },
-  { value: 'local', get label() { return translate('Self-hosted (ragnar)'); } },
-];
-const TTS_OPTIONS = [
-  { value: 'none', get label() { return translate('Off'); } },
-  { value: 'elevenlabs', get label() { return translate('ElevenLabs'); } },
-  { value: 'typecast', get label() { return translate('Typecast'); } },
-  { value: 'azure', get label() { return translate('Azure Speech'); } },
-  { value: 'google', get label() { return translate('Google Cloud TTS'); } },
-  { value: 'openai-realtime', label: 'OpenAI Realtime TTS' },
-  { value: 'openai', get label() { return translate('OpenAI / OpenAI-compatible'); } },
-  { value: 'local', get label() { return translate('Self-hosted (ragnar)'); } },
-];
-const PROVIDER_KEYS: Array<{ key: string; label: string }> = [
-  { key: 'voice.soniox.api_key', get label() { return translate('Soniox API key'); } },
-  { key: 'voice.elevenlabs.api_key', get label() { return translate('ElevenLabs API key'); } },
-  { key: 'voice.typecast.api_key', get label() { return translate('Typecast API key'); } },
-  { key: 'voice.azure.api_key', get label() { return translate('Azure Speech key'); } },
-  { key: 'voice.azure.region', get label() { return translate('Azure region'); } },
-  { key: 'voice.google.api_key', get label() { return translate('Google Cloud API key'); } },
-  { key: 'voice.openai_realtime.api_key', get label() { return translate('OpenAI Realtime TTS API key'); } },
-  { key: 'voice.openai.api_key', get label() { return translate('OpenAI API key'); } },
-  { key: 'voice.openai.base_url', get label() { return translate('OpenAI base URL'); } },
-  { key: 'voice.local.base_url', get label() { return translate('Self-hosted server URL'); } },
-  { key: 'voice.local.api_key', get label() { return translate('Self-hosted server key'); } },
-];
-
-const sectionTitle: React.CSSProperties = { fontSize: 15, fontWeight: 700, color: tokens.colors.textStrong, marginBottom: 4 };
-const sectionHint: React.CSSProperties = { fontSize: 12, color: tokens.colors.textMuted, marginBottom: 14, lineHeight: 1.5 };
 /** operator 이름 옆의 역할 표시(세션 점검 전담 · 프로젝트 점검 전담). */
 const operatorRoleBadge: React.CSSProperties = { fontSize: 11, fontWeight: 600, color: tokens.colors.textSecondary, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.sm, padding: '1px 6px', whiteSpace: 'nowrap' };
-const grid2: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 };
 
 function EngineBadge({ label, status }: { label: string; status: { provider: string; ready: boolean; error: string | null } | undefined }) {
   useLocale();
@@ -232,58 +202,48 @@ function SttLab({ providers, onAdopt }: { providers: string[]; onAdopt: (provide
 let candidateSeq = 0;
 const newCandidateKey = () => `c${++candidateSeq}`;
 
-function CandidateRow({ candidate, providers, onChange, onRemove }: {
+
+function CandidateRow({ candidate, providers, preferred, onChange, onRemove }: {
   candidate: TtsCandidate;
   providers: string[];
+  preferred: string[];
   onChange: (next: TtsCandidate) => void;
   onRemove: () => void;
 }) {
   useLocale();
-  const { showToast } = useToast();
-  const [voices, setVoices] = useState<VoiceOptionView[] | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const loadVoices = async () => {
-    setLoading(true);
-    try {
-      const { voices: list } = await api.voiceLabVoices(candidate.provider);
-      setVoices(list);
-      if (list.length === 0) showToast(translate('{0} does not list voices — type the voice id.', { 0: candidate.provider }), 'info');
-    } catch (err: any) {
-      showToast(err?.message || translate('Failed to list voices'), 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { listing, error } = useVoiceListing(candidate.provider);
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))', gap: 8, alignItems: 'end' }}>
-      <Select
-        label={translate('Provider')}
-        value={candidate.provider}
-        options={providers.map((p) => ({ value: p, label: p }))}
-        onChange={(e) => { setVoices(null); onChange({ ...candidate, provider: e.target.value, voice: '', model: '' }); }}
-      />
-      {voices && voices.length > 0 ? (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+      <div style={{ flex: '1 1 140px', minWidth: 0 }}>
         <Select
-          label={translate('Voice')}
-          value={candidate.voice}
-          placeholder={translate('Pick a voice…')}
-          options={voices.map((v) => ({ value: v.id, label: [v.name, v.language, v.gender].filter(Boolean).join(' · ') }))}
-          onChange={(e) => onChange({ ...candidate, voice: e.target.value })}
+          label={translate('Provider')}
+          value={candidate.provider}
+          options={providers.map((p) => ({ value: p, label: engineLabel(p) }))}
+          onChange={(e) => onChange({ ...candidate, provider: e.target.value, voice: '', model: '' })}
         />
-      ) : (
-        <Input label={translate('Voice')} value={candidate.voice} onChange={(e) => onChange({ ...candidate, voice: e.target.value })} placeholder={translate('voice id / name')} />
-      )}
-      <Input label={translate('Model')} value={candidate.model} onChange={(e) => onChange({ ...candidate, model: e.target.value })} placeholder={translate('default')} />
-      <Button variant="ghost" size="sm" onClick={() => void loadVoices()} disabled={loading}>{loading ? translate('Loading…') : translate('Voices')}</Button>
+      </div>
+      <div style={{ flex: '2 1 220px', minWidth: 0 }}>
+        {listing ? (
+          <VoicePicker label={translate('Voice')} voices={listing.voices} value={candidate.voice} preferred={preferred}
+            defaultOption={null}
+            placeholder={translate('Pick a voice…')} onChange={(voice) => onChange({ ...candidate, voice })} />
+        ) : (
+          <Input label={translate('Voice')} value={candidate.voice} onChange={(e) => onChange({ ...candidate, voice: e.target.value })}
+            placeholder={error ? translate('voice id / name') : translate('Loading voices…')} title={error ?? undefined} />
+        )}
+      </div>
+      <div style={{ flex: '1 1 140px', minWidth: 0 }}>
+        <Input label={translate('Model')} value={candidate.model} onChange={(e) => onChange({ ...candidate, model: e.target.value })} placeholder={translate('default')} />
+      </div>
       <Button variant="ghost" size="sm" onClick={onRemove} aria-label={translate('Remove candidate')}>×</Button>
     </div>
   );
 }
 
-function TtsBlindTest({ providers, configured, official, onAdopt }: {
+function TtsBlindTest({ providers, preferred, configured, official, onAdopt }: {
   providers: string[];
+  preferred: string[];
   configured: { provider: string; voice: string; model: string };
   official: boolean;
   onAdopt: (candidate: TtsCandidate) => void;
@@ -413,6 +373,7 @@ function TtsBlindTest({ providers, configured, official, onAdopt }: {
                 key={c.key}
                 candidate={c}
                 providers={providers}
+                preferred={preferred}
                 onChange={(next) => setCandidates((prev) => prev.map((x) => (x.key === c.key ? next : x)))}
                 onRemove={() => setCandidates((prev) => prev.filter((x) => x.key !== c.key))}
               />
@@ -589,6 +550,42 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
   );
 }
 
+/** 섹션 제목과 한 줄 설명 — 카드마다 같은 모양. */
+
+/**
+ * 비교 실험실(음성 인식 비교 · 음성 합성 블라인드 테스트) — 설정을 고를 때만 쓰므로 접어 둔다.
+ * 열고 닫은 상태는 이 브라우저가 기억한다.
+ */
+const LAB_OPEN_KEY = 'awb.voice.lab.open';
+function VoiceLabSection({ children }: { children: React.ReactNode }) {
+  useLocale();
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(LAB_OPEN_KEY) === '1'; } catch { return false; }
+  });
+  // 처음 열 때 그리고, 접어도 내리지 않는다 — 접기만으로 만든 클립과 평가가 사라지면 안 된다.
+  const [mounted, setMounted] = useState(open);
+  const toggle = () => {
+    setMounted(true);
+    setOpen((value) => {
+      try { localStorage.setItem(LAB_OPEN_KEY, value ? '0' : '1'); } catch { /* private mode */ }
+      return !value;
+    });
+  };
+  return (
+    <section aria-label={translate('Voice lab')} style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <Card padding="16px 20px">
+        <SectionHead title={translate('Voice lab')}
+          hint={translate('Compare speech-to-text and speech engines side by side before choosing. Each run sends real requests to the providers.')}>
+          <Button size="sm" variant="secondary" onClick={toggle} aria-expanded={open}>
+            {open ? translate('Hide') : translate('Open the lab')}
+          </Button>
+        </SectionHead>
+      </Card>
+      {mounted && <div hidden={!open} style={{ display: open ? 'flex' : 'none', flexDirection: 'column', gap: 20 }}>{children}</div>}
+    </section>
+  );
+}
+
 export default function VoicePage() {
   useLocale();
   const { showToast } = useToast();
@@ -597,16 +594,20 @@ export default function VoicePage() {
   const [values, setValues] = useState<Record<string, string>>({});
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<VoiceConfigView | null>(null);
+  const [engines, setEngines] = useState<TtsEngineView[] | null>(null);
+  const [enginesError, setEnginesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<Record<string, string>>({});
   const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== saved[key]));
   const dirty = Object.keys(changes).length > 0;
-  const prefix = ttsPrefix(values['voice.tts.provider']);
+  const activeTts = values['voice.tts.provider'] || 'none';
+  const activeKeys = ttsSettingKeys(activeTts);
   const official = (saved['voice.openai.base_url']?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '') === 'https://api.openai.com/v1';
+  const preferred = useMemo(() => preferredLanguages((saved['voice.stt.languages'] || '').split(',')), [saved]);
 
+  // 처음에만 화면 전체를 "불러오는 중" 으로 둔다 — 저장 뒤 다시 읽을 때 카드(받아 둔 목록)를 지우지 않게.
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const [rows, config] = await Promise.all([api.getSettings(), loadVoiceConfig(true)]);
       const vals: Record<string, string> = {};
@@ -625,13 +626,19 @@ export default function VoicePage() {
     } finally {
       setLoading(false);
     }
+    try {
+      setEngines((await api.voiceEngines()).engines);
+      setEnginesError(null);
+    } catch (err: any) {
+      setEnginesError(err?.message || translate('Failed to load voice settings'));
+    }
   }, [showToast]);
 
   useEffect(() => { void load(); }, [load]);
 
-  const set = (key: string, value: string) => {
+  const set = useCallback((key: string, value: string) => {
     setValues((prev) => ({ ...prev, [key]: value }));
-  };
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -649,7 +656,7 @@ export default function VoicePage() {
   if (loading) return <div style={{ fontSize: 13, color: tokens.colors.textSecondary }}>{translate('Loading…')}</div>;
 
   const field = (key: string, label: string, opts: { secret?: boolean; placeholder?: string; hint?: boolean } = {}) => (
-    <div key={key}>
+    <div key={key} style={{ minWidth: 0 }}>
       <Input
         label={label}
         aria-label={label}
@@ -662,87 +669,40 @@ export default function VoicePage() {
       {opts.hint !== false && descriptions[key] && <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 4 }}>{descriptions[key]}</div>}
     </div>
   );
+  const cardField = (key: string, label: string, opts: { secret?: boolean; placeholder?: string } = {}) => field(key, label, { ...opts, hint: false });
+  const sttProvider = values['voice.stt.provider'] || 'none';
 
   return (
-    <div style={{ maxWidth: 900, display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div style={{ maxWidth: 960, display: 'flex', flexDirection: 'column', gap: 20 }}>
       <Card padding="20px">
-        <div style={sectionTitle}>{translate('Live conversations and phone calls')}</div>
-        <div style={sectionHint}>{translate('Select a default model to enable live microphone conversations. Phone calls have their own switch and account limit.')}</div>
-        <Select aria-label={translate('Default live model')} label={translate('Default live model')} value={values['voice.live.provider'] || 'none'}
-          options={[{ value: 'none', label: translate('Off') }, ...liveModelOptions]} onChange={e => set('voice.live.provider', e.target.value)} />
-        <div style={{ ...grid2, marginTop: 12 }}>
-          {field('voice.live.openai.api_key', translate('GPT-Live project API key'), { secret: true, placeholder: translate('Uses the saved official OpenAI key if blank'), hint: false })}
-          {field('voice.live.gemini.api_key', translate('Gemini Developer API key'), { secret: true, hint: false })}
-          {field('voice.elevenlabs.api_key', translate('ElevenLabs API key'), { secret: true, hint: false })}
-        </div>
-        <label style={{ display: 'block', margin: '18px 0 8px' }}>
-          <input type="checkbox" checked={values['voice.phone.enabled'] === 'true'}
-            onChange={e => set('voice.phone.enabled', String(e.target.checked))} /> {translate('Enable outbound phone calls')}
-        </label>
-        <details>
-          <summary style={{ cursor: 'pointer' }}>{translate('Phone provider settings')}</summary>
-          <div style={{ ...grid2, marginTop: 12 }}>
-            {field('voice.phone.monthly_call_limit', translate('Monthly calls per account'), { hint: false })}
-          </div>
-          <h4>OpenAI SIP</h4>
-          <div style={grid2}>
-            {field('voice.phone.openai.sip_url', translate('SIP provider URL'), { placeholder: 'sips:trunk.example.com', hint: false })}
-            {field('voice.phone.openai.sip_username', translate('SIP username'), { hint: false })}
-            {field('voice.phone.openai.sip_password', translate('SIP password'), { secret: true, hint: false })}
-            {field('voice.phone.openai.caller_number', translate('Registered caller number'), { placeholder: '+82…', hint: false })}
-          </div>
-          <h4>KAT Cloud · Gemini 3.8 Live</h4>
-          <div style={grid2}>
-            {field('voice.phone.kat.api_key', translate('KAT Cloud API key'), { secret: true, hint: false })}
-            {field('voice.phone.kat.group_id', translate('KAT group ID'), { hint: false })}
-            {field('voice.phone.kat.agent_id', translate('KAT outbound agent ID'), { hint: false })}
-            {field('voice.phone.kat.channel_id', translate('KAT caller channel ID'), { hint: false })}
-            {field('voice.phone.kat.result_secret', translate('KAT result tool secret'), { secret: true, hint: false })}
-          </div>
-          <p style={sectionHint}>{translate('Configure the KAT agent with Gemini 3.8 Live and the objective and conditions inputs. Point its result tool at /api/voice/phone/results/kat with the same bearer secret (at least 32 characters).')}</p>
-          <p style={sectionHint}>{translate('KAT result tool fields: outcome, summary, counterparty_confirmed (boolean).')}</p>
-          <h4>ElevenLabs · Eleven Realtime v1 Max</h4>
-          <div style={grid2}>
-            {field('voice.live.elevenlabs.agent_id', translate('ElevenLabs Korean phone agent ID'), { hint: false })}
-            {field('voice.phone.elevenlabs.phone_number_id', translate('ElevenLabs phone number ID'), { hint: false })}
-          </div>
-          <p style={sectionHint}>{translate('Use the Korean Max phone agent with awb_objective and awb_conditions as dynamic variables. Collect awb_outcome, awb_summary and the boolean awb_counterparty_confirmed.')}</p>
-        </details>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
-          <Button size="sm" variant="secondary" onClick={() => navigate('/voice')}>{translate('Open voice assistant')}</Button>
-          <Button size="sm" variant="primary" onClick={() => void save()} disabled={!dirty || saving}>{saving ? translate('Saving…') : translate('Save')}</Button>
-        </div>
-      </Card>
-      <Card padding="20px">
-        <div style={sectionTitle}>{translate('Engines')}</div>
-        <div style={sectionHint}>
-          {translate('Voice input sends your recording to the speech-to-text provider; spoken replies and announcements come from the text-to-speech provider. Keys stay on the server. Pick the providers with the lab below — quality first.')}</div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 16 }}>
-          <EngineBadge label={translate('Speech-to-text:')} status={status?.stt} />
-          <EngineBadge label={translate('Text-to-speech:')} status={status?.tts} />
-        </div>
-        <div style={grid2}>
-          <Select label={translate('Speech-to-text provider')} value={values['voice.stt.provider'] || 'none'} options={STT_OPTIONS} onChange={(e) => set('voice.stt.provider', e.target.value)} />
-          {field('voice.stt.model', translate('STT model'), { placeholder: translate('provider default') })}
-          <Select label={translate('Text-to-speech provider')} aria-label={translate('Text-to-speech provider')} value={values['voice.tts.provider'] || 'none'} options={TTS_OPTIONS} onChange={(e) => set('voice.tts.provider', e.target.value)} />
-          {field(prefix + '.voice', translate('TTS voice'))}
-          {field(prefix + '.model', translate('TTS model'), { placeholder: prefix === 'voice.tts' ? translate('provider default') : 'gpt-realtime-2.1-mini' })}
-          {field('voice.stt.languages', translate('Languages'))}
-        </div>
-        {values['voice.tts.provider'] === 'openai' && official && (
-          <div style={{ ...sectionHint, marginTop: 12, color: tokens.colors.warning }}>
+        <SectionHead title={translate('Speech output')}
+          hint={translate('Each engine keeps its own voice. ▶ reads a short Korean or English sentence with that engine, so you hear exactly what the operator will sound like.')} />
+        <VoiceEngineCards engines={engines} error={enginesError} values={values} set={set} field={cardField} preferred={preferred} />
+        {activeTts === 'openai' && official && (
+          <div style={{ ...sectionHint, marginTop: 12, marginBottom: 0, color: tokens.colors.warning }}>
             {translate('OpenAI Speech models retire on January 6, 2027. Test Realtime TTS in the lab before switching.')}
           </div>
         )}
-        <div style={{ marginTop: 12 }}>{field('voice.stt.terms', translate('Vocabulary (comma-separated)'))}</div>
-        <div style={{ ...sectionTitle, fontSize: 13, marginTop: 20 }}>{translate('Provider keys')}</div>
-        <div style={grid2}>
-          {PROVIDER_KEYS.filter(({ key }) => key !== 'voice.elevenlabs.api_key').map(({ key, label }) => field(key, label, { secret: key.endsWith('.api_key') }))}
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
-          <Button variant="primary" size="sm" onClick={() => void save()} disabled={!dirty || saving}>{saving ? translate('Saving…') : translate('Save')}</Button>
-        </div>
       </Card>
+
+      <Card padding="20px">
+        <SectionHead title={translate('Speech input')}
+          hint={translate('Voice input sends your recording to the speech-to-text provider. ElevenLabs, OpenAI and the self-hosted server use the connection set in Speech output.')}>
+          <EngineBadge label={translate('Speech-to-text:')} status={status?.stt} />
+        </SectionHead>
+        <div style={grid2}>
+          <Select label={translate('Speech-to-text provider')} value={sttProvider} options={STT_OPTIONS} onChange={(e) => set('voice.stt.provider', e.target.value)} />
+          {field('voice.stt.model', translate('STT model'), { placeholder: translate('provider default'), hint: false })}
+          {field('voice.stt.languages', translate('Languages'), { hint: false, placeholder: 'ko,en' })}
+          {field('voice.soniox.api_key', translate('Soniox API key'), { secret: true, hint: false })}
+        </div>
+        <div style={{ marginTop: 12 }}>{field('voice.stt.terms', translate('Vocabulary (comma-separated)'), { hint: false })}</div>
+      </Card>
+
+      <LiveSettingsCard values={values} saved={saved} set={set} field={cardField} status={status} preferred={preferred}
+        onOpenAssistant={() => navigate('/voice')} />
+
+      <PhoneSettingsCard values={values} saved={saved} set={set} field={cardField} status={status} preferred={preferred} />
 
       <OperatorsCard wake={status?.wake} />
 
@@ -760,22 +720,40 @@ export default function VoicePage() {
 
       <VoiceSpeakerCard />
 
-      <SttLab providers={status?.lab?.stt ?? []} onAdopt={(provider, model) => {
-        set('voice.stt.provider', provider); set('voice.stt.model', model);
-        showToast(translate('Filled in the speech-to-text settings — Save to apply.'), 'info');
-      }} />
+      <VoiceLabSection>
+        <SttLab providers={status?.lab?.stt ?? []} onAdopt={(provider, model) => {
+          set('voice.stt.provider', provider); set('voice.stt.model', model);
+          showToast(translate('Filled in the speech-to-text settings — Save to apply.'), 'info');
+        }} />
 
-      <TtsBlindTest
-        providers={status?.lab?.tts ?? []}
-        official={official}
-        configured={{ provider: values['voice.tts.provider'] || '', voice: values[prefix + '.voice'] || '', model: values[prefix + '.model'] || '' }}
-        onAdopt={(c) => {
-          set('voice.tts.provider', c.provider);
-          set(ttsPrefix(c.provider) + '.voice', c.voice);
-          set(ttsPrefix(c.provider) + '.model', c.model);
-          showToast(translate('Filled in the engine settings — Save to apply.'), 'info');
-        }}
-      />
+        <TtsBlindTest
+          providers={status?.lab?.tts ?? []}
+          preferred={preferred}
+          official={official}
+          configured={{ provider: values['voice.tts.provider'] || '', voice: values[activeKeys.voice] || '', model: values[activeKeys.model] || '' }}
+          onAdopt={(c) => {
+            const keys = ttsSettingKeys(c.provider);
+            set('voice.tts.provider', c.provider);
+            set(keys.voice, c.voice);
+            if (keys.model in values) set(keys.model, c.model);
+            showToast(translate('Filled in the engine settings — Save to apply.'), 'info');
+          }}
+        />
+      </VoiceLabSection>
+
+      {dirty && (
+        <div role="region" aria-label={translate('Unsaved voice settings')} style={{
+          position: 'sticky', bottom: 12, zIndex: 20, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+          padding: '10px 14px', borderRadius: tokens.radii.lg, background: tokens.colors.surfaceCard,
+          border: `1px solid ${tokens.colors.accent}`, boxShadow: tokens.shadows.panel,
+        }}>
+          <span style={{ flex: '1 1 160px', fontSize: 13, color: tokens.colors.textPrimary }}>
+            {translate('Unsaved changes: {count}', { count: Object.keys(changes).length })}
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => setValues(saved)} disabled={saving}>{translate('Discard')}</Button>
+          <Button size="sm" variant="primary" onClick={() => void save()} disabled={saving}>{saving ? translate('Saving…') : translate('Save')}</Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,8 @@ export function phoneErrorMessage(error: unknown, fallback = 'The phone service 
       return t('Choose an account you own to access phone calls.');
     case 'eleven_realtime_max_agent_required':
       return t('Set the ElevenLabs Korean phone agent to Eleven Realtime v1 Max.');
+    case 'elevenlabs_voice_override_not_allowed':
+      return t('The ElevenLabs phone agent does not allow a per-call voice. Turn on the Voice ID override in the agent’s Security tab, or clear the phone voice in Voice settings.');
     case 'kat_outbound_gemini_agent_required':
       return t('Set the KAT Cloud agent to outbound calling with Gemini 3.8 Live.');
     case 'elevenlabs_agent_unavailable':

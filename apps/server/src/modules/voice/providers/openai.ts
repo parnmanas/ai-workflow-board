@@ -2,6 +2,8 @@ import type { VoiceConfig } from '../voice-config';
 import { audioBlob, audioFileName } from './audio-file';
 import type { SttProvider, TtsProvider } from './types';
 import { upstreamFailure, VoiceProviderError } from './types';
+import { openAiSpeechListing } from './documented-voices';
+import { listServerVoices } from './local';
 
 /**
  * OpenAI 오디오 API — 그리고 같은 경로를 구현한 셀프호스팅 서버(vLLM · vLLM-Omni · speaches ·
@@ -79,5 +81,22 @@ export const openAiTts: TtsProvider = {
       throw new VoiceProviderError('openai', res.status, `openai ${res.status}: ${reason}`);
     }
     return { audio: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') || 'audio/mpeg' };
+  },
+
+  /**
+   * 공식 API 에는 목록 API 가 없어 문서의 목록을 쓴다. 호환 서버(speaches · Kokoro-FastAPI · awb-voice-server)는
+   * 각자 목소리가 다르므로 그 서버의 `GET /audio/voices` 를 묻고, 없으면 사유를 낸다(문서 목록으로 채우지 않는다).
+   */
+  async listVoices(model, ctx) {
+    if (isOpenAiHosted(ctx.config)) return openAiSpeechListing(model);
+    try {
+      return await listServerVoices('openai', ctx.config.openaiBaseUrl, authHeaders(ctx.config), ctx);
+    } catch (err) {
+      if (err instanceof VoiceProviderError && err.upstreamStatus !== 401 && err.upstreamStatus !== 403) {
+        throw new VoiceProviderError('openai', err.upstreamStatus,
+          'This OpenAI-compatible server does not list its voices (GET /audio/voices). Type the voice id the server expects.');
+      }
+      throw err;
+    }
   },
 };

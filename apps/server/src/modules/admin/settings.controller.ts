@@ -8,7 +8,8 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { encrypt, decrypt } from '../../services/encryption.service';
 import { maskSecret } from '../../common/mask';
 import { sessionStore, DEFAULT_MAX_SESSIONS } from '../../modules/mcp/internal/session-store';
-import { LIVE_PROVIDERS, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { LIVE_CHOICES, LIVE_PROVIDERS, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { validLiveVoiceSetting } from '../voice/live-voices';
 import { OPERATOR_INSTRUCTION_SETTING_DEFINITIONS, invalidateOperatorInstructions } from '../voice/operator-instructions';
 import { PUBLIC_URL_DETECTED_SETTING, PUBLIC_URL_SETTING, learnedPublicUrl, normalizeConfiguredBase, setConfiguredPublicUrl } from '../../common/public-url';
 
@@ -119,8 +120,21 @@ export class SettingsController {
     if (Object.entries(settings).some(([key, value]) => key.startsWith('voice.') && typeof value !== 'string')) {
       return res.status(400).json({ error: 'Voice settings must be strings.' });
     }
-    if ('voice.live.provider' in settings && !['none', ...LIVE_PROVIDERS].includes(settings['voice.live.provider'])) {
+    if ('voice.live.provider' in settings && !(LIVE_CHOICES as readonly string[]).includes(settings['voice.live.provider'])) {
       return res.status(400).json({ error: 'Unknown live voice provider.' });
+    }
+    for (const provider of LIVE_PROVIDERS) {
+      const key = `voice.live.${provider}.voice`;
+      if (key in settings && !validLiveVoiceSetting(provider, settings[key])) {
+        return res.status(400).json({ error: `Unsupported live voice for ${provider}.` });
+      }
+    }
+    // 전화 목소리: OpenAI SIP 는 GPT-Live 목소리 중 하나, ElevenLabs 는 라이브러리 voice id.
+    for (const provider of ['openai', 'elevenlabs'] as const) {
+      const key = `voice.phone.${provider}.voice`;
+      if (key in settings && !validLiveVoiceSetting(provider, settings[key])) {
+        return res.status(400).json({ error: `Unsupported phone voice for ${provider}.` });
+      }
     }
     if ('voice.phone.enabled' in settings && !['true', 'false'].includes(settings['voice.phone.enabled'])) {
       return res.status(400).json({ error: 'Outbound calling must be true or false.' });

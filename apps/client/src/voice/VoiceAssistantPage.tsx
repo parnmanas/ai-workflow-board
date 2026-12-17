@@ -36,7 +36,7 @@ function AccountVoice({ accountId, operatorId }: { accountId: string; operatorId
     {canTalk && (config?.live ? <LiveVoicePanel live={config.live} operators={operators} initialOperator={operatorId}
       preparePhone={canCall && phone?.enabled ? setDraft : undefined} />
       : !talkError && <p>{config ? t('Live conversations are off in Voice settings.') : t('Loading…')}</p>)}
-    {canCall && (phone ? <VoicePhonePanel accountId={accountId} options={phone} defaultProvider={config?.live?.provider}
+    {canCall && (phone ? <VoicePhonePanel accountId={accountId} options={phone} defaultProvider={config?.live?.provider === 'engines' ? 'none' : config?.live?.provider}
       draft={draft} setDraft={setDraft} /> : !phoneError && <p>{t('Loading…')}</p>)}
   </>;
 }

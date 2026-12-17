@@ -118,6 +118,97 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
     assert.equal((await select('none')).status, 200);
   });
 
+  await t.test('saved GPT-Live voice reaches the next WebRTC session and survives a one-time override', async () => {
+    const settings = (settings, auth = adminAuth) => call(base + '/api/admin/settings', {
+      method: 'PATCH', headers: { ...auth, ...json }, body: JSON.stringify({ settings }),
+    });
+    const session = voice => call(base + '/api/voice/live/sessions', {
+      method: 'POST', headers: { ...adminAuth, ...json }, body: JSON.stringify({ provider: 'openai', sdp: 'v=0-offer', voice }),
+    });
+    const saved = { 'voice.live.provider': 'openai', 'voice.live.openai.voice': 'cedar',
+      'voice.live.openai.api_key': 'test-live-secret', 'voice.live.elevenlabs.voice': 'private_voice_id' };
+    assert.equal((await settings(saved, plainAuth)).status, 403);
+    assert.equal((await settings(saved)).status, 200);
+    assert.equal((await settings({ 'voice.live.provider': 'gemini', 'voice.live.openai.voice': 'Kore' })).status, 400);
+    const config = await call(base + '/api/voice/config', { headers: adminAuth });
+    assert.equal(config.body.live.provider, 'openai');
+    assert.equal(config.body.live.voices.openai.selected, 'cedar');
+    assert.doesNotMatch(config.buf.toString(), /test-live-secret|private_voice_id/);
+    const seen = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      if (String(url).startsWith(base + '/')) return original(url, options);
+      assert.equal(url, 'https://api.openai.com/v1/live/sessions');
+      seen.push(JSON.parse(options.body).session.audio.output.voice);
+      return Response.json({ transport: { sdp: 'v=0-answer' } });
+    };
+    try {
+      assert.equal((await session('unknown')).status, 400);
+      assert.equal((await session()).status, 201);
+      assert.equal((await session('marin')).status, 201);
+      assert.equal((await session()).status, 201);
+      assert.deepEqual(seen, ['cedar', 'marin', 'cedar']);
+    } finally {
+      globalThis.fetch = original;
+      await settings({ 'voice.live.provider': 'none', 'voice.live.openai.api_key': '',
+        'voice.live.openai.voice': 'noeul', 'voice.live.elevenlabs.voice': 'brian' });
+    }
+  });
+
+  await t.test('engine-settings conversations, phone voices, live connection checks and agent voices', async () => {
+    const settings = (settings) => call(base + '/api/admin/settings', {
+      method: 'PATCH', headers: { ...adminAuth, ...json }, body: JSON.stringify({ settings }),
+    });
+    // 엔진 설정(STT → operator → TTS) 은 기본 선택지가 될 수 있지만 서버 세션은 없다.
+    assert.equal((await settings({ 'voice.live.provider': 'engines' })).status, 200);
+    const config = (await call(base + '/api/voice/config', { headers: adminAuth })).body;
+    assert.equal(config.live.provider, 'engines');
+    assert.equal(config.live.engines.ready, false);
+    assert.match(config.live.engines.error, /speech-to-text|Speech input/i);
+    const session = await call(base + '/api/voice/live/sessions', {
+      method: 'POST', headers: { ...adminAuth, ...json }, body: JSON.stringify({ provider: 'engines' }),
+    });
+    assert.equal(session.status, 400);
+    assert.equal((await settings({ 'voice.live.provider': 'bogus' })).status, 400);
+
+    // 전화 목소리: OpenAI SIP 는 GPT-Live 목소리만, ElevenLabs 는 voice id 모양만.
+    assert.equal((await settings({ 'voice.phone.openai.voice': 'Kore' })).status, 400);
+    assert.equal((await settings({ 'voice.phone.elevenlabs.voice': 'not a voice id!' })).status, 400);
+    assert.equal((await settings({ 'voice.phone.openai.voice': 'marin', 'voice.phone.elevenlabs.voice': 'voice_123' })).status, 200);
+
+    // 연결 확인 — admin 만, 저장한 키로 무료 읽기 하나. 키는 응답에 없다.
+    const check = (provider, auth = adminAuth) => call(`${base}/api/voice/engines/live/${provider}/check`, { method: 'POST', headers: auth });
+    assert.equal((await check('openai', plainAuth)).status, 403);
+    assert.equal((await check('bogus')).status, 400);
+    const noKey = await check('gemini');
+    assert.equal(noKey.status, 200);
+    assert.deepEqual([noKey.body.ok, noKey.body.code, noKey.body.message], [false, 'no_key', 'No API key is saved for this model.']);
+    assert.equal((await settings({ 'voice.live.gemini.api_key': 'gemini-check-secret' })).status, 200);
+    const original = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = (url, options) => {
+      if (String(url).startsWith(base + '/')) return original(url, options);
+      seen.push([url, options.method ?? 'GET', options.headers['x-goog-api-key']]);
+      return Promise.resolve(new Response('{}', { status: seen.length === 1 ? 200 : 400 }));
+    };
+    try {
+      const ok = await check('gemini');
+      assert.equal(ok.body.ok, true);
+      assert.match(ok.body.message, /gemini-3\.8-live/);
+      const rejected = await check('gemini');
+      assert.deepEqual([rejected.body.ok, rejected.body.status], [false, 400]);
+      assert.doesNotMatch(ok.buf.toString() + rejected.buf.toString(), /gemini-check-secret/);
+      assert.deepEqual(seen, Array(2).fill(['https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-live', 'GET', 'gemini-check-secret']));
+    } finally {
+      globalThis.fetch = original;
+    }
+
+    // 전화 에이전트 목소리 — 연결 정보가 없으면 읽지 않는다.
+    assert.equal((await call(base + '/api/voice/engines/phone/agents', { headers: plainAuth })).status, 403);
+    assert.deepEqual((await call(base + '/api/voice/engines/phone/agents', { headers: adminAuth })).body, { elevenlabs: null, kat: null });
+    await settings({ 'voice.live.provider': 'none', 'voice.live.gemini.api_key': '', 'voice.phone.openai.voice': '', 'voice.phone.elevenlabs.voice': '' });
+  });
+
   await t.test('phone routes enforce authentication, account ownership and provider readiness', async () => {
     const foreign = await createAccount(app, getDataSourceToken, 'other-owner', { ownerUserId: plain.id });
     const phone = `${base}/api/voice/phone`;
@@ -160,8 +251,8 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
       'voice.tts.provider': 'openai',
       'voice.openai.base_url': fake.url,
       'voice.stt.model': 'local-asr',
-      'voice.tts.model': 'local-tts',
-      'voice.tts.voice': 'kore',
+      'voice.tts.openai.model': 'local-tts',
+      'voice.tts.openai.voice': 'kore',
       'voice.stt.languages': 'ko,en',
       'voice.stt.terms': 'AWB, rolf',
     } }),

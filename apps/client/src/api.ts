@@ -114,7 +114,7 @@ import type {
   OrchestrationApprovalDecision,
   OrchestrationConfirmPolicy,
   OrchestrationUserChatMode,
-  OrchestrationStepStatus, OrchestrationStepSession, OrchestrationStepAttachment, OrchestrationEvidenceItem, AgentSessionHost, AgentSessionSummary, AgentSessionLiveSnapshot, AgentSessionDetail, AgentSessionEventRecord, AgentSessionCliSettings, TerminalHost, TerminalSummary, TerminalSnapshot, MemoryHostInfo, MemoryHostSnapshot, MemoryFileInfo, MemoryVersionInfo, MemoryBatchOp, MemoryBatchResultItem, SkillAssignment, SkillAssignmentTarget, SessionProposal, VoiceConfigView, VoiceOperator, OperatorGuidance, VoiceOptionView, VoiceTranscript, LibraryItem } from './types';
+  OrchestrationStepStatus, OrchestrationStepSession, OrchestrationStepAttachment, OrchestrationEvidenceItem, AgentSessionHost, AgentSessionSummary, AgentSessionLiveSnapshot, AgentSessionDetail, AgentSessionEventRecord, AgentSessionCliSettings, TerminalHost, TerminalSummary, TerminalSnapshot, MemoryHostInfo, MemoryHostSnapshot, MemoryFileInfo, MemoryVersionInfo, MemoryBatchOp, MemoryBatchResultItem, SkillAssignment, SkillAssignmentTarget, SessionProposal, VoiceConfigView, VoiceOperator, OperatorGuidance, TtsEngineView, VoiceListView, LiveVoiceCheck, PhoneAgentVoices, VoiceTranscript, LibraryItem } from './types';
 import type {
   MarketingCampaign,
   MarketingCampaignInput,
@@ -2102,9 +2102,9 @@ export const api = {
   // 서버: apps/server/src/modules/voice. 엔진 키는 서버에만 있고, 화면은 녹음한 바이트를 보내
   // 글자를 받고, 글자를 보내 소리를 받는다.
   getVoiceConfig: () => request<VoiceConfigView>('/voice/config'),
-  createLiveVoiceSession: (provider: LiveVoiceProvider, sdp?: string, signal?: AbortSignal) =>
+  createLiveVoiceSession: (provider: LiveVoiceProvider, sdp?: string, signal?: AbortSignal, voice?: string) =>
     request<{ provider: string; sdp?: string; url?: string; token?: string; setup?: Record<string, unknown> }>('/voice/live/sessions', {
-      method: 'POST', body: JSON.stringify({ provider, sdp }), signal,
+      method: 'POST', body: JSON.stringify({ provider, sdp, voice }), signal,
     }),
   voicePhoneOptions: (accountId: string) => request<VoicePhoneOptions>('/voice/phone/options', { headers: accountHeaders(accountId) }),
   voicePhoneCalls: (accountId: string) => request<{ calls: VoicePhoneCall[] }>('/voice/phone/calls', { headers: accountHeaders(accountId) }),
@@ -2178,8 +2178,20 @@ export const api = {
     const query = new URLSearchParams({ provider, ...(model ? { model } : {}) });
     return (await fetchOk(`/voice/lab/transcribe?${query.toString()}`, { method: 'POST', body: audio, contentType: audio.type || 'application/octet-stream' })).json();
   },
-  voiceLabVoices: (provider: string) =>
-    request<{ voices: VoiceOptionView[] }>(`/voice/lab/voices?provider=${encodeURIComponent(provider)}`),
+  /** 목소리 고르기(admin) — TTS 엔진 카드들과 예문. 목록은 엔진마다 따로 받는다. */
+  checkLiveVoice: (provider: LiveVoiceProvider) =>
+    request<LiveVoiceCheck>(`/voice/engines/live/${encodeURIComponent(provider)}/check`, { method: 'POST' }),
+  phoneAgentVoices: () => request<PhoneAgentVoices>('/voice/engines/phone/agents'),
+  voiceEngines: () => request<{ engines: TtsEngineView[]; preview_sentences: Record<'ko' | 'en', string> }>('/voice/engines'),
+  /** 엔진의 목소리 목록(서버가 하루 캐시). `refresh` 는 캐시를 건너뛰고, `model` 은 고르는 중인 모델. */
+  voiceEngineVoices: (provider: string, options: { refresh?: boolean; model?: string } = {}) => {
+    const query = new URLSearchParams({ ...(options.refresh ? { refresh: '1' } : {}), ...(options.model ? { model: options.model } : {}) });
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<VoiceListView>(`/voice/engines/${encodeURIComponent(provider)}/voices${suffix}`);
+  },
+  /** 고르는 중인 목소리로 예문(한국어 · 영어)을 실제 합성 경로로 읽은 소리. 같은 문장은 서버가 캐시한다. */
+  previewVoice: async (provider: string, input: { voice?: string; model?: string; language: 'ko' | 'en' }, signal?: AbortSignal): Promise<Blob> =>
+    (await fetchOk(`/voice/engines/${encodeURIComponent(provider)}/preview`, { method: 'POST', body: JSON.stringify(input), contentType: 'application/json', signal })).blob(),
   voiceLabSpeech: async (input: { provider: string; text: string; voice?: string; model?: string }, signal?: AbortSignal) => {
     const startedAt = performance.now();
     const res = await fetchOk('/voice/lab/speech', { method: 'POST', body: JSON.stringify(input), contentType: 'application/json', signal });

@@ -60,7 +60,7 @@ test('a spoken choice reaches the waiting session only from a turn the user star
   // 소리를 낼 수 있어야 요약이 알림으로 간다(엔진에 닿을 필요는 없다 — 소리는 화면이 요청할 때 합성한다).
   const configured = await call(`${base}/api/admin/settings`, {
     method: 'PATCH', headers: userHeaders,
-    body: JSON.stringify({ settings: { 'voice.tts.provider': 'openai', 'voice.openai.api_key': 'sk-test', 'voice.tts.voice': 'alloy' } }),
+    body: JSON.stringify({ settings: { 'voice.tts.provider': 'openai', 'voice.openai.api_key': 'sk-test', 'voice.tts.openai.voice': 'alloy' } }),
   });
   assert.equal(configured.status, 200, configured.text);
   const stream = await openSseStream(port, app.get(AuthService).createSession(admin.id), {});

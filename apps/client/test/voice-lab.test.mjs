@@ -63,7 +63,7 @@ test('summary ranks by average rating and keeps failures apart', () => {
 });
 
 import { TTS_CORPUS, TTS_SENTENCES } from '../src/components/admin/voiceLab.corpus.ts';
-import { TTS_COMPARISON, labMetrics, ttsPrefix } from '../src/components/admin/voiceLab.logic.ts';
+import { TTS_COMPARISON, labMetrics, ttsSettingKeys } from '../src/components/admin/voiceLab.logic.ts';
 
 test('the 100-sentence preset creates balanced comparisons without sharing Realtime and HTTP settings', () => {
   assert.deepEqual(Object.values(TTS_CORPUS).map(rows => rows.length), [20, 10, 15, 15, 15, 10, 15]);
@@ -72,8 +72,9 @@ test('the 100-sentence preset creates balanced comparisons without sharing Realt
   const clips = planBlindClips(100, candidates);
   assert.equal(clips.length, 300);
   for (const c of candidates) assert.equal(clips.filter(clip => clip.candidateKey === c.key).length, 100);
-  assert.equal(ttsPrefix('openai'), 'voice.tts');
-  assert.equal(ttsPrefix('openai-realtime'), 'voice.openai_realtime');
+  assert.deepEqual(ttsSettingKeys('openai'), { voice: 'voice.tts.openai.voice', model: 'voice.tts.openai.model' });
+  assert.deepEqual(ttsSettingKeys('local'), { voice: 'voice.tts.local.voice', model: 'voice.tts.local.model' });
+  assert.deepEqual(ttsSettingKeys('openai-realtime'), { voice: 'voice.openai_realtime.voice', model: 'voice.openai_realtime.model' });
 });
 
 test('playback percentiles, weighted RTF, fidelity, cost and successes use only measured samples', () => {

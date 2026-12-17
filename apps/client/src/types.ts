@@ -3360,6 +3360,27 @@ export interface VoiceEngineStatus {
 }
 
 export type LiveVoiceProvider = 'openai' | 'gemini' | 'elevenlabs';
+/** 실시간 대화의 기본 선택 — `engines` 는 공급자가 아니라 STT → AWB operator → TTS 로 대화하는 방식(브라우저 전용). */
+export type LiveVoiceChoice = LiveVoiceProvider | 'engines' | 'none';
+
+/** Admin → Voice 의 실시간 대화 "연결 확인" 결과. */
+export interface LiveVoiceCheck {
+  provider: LiveVoiceProvider;
+  ok: boolean;
+  /** 결과 종류 — 화면은 이 값으로 번역한다(서버 live-check.ts 의 LiveCheckCode). */
+  code: 'connected' | 'no_key' | 'unreachable' | 'key_rejected' | 'model_unavailable' | 'rate_limited' | 'http_error' | string;
+  /** 영어 결과 문장 — 모르는 code 일 때 보인다. */
+  message: string;
+  model: string;
+  status?: number;
+  checked_at: string;
+}
+
+/** 전화 에이전트에 설정된 목소리(읽기 전용). 연결 정보가 없으면 null. */
+export interface PhoneAgentVoices {
+  elevenlabs: null | { voice_id: string; voice_name: string; override_allowed: boolean; error?: string; error_status?: number };
+  kat: null | { voice: string | null; error?: string; error_status?: number };
+}
 export interface VoicePhoneOptions {
   enabled: boolean;
   default_provider?: LiveVoiceProvider | 'none';
@@ -3380,9 +3401,15 @@ export interface VoicePhoneCall {
   updated_at: string;
 }
 export interface VoiceConfigView {
-  live?: { provider: LiveVoiceProvider | 'none'; providers: Record<LiveVoiceProvider, boolean> };
+  live?: {
+    provider: LiveVoiceChoice;
+    providers: Record<LiveVoiceProvider, boolean>;
+    voices?: Partial<Record<LiveVoiceProvider, { selected: string; options: string[] }>>;
+    /** 엔진 설정으로 대화 — 음성 입력 · 출력이 둘 다 준비됐는가. */
+    engines?: { ready: boolean; error: string | null };
+  };
   stt: VoiceEngineStatus;
-  tts: VoiceEngineStatus & { voice: string; streaming?: boolean };
+  tts: VoiceEngineStatus & { voice: string; streaming?: boolean; voice_fallback?: VoiceFallbackView };
   /** operator 를 이름으로 부르는 상시 청취를 켤 수 있는가(자체 호스팅 STT 에서만). */
   wake: { ready: boolean; error: string | null };
   /** admin 에게만 — 키가 있어 Voice lab 이 비교할 수 있는 공급자. */
@@ -3475,12 +3502,50 @@ export interface OperatorGuidance {
 }
 
 /** 공급자 API 가 알려 준 목소리(Voice lab 의 목소리 고르기). */
+/** 엔진이 알려 준 목소리 하나 — 서버 `VoiceOption`. `languages` 가 비면 언어를 가리지 않는 다국어 목소리. */
 export interface VoiceOptionView {
   id: string;
   name: string;
-  language?: string;
-  gender?: string;
+  languages: string[];
+  gender?: 'female' | 'male' | 'neutral';
+  description?: string;
   preview_url?: string;
+}
+
+export type TtsEngineId = 'elevenlabs' | 'typecast' | 'azure' | 'google' | 'openai' | 'openai-realtime' | 'local';
+
+/** 저장한 목소리가 엔진 목록에서 사라져 `used` 로 읽는 중(빈 `used` = 대신할 목소리도 없다). */
+export interface VoiceFallbackView {
+  selected: string;
+  used: string;
+  at: string;
+}
+
+/** Admin → Voice 의 TTS 엔진 카드 — 서버 `TtsEngineView`. */
+export interface TtsEngineView {
+  provider: TtsEngineId;
+  active: boolean;
+  ready: boolean;
+  error: string | null;
+  voice: string;
+  model: string;
+  default_voice: string;
+  default_model: string;
+  has_model: boolean;
+  streaming: boolean;
+  voice_fallback: VoiceFallbackView | null;
+}
+
+/** 엔진의 목소리 목록 — 서버 `VoiceListView`. source: 공급자 API · 셀프호스팅 서버 · 공식 문서를 옮긴 목록. */
+export interface VoiceListView {
+  provider: TtsEngineId;
+  voices: VoiceOptionView[];
+  source: 'api' | 'server' | 'docs';
+  reference?: string;
+  default?: string;
+  complete: boolean;
+  fetched_at: string;
+  default_voice: string;
 }
 
 export interface VoiceTranscript {

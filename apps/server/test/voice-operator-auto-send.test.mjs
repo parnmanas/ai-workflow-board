@@ -351,7 +351,8 @@ test('an operator whose session never asks for permission sends follow-up work f
 test('when AWB does not know the operator\'s mode it asks the Runtime Host instead of settling for a proposal', async (t) => {
   // 서버는 라이브 모드를 메모리에만 둔다. 다시 뜬 뒤에는 매니저가 모드를 밀어 보낸 적이 없고(프로세스는 그대로 돈다),
   // 목록 · 하트비트에는 상태만 실린다 — 여기 operator 가 그 상태다: 한 번도 모드를 보고하지 않았다.
-  const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });
+  // bootApp writes the previous server's bound port to process.env.PORT.
+  const { app, port, modules } = await bootApp({ port: 0 });
   t.after(async () => { await closeTestApp(app); });
   const { getDataSourceToken, AuthService, activityEvents } = modules;
   const base = `http://localhost:${port}`;

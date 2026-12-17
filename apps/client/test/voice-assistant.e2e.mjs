@@ -6,39 +6,76 @@ import { cliCatalog } from '../src/cli/catalog.ts';
 const account = { id: 'a1', name: 'Personal' };
 test.use({ launchOptions: { executablePath: process.env.CHROME_PATH || undefined,
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
-async function voiceFixture(page, { talk = true, phone = true, admin = false, settingsSaveDelay = 0, lab = false } = {}) {
+async function voiceFixture(page, { talk = true, phone = true, admin = false, settingsSaveDelay = 0, lab = false,
+  locale = lab ? 'en' : 'ko', extraSettings = {}, phoneAgents = { elevenlabs: null, kat: null }, enginesReady = false, operators = [], operatorsDelay = 0 } = {}) {
   const providers = { openai: true, gemini: true, elevenlabs: true };
   const calls = [];
   const submissions = [];
   const updates = [];
   const settings = { 'voice.live.provider': 'openai', 'voice.phone.enabled': 'true', 'voice.elevenlabs.api_key': '••••1234' };
-  if (lab) Object.assign(settings, { 'voice.tts.provider': 'openai', 'voice.tts.model': 'tts-1', 'voice.tts.voice': 'nova' });
-  await page.addInitScript(lab => {
+  Object.assign(settings, { 'voice.live.openai.voice': 'noeul', 'voice.live.gemini.voice': '', 'voice.live.elevenlabs.voice': 'brian' });
+  Object.assign(settings, { 'voice.phone.openai.voice': '', 'voice.phone.elevenlabs.voice': '' }, extraSettings);
+  const checks = [];
+  // 서버는 정의된 설정을 빈 값까지 모두 돌려준다 — 엔진마다 목소리 · 모델 칸이 따로 있다.
+  if (lab) Object.assign(settings, { 'voice.tts.provider': 'openai', 'voice.tts.openai.model': 'tts-1', 'voice.tts.openai.voice': 'nova',
+    'voice.openai_realtime.model': '', 'voice.openai_realtime.voice': '', 'voice.tts.local.model': '', 'voice.tts.local.voice': '' });
+  const readyEngines = lab ? ['local', 'openai-realtime', 'openai'] : [];
+  const engines = () => ['local', 'openai-realtime', 'openai', 'elevenlabs', 'typecast', 'azure', 'google'].map(provider => {
+    const key = provider === 'openai-realtime' ? 'voice.openai_realtime' : `voice.tts.${provider}`;
+    const ready = readyEngines.includes(provider);
+    return { provider, active: settings['voice.tts.provider'] === provider, ready, error: ready ? null : 'Add an API key',
+      voice: settings[`${key}.voice`] || '', model: settings[`${key}.model`] || '', default_voice: provider === 'local' ? 'default' : 'marin',
+      default_model: '', has_model: !['azure', 'google'].includes(provider), streaming: false, voice_fallback: null };
+  });
+  const voiceList = { voices: [{ id: 'marin', name: 'Marin', languages: [] }, { id: 'nova', name: 'Nova', languages: [] }],
+    source: 'docs', complete: true, fetched_at: '2026-12-14T00:00:00Z' };
+  await page.addInitScript(({ lab, locale }) => {
     localStorage.setItem('auth_token', 'mock-login');
-    localStorage.setItem('awb.locale', lab ? 'en' : 'ko');
+    localStorage.setItem('awb.locale', locale);
+    // 실험실은 접혀 있다 — 실험실을 쓰는 시험은 펼친 채로 시작한다.
+    if (lab) localStorage.setItem('awb.voice.lab.open', '1');
     window.EventSource = class extends EventTarget { readyState = 1; close() {} };
-  }, lab);
+  }, { lab, locale });
   await page.route('**/api/**', async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname.slice(4);
     let body = [];
     if (path === '/auth/setup-status') body = { needs_setup: false };
     if (path === '/auth/me') body = { id: 'u1', name: 'Voice user', status: 'active', role: admin ? 'admin' : 'user', accounts: [account],
-      resolved_permissions: [...(talk ? ['voice.use'] : []), ...(phone ? ['voice.call'] : []), ...(admin ? ['admin.access','admin.settings'] : [])] };
+      resolved_permissions: [...(talk ? ['voice.use'] : []), ...(phone ? ['voice.call'] : []), ...(admin ? ['admin.access','admin.settings'] : []),
+        ...(operators.length ? ['agent_sessions.use'] : [])] };
     if (path === '/accounts') body = [account];
     if (path === '/accounts/a1') body = account;
     if (path.includes('/unread') || path.endsWith('counts') || path.includes('/mentions')) body = { count: 0, total: 0, items: [], perRoom: {}, perTicket: {} };
     if (path === '/marketing/inbox') body = { total: 0, campaigns: [] };
     if (path === '/voice/speaker') body = { enrolled: false, enabled: false, embeddings: 0 };
     if (path === '/cli-catalog') body = { clis: cliCatalog() };
-    if (path === '/voice/operators') body = { operators: [] };
+    if (path === '/voice/operators') {
+      // operator 목록이 음성 설정보다 늦게 오는 경우를 재현한다.
+      if (operatorsDelay) await new Promise(resolve => setTimeout(resolve, operatorsDelay));
+      body = { operators };
+    }
     if (path === '/voice/live/sessions') {
       expect(req.postDataJSON().provider).toBe('gemini');
       body = { provider: 'gemini', url: 'wss://generativelanguage.googleapis.com/mock', setup: { model: 'models/gemini-3.8-live' } };
     }
     if (path === '/voice/phone/options') body = { enabled: true, default_provider: 'gemini', providers, monthly_call_limit: 100 };
     if (path === '/voice/config') body = { stt: { ready: false, provider: 'none' }, tts: { ready: false, provider: 'none' },
-      wake: { ready: false }, live: { provider: settings['voice.live.provider'], providers }, lab: { stt: [], tts: lab ? ['openai', 'openai-realtime', 'local'] : [] } };
+      wake: { ready: false }, live: { provider: settings['voice.live.provider'], providers,
+        engines: enginesReady ? { ready: true, error: null } : { ready: false, error: 'Speech input is off — choose a speech-to-text provider.' }, voices: {
+        openai: { selected: settings['voice.live.openai.voice'], options: ['noeul', 'marin', 'cedar', 'shida'] },
+        gemini: { selected: settings['voice.live.gemini.voice'], options: ['Kore', 'Zephyr'] },
+      } }, lab: { stt: [], tts: lab ? ['openai', 'openai-realtime', 'local'] : [] } };
+    if (path === '/voice/engines') body = { engines: engines(), preview_sentences: { ko: '안녕하세요.', en: 'Hello.' } };
+    if (/^\/voice\/engines\/[^/]+\/voices$/.test(path)) body = voiceList;
+    if (path === '/voice/engines/elevenlabs/voices') body = { ...voiceList, source: 'api',
+      voices: [{ id: 'library_id', name: 'Mina', languages: ['ko'] }] };
+    if (path === '/voice/engines/phone/agents') body = phoneAgents;
+    const check = /^\/voice\/engines\/live\/([^/]+)\/check$/.exec(path);
+    if (check && req.method() === 'POST') {
+      checks.push(check[1]);
+      body = { provider: check[1], ok: true, code: 'connected', model: 'gpt-live-1.1', status: 200, message: 'Connected — this key can use gpt-live-1.1.', checked_at: '2026-12-17T03:04:00Z' };
+    }
     if (path === '/voice/phone/calls' && req.method() === 'GET') body = { calls };
     if (path === '/voice/phone/calls' && req.method() === 'POST') {
       expect(req.headers()['x-account-id']).toBe(account.id);
@@ -62,22 +99,153 @@ async function voiceFixture(page, { talk = true, phone = true, admin = false, se
     }
     await route.fulfill({ json: body });
   });
-  return { calls, submissions, updates };
+  return { calls, submissions, updates, checks };
 }
 
 test('Voice settings save each selected live provider while preserving masked keys', async ({ page }) => {
   const { updates } = await voiceFixture(page, { admin: true, settingsSaveDelay: 150 });
   await page.goto('/admin/voice');
   const model = page.getByLabel('기본 실시간 음성 모델', { exact: true });
-  const save = page.getByRole('button', { name: '저장', exact: true }).first();
+  // 저장 막대는 바꾼 값이 있을 때만 나타난다.
+  const bar = page.getByRole('region', { name: '저장하지 않은 음성 설정' });
+  const save = bar.getByRole('button', { name: '저장', exact: true });
+  await expect(bar).toHaveCount(0);
   for (const provider of ['gemini','elevenlabs','openai']) {
     await model.selectOption(provider);
+    await expect(bar).toContainText('저장하지 않은 변경 1개');
     await save.click();
     await expect.poll(() => updates.at(-1)).toEqual({ 'voice.live.provider': provider });
-    // PATCH 접수만으로는 저장이 끝나지 않는다. 재조회 후 저장 버튼이 돌아올 때까지 기다린다.
-    await expect(save).toBeDisabled();
+    // PATCH 접수만으로는 저장이 끝나지 않는다. 재조회 후 저장 막대가 사라질 때까지 기다린다.
+    await expect(bar).toHaveCount(0);
     await expect(model).toHaveValue(provider);
   }
+});
+
+test('Live voice settings survive reload and a one-conversation change never edits defaults', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  const { updates } = await voiceFixture(page, { admin: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/admin/voice');
+  const selected = page.getByLabel('GPT-Live 목소리', { exact: true });
+  const gemini = page.getByLabel('Gemini Live 목소리', { exact: true });
+  await expect(selected).toHaveValue('noeul');
+  await expect(page.getByLabel('기본 실시간 음성 모델', { exact: true })).not.toContainText('Noeul');
+  await selected.selectOption('cedar');
+  await gemini.selectOption('Kore');
+  await page.getByRole('button', { name: 'Eleven Realtime 목소리: Brian' }).click();
+  await page.getByRole('option', { name: /Mina/ }).click();
+  const bar = page.getByRole('region', { name: '저장하지 않은 음성 설정' });
+  await bar.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(bar).toHaveCount(0);
+  expect(updates).toEqual([{ 'voice.live.openai.voice': 'cedar', 'voice.live.gemini.voice': 'Kore', 'voice.live.elevenlabs.voice': 'library_id' }]);
+  await page.reload();
+  await expect(selected).toHaveValue('cedar');
+  await expect(gemini).toHaveValue('Kore');
+  await expect(page.getByRole('button', { name: 'Eleven Realtime 목소리: Mina' })).toBeVisible();
+  await page.addInitScript(() => {
+    window.RTCPeerConnection = class {
+      iceGatheringState = 'complete';
+      addTrack() {}
+      close() {}
+      createDataChannel() { return this.channel = {}; }
+      async createOffer() { return { type: 'offer', sdp: 'v=0-offer' }; }
+      async setLocalDescription(offer) { this.localDescription = offer; }
+      async setRemoteDescription() { this.channel.onmessage({ data: JSON.stringify({ type: 'session.started' }) }); }
+    };
+  });
+  const sessions = [];
+  await page.route('**/api/voice/live/sessions', route => {
+    sessions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { provider: 'openai', sdp: 'v=0-answer' } });
+  });
+  await page.goto('/voice');
+  const voice = page.getByLabel('이번 대화 목소리', { exact: true });
+  const model = page.getByLabel('대화 음성 모델', { exact: true });
+  await expect(voice.locator('option:checked')).toContainText('Cedar');
+  await voice.selectOption('shida');
+  await model.selectOption('gemini');
+  await expect(voice.locator('option:checked')).toContainText('Kore');
+  await model.selectOption('openai');
+  await voice.selectOption('marin');
+  const start = page.getByRole('button', { name: '대화 시작', exact: true });
+  const stop = page.getByRole('button', { name: '대화 종료', exact: true });
+  await start.click();
+  await expect(stop).toBeVisible();
+  await expect(voice).toBeDisabled();
+  await stop.click();
+  await expect(voice.locator('option:checked')).toContainText('Cedar');
+  await start.click();
+  await stop.click();
+  expect(sessions).toEqual([{ provider: 'openai', sdp: 'v=0-offer', voice: 'marin' }, { provider: 'openai', sdp: 'v=0-offer' }]);
+  expect(updates).toHaveLength(1);
+});
+
+test('Voice settings choose engine conversations, check live keys and set per-call phone voices', async ({ page }) => {
+  const { updates, checks } = await voiceFixture(page, { admin: true, locale: 'en', extraSettings: {
+    'voice.live.elevenlabs.agent_id': 'agent_1', 'voice.phone.elevenlabs.phone_number_id': 'pn_1',
+    'voice.phone.kat.api_key': '••••4321', 'voice.phone.kat.group_id': 'g1', 'voice.phone.kat.agent_id': 'kat_agent',
+    'voice.phone.kat.channel_id': 'ch1', 'voice.phone.kat.result_secret': '••••5678' },
+    phoneAgents: { elevenlabs: { voice_id: 'agent_voice', voice_name: 'Ana', override_allowed: false }, kat: { voice: 'LOW_MALE' } } });
+  await page.goto('/admin/voice');
+  // 엔진 설정 대화 — 브라우저 대화 전용이고 전화에는 쓰이지 않는다고 화면에 적는다.
+  await page.getByLabel('Default live model', { exact: true }).selectOption('engines');
+  const engines = page.locator('[data-live-model="engines"]');
+  await expect(engines.getByText('Default', { exact: true })).toBeVisible();
+  await expect(engines.getByText('Not ready', { exact: true })).toBeVisible();
+  await expect(engines).toContainText('phone calls never use it');
+
+  // 연결 확인은 저장된 키로 서버가 한다 — 화면은 결과만 받는다.
+  const openai = page.locator('[data-live-model="openai"]');
+  await openai.getByRole('button', { name: 'Check connection', exact: true }).click();
+  await expect(openai.getByRole('status')).toContainText('✓ Connected — this key can use gpt-live-1.1.');
+  expect(checks).toEqual(['openai']);
+
+  // OpenAI SIP — 비워 두면 실시간 대화 목소리를 따른다.
+  const sip = page.getByLabel('OpenAI phone voice', { exact: true });
+  await expect(sip.locator('option:checked')).toHaveText('Same as live conversation · Noeul (Korean)');
+  await sip.selectOption('marin');
+
+  // ElevenLabs — 에이전트 목소리를 보여 주고, 재정의를 막은 에이전트에 통화별 목소리를 고르면 경고한다.
+  const eleven = page.locator('[data-phone-provider="elevenlabs"]');
+  await expect(eleven).toContainText('Agent voice: Ana (agent_voice)');
+  await expect(eleven).toContainText('turn on the Voice ID override');
+  await eleven.getByRole('button', { name: 'Phone voice: Agent voice' }).click();
+  await page.getByRole('listbox', { name: 'Phone voice' }).getByRole('option', { name: /Mina/ }).click();
+  await expect(eleven).toContainText('calls will be refused');
+
+  // KAT — 에이전트 목소리는 읽기만 한다.
+  const kat = page.locator('[data-phone-provider="kat"]');
+  await expect(kat).toContainText('Agent voice: Low male (LOW_MALE)');
+  await expect(kat).toContainText('Change it in the KAT Cloud console.');
+  await expect(kat.getByRole('combobox')).toHaveCount(0);
+
+  const bar = page.getByRole('region', { name: 'Unsaved voice settings' });
+  await bar.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(bar).toHaveCount(0);
+  expect(updates).toEqual([{ 'voice.live.provider': 'engines', 'voice.phone.openai.voice': 'marin', 'voice.phone.elevenlabs.voice': 'library_id' }]);
+
+  // 실험실은 접혀 있다가, 펼친 뒤에는 접어도 내용이 남는다.
+  const lab = page.getByRole('region', { name: 'Voice lab' });
+  await expect(lab.getByText('Speech-to-text comparison')).toHaveCount(0);
+  await lab.getByRole('button', { name: 'Open the lab', exact: true }).click();
+  await expect(lab.getByText('Speech-to-text comparison')).toBeVisible();
+  await lab.getByRole('button', { name: 'Hide', exact: true }).click();
+  await expect(lab.getByText('Speech-to-text comparison')).toBeHidden();
+});
+
+test('the voice assistant starts engine conversations with the saved default once an operator is known', async ({ page }) => {
+  await voiceFixture(page, { extraSettings: { 'voice.live.provider': 'engines' }, enginesReady: true, operatorsDelay: 600,
+    operators: [{ id: 'op1', account_id: 'a1', name: '루나', aliases: [], manager_id: 'm1', cli: 'claude', session_id: 's1', cwd: '/w' }] });
+  await page.goto('/voice');
+  const model = page.getByLabel('대화 음성 모델', { exact: true });
+  await expect(model).toHaveValue('engines');
+  await expect(page.getByText('음성 설정의 음성 인식 엔진')).toBeVisible();
+  // 엔진 설정은 음성 출력의 목소리를 쓰고, 답은 operator 가 한다 — "대화만 하기" 는 없다.
+  await expect(page.getByLabel('이번 대화 목소리', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('AWB 오퍼레이터', { exact: true }).locator('option')).toHaveText(['루나']);
+  await expect(page.getByRole('button', { name: '대화 시작', exact: true })).toBeEnabled();
+  await model.selectOption('openai');
+  await expect(page.getByLabel('이번 대화 목소리', { exact: true })).toBeVisible();
 });
 
 test('phone-only user reviews then submits and can safely retry a lost reply', async ({ page }) => {
@@ -209,11 +377,50 @@ test('Voice Lab decodes the server MP3, measures actual playing, replays earlier
   expect(report.summary.filter(s => s.rtf > 0)).toHaveLength(2);
   expect(report.summary[0]).toMatchObject({ averageRating: 5, exact: 1, criticalCorrect: 1 });
   expect(JSON.stringify(report)).not.toMatch(/blob:|local unavailable|mock-login/);
+  // 채택하면 Realtime 카드가 "사용 중" 이 되고 그 카드의 모델만 바뀐다. HTTP 엔진의 모델은 그대로 남는다.
   await page.getByRole('row').filter({ hasText: 'gpt-realtime-2.1-mini' }).getByRole('button').click();
-  await expect(page.getByLabel('TTS model', { exact: true })).toHaveValue('gpt-realtime-2.1-mini');
-  await page.getByLabel('Text-to-speech provider').selectOption('openai');
-  await expect(page.getByLabel('TTS model', { exact: true })).toHaveValue('tts-1');
+  const card = provider => page.locator(`[data-engine="${provider}"]`);
+  await expect(card('openai-realtime').getByText('In use', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('OpenAI Realtime TTS Model', { exact: true })).toHaveValue('gpt-realtime-2.1-mini');
+  await card('openai').getByRole('button', { name: 'Use this engine', exact: true }).click();
+  await expect(card('openai').getByText('In use', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('OpenAI / OpenAI-compatible Model', { exact: true })).toHaveValue('tts-1');
+  await expect(page.getByLabel('OpenAI Realtime TTS Model', { exact: true })).toHaveValue('gpt-realtime-2.1-mini');
   expect(updates).toHaveLength(0);
+});
+
+test('each engine card picks its own voice, previews it through that engine and saves only its key', async ({ page }) => {
+  const { updates } = await voiceFixture(page, { admin: true, lab: true });
+  const audio = await testSpeechMp3(0.15);
+  const previews = [];
+  await page.route('**/api/voice/engines/*/preview', async route => {
+    previews.push({ provider: route.request().url().split('/').at(-2), ...route.request().postDataJSON() });
+    await route.fulfill({ body: audio, contentType: 'audio/mpeg', headers: { 'X-Voice-Preview-Cache': 'miss' } });
+  });
+  await page.goto('/admin/voice');
+  const card = page.locator('[data-engine="openai"]');
+  await expect(card.getByText('In use', { exact: true })).toBeVisible();
+  await expect(card.getByText(/2 voices · from the official docs/)).toBeVisible();
+  await card.getByRole('button', { name: 'Voice: Nova', exact: true }).click();
+  const search = page.getByRole('combobox', { name: 'Search voices' });
+  await search.fill('mar');
+  const options = page.getByRole('listbox', { name: 'Voice' }).getByRole('option');
+  await expect(options).toHaveText([/^Marin/, 'Use “mar” as the voice id']);
+  await search.press('Enter');
+  await expect(card.getByRole('button', { name: 'Voice: Marin', exact: true })).toBeVisible();
+
+  await card.getByRole('button', { name: 'Preview in 한국어', exact: true }).click();
+  await expect.poll(() => previews).toEqual([{ provider: 'openai', voice: 'marin', model: 'tts-1', language: 'ko' }]);
+  // 같은 문장은 이 탭이 기억한다 — 다시 눌러도 서버에 묻지 않는다.
+  await card.getByRole('button', { name: 'Preview in 한국어', exact: true }).click();
+  await card.getByRole('button', { name: 'Preview in English', exact: true }).click();
+  await expect.poll(() => previews.map(p => p.language)).toEqual(['ko', 'en']);
+
+  const bar = page.getByRole('region', { name: 'Unsaved voice settings' });
+  await expect(bar).toContainText('Unsaved changes: 1');
+  await bar.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => updates.at(-1)).toEqual({ 'voice.tts.openai.voice': 'marin' });
+  await expect(bar).toHaveCount(0);
 });
 
 test('stopping the Lab aborts the active request and sends no remaining sentences', async ({ page }) => {

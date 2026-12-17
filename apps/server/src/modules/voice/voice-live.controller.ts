@@ -19,10 +19,10 @@ export class VoiceLiveController {
 
   @Post('sessions')
   @Header('Cache-Control', 'no-store')
-  async create(@Body() body: { provider?: unknown; sdp?: unknown } | undefined) {
+  async create(@Body() body: { provider?: unknown; sdp?: unknown; voice?: unknown } | undefined) {
     try {
       const { live } = await loadVoiceConfig(this.db);
-      return await createLiveSession(live, body?.provider, body?.sdp);
+      return await createLiveSession(live, body?.provider, body?.sdp, fetch, body?.voice);
     } catch (err) {
       if (err instanceof LiveSessionError) {
         throw new HttpException({ error: err.code, message: err.message }, err.status);

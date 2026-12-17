@@ -333,6 +333,7 @@ test/ticket-unread-badge.test.mjs
 test/user-channel-dispatcher.test.mjs
 test/user-mention-sse-flat-shape-guard.test.mjs
 test/voice-announcer.test.mjs
+test/voice-engines-http.test.mjs
 test/voice-gateway.test.mjs
 test/voice-http.test.mjs
 test/voice-live-session.test.mjs
@@ -347,6 +348,7 @@ test/voice-phone-mcp.test.mjs
 test/voice-phone.test.mjs
 test/voice-speakable.test.mjs
 test/voice-support-switch.test.mjs
+test/voice-voices.test.mjs
 test/voice-wake-match.test.mjs
 test/wellness-http.test.mjs
 test/wellness-parsers.test.mjs

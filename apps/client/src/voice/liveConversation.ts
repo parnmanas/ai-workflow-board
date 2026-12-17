@@ -5,6 +5,7 @@ import { createLiveProtocol, type LiveProvider, type LiveCallbacks } from './liv
 export type { LiveProvider } from './liveProtocol';
 export interface LiveConversationOptions extends LiveCallbacks {
   provider: LiveProvider;
+  voice?: string;
   signal: AbortSignal;
   onEnded?: (error?: Error) => void;
 }
@@ -102,7 +103,7 @@ export function startLiveConversation(options: LiveConversationOptions): Promise
         };
         await peer.setLocalDescription(await peer.createOffer());
         await waitForIce(peer, network.signal);
-        const result = await api.createLiveVoiceSession(provider, peer.localDescription!.sdp, network.signal);
+        const result = await api.createLiveVoiceSession(provider, peer.localDescription!.sdp, network.signal, options.voice);
         network.signal.throwIfAborted();
         if (!result.sdp) throw new Error('Missing live voice SDP answer.');
         await peer.setRemoteDescription({ type: 'answer', sdp: result.sdp });
@@ -111,7 +112,7 @@ export function startLiveConversation(options: LiveConversationOptions): Promise
 
       await context.audioWorklet.addModule('/voice/pcm-capture.js');
       network.signal.throwIfAborted();
-      const result = await api.createLiveVoiceSession(provider, undefined, network.signal);
+      const result = await api.createLiveVoiceSession(provider, undefined, network.signal, options.voice);
       network.signal.throwIfAborted();
       const expectedHost = provider === 'gemini' ? 'generativelanguage.googleapis.com' : 'api.elevenlabs.io';
       if (!result.url || new URL(result.url).origin !== 'wss://' + expectedHost) throw new Error('Invalid live voice socket endpoint.');

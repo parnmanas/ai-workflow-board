@@ -23,6 +23,7 @@ import {
 } from './operator-config';
 import { OperatorGuidanceError, readOperatorGuidance, writeOperatorGuidance } from './operator-instructions';
 import { matchWakeOperator, toWakeMatchResponse } from './wake-match';
+import { VOICE_PREVIEW_SENTENCES } from './voice-catalog';
 
 async function run(res: Response, fn: () => Promise<unknown> | unknown) {
   try {
@@ -251,12 +252,6 @@ export class VoiceLabController {
     return run(res, () => this.voice.transcribe(audio, mimeType, { provider: provider || undefined, model: model || undefined }));
   }
 
-  /** `?provider=` 의 목소리 목록 — 설정할 목소리를 고르는 데 쓴다. */
-  @Get('voices')
-  async voices(@Query('provider') provider: string, @Res() res: Response) {
-    return run(res, async () => ({ voices: await this.voice.listVoices(provider || '') }));
-  }
-
   @Post('speech')
   async speech(@Body() body: any, @Res() res: Response) {
     const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -265,6 +260,58 @@ export class VoiceLabController {
       voice: str(body?.voice),
       model: str(body?.model),
     }, signal), true);
+  }
+}
+
+/**
+ * 목소리 고르기(docs/voice-operator.md "목소리 고르기") — Admin → Voice 의 엔진 카드. 키가 있는 엔진의 목록을 받고
+ * 고르는 중인 목소리를 미리 듣는다. 고른 값은 Admin Settings(`voice.tts.<engine>.voice`)로 저장한다.
+ * 목록 · 미리듣기는 저장된 키로 서버 안에서만 부르고, 비용이 드는 경로라 admin 전용이다.
+ */
+@ApiBearerAuth('user-session')
+@ApiTags('voice')
+@Controller('api/voice/engines')
+@UseGuards(AdminGuard)
+export class VoiceEnginesController {
+  constructor(private readonly voice: VoiceService) {}
+
+  /** `{ engines: TtsEngineView[], preview_sentences: { ko, en } }` — 목록은 싣지 않는다. */
+  @Get()
+  async engines(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    return run(res, async () => ({ engines: await this.voice.engines(), preview_sentences: VOICE_PREVIEW_SENTENCES }));
+  }
+
+  /** 그 엔진의 목소리 전부(하루 캐시). `?refresh=1` 은 캐시를 건너뛰고, `?model=` 은 고르는 중인 모델. */
+  @Get(':provider/voices')
+  async voices(@Param('provider') provider: string, @Query('refresh') refresh: string, @Query('model') model: string, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    return run(res, () => this.voice.voiceList(provider, refresh === '1' || refresh === 'true', typeof model === 'string' ? model : undefined));
+  }
+
+  /** 전화 에이전트에 설정된 목소리(ElevenLabs · KAT) — 읽기 전용. 통화를 걸지 않는다. */
+  @Get('phone/agents')
+  async phoneAgents(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    return run(res, () => this.voice.phoneAgentVoices());
+  }
+
+  /** 실시간 대화 모델의 연결 확인 — `{ ok, message, provider, checked_at }`. 대화를 열지 않는다. */
+  @Post('live/:provider/check')
+  async checkLive(@Param('provider') provider: string, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    return run(res, () => this.voice.checkLive(provider));
+  }
+
+  /** `{ voice?, model?, language: 'ko' | 'en' }` → 예문을 그 목소리로 읽은 소리. `X-Voice-Preview-Cache: hit|miss`. */
+  @Post(':provider/preview')
+  async preview(@Param('provider') provider: string, @Body() body: any, @Res() res: Response) {
+    return sendAudio(res, async (signal) => {
+      const out = await this.voice.previewVoice(provider, body ?? {}, signal);
+      res.setHeader('X-Voice-Preview-Cache', out.cached ? 'hit' : 'miss');
+      res.setHeader('X-Voice-Id', encodeURIComponent(out.voice));
+      return out;
+    });
   }
 }
 
