@@ -32,9 +32,9 @@ import {
   walkJsonl,
 } from '../../agent-session-history.js';
 import { normalizeSessionUsage, sumTokens, usageEventPayload, type SessionUsage } from '../../session-usage.js';
-import { LOCAL_IMAGE_MAX_BYTES, sniffImageMime } from '../../session-local-image.js';
+import { codexImageData, codexImageView, isInputImage, imageToolId } from './tool-images.js';
 import type { CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionSummary } from '../cli-module.js';
-import { watchCodexAsyncQuestions } from './async-questions.js';
+import { watchCodexRollout } from './rollout-watcher.js';
 
 /**
  * codex `token_count` / `token_usage_record` payload → 공용 계약.
@@ -126,10 +126,6 @@ export function codexToolKind(name: string): string {
   return 'other';
 }
 
-function isInputImage(block: unknown): block is { type: 'input_image'; image_url?: string } {
-  return isRecord(block) && block.type === 'input_image';
-}
-
 function codexUserPrompt(recordType: unknown, payload: Record<string, any>) {
   let content: unknown;
   if (recordType === 'response_item' && payload.type === 'message' && payload.role === 'user') {
@@ -152,20 +148,6 @@ function codexUserPrompt(recordType: unknown, payload: Record<string, any>) {
   const { text, operatorInstructions } = splitManagerPromptPrefix(textOfBlocks(visible));
   if (!images.length && isSyntheticPrompt(text) && !operatorInstructions) return null;
   return { text, images, title: text.trim() || `${images.length} image(s)`, operatorInstructions };
-}
-
-/** Messages and tool results use data URLs. Native image-generation results use bare base64. */
-function codexImageData(value: unknown): { base64: string; mime: string } | null {
-  if (typeof value !== 'string') return null;
-  const header = /^data:(image\/[\w.+-]+);base64,/i.exec(value);
-  const base64 = header ? value.slice(header[0].length) : value;
-  if (!base64 || base64.length > 4 * Math.ceil(LOCAL_IMAGE_MAX_BYTES / 3)) return null;
-  const mime = sniffImageMime(Buffer.from(base64.slice(0, 24), 'base64'));
-  if (!mime || (header && header[1].toLowerCase().replace(/^image\/jpg$/, 'image/jpeg') !== mime)) return null;
-  const remainder = base64.length % 4;
-  if (remainder === 1 || (base64.endsWith('=') && remainder !== 0)) return null;
-  if (Buffer.byteLength(base64, 'base64') > LOCAL_IMAGE_MAX_BYTES || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
-  return { base64, mime };
 }
 
 interface CodexMeta {
@@ -238,7 +220,7 @@ async function findSessionFile(ctx: CliSessionStoreContext, sessionId: string): 
 
 export const codexSessionStore: CliSessionStoreDriver = {
   findSessionFile,
-  watchAsyncQuestions: (ctx, sessionId, receive) => watchCodexAsyncQuestions(() => findSessionFile(ctx, sessionId), receive),
+  watchNativeEvents: (ctx, sessionId, receive, tool) => watchCodexRollout(() => findSessionFile(ctx, sessionId), receive, tool),
 
   async readLatestUsageLimits(ctx, sessionId) {
     const path = await findSessionFile(ctx, sessionId);
@@ -350,6 +332,8 @@ export const codexSessionStore: CliSessionStoreDriver = {
       events.push({ id: '', seq: 0, turn_id: turnId, type, payload: boundHistoryPayload(payload), created_at: ts || createdAt || new Date().toISOString() });
     };
     const seenToolImages = new Set<string>();
+    const viewCalls = new Set<string>();
+    const nestedViews: string[] = [];
     const pushImage = async (value: unknown, from: 'user' | 'agent', ts: string | undefined, toolCallId?: string) => {
       if (!ctx.storeImage) return false;
       const image = codexImageData(value);
@@ -376,6 +360,8 @@ export const codexSessionStore: CliSessionStoreDriver = {
       pendingPrompt = null;
       turnId = `turn-${++turnCounter}`;
       seenToolImages.clear();
+      viewCalls.clear();
+      nestedViews.length = 0;
       const text = prompt.text.trim() ? prompt.text : echo?.text ?? '';
       const operatorInstructions = prompt.operatorInstructions ?? echo?.operatorInstructions ?? null;
       if (operatorInstructions) push('system', operatorInstructionsEventPayload(operatorInstructions), ts);
@@ -458,6 +444,7 @@ export const codexSessionStore: CliSessionStoreDriver = {
           case 'function_call':
           case 'custom_tool_call': {
             const name = typeof payload.name === 'string' ? payload.name : 'tool';
+            if (name === 'view_image' && typeof payload.call_id === 'string') viewCalls.add(payload.call_id);
             let input: unknown = payload.arguments ?? payload.input;
             if (typeof input === 'string') {
               const raw: string = input;
@@ -495,8 +482,11 @@ export const codexSessionStore: CliSessionStoreDriver = {
               output: Array.isArray(output) ? output.filter(block => !isInputImage(block)) : output,
             }, ts);
             if (Array.isArray(output)) {
-              for (const image of output.filter(isInputImage)) await pushImage(image.image_url, 'agent', ts, toolCallId);
+              const images = output.filter(isInputImage);
+              const id = imageToolId(payload, nestedViews, images.length);
+              for (const image of images) await pushImage(image.image_url, 'agent', ts, id);
             }
+            if (payload.type === 'custom_tool_call_output') nestedViews.length = 0;
             break;
           }
           case 'image_generation_call':
@@ -512,6 +502,18 @@ export const codexSessionStore: CliSessionStoreDriver = {
         // 턴 종료 때 한 번만 낸다(호출마다 내면 전사가 숫자로 뒤덮인다).
         const usage = codexUsageFromRecord(rec);
         if (usage) { pendingUsage = usage; pendingUsageAt = ts; }
+        // In code mode the response item is the outer exec. Only ImageView
+        // records the nested tool, and it has its own native ID.
+        const view = codexImageView(rec);
+        if (view && !viewCalls.has(view.toolCallId)) {
+          await flushPrompt();
+          viewCalls.add(view.toolCallId);
+          nestedViews.push(view.toolCallId);
+          push('tool_call', {
+            tool_call_id: view.toolCallId, title: 'View Image ' + view.path, kind: 'read',
+            input: { path: view.path }, status: 'completed', image_source: 'rollout',
+          }, ts);
+        }
         if (payload.type === 'image_generation_end') {
           await pushImage(payload.result, 'agent', ts, payload.call_id);
         } else if (payload.type === 'task_complete') {

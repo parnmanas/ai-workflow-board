@@ -230,7 +230,11 @@ export interface CliSessionWatcher {
   close(): void;
 }
 
-export interface CliAsyncQuestionWatcher extends CliSessionWatcher {
+export type CliNativeToolEvent =
+  | { type: 'image_view'; toolCallId: string; path: string }
+  | { type: 'tool_image'; toolCallId: string; base64: string; mime: string };
+
+export interface CliNativeWatcher extends CliSessionWatcher {
   /** True when this watcher already owns an adapter's parallel question flow.
    * The runner cancels that ACP request without creating a second form or answer path. */
   ownsElicitation?(request: { mode?: string; _meta?: Record<string, unknown> | null }): boolean;
@@ -239,8 +243,8 @@ export interface CliAsyncQuestionWatcher extends CliSessionWatcher {
 export interface CliSessionStoreDriver {
   /** Latest provider quota snapshots from this session's own native records. */
   readLatestUsageLimits?(ctx: CliSessionStoreContext, sessionId: string): Promise<import('../session-usage-limits.js').SessionUsageLimits[]>;
-  /** Native nonblocking questions. Only new records are delivered; the watcher may own matching ACP forms too. */
-  watchAsyncQuestions?(ctx: CliSessionStoreContext, sessionId: string, receive: (question: CliAsyncQuestion) => void): Promise<CliAsyncQuestionWatcher>;
+  /** Native tool results and nonblocking questions omitted by ACP. Only deliver new records. */
+  watchNativeEvents?(ctx: CliSessionStoreContext, sessionId: string, receive: (question: CliAsyncQuestion) => void, tool: (event: CliNativeToolEvent) => void): Promise<CliNativeWatcher>;
   /** Optional native failure evidence for this turn only; null if unavailable or stale. */
   readTurnFailure?(ctx: CliSessionStoreContext, sessionId: string, startedAt: number): Promise<import('../session-failure.js').SessionFailureDetails | null>;
   /** CLI 자체 기록에서 세션을 열거한다(AWB 인덱스는 호출자가 합친다). 절대 throw 하지

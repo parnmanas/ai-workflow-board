@@ -1771,6 +1771,14 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
             return <ReasoningBlock key={block.key} text={block.text} />;
           case 'tool':
             if (questionTools.toolIds.has(block.toolCallId)) return null;
+            if (block.localPreview && block.status === 'completed' && loadLocalImage) {
+              return (
+                <React.Fragment key={block.key}>
+                  <ToolBlock block={block} />
+                  <MarkdownImage alt="" target={block.localPreview} source="local" loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />
+                </React.Fragment>
+              );
+            }
             return <ToolBlock key={block.key} block={block} />;
           case 'permission':
             return (

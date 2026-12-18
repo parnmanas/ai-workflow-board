@@ -17,7 +17,7 @@ import { parse as parseToml } from 'smol-toml';
 import { AgentSessionRunner, detectAcpSessionClis, redactSecrets, resolveAcpCommandForCli } from '../dist/lib/agent-session-runner.js';
 import { AgentSessionStore } from '../dist/lib/agent-session-store.js';
 import { HOST_AWB_MCP_INSTRUCTION } from '../dist/lib/awb-mcp-preference.js';
-import { watchCodexAsyncQuestions } from '../dist/lib/clis/codex/async-questions.js';
+import { watchCodexRollout } from '../dist/lib/clis/codex/rollout-watcher.js';
 import { codexAsyncRecord } from './fixtures/codex-async-elicitation.mjs';
 import { appendFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -1181,7 +1181,7 @@ for (const first of ['adapter', 'watcher']) for (const answerStatus of ['busy', 
   const path = join(root, 'native.jsonl');
   await writeFile(path, '');
   let watcher;
-  store.watchAsyncQuestions = async (_cli, _id, receive) => (watcher = await watchCodexAsyncQuestions(async () => path, receive));
+  store.watchNativeEvents = async (_cli, _id, receive) => (watcher = await watchCodexRollout(async () => path, receive));
   await runner.handle(request('open', { request_id: 'dual-open', session_id: null, cwd }));
   const sid = server.rpc('dual-open').result.session_id;
   const turn = runner.handle(request('prompt', { session_id: sid, turn_id: 'dual-turn', text: 'ASYNC_QUESTION_TEST' }));
@@ -1235,7 +1235,7 @@ for (const first of ['adapter', 'watcher']) for (const answerStatus of ['busy', 
 
 test('an ACP async form remains answerable if its native watcher could not start', async (t) => {
   const { cwd, store, server, runner } = await harness(t);
-  store.watchAsyncQuestions = async () => { throw new Error('native records unavailable'); };
+  store.watchNativeEvents = async () => { throw new Error('native records unavailable'); };
   await runner.handle(request('open', { request_id: 'no-watcher', session_id: null, cwd }));
   const sid = server.rpc('no-watcher').result.session_id;
   const turn = runner.handle(request('prompt', { session_id: sid, text: 'ASYNC_QUESTION_TEST' }));
@@ -1257,8 +1257,8 @@ test('native async questions are reported while work continues, replay after tur
   const path = join(root, 'native.jsonl');
   await writeFile(path, '');
   let watcherClosed = false;
-  store.watchAsyncQuestions = async (_cli, _id, receive) => {
-    const watcher = await watchCodexAsyncQuestions(async () => path, receive);
+  store.watchNativeEvents = async (_cli, _id, receive) => {
+    const watcher = await watchCodexRollout(async () => path, receive);
     return { ...watcher, close: () => { watcherClosed = true; watcher.close(); } };
   };
   await runner.handle(request('open', { request_id: 'async-open', session_id: null, cwd }));
@@ -2207,4 +2207,29 @@ test('Codex login changes and restarts before a first turn preserve the AWB addr
   assert.equal(await fresh.nativeSessionId('codex', sid), native);
   await invoke('open', { ...address, session_id: 'unknown', request_id: 'unknown' });
   assert.equal(h.server.rpc('unknown').code, 'resume_failed');
+});
+
+test('Codex view_image shows the same single tool and image live and after reload, even without the original file', async t => {
+  const h = await credentialHarness(t, 'codex_api_key', { api_key: 'fixture' }, 'codex', { FAKE_CODEX_LAZY: '1' });
+  const invoke = (op, params) => h.runner.handle(request(op, { cli: 'codex', account_id: 'ws-1', credential_id: 'cred', ...params }));
+  await invoke('open', { request_id: 'image-open', cwd: h.cwd });
+  const session_id = h.server.rpc('image-open').result.session_id;
+  await invoke('prompt', { session_id, turn_id: 'image-turn', text: 'VIEW_IMAGE_TEST' });
+  const live = h.server.events(session_id);
+  await invoke('history', { session_id, request_id: 'image-history' });
+  const replay = h.server.rpc('image-history').result.events;
+  for (const rows of [live, replay]) {
+    const views = rows.filter(e => e.type === 'tool_call' && e.payload.tool_call_id === 'call-view');
+    assert.equal(views.length, 1);
+    const images = rows.filter(e => e.type === 'image');
+    assert.equal(images.length, 1);
+    assert.equal(images[0].payload.tool_call_id, 'call-view');
+    assert.equal(images[0].payload.mime_type, 'image/png');
+    assert.ok(!JSON.stringify(rows).includes('iVBORw0K'));
+  }
+  const image = live.find(e => e.type === 'image');
+  assert.equal(image.turn_id, 'image-turn');
+  assert.ok(live.indexOf(image) < live.findIndex(e => e.type === 'turn' && e.payload.phase === 'finished'));
+  assert.equal(image.payload.image_ref, replay.find(e => e.type === 'image').payload.image_ref);
+  assert.ok((await h.runner.readStoredImage('codex', session_id, image.payload.image_ref)).base64.startsWith('iVBOR'));
 });

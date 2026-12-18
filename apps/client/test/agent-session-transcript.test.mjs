@@ -898,3 +898,26 @@ test('unidentified turns are only merged when adjacent, never across another pro
   ]);
   assert.deepEqual(blocks.filter(b => b.kind === 'assistant').map(b => b.text), ['old', 'new answer']);
 });
+
+test('late Codex image results stay under the matching View Image tool and do not split streaming text', () => {
+  const view = id => ev('tool_call', { tool_call_id: id, title: 'View Image /tmp/shot.png', input: { path: '/tmp/shot.png' }, status: 'completed', kind: 'read' });
+  const image = id => ev('image', { image_ref: id, tool_call_id: id, mime_type: 'image/png' });
+  const blocks = buildTranscript([view('a'), view('b'), ev('text', { text: 'looks ' }), image('b'), image('a'), ev('text', { text: 'good' })]);
+  assert.deepEqual(blocks.map(b => b.kind), ['tool', 'image', 'tool', 'image', 'assistant']);
+  assert.deepEqual([blocks[1].imageRef, blocks[3].imageRef], ['a', 'b']);
+  assert.equal(blocks[4].text, 'looks good');
+  assert.equal(blocks[0].localPreview, undefined);
+  const partial = buildTranscript([image('a')]);
+  assert.equal(partial[0].imageRef, 'a');
+});
+
+test('only completed legacy View Image reads with matching absolute local paths use the host preview', () => {
+  const preview = (path, patch = {}) => buildTranscript([ev('tool_call', {
+    tool_call_id: 'a', title: 'View Image ' + path, input: { path }, status: 'completed', kind: 'read', ...patch,
+  })])[0].localPreview;
+  for (const path of ['/tmp/img 1.png', 'C:/work/image.jpg', 'E:\\folder\\img.webp']) assert.equal(preview(path), path);
+  for (const path of ['https://example.com/img.png', '//server/img.png', '/tmp/x.svg', '/tmp/x.md', 'relative.png']) assert.equal(preview(path), undefined);
+  for (const patch of [{ status: 'failed' }, { title: 'Read file' }, { title: 'View Image /tmp/b.png' }, { image_source: 'rollout' }]) {
+    assert.equal(preview('/tmp/a.png', patch), undefined);
+  }
+});

@@ -35,7 +35,7 @@ import { normalizeSessionUsage, usageEventPayload } from './session-usage.js';
 import { describeSessionFailure } from './session-failure.js';
 import { cliModulesWith, cliSessions, findCliModule } from './clis/index.js';
 import { watchClaudeSessionBinding } from './clis/claude/session-binding.js';
-import type { CliAsyncQuestion, CliAsyncQuestionWatcher, CliSessionWatcher } from './clis/cli-module.js';
+import type { CliAsyncQuestion, CliNativeWatcher, CliSessionWatcher } from './clis/cli-module.js';
 import { findOnPath } from './find-on-path.js';
 import { describeHolders, findLockHolders, killHolder, selectKillTargets, type LockHolder } from './file-lock-holders.js';
 import { AGENT_MANAGER_HOME } from './constants.js';
@@ -291,7 +291,7 @@ interface LiveSession {
   /** A retried ACP request shares the original answer instead of opening another form. */
   elicitationResults: Map<string, Promise<AcpElicitationOutcome>>;
   asyncQuestions: Map<string, { question: CliAsyncQuestion; event: StampedEvent; timer: NodeJS.Timeout }>;
-  asyncQuestionWatcher: CliAsyncQuestionWatcher | null;
+  nativeWatcher: CliNativeWatcher | null;
   usageLimitsWatcher: CliSessionWatcher | null;
   /** 지금 턴이 끝나면 새 턴으로 보낼 프롬프트 — 비동기 질문의 답, 그리고 steering 을 못 하는 어댑터에 턴 중 온 프롬프트. */
   queuedPrompts: QueuedPrompt[];
@@ -339,6 +339,7 @@ interface LiveSession {
   runtimeLease: RuntimeLease | null;
   /** 이미 발행한 이미지(`<tool_call_id>:<ref>`) — 같은 tool 결과가 업데이트로 다시 와도 한 번만. */
   emittedImages: Set<string>;
+  imageViewIds: Set<string>;
   /** 이 프로세스의 cli-home(세션 전용 홈, 운영자 로그인이면 null). 진행 신호 3
    *  (cli-home 서브트리 mtime)의 스캔 루트다 — 없으면 그 신호만 건너뛴다. */
   cliHome: string | null;
@@ -1287,7 +1288,7 @@ export class AgentSessionRunner {
         pendingElicitations: new Map(),
         elicitationResults: new Map(),
         asyncQuestions: new Map(),
-        asyncQuestionWatcher: null,
+        nativeWatcher: null,
         usageLimitsWatcher: null,
         queuedPrompts: [],
         preSessionEvents: [],
@@ -1316,6 +1317,7 @@ export class AgentSessionRunner {
         lastOutputAtMs: null,
         lastAdapterOutputAtMs: null,
         emittedImages: new Set(),
+        imageViewIds: new Set(),
         closing: false,
         exited: false,
       };
@@ -1387,8 +1389,18 @@ export class AgentSessionRunner {
       }
       const key = this.#key(cli, live.sessionId);
       this.#live.set(key, live);
-      live.asyncQuestionWatcher = await this.#store.watchAsyncQuestions(cli, live.sessionId, (question) => {
+      live.nativeWatcher = await this.#store.watchNativeEvents(cli, live.sessionId, (question) => {
         if (live && !live.closing && !live.exited) this.#onAsyncQuestion(live, question);
+      }, (event) => {
+        if (!live || live.closing || live.exited) return;
+        if (event.type === 'image_view') {
+          this.#onEvent(live, {
+            type: 'tool_started', sessionId: live.sessionId, toolCallId: event.toolCallId,
+            title: 'View Image ' + event.path, kind: 'read', input: { path: event.path }, status: 'completed',
+          });
+        } else {
+          this.#emitImage(live, { data: event.base64, mimeType: event.mime, uri: '' }, live.turn?.turnId, event.toolCallId);
+        }
       }).catch(() => null);
       live.usageLimitsWatcher = await this.#store.watchUsageLimits(cli, live.sessionId, (limits) => {
         if (live && !live.closing && !live.exited) {
@@ -2153,11 +2165,12 @@ export class AgentSessionRunner {
         events.push({ type: 'usage', payload: usageEventPayload(fallbackUsage), turn_id: turnId });
       }
       events.push({ type: 'turn', payload: { phase: 'finished', stop_reason: response?.stopReason || 'end_turn' }, turn_id: turnId });
-      await live.asyncQuestionWatcher?.poll();
+      await live.nativeWatcher?.poll();
       await live.usageLimitsWatcher?.poll();
       this.#enqueue(live, events, { status: 'ready', last_error: null, reason: 'turn_finished' });
       await this.#store.touchAwbSession(live.cli, live.sessionId).catch(() => undefined);
     } catch (err: any) {
+      await live.nativeWatcher?.poll();
       await live.usageLimitsWatcher?.poll();
       this.#flushBuffers(live, turnId);
       const native = err?.code === 'acp_remote_error'
@@ -2498,6 +2511,13 @@ export class AgentSessionRunner {
         return;
       case 'tool_started':
       case 'child_started': {
+        // Codex delivers the completed read both via ACP and in its rollout.
+        const imageView = live.cli === 'codex' && event.type === 'tool_started' && /^view[ _]image(?: |$)/i.test(event.title);
+        if (imageView && event.toolCallId) {
+          if (live.imageViewIds.has(event.toolCallId)) return;
+          live.imageViewIds.add(event.toolCallId);
+          if (live.imageViewIds.size > 4096) live.imageViewIds.delete(live.imageViewIds.values().next().value!);
+        }
         const startupServer = event.type === 'tool_started' ? mcpStartupServerOf(event.toolCallId) : null;
         if (startupServer !== null) {
           // codex-acp 는 MCP 서버 연결을 `mcp_startup.<server>` 라는 한 번짜리 tool_call 로 알린다
@@ -2520,7 +2540,9 @@ export class AgentSessionRunner {
         const status = event.type === 'tool_started' && event.status ? event.status : undefined;
         this.#enqueue(live, [{
           type: 'tool_call',
-          payload: { tool_call_id: id, title: event.title, kind: event.kind, input: boundedValue(event.input), delegated: event.type === 'child_started' || undefined, ...(status ? { status } : {}) },
+          payload: { tool_call_id: id, title: event.title, kind: event.kind, input: boundedValue(event.input),
+            ...(imageView ? { image_source: 'rollout' } : {}),
+            delegated: event.type === 'child_started' || undefined, ...(status ? { status } : {}) },
           turn_id: turnId,
         }]);
         return;
@@ -2679,7 +2701,7 @@ export class AgentSessionRunner {
    */
   async #onElicitation(live: LiveSession, request: AcpElicitationRequest): Promise<AcpElicitationOutcome> {
     if (live.loading) return { action: 'cancel' };
-    if (live.asyncQuestionWatcher?.ownsElicitation?.(request)) return { action: 'cancel' };
+    if (live.nativeWatcher?.ownsElicitation?.(request)) return { action: 'cancel' };
     const turnId = live.turn?.turnId;
     this.#flushBuffers(live, turnId);
     const mode = request.mode === 'url' ? 'url' : 'form';
@@ -3125,8 +3147,8 @@ export class AgentSessionRunner {
   }
 
   #closeAsyncQuestions(live: LiveSession): void {
-    live.asyncQuestionWatcher?.close();
-    live.asyncQuestionWatcher = null;
+    live.nativeWatcher?.close();
+    live.nativeWatcher = null;
     live.usageLimitsWatcher?.close();
     live.usageLimitsWatcher = null;
     for (const [id, pending] of live.asyncQuestions) {

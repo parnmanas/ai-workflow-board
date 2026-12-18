@@ -169,6 +169,7 @@ export type TranscriptBlock =
   | { kind: 'reasoning'; key: string; seq: number; turnId: string; text: string }
   | {
       kind: 'tool';
+      localPreview?: string;
       key: string;
       seq: number;
       turnId: string;
@@ -415,6 +416,53 @@ export function tagImageSenders(blocks: TranscriptBlock[], explicitKeys?: Set<st
   }
 }
 
+// Codex can send a completed View Image card followed by part of the answer
+// before the rollout supplies the image. Keep the reply intact and the image
+// next to its own card, including when several reads run in parallel.
+function withViewImages(events: AgentSessionEventRecord[], previews: Map<string, string>): AgentSessionEventRecord[] {
+  const views = new Map<string, AgentSessionEventRecord>();
+  const images = new Map<AgentSessionEventRecord, AgentSessionEventRecord[]>();
+  const attached = new Set<AgentSessionEventRecord>();
+  for (const event of events) {
+    if (event.type !== 'tool_call' && event.type !== 'image') continue;
+    const p = event.payload;
+    const id = str(p?.tool_call_id);
+    if (!id) continue;
+    const key = (event.turn_id || '') + '\0' + id;
+    if (event.type === 'tool_call') {
+      if (/^view[ _]image(?: |$)/i.test(str(p.title))) views.set(key, event);
+    } else if (p.from !== 'user') {
+      const view = views.get(key);
+      if (!view) continue;
+      const group = images.get(view) ?? [];
+      group.push(event);
+      images.set(view, group);
+      attached.add(event);
+    }
+  }
+  if (!views.size) return events;
+  // Older codex-acp streams only a completed read and its absolute path.
+  // Never infer a path from prose or a failed request. New hosts use the
+  // exact bytes seen by Codex, even if the file has since changed.
+  for (const view of views.values()) {
+    const p = view.payload;
+    if (images.has(view) || p.image_source || p.kind !== 'read' || p.status !== 'completed') continue;
+    const path = str((p.input as { path?: unknown } | null)?.path);
+    if (p.title === 'View Image ' + path && /^(?:[a-z]:[\\/]|\/(?![\\/]))/i.test(path)
+        && /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(path) && !/[\x00-\x1f]/.test(path)) {
+      previews.set(view.id, path);
+    }
+  }
+  const ordered: AgentSessionEventRecord[] = [];
+  for (const event of events) {
+    if (attached.has(event)) continue;
+    ordered.push(event);
+    const group = images.get(event);
+    if (group) ordered.push(...group);
+  }
+  return ordered;
+}
+
 export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBlock[] {
   const blocks: TranscriptBlock[] = [];
   // A prompt sent while an answer streams has its own turn id. Its local echo
@@ -433,7 +481,8 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
   const explicitImageKeys = new Set<string>();
   /** 턴 → 그 턴의 usage 블록(마지막 값). 흐름에 끼우지 않고 끝에서 배치한다. */
   const usageByTurn = new Map<string, Extract<TranscriptBlock, { kind: 'usage' }>>();
-  for (const ev of events) {
+  const previews = new Map<string, string>();
+  for (const ev of withViewImages(events, previews)) {
     const p = ev.payload || {};
     const turnId = ev.turn_id || '';
     const last = blocks[blocks.length - 1];
@@ -514,6 +563,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
           turnId,
           toolCallId,
           title: str(p.title) || toolCallId || translate('tool'),
+          ...(previews.has(ev.id) ? { localPreview: previews.get(ev.id) } : {}),
           toolKind: str(p.kind),
           input: p.input,
           // codex-acp 의 `mcp_startup.<server>` 처럼 update 없이 처음부터 completed/failed 인 호출이 있다

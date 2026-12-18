@@ -27,7 +27,7 @@ import {
   isRecord,
   SESSION_ID_RE,
 } from './agent-session-history.js';
-import type { CliSessionInfoRead, CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionWatcher } from './clis/cli-module.js';
+import type { CliAsyncQuestion, CliNativeToolEvent, CliSessionInfoRead, CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionWatcher } from './clis/cli-module.js';
 import type { SessionUsage } from './session-usage.js';
 import type { SessionUsageLimits } from './session-usage-limits.js';
 import { cliSessions } from './clis/index.js';
@@ -409,10 +409,10 @@ export class AgentSessionStore {
     return bound.driver.findSessionFile(bound.ctx, await this.nativeSessionId(cli, sessionId));
   }
 
-  async watchAsyncQuestions(cli: string, sessionId: string, receive: (question: import('./clis/cli-module.js').CliAsyncQuestion) => void) {
+  async watchNativeEvents(cli: string, sessionId: string, receive: (question: CliAsyncQuestion) => void, tool: (event: CliNativeToolEvent) => void) {
     if (!SESSION_ID_RE.test(sessionId)) return null;
     const bound = this.#driverFor(cli);
-    return bound?.driver.watchAsyncQuestions?.(bound.ctx, await this.nativeSessionId(cli, sessionId), receive) ?? null;
+    return bound?.driver.watchNativeEvents?.(bound.ctx, await this.nativeSessionId(cli, sessionId), receive, tool) ?? null;
   }
 
   /** Latest native quota only, without loading the transcript or starting a process. */

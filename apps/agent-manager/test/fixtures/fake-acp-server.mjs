@@ -437,6 +437,24 @@ rl.on('line', (line) => {
           JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'first prompt' } }),
         ].join('\n') + '\n');
       }
+      if (process.env.FAKE_CODEX_LAZY && JSON.stringify(message.params.prompt).includes('VIEW_IMAGE_TEST')) {
+        const sessionId = message.params.sessionId;
+        const path = '/tmp/not-present.png';
+        const id = 'call-view';
+        const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+        // codex-acp 2.14 sends a single completed read with no image bytes.
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: {
+          sessionUpdate: 'tool_call', toolCallId: id, name: 'view_image', kind: 'read', title: 'View Image ' + path,
+          status: 'completed', rawInput: { path }, content: [{ type: 'content', content: { type: 'resource_link', name: path, uri: path } }],
+        } } });
+        appendFileSync(lazyRollout(sessionId), [
+          { type: 'response_item', payload: { type: 'function_call', name: 'view_image', arguments: JSON.stringify({ path }), call_id: id } },
+          { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id, path } } },
+          { type: 'response_item', payload: { type: 'function_call_output', call_id: id, output: [{ type: 'input_image', image_url: image }] } },
+        ].map(row => JSON.stringify(row)).join('\n') + '\n');
+        result(message.id, { stopReason: 'end_turn' });
+        break;
+      }
       if (process.env.FAKE_ACP_CLAUDE_REGISTRY) {
         const dir = process.env.FAKE_ACP_CLAUDE_REGISTRY;
         const { sessionId } = JSON.parse(readFileSync(join(dir, `${process.pid}.json`), 'utf8'));

@@ -619,3 +619,25 @@ test('session info: the newest recorded model, effort and mode per field, read f
   assert.deepEqual(await store.readSessionInfo('claude', 'dddddddd-0000-4000-8000-000000000000'), { session: null, settings: null });
   assert.deepEqual(await store.readSessionInfo('claude', '../escape'), { session: null, settings: null });
 });
+
+test('Codex code mode preserves the nested ImageView card and associates the outer exec image once', async t => {
+  const home = await seedHome(t);
+  const view = { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id: 'exec-child', path: 'file:///tmp/view.png' } } };
+  await seedCodexImages(home, [
+    { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'outer', input: 'image(...)' } },
+    view, view,
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'outer', output: [
+      { type: 'input_text', text: 'Read screenshot' }, { type: 'input_image', image_url: 'data:image/png;base64,' + PNG_1x1 },
+    ] } },
+  ]);
+  const store = new AgentSessionStore(home);
+  store.setImageSink(async () => ({ ref: 'preview', size: 75 }));
+  const { events } = await store.readHistory('codex', CODEX_ID);
+  assert.deepEqual(events.map(e => [e.type, e.payload.tool_call_id]), [
+    ['tool_call', 'outer'], ['tool_call', 'exec-child'], ['tool_update', 'outer'], ['image', 'exec-child'],
+  ]);
+  assert.equal(events[1].payload.status, 'completed');
+  assert.match(events[1].payload.title, /View Image .*view.png/);
+  assert.equal(events[2].payload.output[0].text, 'Read screenshot');
+  assert.equal(events[3].payload.image_ref, 'preview');
+});
