@@ -5,7 +5,7 @@ import { err, ok } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import type { ToolContext } from './context';
 
-const SESSION_TOOL_AUTH = 'Requires a full-scope Host key or an account app with awb.manage and an owner with agent_sessions.use. Only sessions on the selected account’s Hosts are available.';
+const SESSION_TOOL_AUTH = 'Same account only. Requires owner agent_sessions.use and a full Host key or awb.manage app.';
 const SESSION_READ_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 async function directory(ctx: ToolContext, run: (svc: NonNullable<ToolContext['sessionDirectoryService']>) => Promise<unknown>) {
@@ -18,25 +18,23 @@ async function directory(ctx: ToolContext, run: (svc: NonNullable<ToolContext['s
 }
 
 const SESSION_CREDENTIAL_ARG = z.string().trim().min(1).max(256).optional()
-  .describe('Credential ID or exact, unique name for this session only. See get_session_info.credential_candidates. Operators need a user-started turn. Never supply a key or token.');
+  .describe('ID or unique exact name from get_session_info.credential_candidates. Never send secrets. Operators need a user-started turn.');
 const SESSION_MODEL_ARG = z.string().trim().min(1).max(120).optional()
-  .describe('Model value or display name from the session\'s choices, e.g. "fable" or "Fable 5.2".');
+  .describe('Offered model value or display name.');
 const SESSION_EFFORT_ARG = z.string().trim().min(1).max(40).optional()
-  .describe('Effort value or display name from the session\'s choices, e.g. "high" or "max".');
+  .describe('Offered effort value or name, e.g. "high".');
 
 export function registerSessionMessageTools(server: McpServer, ctx: ToolContext): void {
   server.tool(
     'list_session_hosts',
-    'List the Runtime Hosts of your account for native CLI sessions: manager_id, name, online, session CLIs, last_seen_at, and registered project folders. ' +
-    `Use the manager_id with list_session_folders, list_sessions, open_session or send_session_message. ${SESSION_TOOL_AUTH} Read-only.`,
+    `List Runtime Hosts with manager_id for session tools, name, online status, CLIs, last_seen_at and project folders. ${SESSION_TOOL_AUTH}`,
     {},
     SESSION_READ_ANNOTATIONS,
     async (_args, extra) => directory(ctx, svc => svc.listHosts(getCallerAgent(extra))),
   );
   server.tool(
     'list_session_folders',
-    'List working folders that have native CLI sessions, plus registered project folders, per Host: path, project, session count, running count, CLIs, last_used_at. ' +
-    `Pass a path to list_sessions (cwd) or open_session (cwd). Asks each connected Host; offline Hosts are skipped. ${SESSION_TOOL_AUTH} Read-only.`,
+    `List session and project folders on connected Hosts with session counts, CLIs and last_used_at. Use paths as cwd in list_sessions or open_session. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('One Host; default: every connected Host of your account.'),
       cli: z.string().trim().min(1).max(40).optional().describe('One CLI, e.g. codex or claude.'),
@@ -46,10 +44,8 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'list_sessions',
-    'Find native CLI sessions (including ones started in a terminal) on connected Hosts, newest first: address (manager_id, cli, session_id), title, cwd, created_at, last_used_at, status, model, effort, mode, context_tokens, opened_in_awb. ' +
-    'Status is the live process state, or not_running/idle. model/effort/mode come from the running process or AWB launch settings; details=true also reads them from each session\'s native record. ' +
-    'context_tokens is the input size of the session\'s latest model call (tokens now in its context); omitted when unknown. ' +
-    `send_session_message opens a listed session that is not running. Use get_session_info for one session. ${SESSION_TOOL_AUTH} Read-only.`,
+    'Find CLI sessions including terminal sessions on connected Hosts, newest first. Returns manager_id, cli, session_id, title, cwd, timestamps, status, opened_in_awb, model, effort, mode and context_tokens (latest input size if known). ' +
+    `Settings come from live or saved state. Use details for native records or get_session_info for one session. send_session_message can reopen stopped sessions. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('One Host; default: every connected Host.'),
       cli: z.string().trim().min(1).max(40).optional().describe('One CLI, e.g. codex or claude.'),
@@ -67,10 +63,8 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'get_session_info',
-    'Describe one native CLI session: Host, CLI, title, cwd, created_at, last_used_at, status, ' +
-    'context_tokens (input size of its latest model call; omitted when unknown), model/effort/mode with their source ' +
-    '(live process, native record of the last turn, or AWB launch setting), the raw native record (CLI version, git branch, sandbox), ' +
-    `and AWB state (first opened in AWB, selected credential, launch config) and compatible credential_candidates (ID, name, provider and scope only). Does not read the transcript or take over the session. ${SESSION_TOOL_AUTH}`,
+    'Read session metadata without opening the transcript or taking control. Includes status, cwd, timestamps, context_tokens, model/effort/mode and source, native and launch settings, ' +
+    `awb.credential and compatible credential_candidates (ID, name, provider, scope only). ${SESSION_TOOL_AUTH}`,
     {
       session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).describe('Native session ID.'),
       manager_id: z.string().uuid().optional().describe('Host UUID; needed when the ID is not unique.'),
@@ -81,7 +75,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'open_session',
-    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; credential, model and effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators may open sessions too; what they may send is decided by send_session_message. ${SESSION_TOOL_AUTH}`,
+    `Create a CLI session with cwd or resume by session_id. Override saved credential, model or effort for this session only. Returns address and UI path. Use send_session_message separately. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('Target Host UUID from list_session_hosts. Required for account apps; defaults to the calling Host for native callers.'),
       cli: z.string().trim().min(1).max(40).describe('Installed session CLI, e.g. codex or claude.'),
@@ -103,7 +97,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'update_session_settings',
-    `Change a native CLI session's credential, model or reasoning effort, for that session only (saved defaults stay). Same path as the session screen; a stopped session is started to apply it. Values match the offered choices by value or display name; an unknown value returns the choices. Changing the login reopens an idle session. Cannot change permission mode or prompts. ${SESSION_TOOL_AUTH}`,
+    `Change credential, model or effort for one session. Starts stopped sessions. Login changes require an idle session and reopen it. Unknown values return choices. Defaults, permissions and prompts stay unchanged. ${SESSION_TOOL_AUTH}`,
     {
       session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).describe('Native session ID.'),
       cli: z.string().trim().min(1).max(40).describe('CLI of the session, e.g. claude or codex.'),
