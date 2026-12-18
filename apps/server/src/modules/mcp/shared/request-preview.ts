@@ -7,6 +7,9 @@ export function mcpRequestPreview(body: any, accountApp = false): string | undef
     if (accountApp && value?.method === 'tools/call') {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params?.name, arguments: '[app arguments omitted]' } };
     }
+    if (value?.method === 'tools/call' && value.params?.name === 'create_library_item') {
+      return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[library upload omitted]' } };
+    }
     if (value?.method === 'tools/call' && value.params?.name === 'send_session_message') {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[session message omitted]' } };
     }

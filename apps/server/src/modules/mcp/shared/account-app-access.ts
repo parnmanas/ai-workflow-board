@@ -50,6 +50,8 @@ function permissionFor(domain: string, name: string): Permission | null | undefi
   if (domain === 'business' || domain.startsWith('business-')) return P.MANAGE_BUSINESS;
   // docs/inventory.md — 조회는 계정 접근만, 쓰기는 inventory.manage.
   if (domain === 'inventory') return /^(get|list|lookup)_/.test(name) ? null : P.MANAGE_INVENTORY;
+  // Library follows the signed-in owner's access, including the uploader/admin check on deletion.
+  if (domain === 'library') return null;
   // docs/reports.md — 앱 연결은 읽기만 한다(소유자 본인의 위임). 제출 · 실패는 실행을 받은 에이전트 세션만 한다.
   if (domain === 'report') return /^(get|list)_/.test(name) ? null : undefined;
   if (domain === 'comment' || domain === 'archive' || domain.startsWith('ticket-')) {

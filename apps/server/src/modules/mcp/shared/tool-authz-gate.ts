@@ -385,6 +385,13 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   return_inventory_unit: 'full',
   reserve_inventory: 'full',
   update_inventory_reservation: 'full',
+  // Library: bind Host or delegated app to the active owner. Publishing and deleting require full scope.
+  list_library_items: 'caller',
+  get_library_item: 'caller',
+  get_latest_library_app: 'caller',
+  download_library_file: 'caller',
+  create_library_item: 'full',
+  delete_library_item: 'full',
   // Health(docs/wellness.md) — 읽기 도구뿐이다. 핸들러(shared/wellness-access.ts)가 DB-backed 키 · 키의 계정 ·
   // 활성 소유자를 직접 확인하고, 외부 앱 연결(OAuth)은 account-app-access.ts 의 기본 거부로 닿지 못한다.
   get_wellness_summary: 'caller',
@@ -606,7 +613,7 @@ export function installToolAuthzGate(server: McpServer, dataSource: DataSource, 
       }
       // Session and business handlers also authenticate delegated owners. Other
       // full-tier handlers retain their native Host identity requirements.
-      const accountHandler = domain === 'session-message' || domain === 'voice-phone' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment' || domain === 'inventory';
+      const accountHandler = domain === 'session-message' || domain === 'voice-phone' || domain === 'business' || domain.startsWith('business-') || domain === 'deployment' || domain === 'inventory' || domain === 'library';
       const gateError = tier && !(tier === 'full' && accountApp && accountHandler) ? await checkAuthzTier(tier, dataSource, caller) : null;
       if (gateError) return err(gateError);
       const ownershipError = await checkToolOwnership(dataSource, caller, name, input || {});

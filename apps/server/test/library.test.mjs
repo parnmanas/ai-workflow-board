@@ -1,7 +1,7 @@
 // 자료실(LibraryItem) — 파일 바이트는 Resource에, 겉장은 여기.
 //
 // 고정하는 것:
-//   1. 목록·생성·최신·삭제는 전부 계정 멤버십으로 막힌다 — 멤버가 아니면 403.
+//   1. 로그인과 계정 접근은 AuthGuard가 검사한다. 여기서는 통과한 호출을 검사한다.
 //   2. 생성은 같은 계정의 업로드된 파일에만 묶인다. 남의 파일을 갖다 붙이면 400.
 //   3. kind 생략 시 .apk는 'app'이다. latest는 그 계정의 가장 최근 app 하나.
 //   4. 목록·생성 응답에 file_data는 절대 안 싣는다(크기만). 다운로드는 /raw?download=1.
@@ -16,6 +16,7 @@ import { DataSource } from 'typeorm';
 import { LibraryItem } from '../dist/entities/LibraryItem.js';
 import { Resource } from '../dist/entities/Resource.js';
 import { LibraryController } from '../dist/modules/library/library.controller.js';
+import { LibraryService } from '../dist/modules/library/library.service.js';
 
 function response() {
   return {
@@ -61,7 +62,7 @@ describe('Library (자료실)', () => {
     await dataSource.initialize();
     libRepo = dataSource.getRepository(LibraryItem);
     resRepo = dataSource.getRepository(Resource);
-    controller = new LibraryController(libRepo, resRepo);
+    controller = new LibraryController(new LibraryService(dataSource));
   });
 
   after(async () => {
@@ -112,6 +113,19 @@ describe('Library (자료실)', () => {
       gone,
     );
     assert.equal(gone.statusCode, 400);
+  });
+
+  it('자료 등록이 실패하면 같은 트랜잭션에서 올린 파일도 남지 않는다', async () => {
+    const service = new LibraryService(dataSource);
+    const file = { file_name: 'rollback.txt', file_mimetype: 'text/plain', file_data: 'YQ==' };
+    await dataSource.query(`CREATE TRIGGER reject_library BEFORE INSERT ON library_items
+      BEGIN SELECT RAISE(ABORT, 'forced library failure'); END`);
+    try {
+      await assert.rejects(service.create('ws-a', memberReq.currentUser, { title: 'Rollback' }, file), /forced library failure/);
+      assert.equal(await resRepo.countBy({ file_name: file.file_name }), 0);
+    } finally {
+      await dataSource.query('DROP TRIGGER reject_library');
+    }
   });
 
   it('latest는 가장 최근 app 하나 — 없으면 404', async () => {

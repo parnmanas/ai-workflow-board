@@ -344,6 +344,13 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   return_inventory_unit: 'non-ticket',
   reserve_inventory: 'non-ticket',
   update_inventory_reservation: 'non-ticket',
+  // Library — account files and installable apps.
+  list_library_items: 'read',
+  get_library_item: 'read',
+  get_latest_library_app: 'read',
+  download_library_file: 'read',
+  create_library_item: 'non-ticket',
+  delete_library_item: 'non-ticket',
   // Health (docs/wellness.md) — read-only summaries of connected health apps; never a Ticket.
   get_wellness_summary: 'read',
   get_wellness_trends: 'read',
