@@ -63,7 +63,8 @@ async function fileMeta(root: string, parts: string[]) {
 
 export type CleanupRoots = { manager: string; store: AgentSessionStore; databases: Record<DbCli, string> };
 export function originalPath(roots: CleanupRoots, row: SessionFiles, parts: string[]) {
-  if (!validSessionPath(row.cli, row.session_id, parts)) throw new Error('Invalid session path');
+  const fileId = row.cli === 'codex' && parts[0] === 'sessions' ? row.index?.codex_thread_id ?? row.session_id : row.session_id;
+  if (!validSessionPath(row.cli, fileId, parts)) throw new Error('Invalid session path');
   return checkedPath(parts[0] === 'session-images' ? roots.manager :
     row.cli === 'claude' ? roots.store.claudeHome : roots.store.codexHome, parts);
 }
@@ -76,7 +77,9 @@ export async function inventory(roots: CleanupRoots, skip: (reason: string) => v
     if (!map.has(key)) map.set(key, { cli, session_id: id, title: '', used: 0, files: [] });
     return map.get(key)!;
   };
+  const codexAddresses = new Map<string, string>();
   for (const row of await store.cleanupIndex()) {
+    if (row.cli === 'codex' && row.codex_thread_id) codexAddresses.set(row.codex_thread_id, row.session_id);
     if (!validId(row.session_id) || !['codex','claude','opencode','hermes'].includes(row.cli)) continue;
     const session = entry(row.cli, row.session_id);
     if (session.index) session.blocked = 'ambiguous';
@@ -101,7 +104,7 @@ export async function inventory(roots: CleanupRoots, skip: (reason: string) => v
       }
       const id = cli === 'codex' ? rollout.exec(name)?.[1] : name.endsWith('.jsonl') ? name.slice(0,-6) : null;
       if (!id || !validSessionPath(cli, id, next)) continue;
-      const row = entry(cli, id);
+      const row = entry(cli, cli === 'codex' ? codexAddresses.get(id) ?? id : id);
       if (row.files.length) row.blocked = 'ambiguous';
       try {
         const file = await fileMeta(home, next);
@@ -168,7 +171,7 @@ export async function externalSessions({ store, manager }: CleanupRoots, candida
           } catch { /* stale registration */ }
         } else if (cli === 'codex' && process.platform === 'win32' && d.name.endsWith('.lock')) {
           const id = d.name.slice(0, -5);
-          if (!candidates.some(c => c.session_id === id)) continue;
+          if (!candidates.some(c => c.session_id === id || c.index?.codex_thread_id === id)) continue;
           let failed = false;
           const holders = await findLockHolders(join(dir, d.name), { log: () => { failed = true; } });
           if (failed || holders.length) active.add(id);
@@ -194,6 +197,9 @@ export async function externalSessions({ store, manager }: CleanupRoots, candida
         .then(r => r.stdout).catch(e => { if (e.code === 1 && !e.stderr) return e.stdout || ''; throw e; });
     }
     for (const match of output.matchAll(new RegExp('(' + uuid + ')\\.(?:jsonl|lock)', 'ig'))) active.add(match[1]);
+  }
+  for (const row of candidates) {
+    if (row.cli === 'codex' && row.index?.codex_thread_id && active.has(row.index.codex_thread_id)) active.add(row.session_id);
   }
   return active;
 }

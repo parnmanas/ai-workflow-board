@@ -65,6 +65,10 @@ export interface HistoryResult {
 }
 
 export interface AwbSessionIndexEntry {
+  /** Codex assigns a thread before persisting a rollout. Only a positively
+   * identified, never-prompted AWB thread may be replaced on failed load. */
+  codex_unprompted?: true;
+  codex_thread_id?: string;
   cli: string;
   session_id: string;
   cwd: string;
@@ -310,6 +314,53 @@ export class AgentSessionStore {
     };
   }
 
+  /** Keep the AWB address stable when Codex replaced an empty, unpersisted thread.
+   * A mapped native id must never also be addressable as a second AWB session. */
+  async nativeSessionId(cli: string, sessionId: string, index?: AwbSessionIndexEntry[]): Promise<string> {
+    if (cli !== 'codex') return sessionId;
+    const rows = index ?? await this.#readIndex();
+    if (rows.some(r => r.cli === cli && r.codex_thread_id === sessionId)) {
+      throw Object.assign(new Error('Use the original AWB session address.'), { code: 'not_found' });
+    }
+    const id = rows.find(r => r.cli === cli && r.session_id === sessionId)?.codex_thread_id;
+    if (!id) return sessionId;
+    if (!SESSION_ID_RE.test(id)) throw new Error('Invalid Codex thread ID');
+    return id;
+  }
+
+  async canReplaceCodexThread(sessionId: string, threadId: string): Promise<boolean> {
+    const row = (await this.#readIndex()).find(r => r.cli === 'codex' && r.session_id === sessionId);
+    return row?.codex_unprompted === true && (row.codex_thread_id ?? sessionId) === threadId
+      && !(await this.findSessionFile('codex', sessionId));
+  }
+
+  async replaceCodexThread(sessionId: string, previous: string, next: string) {
+    if (!next || !SESSION_ID_RE.test(next)) throw new Error('Missing replacement thread ID');
+    await this.#updateIndex(rows => {
+      const row = rows.find(r => r.cli === 'codex' && r.session_id === sessionId);
+      if (!row?.codex_unprompted || (row.codex_thread_id ?? sessionId) !== previous ||
+          rows.some(r => r !== row && r.cli === 'codex' && (r.session_id === next || r.codex_thread_id === next))) {
+        throw new Error('Codex thread changed during restart');
+      }
+      if (next !== sessionId) row.codex_thread_id = next;
+      else delete row.codex_thread_id;
+      row.updated_at = new Date().toISOString();
+      return true;
+    });
+  }
+
+  /** Clear the marker durably before the first possible prompt, even if the CLI then crashes. */
+  async markCodexPrompted(sessionId: string, threadId: string) {
+    await this.#updateIndex(rows => {
+      const row = rows.find(r => r.cli === 'codex' && r.session_id === sessionId);
+      if (!row && sessionId === threadId) return false;
+      if (!row || (row.codex_thread_id ?? sessionId) !== threadId) throw new Error('Codex thread binding unavailable');
+      if (!row.codex_unprompted) return false;
+      delete row.codex_unprompted;
+      return true;
+    });
+  }
+
   // ─── 목록 ───────────────────────────────────────────────────────────────
 
   async listSessions(cli: string): Promise<SessionSummary[]> {
@@ -326,7 +377,11 @@ export class AgentSessionStore {
       }
     }
     const byId = new Map<string, SessionSummary>();
-    for (const s of scanned) byId.set(s.session_id, s);
+    const addresses = new Map(indexed.filter(e => cli === 'codex' && e.codex_thread_id).map(e => [e.codex_thread_id, e.session_id]));
+    for (const s of scanned) {
+      const id = addresses.get(s.session_id) ?? s.session_id;
+      byId.set(id, { ...s, session_id: id });
+    }
     for (const e of indexed) {
       const existing = byId.get(e.session_id);
       if (existing) {
@@ -351,13 +406,13 @@ export class AgentSessionStore {
     if (!SESSION_ID_RE.test(sessionId)) return null;
     const bound = this.#driverFor(cli);
     if (!bound?.driver.findSessionFile) return null;
-    return bound.driver.findSessionFile(bound.ctx, sessionId);
+    return bound.driver.findSessionFile(bound.ctx, await this.nativeSessionId(cli, sessionId));
   }
 
   async watchAsyncQuestions(cli: string, sessionId: string, receive: (question: import('./clis/cli-module.js').CliAsyncQuestion) => void) {
     if (!SESSION_ID_RE.test(sessionId)) return null;
     const bound = this.#driverFor(cli);
-    return bound?.driver.watchAsyncQuestions?.(bound.ctx, sessionId, receive) ?? null;
+    return bound?.driver.watchAsyncQuestions?.(bound.ctx, await this.nativeSessionId(cli, sessionId), receive) ?? null;
   }
 
   /** Latest native quota only, without loading the transcript or starting a process. */
@@ -365,7 +420,7 @@ export class AgentSessionStore {
     if (!SESSION_ID_RE.test(sessionId)) return [];
     const bound = this.#driverFor(cli);
     if (!bound?.driver.readLatestUsageLimits) return [];
-    return bound.driver.readLatestUsageLimits(bound.ctx, sessionId);
+    return bound.driver.readLatestUsageLimits(bound.ctx, await this.nativeSessionId(cli, sessionId));
   }
 
   /** Quota collection never starts a CLI or makes a provider request. */
@@ -374,13 +429,14 @@ export class AgentSessionStore {
     const bound = this.#driverFor(cli);
     const read = bound?.driver.readLatestUsageLimits;
     if (!bound || !read) return null;
+    const nativeId = await this.nativeSessionId(cli, sessionId);
     let closed = false;
     let inFlight: Promise<void> | null = null;
     const seen = new Map<string, string>();
     const poll = (): Promise<void> => {
       if (closed) return Promise.resolve();
       if (inFlight) return inFlight;
-      inFlight = read(bound.ctx, sessionId).then((snapshots) => {
+      inFlight = read(bound.ctx, nativeId).then((snapshots) => {
         if (closed) return;
         for (const limits of snapshots) {
           const fingerprint = JSON.stringify(limits);
@@ -408,7 +464,7 @@ export class AgentSessionStore {
     const bound = this.#driverFor(cli);
     if (!bound?.driver.readLatestUsage) return null;
     try {
-      return await bound.driver.readLatestUsage(bound.ctx, sessionId);
+      return await bound.driver.readLatestUsage(bound.ctx, await this.nativeSessionId(cli, sessionId));
     } catch {
       return null;
     }
@@ -425,7 +481,7 @@ export class AgentSessionStore {
     const bound = this.#driverFor(cli);
     if (!bound?.driver.readContextTokens) return undefined;
     try {
-      return (await bound.driver.readContextTokens(bound.ctx, sessionId)) ?? undefined;
+      return (await bound.driver.readContextTokens(bound.ctx, await this.nativeSessionId(cli, sessionId))) ?? undefined;
     } catch {
       return undefined;
     }
@@ -438,7 +494,7 @@ export class AgentSessionStore {
     const bound = this.#driverFor(cli);
     if (!bound?.driver.readTurnFailure) return null;
     try {
-      return await bound.driver.readTurnFailure(bound.ctx, sessionId, startedAt);
+      return await bound.driver.readTurnFailure(bound.ctx, await this.nativeSessionId(cli, sessionId), startedAt);
     } catch {
       return null; // Diagnostics must never replace the original failure.
     }
@@ -450,14 +506,16 @@ export class AgentSessionStore {
    */
   async readSessionInfo(cli: string, sessionId: string): Promise<{ session: SessionSummary | null; settings: CliSessionRecordSettings | null }> {
     if (!SESSION_ID_RE.test(sessionId)) return { session: null, settings: null };
-    const indexEntry = (await this.#readIndex()).find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
+    const index = await this.#readIndex();
+    const indexEntry = index.find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
+    const nativeId = await this.nativeSessionId(cli, sessionId, index);
     const fromIndex: SessionSummary | null = indexEntry
       ? { cli, session_id: sessionId, cwd: indexEntry.cwd, title: indexEntry.title, created_at: indexEntry.created_at, updated_at: indexEntry.updated_at, source: 'awb' }
       : null;
     const bound = this.#driverFor(cli);
     let read: CliSessionInfoRead | null = null;
     try {
-      read = bound?.driver.readSessionInfo ? await bound.driver.readSessionInfo(bound.ctx, sessionId) : null;
+      read = bound?.driver.readSessionInfo ? await bound.driver.readSessionInfo(bound.ctx, nativeId) : null;
     } catch {
       read = null;
     }
@@ -465,7 +523,7 @@ export class AgentSessionStore {
     return {
       // listSessions 와 같은 합치기 — AWB 가 만든 세션은 인덱스 제목(사용자 지정)이 이긴다.
       session: indexEntry
-        ? { ...read.summary, cli, source: 'awb', title: indexEntry.title || read.summary.title,
+        ? { ...read.summary, session_id: sessionId, cli, source: 'awb', title: indexEntry.title || read.summary.title,
           updated_at: Date.parse(indexEntry.updated_at) > Date.parse(read.summary.updated_at) ? indexEntry.updated_at : read.summary.updated_at }
         : { ...read.summary, cli },
       settings: read.settings,
@@ -473,7 +531,9 @@ export class AgentSessionStore {
   }
 
   async readHistory(cli: string, sessionId: string): Promise<HistoryResult> {
-    const indexEntry = (await this.#readIndex()).find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
+    const index = await this.#readIndex();
+    const indexEntry = index.find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
+    const nativeId = await this.nativeSessionId(cli, sessionId, index);
     const fromIndexOnly: HistoryResult = {
       session: indexEntry
         ? { cli, session_id: sessionId, cwd: indexEntry.cwd, title: indexEntry.title, created_at: indexEntry.created_at, updated_at: indexEntry.updated_at, source: 'awb' }
@@ -488,7 +548,11 @@ export class AgentSessionStore {
     if (!bound) return fromIndexOnly;
     let read;
     try {
-      read = await bound.driver.readHistory(bound.ctx, sessionId, indexEntry);
+      const sink = bound.ctx.storeImage;
+      const ctx: CliSessionStoreContext = sink && nativeId !== sessionId
+        ? { ...bound.ctx, storeImage: (_, image) => sink(sessionId, image) }
+        : bound.ctx;
+      read = await bound.driver.readHistory(ctx, nativeId, indexEntry);
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'history_read_failed') throw err;
       read = null;
@@ -527,7 +591,7 @@ export class AgentSessionStore {
       const now = new Date().toISOString();
       const idx = index.findIndex((e) => e.cli === entry.cli && e.session_id === entry.session_id);
       if (idx === -1) {
-        index.push({ ...entry, created_at: now, updated_at: now });
+        index.push({ ...entry, created_at: now, updated_at: now, ...(entry.cli === 'codex' ? { codex_unprompted: true } : {}) });
       } else {
         index[idx] = { ...index[idx], cwd: entry.cwd || index[idx].cwd, title: entry.title || index[idx].title, updated_at: now };
       }
@@ -609,7 +673,9 @@ export class AgentSessionStore {
     await mkdir(join(this.indexPath, '..'), { recursive: true });
     const temporary = `${this.indexPath}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify({ version: 1, sessions: trim ? entries.slice(-500) : entries }, null, 2), { mode: 0o600 });
+      // Losing a thread mapping would expose its rollout at a second address.
+      const sessions = trim ? entries.filter((row, i) => i >= entries.length - 500 || row.codex_thread_id || row.codex_unprompted) : entries;
+      await writeFile(temporary, JSON.stringify({ version: 1, sessions }, null, 2), { mode: 0o600 });
       await rename(temporary, this.indexPath);
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined);

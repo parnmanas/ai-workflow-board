@@ -79,7 +79,7 @@ Host의 작업 폴더 `cwd`를 지정한다. 기존 세션은 `cwd` 대신 네�
 `title`은 새 세션의 선택적 제목이다.
 
 ```json
-{ "cli": "codex", "cwd": "/mnt/data/repositories/ai-workflow-board", "title": "작업 세션" }
+{ "cli": "codex", "cwd": "/mnt/data/repositories/ai-workflow-board", "credential": "Codex.Auth.Parn", "title": "작업 세션" }
 ```
 
 반환값은 `manager_id`, `cli`, `session_id`, `status`, `cwd`, `title`과 화면 경로 `path`다.
@@ -89,11 +89,30 @@ operator의 작업 전달은 기존 `propose_session_prompt` 승인 절차를 �
 DB에 등록된 full-scope Host MCP 키와 Account 소유자의 `agent_sessions.use` 권한이 필요하다.
 read-only·runtime·환경 키는 세션을 열 수 없다. 호출 때마다 Host의 현재 소유 Account와
 소유자 상태·권한을 확인하며, 다른 Account의 세션이나 다른 사용자가 운전 중인 세션은 거절한다.
-새 세션은 저장된 CLI 설정·credential을, 재연결은 기존 실행 snapshot을 사용한다.
-도구는 프롬프트를 함께 전송하거나 권한 모드·credential을 덮어쓰거나 잠긴 CLI를 강제로 인수하지 않는다.
+`credential`을 생략하면 새 세션은 저장된 CLI 설정을, 재연결은 기존 실행 설정을 사용한다.
+지정하면 **그 세션에만** 선택한 로그인을 고정한다. 계정과 호스트의 기본 로그인은 유지된다.
+세션을 열 때 프롬프트 전송, 권한 모드 변경, 잠긴 CLI의 강제 인수는 지원하지 않는다.
 `model`·`effort`를 주면 연 뒤 그 세션에만 적용한다(아래 `update_session_settings`와 같다). 값이 거절돼도
 열린 세션의 주소는 돌려주고 `settings_error`에 이유를 싣는다. 적용하면 `settings`에 고른 값을 싣는다.
 full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버에서 제공한다.
+
+## MCP에서 세션 로그인 바꾸기
+
+`open_session`과 `update_session_settings`의 `credential`에는 호환되는 인증의 ID나 정확한 이름을 쓴다.
+`get_session_info`의 `credential_candidates`에는 소유 계정과 global 범위에서 이 CLI와 호환되는
+후보의 ID·이름·provider·범위만 나온다. 현재 선택은 `awb.credential`에서 확인한다.
+이름이 겹치면 ID를 사용한다. API 키나 토큰을 인자로 보내지 않는다.
+
+```json
+{ "cli": "codex", "session_id": "…", "credential": "Codex.Auth.Parn", "effort": "high" }
+```
+
+기존 세션은 화면과 같이 실행 설정의 변경 여부와 backend 호환성을 확인한다. 실행 중인 턴이나
+승인·답 대기가 끝나면 바꿀 수 있다. 로그인 변경으로 매니저가 프로세스를 다시 열며, 함께 지정한
+모델과 effort는 새 로그인으로 연 뒤 확인한다. 로그인 변경 후 모델이나 effort를 거절하면
+`applied`에 로그인 변경을, `settings_error`에 거절 사유를 담는다. 재개에 실패하면 오류를 반환한다.
+등록된 operator는 사용자가 시작한 턴에만 로그인을 지정할 수 있다. 권한을 묻지 않는 모드에서도
+작업 보고나 연결 앱의 메시지가 시작한 턴은 `not_user_turn`으로 거절한다.
 
 ## MCP에서 세션의 모델·effort 바꾸기
 
@@ -113,9 +132,9 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
   바꾸지 않는다. 반환값의 `applied`가 실제로 고른 value·표시 이름이다.
 - 화면에서 고른 값은 그 Host×CLI 의 새 세션 기본값으로도 기억되지만, 에이전트가 바꾼 값은 그 세션의 실행
   snapshot에만 남는다 — 사람이 저장한 기본값을 에이전트가 바꾸지 않는다.
-- 권한 모드(category `mode`)·credential·프롬프트는 이 도구로 바꿀 수 없다. 경계는 `open_session`과 같다: full-scope
-  Host 키와 소유자 권한, 같은 Account의 Host, 다른 사용자가 운전 중인 세션 거절.
-- operator도 쓸 수 있다(프롬프트 전달과 달리 승인 절차가 없다 — 사람의 승인을 대신하는 일이 아니다).
+- 권한 모드(category `mode`)와 프롬프트는 이 도구로 바꿀 수 없다. `open_session`과 같이 full-scope
+  Host 키와 소유자 권한을 확인한다. 다른 계정의 호스트나 다른 사용자가 운전 중인 세션은 거절한다.
+- operator도 모델·effort만 바꿀 때는 사용자 턴 확인 없이 쓸 수 있다.
 
 ## MCP에서 세션 찾기
 
@@ -219,6 +238,12 @@ Codex의 위임된 subagent rollout은 부모가 제어하므로 독립 세션 �
 목록은 일반 세션과 독립 fork를 유지하며, 하위 세션의 원본 기록은 그대로 읽을 수 있다.
 Codex v2가 하위 세션 단독 재개를 거절하면 부모 세션에서 이어서 작업한다.
 
+Codex는 첫 프롬프트를 받기 전까지 rollout을 만들지 않을 수 있다. 매니저는 새로 만든 세션을
+로컬 인덱스에 미사용으로 표시하고 첫 프롬프트를 전달하기 전에 표시를 지운다. 미사용 세션을 다시
+열 때 해당 스레드의 rollout이 없다는 오류가 나오고 실제 파일도 없으면 새 스레드를 받아 원래 AWB
+주소와 연결한다. 목록, 기록, MCP, 고정 및 휴지통은 원래 주소를 쓴다. 이전 매니저가 만든 기록처럼
+미사용 여부를 모르는 경우나 이미 프롬프트를 보낸 경우에는 빈 대화로 교체하지 않는다.
+
 전사는 계속 CLI가 보관한다. AWB DB의 `AgentSessionExecution`은
 `(manager_id, cli, session_id)`별 소유 `account_id`, `credential_id`,
 `config_defaults`, `runtime_profile`만 저장한다. 새 독립 세션은 기본 접근 계정을
@@ -266,7 +291,7 @@ Git workflow는 기존 작업 디렉터리를 복원하는 계약상 재시작�
 그러면 서버는 Host 기본값 대신 그 세션의 `AgentSessionExecution`(credential·backend·`config_defaults`)에서 시작한다.
 폼에서 바꾼 값(`config_overrides`)은 그 위에 덮어쓴다. 그 세션이 AWB에서 열린 적이 없으면 Host 기본값으로 시작한다.
 여기서 고른 다른 credential은 `credential_id`로 새 세션에만 고정한다(`credential_override`). Host 기본 로그인은
-바꾸지 않는다. `credential_id`는 `settings_from`과 함께만 받는다. Host나 CLI를 바꾸면 보통의 새 세션처럼 연다.
+바꾸지 않는다. 새 세션은 `settings_from`을 생략해도 명시적인 `credential_id`를 받을 수 있다. Host나 CLI를 바꾸면 보통의 새 세션처럼 연다.
 세션 목록·사이드바의 New session은 그대로 Host 기본값을 쓴다. 입력창의 `/new`는 확인 없이 바로 같은 설정의 빈 대화를 연다.
 대신 진행 중인 턴이 끝나야 하고, 관리형 worktree를 원래 세션과 함께 쓴다.
 
@@ -546,8 +571,9 @@ global Credential 갱신에는 global 관리 권한이 필요하다.
 - 후보는 소유 계정 + global credential 중 provider 접두어가 CLI 와 맞는 것(`claude_*`, `codex_*`, `opencode_*`)이다.
   불일치는 400, 다른 계정 것은 404, hermes 는 아직 미지원(409).
 - 매니저는 open/prompt 요청에 실린 `credential_id` 로 `GET /api/agent/sessions/credential/:id?account_id=` 를 부른다.
-  서버는 **그 매니저의 CLI 설정 또는 세션 실행 snapshot에 바인딩된 credential 만** 복호화해 준다
-  (다른 매니저 키, 바인딩 없는 credential → 403). 계정 기본 credential 변경 뒤에도 기존 snapshot은 계속 유효하다.
+  서버는 그 매니저의 CLI 설정 또는 세션 실행 설정에 묶인 credential을 확인한다. 새 세션은 ID가 나오기
+  전까지 같은 계정·호스트의 진행 중인 `open` RPC에 지정한 credential만 추가로 허용한다. RPC가
+  완료되거나 시간 초과되면 이 임시 권한은 사라진다. 그 밖의 요청은 403으로 거절한다.
 - **기록 링크는 존재만으로 믿지 않는다.** 세션 전용 홈의 기록 디렉터리(`projects` / `sessions`)는 운영자 홈으로
   심볼릭 링크(Windows 는 junction)하는데, junction 은 끊어져도 경로가 남아 빈 디렉터리처럼 보인다. 그대로 두면
   codex 가 `no rollout found for thread id …` 로 재개를 거부하고, 그 credential 로 여는 **모든** 세션이 영영

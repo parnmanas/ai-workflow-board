@@ -215,6 +215,8 @@ export interface PendingSessionInteraction {
 interface PendingRpc {
   manager_id: string;
   account_id: string;
+  /** A new session has no execution binding until the adapter returns its ID. */
+  openingCredential?: string;
   op: string;
   created_at: number;
   resolve: (body: RpcResponseBody) => void;
@@ -706,7 +708,7 @@ export class AgentSessionsService implements OnModuleDestroy {
 
   // ─── CLI 설정 (credential 바인딩) ──────────────────────────────────────
 
-  private async executionFor(accountId: string, managerId: string, cli: string, sessionId?: string | null) {
+  private async executionFor(accountId: string, managerId: string, cli: string, sessionId?: string | null, newLogin?: string | null) {
     const repo = this.dataSource.getRepository(AgentSessionExecution);
     const existing = sessionId ? await repo.findOne({ where: { manager_id: managerId, cli, session_id: sessionId } }) : null;
     if (existing && existing.account_id !== accountId) throw new AgentSessionError(403, 'account_access_denied');
@@ -721,8 +723,8 @@ export class AgentSessionsService implements OnModuleDestroy {
     const execution = {
       account_id: accountId,
       session_check_paused: false,
-      credential_id: await this.boundCredentialId(accountId, managerId, cli),
-      credential_override: false,
+      credential_id: newLogin !== undefined ? newLogin : await this.boundCredentialId(accountId, managerId, cli),
+      credential_override: newLogin !== undefined,
       config_defaults: await this.configDefaultsFor(accountId, managerId, cli) || {},
       runtime_profile: await this.backendProfileFor(accountId, managerId, cli),
     };
@@ -880,17 +882,18 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   /** 계정에서 보이는(자기 것 + global) credential 중 이 CLI 와 호환되는 것. */
-  private async candidateCredentials(accountId: string, cli: string): Promise<Credential[]> {
+  async sessionCredentialChoices(accountId: string, cli: string): Promise<AgentSessionCredentialRef[]> {
     const prefix = SESSION_CLI_CREDENTIAL_PREFIX[cli];
     if (!prefix) return [];
     const rows = await this.credentials.find({
+      select: ['id', 'name', 'provider', 'account_id'],
       where: [
         { account_id: accountId, provider: Like(`${prefix}%`) },
         { account_id: IsNull(), provider: Like(`${prefix}%`) },
       ],
       order: { name: 'ASC' },
     });
-    return rows;
+    return rows.filter(c => c.provider.startsWith(prefix)).map(c => this.credentialRef(c));
   }
 
   private async cliSettingsMap(accountId: string, managerIds: string[]): Promise<Map<string, Record<string, AgentSessionCredentialRef | null>>> {
@@ -1045,7 +1048,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       await Promise.race([catalog, new Promise((resolve) => setTimeout(resolve, FIRST_CATALOG_WAIT_MS).unref?.())]);
       row = await this.settings.findOne({ where: { account_id: accountId, manager_id: managerId, cli } });
     }
-    const candidates = await this.candidateCredentials(accountId, cli);
+    const candidates = await this.sessionCredentialChoices(accountId, cli);
     const current = row?.credential_id ? candidates.find((c) => c.id === row.credential_id) ?? null : null;
     const cached = this.parseKnownOptions(row?.known_config_options);
     const supportsBackend = BACKEND_PROFILE_CLIS.has(cli);
@@ -1066,8 +1069,8 @@ export class AgentSessionsService implements OnModuleDestroy {
       cli,
       supports_credential: !!SESSION_CLI_CREDENTIAL_PREFIX[cli],
       credential_id: row?.credential_id ?? null,
-      credential: current ? this.credentialRef(current) : null,
-      candidates: candidates.map((c) => this.credentialRef(c)),
+      credential: current,
+      candidates,
       supports_backend: supportsBackend,
       backend: pinnedBackend ? this.backendRef(pinnedBackend.runtime, pinnedBackend.name) : null,
       backend_candidates: backends.map((b) => this.backendRef(b.runtime, b.name)),
@@ -1293,7 +1296,7 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   /**
-   * 매니저 → 서버: CLI 설정으로 이 매니저에 묶인 credential 만 복호화해 준다.
+   * 매니저 → 서버: 이 계정·호스트의 CLI 기본값, 세션 실행 설정 또는 새 세션을 여는 동안의 로그인만 제공한다.
    * (managed-agent 의 `/api/agent-manager/managed-agents/:id/credential` 와 같은 복호화·503 규약.)
    */
   async getSessionCredential(managerId: string, credentialId: string, accountId: string): Promise<{ credential_id: string; provider: string; fields: Record<string, string> }> {
@@ -1303,7 +1306,9 @@ export class AgentSessionsService implements OnModuleDestroy {
     const execution = binding ? null : await this.dataSource.getRepository(AgentSessionExecution).findOne({
       where: { account_id: accountId, manager_id: managerId, credential_id: credentialId },
     });
-    if (!binding && !execution) throw new AgentSessionError(403, 'credential_not_bound', 'This credential is not assigned to this Runtime Host by account defaults or an existing session.');
+    const opening = !binding && !execution && Array.from(this.pending.values()).some(request =>
+      request.manager_id === managerId && request.account_id === accountId && request.openingCredential === credentialId);
+    if (!binding && !execution && !opening) throw new AgentSessionError(403, 'credential_not_bound', 'This credential is not assigned to this Runtime Host.');
     const cred = await this.credentials.findOne({ where: { id: credentialId } });
     if (!cred) throw new AgentSessionError(404, 'credential_not_found');
     if (cred.account_id !== null && cred.account_id !== accountId) throw new AgentSessionError(403, 'credential_not_bound');
@@ -1344,7 +1349,8 @@ export class AgentSessionsService implements OnModuleDestroy {
     const timeoutMs = RPC_TIMEOUT_MS[op];
     const promise = new Promise<RpcResponseBody>((resolve) => {
       const timer = this.armRpcTimer(requestId, op, managerId, cli, timeoutMs);
-      this.pending.set(requestId, { manager_id: managerId, account_id: args.account_id, op, created_at: Date.now(), resolve, timer });
+      const openingCredential = op === 'open' && !args.session_id ? args.credential_id || undefined : undefined;
+      this.pending.set(requestId, { manager_id: managerId, account_id: args.account_id, openingCredential, op, created_at: Date.now(), resolve, timer });
     });
     const request = { manager_id: managerId, cli, op, request_id: requestId, driver_user_id: driverUserId, ...args };
     // 스트림이 없는 매니저에게 보낸 이벤트는 사라진다 — 붙으면 다시 보내도록 표시해 둔다(onManagerReachable).
@@ -1789,13 +1795,16 @@ export class AgentSessionsService implements OnModuleDestroy {
     const inherited = sourceId ?? settingsFrom;
     const source = inherited ? await this.sessionSettingsExecution(accountId, managerId, cli, inherited) : null;
     // A source never opened in AWB has no launch settings of its own: it gets what any new session gets.
+    const rawLogin = 'credential_id' in input ? input.credential_id : undefined;
+    if (sessionId && rawLogin !== undefined) throw new AgentSessionError(400, 'credential_id_new_session_only');
+    if (rawLogin === null && !settingsFrom) throw new AgentSessionError(400, 'credential_id_requires_settings_from');
+    if (rawLogin != null && (typeof rawLogin !== 'string' || !rawLogin.trim())) throw new AgentSessionError(400, 'credential_invalid');
+    const login = typeof rawLogin === 'string' ? rawLogin.trim() : rawLogin;
     const execution = source && (source.row || sourceId)
       ? { account_id: accountId, ...source.execution }
-      : await this.executionFor(accountId, managerId, cli, sessionId);
-    if ('credential_id' in input && input.credential_id !== undefined) {
-      if (!settingsFrom) throw new AgentSessionError(400, 'credential_id_requires_settings_from');
-      if (input.credential_id !== null && (typeof input.credential_id !== 'string' || !input.credential_id.trim())) throw new AgentSessionError(400, 'credential_invalid');
-      execution.credential_id = input.credential_id === null ? null : input.credential_id.trim();
+      : await this.executionFor(accountId, managerId, cli, sessionId, login);
+    if (login !== undefined) {
+      execution.credential_id = login;
       execution.credential_override = true;
       await this.assertSessionCredential(accountId, cli, execution);
     }
@@ -1888,7 +1897,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     state.driver_user_id = userId;
     // 선택지를 이 계정에 남긴다(best-effort) — 다음에 새 세션 모달이 세션 없이도 고를 수 있게.
     // probe 가 목록을 만드는 호스트에서는 하지 않는다: 이 세션의 선택지는 새 세션의 것이 아닐 수 있다.
-    if (!this.hostModels.listsFromProbes(managerId, cli)) {
+    if (!execution.credential_override && !this.hostModels.listsFromProbes(managerId, cli)) {
       await this.persistKnownOptions(accountId, managerId, cli, state.config_options)
         .catch((err) => this.logService.debug('AgentSession', `known config options persist failed: ${err?.message ?? err}`));
     }
@@ -2147,7 +2156,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     const wanted = (['model', 'effort'] as const)
       .map((setting) => ({ setting, raw: typeof input[setting] === 'string' ? input[setting]!.trim() : '' }))
       .filter((w) => w.raw);
-    if (!wanted.length) throw new AgentSessionError(400, 'setting_required', 'Give a model, an effort, or both.');
+    if (!wanted.length) throw new AgentSessionError(400, 'setting_required', 'Give a model, effort, or credential.');
     // Every value is checked before any is applied — a refused effort must not leave the model half-changed.
     const live = this.live.get(liveKey(managerId, cli, sessionId));
     const options = live?.config_options.length ? live.config_options : (await this.getCliSettings(accountId, managerId, cli)).known_config_options;
@@ -2338,6 +2347,24 @@ export class AgentSessionsService implements OnModuleDestroy {
       driver_user_id: userId,
     });
     return this.emitUpdate(state, 'restart');
+  }
+
+  /** Use the menu's revision-checked binding change. Await open RPC so that the
+   * caller sees adapter failures and subsequent options come from the new login.
+   * The manager reopens only when the live process has a different credential. */
+  async switchSessionCredential(accountId: string, userId: string, managerId: string, cli: string, sessionId: string, credentialId: string) {
+    this.requireHost(accountId, managerId, cli);
+    this.assertSessionId(sessionId);
+    const { execution } = await this.sessionSettingsExecution(accountId, managerId, cli, sessionId);
+    const state = this.live.get(liveKey(managerId, cli, sessionId));
+    if (state?.driver_user_id && state.driver_user_id !== userId) throw new AgentSessionError(403, 'session_driver_mismatch');
+    if (state?.pendingTurnId || (state && WORKING_STATUSES.has(state.status))) {
+      throw new AgentSessionError(409, 'session_busy', 'Finish the current turn before changing the session login.');
+    }
+    await this.changeSessionSettingsForRestart(accountId, managerId, cli, sessionId, {
+      credential_id: credentialId, expected_revision: this.executionRevision(execution),
+    });
+    return this.openSession(accountId, userId, managerId, cli, { session_id: sessionId, cwd: state?.cwd, title: state?.title });
   }
 
   // ─── 매니저 쓰기 ───────────────────────────────────────────────────────

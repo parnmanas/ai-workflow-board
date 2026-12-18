@@ -270,6 +270,8 @@ interface LiveSession {
   workspace: SessionWorkspace | null;
   cli: string;
   sessionId: string;
+  /** ACP may allocate a different ID for a Codex thread replaced before its first prompt. */
+  acpSessionId: string;
   /** 이 프로세스의 MCP 연결이 `X-AWB-Session-Id` 로 보내는 값 — 불러온 세션은 세션 id, 새 세션은 `pending-<uuid>`. */
   mcpSessionRef: string;
   hasHostAwbMcp: boolean;
@@ -779,7 +781,7 @@ export class AgentSessionRunner {
         }
         case 'cancel': {
           const live = this.#live.get(this.#key(cli, sessionId));
-          if (live) await live.client.cancel(live.sessionId).catch(() => undefined);
+          if (live) await live.client.cancel(live.acpSessionId).catch(() => undefined);
           return;
         }
         case 'set_mode': {
@@ -787,7 +789,7 @@ export class AgentSessionRunner {
           if (!sessionId || !modeId) return;
           // 살아 있지 않으면 먼저 연다(prompt 와 같다) — 첫 프롬프트 전에 approval 모드를 고를 수 있어야 한다.
           const live = await this.#ensureLive(cli, sessionId, request.cwd || '', request.title || '', request);
-          await live.client.request('session/set_mode', { sessionId: live.sessionId, modeId }, { timeoutMs: this.#options.requestTimeoutMs });
+          await live.client.request('session/set_mode', { sessionId: live.acpSessionId, modeId }, { timeoutMs: this.#options.requestTimeoutMs });
           live.currentMode = modeId;
           const modeName = live.availableModes.find((m) => m.id === modeId)?.name || modeId;
           this.#enqueue(live, [{ type: 'system', payload: { text: `Mode set to ${modeName}.` } }], { current_mode: modeId, reason: 'mode' });
@@ -1188,6 +1190,8 @@ export class AgentSessionRunner {
     }
     const resolver = this.#options.commandResolver ?? resolveAcpCommandForCli;
     const { command, args, env: commandEnv } = await resolver(cli);
+    const nativeId = requestedSessionId && cli === 'codex'
+      ? await this.#store.nativeSessionId(cli, requestedSessionId) : requestedSessionId;
     const auth = await this.#prepareAuth(cli, cwd, request);
     log(`${tag} spawning ACP adapter cmd=${command} ${args.join(' ')} cwd=${cwd} auth=${auth.label}`);
     const agentEnv = await agentCredentialEnvFor(this.#config, request.account_id, this.#authEnvKeys(cli), tag);
@@ -1268,6 +1272,7 @@ export class AgentSessionRunner {
         workspace,
         cli,
         sessionId: requestedSessionId,
+        acpSessionId: nativeId,
         mcpSessionRef: sessionIdForMcp,
         hasHostAwbMcp: mcpServers.some(server => server.name === 'awb'),
         cwd,
@@ -1322,38 +1327,53 @@ export class AgentSessionRunner {
       let modes: unknown;
       let configOptions: unknown;
       let resumed = false;
+      const create = () => this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.newSession({
+        cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
+      }));
       if (requestedSessionId) {
         if (!loadSupported) {
           throw Object.assign(new Error(`The ${cli} ACP adapter cannot resume existing sessions (no loadSession capability).`), { code: 'resume_unsupported' });
         }
         const attemptLoad = () => this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.loadSession({
-          sessionId: requestedSessionId, cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
+          sessionId: nativeId, cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
         }));
         live.loading = true;
         try {
           let loaded: unknown;
           try {
             loaded = await attemptLoad();
+            resumed = true;
           } catch (err: any) {
-            // 거절 사유를 다듬고, 잠금 때문이라면 주인을 찾아 정책대로 회복해 본다.
-            loaded = await this.#recoverFailedResume(err, {
-              cli, sessionId: requestedSessionId, cliHome: auth.cliHome, force: request.force === true, tag, retry: attemptLoad,
-            });
+            const detail = String(err?.data?.details || err?.message || '');
+            const missing = /no rollout found for thread id ([a-z0-9_-]+)/i.exec(detail);
+            if (cli === 'codex' && err?.code !== 'auth_required' && missing?.[1] === nativeId
+                && await this.#store.canReplaceCodexThread(requestedSessionId, nativeId)) {
+              // Codex persists nothing until the first prompt. A new thread is safe only
+              // for that case. Keep the public address, operator headers and workspace.
+              live.loading = false;
+              const created = await create();
+              await this.#store.replaceCodexThread(requestedSessionId, nativeId, created.sessionId);
+              live.acpSessionId = created.sessionId;
+              live.allowPromptTitle = !live.title;
+              loaded = created;
+            } else {
+              loaded = await this.#recoverFailedResume(err, {
+                cli, sessionId: nativeId, cliHome: auth.cliHome, force: request.force === true, tag, retry: attemptLoad,
+              });
+              resumed = true;
+            }
           }
           modes = (loaded as any)?.modes;
           configOptions = (loaded as any)?.configOptions;
-          resumed = true;
         } finally {
           live.loading = false;
         }
       } else {
-        const created = await this.#withAuthRetry(client, cli, authMethods, env, auth, () => client.newSession({
-          cwd, mcpServers, ...(systemMeta ? { _meta: systemMeta } : {}),
-        }));
+        const created = await create();
         if (request.op === 'new_conversation' && (created.sessionId === request.session_id || this.#live.has(this.#key(cli, created.sessionId)))) {
           throw new Error('The adapter returned an existing session instead of a new conversation.');
         }
-        live.sessionId = created.sessionId;
+        live.sessionId = live.acpSessionId = created.sessionId;
         modes = created.modes;
         configOptions = created.configOptions;
         await this.#store.recordAwbSession({ cli, session_id: live.sessionId, cwd, title: live.title }).catch(() => undefined);
@@ -1418,7 +1438,7 @@ export class AgentSessionRunner {
           }
         }
         else if (live.availableModes.some((m) => m.id === permissionMode)) {
-          await live.client.request('session/set_mode', { sessionId: live.sessionId, modeId: permissionMode }, { timeoutMs: this.#options.requestTimeoutMs });
+          await live.client.request('session/set_mode', { sessionId: live.acpSessionId, modeId: permissionMode }, { timeoutMs: this.#options.requestTimeoutMs });
           live.currentMode = permissionMode;
           this.#enqueue(live, [], { current_mode: permissionMode, reason: 'launch_permissions' });
         } else throw new Error(`The ${cli} ACP adapter does not offer permission mode ${permissionMode}. Update the adapter or choose a supported mode.`);
@@ -1555,7 +1575,7 @@ export class AgentSessionRunner {
         if (key === MODE_DEFAULT_KEY) {
           if (typeof value !== 'string' || !value || live.currentMode === value) continue;
           if (!live.availableModes.some((m) => m.id === value)) continue;
-          await live.client.request('session/set_mode', { sessionId: live.sessionId, modeId: value }, { timeoutMs: this.#options.requestTimeoutMs });
+          await live.client.request('session/set_mode', { sessionId: live.acpSessionId, modeId: value }, { timeoutMs: this.#options.requestTimeoutMs });
           live.currentMode = value;
           continue;
         }
@@ -1575,8 +1595,8 @@ export class AgentSessionRunner {
     const before = live.configOptions.find((o) => o.config_id === configId);
     const response = await live.client.setConfigOption(
       typeof value === 'boolean'
-        ? { sessionId: live.sessionId, configId, type: 'boolean', value }
-        : { sessionId: live.sessionId, configId, type: 'id', value },
+        ? { sessionId: live.acpSessionId, configId, type: 'boolean', value }
+        : { sessionId: live.acpSessionId, configId, type: 'id', value },
       { timeoutMs: this.#options.requestTimeoutMs },
     );
     if (Array.isArray(response?.configOptions)) live.configOptions = parseConfigOptions(response.configOptions);
@@ -2099,8 +2119,9 @@ export class AgentSessionRunner {
     this.#armTurnWatch(live, turnId);
     try {
       // 기한 없이 기다린다 — 턴의 끝은 어댑터의 답, 프로세스 종료, 또는 멎은 턴의 취소가 정한다.
+      if (live.cli === 'codex') await this.#store.markCodexPrompted(live.sessionId, live.acpSessionId);
       const response = await live.client.prompt(
-        { sessionId: live.sessionId, prompt: blocks },
+        { sessionId: live.acpSessionId, prompt: blocks },
         { timeoutMs: 0 },
       ).finally(() => {
         // 어댑터 쪽 턴은 여기서 끝났다 — 남은 출력을 흘려보내는 동안 온 프롬프트는 끼워 넣지 않고 다음 턴으로 보낸다.
@@ -2258,7 +2279,7 @@ export class AgentSessionRunner {
     let outcome: string | undefined;
     try {
       const response = await live.client.steer(
-        { sessionId: live.sessionId, prompt: content.blocks, _meta: { steering: { idleBehavior: 'promptRequired' } } },
+        { sessionId: live.acpSessionId, prompt: content.blocks, _meta: { steering: { idleBehavior: 'promptRequired' } } },
         { timeoutMs: this.#options.requestTimeoutMs },
       );
       outcome = response?.outcome;
@@ -2416,7 +2437,7 @@ export class AgentSessionRunner {
       },
       turn_id: turnId,
     }]);
-    void live.client.cancel(live.sessionId).catch(() => undefined);
+    void live.client.cancel(live.acpSessionId).catch(() => undefined);
     live.turnWatchTimer = setTimeout(() => {
       live.turnWatchTimer = null;
       if (live.turn?.turnId !== turnId || live.turn.settled || live.closing || live.exited) return;
@@ -3078,9 +3099,9 @@ export class AgentSessionRunner {
     this.#closeAsyncQuestions(live);
     this.#clearIdle(live);
     this.#cancelPendingPermissions(live);
-    if (live.turn) await live.client.cancel(live.sessionId).catch(() => undefined);
+    if (live.turn) await live.client.cancel(live.acpSessionId).catch(() => undefined);
     this.#flushBuffers(live, live.turn?.turnId);
-    if (!live.exited) await live.client.closeSession(live.sessionId).catch(() => undefined);
+    if (!live.exited) await live.client.closeSession(live.acpSessionId).catch(() => undefined);
     if (this.#live.get(key) === live) this.#live.delete(key);
     const child = live.client.process;
     const pid = child?.pid;

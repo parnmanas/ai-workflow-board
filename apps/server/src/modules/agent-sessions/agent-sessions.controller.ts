@@ -293,7 +293,7 @@ export class AgentSessionsController {
   }
 
   /** `{ session_id?, cwd?, title?, force?, config_overrides?, settings_from?, credential_id? }` — session_id 없으면 새 세션(session/new), 있으면 복원(session/load).
-   *  `settings_from` 은 새 세션이 Host 기본값 대신 그 세션의 실행 설정에서 시작하게 한다. `credential_id` 는 그때만 받는다.
+   *  `settings_from` 은 새 세션이 Host 기본값 대신 그 세션의 실행 설정에서 시작하게 한다. `credential_id` 로 새 세션 하나의 로그인을 선택할 수 있다.
    *  `force` 는 잠금을 쥔 외부 프로세스까지 종료하고 연다(화면의 확인 대화상자를 거친 재요청). */
   @Post('hosts/:managerId/:cli/sessions')
   async open(@Param('managerId') managerId: string, @Param('cli') cli: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {

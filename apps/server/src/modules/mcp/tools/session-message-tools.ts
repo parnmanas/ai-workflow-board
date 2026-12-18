@@ -17,6 +17,8 @@ async function directory(ctx: ToolContext, run: (svc: NonNullable<ToolContext['s
   }
 }
 
+const SESSION_CREDENTIAL_ARG = z.string().trim().min(1).max(256).optional()
+  .describe('Credential ID or exact, unique name for this session only. See get_session_info.credential_candidates. Operators need a user-started turn. Never supply a key or token.');
 const SESSION_MODEL_ARG = z.string().trim().min(1).max(120).optional()
   .describe('Model value or display name from the session\'s choices, e.g. "fable" or "Fable 5.2".');
 const SESSION_EFFORT_ARG = z.string().trim().min(1).max(40).optional()
@@ -68,7 +70,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
     'Describe one native CLI session: Host, CLI, title, cwd, created_at, last_used_at, status, ' +
     'context_tokens (input size of its latest model call; omitted when unknown), model/effort/mode with their source ' +
     '(live process, native record of the last turn, or AWB launch setting), the raw native record (CLI version, git branch, sandbox), ' +
-    `and AWB state (first opened in AWB, credential name, launch config). Does not read the transcript or take over the session. ${SESSION_TOOL_AUTH}`,
+    `and AWB state (first opened in AWB, selected credential, launch config) and compatible credential_candidates (ID, name, provider and scope only). Does not read the transcript or take over the session. ${SESSION_TOOL_AUTH}`,
     {
       session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).describe('Native session ID.'),
       manager_id: z.string().uuid().optional().describe('Host UUID; needed when the ID is not unique.'),
@@ -79,7 +81,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'open_session',
-    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; model/effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators may open sessions too; what they may send is decided by send_session_message. ${SESSION_TOOL_AUTH}`,
+    `Create a native CLI session with cwd, or resume with session_id. Uses saved CLI settings; credential, model and effort, when given, apply to this session only (as update_session_settings). Returns the session address and UI path. Then use send_session_message. Operators may open sessions too; what they may send is decided by send_session_message. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('Target Host UUID from list_session_hosts. Required for account apps; defaults to the calling Host for native callers.'),
       cli: z.string().trim().min(1).max(40).describe('Installed session CLI, e.g. codex or claude.'),
@@ -88,6 +90,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
       title: z.string().trim().max(200).optional().describe('Title for a new session.'),
       model: SESSION_MODEL_ARG,
       effort: SESSION_EFFORT_ARG,
+      credential: SESSION_CREDENTIAL_ARG,
     },
     async (args, extra) => {
       if (!ctx.sessionOpenService) return err('Opening sessions requires the NestJS-integrated AWB server.');
@@ -100,13 +103,14 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'update_session_settings',
-    `Change a native CLI session's model and/or reasoning effort, for that session only (saved defaults stay). Same path as the session screen; a stopped session is started to apply it. Values match the offered choices by value or display name; an unknown value returns the choices. Cannot change permission mode, credentials or prompts. ${SESSION_TOOL_AUTH}`,
+    `Change a native CLI session's credential, model or reasoning effort, for that session only (saved defaults stay). Same path as the session screen; a stopped session is started to apply it. Values match the offered choices by value or display name; an unknown value returns the choices. Changing the login reopens an idle session. Cannot change permission mode or prompts. ${SESSION_TOOL_AUTH}`,
     {
       session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).describe('Native session ID.'),
       cli: z.string().trim().min(1).max(40).describe('CLI of the session, e.g. claude or codex.'),
       manager_id: z.string().uuid().optional().describe('Host UUID of the session; defaults to the calling Host for native callers.'),
       model: SESSION_MODEL_ARG,
       effort: SESSION_EFFORT_ARG,
+      credential: SESSION_CREDENTIAL_ARG,
     },
     async (args, extra) => {
       if (!ctx.sessionOpenService) return err('Changing session settings requires the NestJS-integrated AWB server.');

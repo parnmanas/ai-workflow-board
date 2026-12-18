@@ -489,6 +489,12 @@ operator 를 고르는 화면을 따로 만들지 않는다 — **세션을 여�
   해제 · 통로 없는 CLI), `apps/agent-manager/test/operator-instructions.test.mjs`(블록 왕복 · 기록 리더),
   `apps/client/test/operator-instructions.test.mjs`(접힌 블록 · 운영 지침 편집).
 
+### 세션의 로그인 선택
+
+operator가 `open_session`이나 `update_session_settings`에서 `credential`을 지정하면
+`answer_session_permission`과 같은 사용자 턴 검사를 거친다. 작업 보고·호스트 점검·연결 앱 메시지로
+시작한 턴에서는 자동 전송 모드여도 로그인을 지정할 수 없다. [로그인 후보와 사용법](agent-sessions.md#mcp에서-세션-로그인-바꾸기)
+
 ### 권한 — 사이트 전체 (P3 구현)
 
 세션의 AWB MCP 는 매니저 키로 주입되고(`apps/agent-manager/src/lib/agent-session-runner.ts` `#defaultMcpServers`),

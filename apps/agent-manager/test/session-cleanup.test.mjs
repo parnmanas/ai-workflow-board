@@ -166,3 +166,22 @@ test('Hermes handles indexed ACP sessions only, preserving native pins, subagent
   assert.equal((await run('run', {}, 8)).purged, 1);
   assert.equal(db.prepare('SELECT count(*) n FROM sessions').get().n, 3);
 });
+
+test('Codex cleanup follows a replaced empty thread, including pin, trash and restore', async t => {
+  const { run, session, file, store, now } = await setup(t);
+  const id = randomUUID(), native = randomUUID();
+  const path = await session(native, 15, 'codex');
+  const sessionRow = { cli: 'codex', session_id: id, codex_thread_id: native, cwd: '/work', title: 'Login',
+    created_at: new Date(now - 16 * day).toISOString(), updated_at: new Date(now - 15 * day).toISOString() };
+  await file(store.indexPath, JSON.stringify({ sessions: [sessionRow] }));
+  const result = await run('preview', { protected: [{ cli: 'codex', session_id: id, reason: 'pinned' }] });
+  assert.equal(result.count, 0);
+  assert.equal(result.skipped.pinned, 1);
+  assert.equal((await run('run')).count, 1);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  const { items } = await run('trash');
+  assert.deepEqual(items.map(i => i.session_id), [id]);
+  await run('restore', { trash_id: items[0].trash_id });
+  assert.equal(await store.findSessionFile('codex', id), path);
+  assert.deepEqual((await store.listSessions('codex')).map(row => row.session_id), [id]);
+});

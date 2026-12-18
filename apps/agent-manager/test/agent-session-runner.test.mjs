@@ -2171,3 +2171,40 @@ test('a CLI without a system-prompt channel gets the full operator instructions 
   const second = await operatorTurn(h, h.promptFile, sid, 'codex-2', '계속', { cli: 'codex', operator_instructions: OPERATOR_V1 });
   assert.ok(!second.instruction.includes('[AWB operator 지침'));
 });
+
+test('Codex login changes and restarts before a first turn preserve the AWB address across the first rollout', async t => {
+  const h = await credentialHarness(t, 'codex_api_key', { api_key: 'fixture' }, 'codex', { FAKE_CODEX_LAZY: '1' });
+  const invoke = (op, params) => h.runner.handle(request(op, { cli: 'codex', account_id: 'ws-1', credential_id: 'cred-b', ...params }));
+  await invoke('open', { request_id: 'first', cwd: h.cwd, credential_id: 'cred-a' });
+  const sid = h.server.rpc('first').result.session_id;
+  const address = { session_id: sid, cwd: h.cwd };
+  assert.equal(await h.store.findSessionFile('codex', sid), null);
+  await invoke('open', { ...address, request_id: 'switch' });
+  assert.equal(h.server.rpc('switch').result?.session_id, sid);
+  assert.deepEqual(h.fetches.map(f => f.id), ['cred-a', 'cred-b']);
+  const intermediate = await h.store.nativeSessionId('codex', sid);
+  assert.notEqual(intermediate, sid);
+  await invoke('restart', { ...address, config_defaults: { model: 'fake-smart' } });
+  const native = await h.store.nativeSessionId('codex', sid);
+  assert.notEqual(native, intermediate);
+  assert.equal(h.runner._snapshot()[0].session_id, sid);
+  await invoke('prompt', { ...address, turn_id: 'first-turn', text: 'first prompt' });
+  await waitFor(() => h.server.events(sid).some(e => e.type === 'turn' && e.payload.phase === 'finished'), 'first turn');
+  const fresh = new AgentSessionStore({ indexPath: h.store.indexPath, codexHome: h.store.codexHome });
+  const path = await fresh.findSessionFile('codex', sid);
+  assert.ok(path?.endsWith(native + '.jsonl'));
+  assert.deepEqual((await fresh.listSessions('codex')).map(s => s.session_id), [sid]);
+  assert.equal((await fresh.readSessionInfo('codex', sid)).session.session_id, sid);
+  assert.equal((await fresh.readHistory('codex', sid)).session.session_id, sid);
+  await assert.rejects(fresh.readSessionInfo('codex', native), e => e.code === 'not_found');
+  await invoke('restart', address);
+  assert.equal((await h.captureSession()).sessionId, native, 'the persisted thread is loaded');
+  // A missing transcript after any prompt must never produce a blank replacement.
+  await invoke('close', address);
+  await rm(path);
+  await invoke('open', { ...address, request_id: 'deleted' });
+  assert.equal(h.server.rpc('deleted').code, 'resume_failed');
+  assert.equal(await fresh.nativeSessionId('codex', sid), native);
+  await invoke('open', { ...address, session_id: 'unknown', request_id: 'unknown' });
+  assert.equal(h.server.rpc('unknown').code, 'resume_failed');
+});

@@ -1,10 +1,12 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexAsyncForm } from './codex-async-elicitation.mjs';
 
 const rl = createInterface({ input: process.stdin });
 let nextSession = 1;
+const lazyRollout = id => join(process.env.CODEX_HOME, 'sessions', 'rollout-2026-12-18T00-00-00-' + id + '.jsonl');
 let pendingPrompt = null;
 let lastNewSessionParams = null;
 let lastPromptParams = null;
@@ -290,7 +292,7 @@ rl.on('line', (line) => {
           JSON.stringify(message.params),
         );
       }
-      const sessionId = `session-${nextSession++}`;
+      const sessionId = process.env.FAKE_CODEX_LAZY ? randomUUID() : `session-${nextSession++}`;
       if (process.env.FAKE_ACP_NEW_TITLE) send({
         jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: {
           sessionUpdate: 'session_info_update', title: process.env.FAKE_ACP_NEW_TITLE,
@@ -358,6 +360,11 @@ rl.on('line', (line) => {
       break;
     }
     case 'session/load': {
+      if (process.env.FAKE_CODEX_LAZY && !existsSync(lazyRollout(message.params.sessionId))) {
+        send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Internal error',
+          data: { details: 'no rollout found for thread id ' + message.params.sessionId } } });
+        break;
+      }
       if (process.env.FAKE_ACP_CLAUDE_REGISTRY) {
         writeFileSync(join(process.env.FAKE_ACP_CLAUDE_REGISTRY, `${process.pid}.json`),
           JSON.stringify({ pid: process.pid, startedAt: Date.now(), sessionId: message.params.sessionId, status: 'busy' }));
@@ -423,6 +430,13 @@ rl.on('line', (line) => {
       result(message.id, lastPromptParams);
       break;
     case 'session/prompt':
+      if (process.env.FAKE_CODEX_LAZY) {
+        const id = message.params.sessionId;
+        writeFileSync(lazyRollout(id), [
+          JSON.stringify({ type: 'session_meta', payload: { id, cwd: process.cwd() } }),
+          JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'first prompt' } }),
+        ].join('\n') + '\n');
+      }
       if (process.env.FAKE_ACP_CLAUDE_REGISTRY) {
         const dir = process.env.FAKE_ACP_CLAUDE_REGISTRY;
         const { sessionId } = JSON.parse(readFileSync(join(dir, `${process.pid}.json`), 'utf8'));

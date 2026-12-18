@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
 import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
-import { Credential } from '../../entities/Credential';
 import { Project } from '../../entities/Project';
 import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
 import { SessionRetention } from '../../entities/SessionRetention';
@@ -432,8 +431,8 @@ export class SessionDirectoryService {
     const contextTokens = info?.session?.context_tokens ?? listed?.context_tokens;
     const operators = await cachedOperators(this.dataSource);
     const operator = operators.find((op) => op.manager_id === address.manager_id && op.cli === address.cli && op.session_id === address.session_id);
-    const credential = execution?.credential_id
-      ? await this.dataSource.getRepository(Credential).findOne({ where: { id: execution.credential_id } }) : null;
+    const credentialChoices = await this.sessions.sessionCredentialChoices(who.accountId, address.cli);
+    const credential = credentialChoices.find(c => c.id === execution?.credential_id);
     const backend = this.backendName(execution?.runtime_profile);
     return {
       manager_id: address.manager_id,
@@ -451,11 +450,12 @@ export class SessionDirectoryService {
       ...(memory?.last_error ? { last_error: memory.last_error } : {}),
       settings,
       record: info?.settings ?? null,
+      credential_candidates: credentialChoices,
       awb: execution
         ? {
           opened: true,
           first_opened_at: new Date(execution.created_at).toISOString(),
-          credential: credential ? { name: credential.name, provider: credential.provider } : null,
+          credential: credential ?? null,
           ...(backend ? { backend } : {}),
           launch_config: launch,
         }

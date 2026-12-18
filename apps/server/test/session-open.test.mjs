@@ -7,6 +7,8 @@ import { openSseStream } from './helpers/sse-listener.mjs';
 import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
 import { SessionOpenService } from '../dist/modules/agent-sessions/session-open.service.js';
 
+process.env.AGENT_DEV_MODE = 'false';
+
 // What a codex adapter reports on open: model, reasoning effort and an approval mode.
 const CONFIG_OPTIONS = [
   { config_id: 'model', name: 'Model', category: 'model', type: 'select', current_value: 'saved-model',
@@ -65,10 +67,12 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
   const events = [];
   const rpcErrors = [];
   let nextError = null;
-  const respond = (p) => {
+  let inspectOpening;
+  const respond = async (p) => {
     if (!hosts.has(p.manager_id)) return;
     events.push(p);
     if (p.op !== 'open') return;
+    if (inspectOpening) await inspectOpening(p).catch(e => rpcErrors.push(e));
     const error = nextError;
     nextError = null;
     const reply = error ? { ok: false, error: error.message, code: error.code } : { ok: true, result: {
@@ -231,6 +235,94 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     await ds.getRepository('AgentSessionExecution').update({ manager_id: first.id, session_id: source.session_id }, { account_id: foreign.id });
     await rejects({ settings_from: source.session_id }, 'account_access_denied');
     await ds.getRepository('AgentSessionExecution').update({ manager_id: first.id, session_id: source.session_id }, { account_id: account.id });
+  });
+
+  await t.test('credential selection uses visible compatible logins, scopes the launch grant and never changes defaults', async () => {
+    const repo = ds.getRepository('Credential');
+    const credential = (account_id, name, provider = 'codex_subscription') => repo.save(repo.create({
+      account_id, name, provider, encrypted_data: '{"auth_json":"private-fixture"}',
+    }));
+    const a = await credential(account.id, 'Login.One');
+    const b = await credential(null, 'Login.Two', 'codex_api_key');
+    const wrong = await credential(account.id, 'Claude', 'claude_oauth_token');
+    const outside = await credential(foreign.id, 'Other account');
+    const dup = await credential(null, 'Login.One');
+    const auth = async (host, id) => (await fetch(base + '/api/agent/sessions/credential/' + id + '?account_id=' + account.id,
+      { headers: { 'X-Agent-Key': host.key } })).status;
+    const before = events.length;
+    const rejected = await open({ cwd: '/repo', credential: 'unknown' });
+    denied(rejected, 'credential_invalid');
+    assert.match(rejected.error.error, /Login.One/);
+    assert.doesNotMatch(JSON.stringify(rejected), /Other account|Claude|private-fixture|auth_json/);
+    denied(await open({ cwd: '/repo', credential: 'Login.One' }), 'credential_ambiguous');
+    denied(await open({ cwd: '/repo', credential: outside.id }), 'credential_invalid');
+    denied(await open({ cwd: '/repo', credential: wrong.id }), 'credential_invalid');
+    assert.equal(events.length, before);
+    await repo.delete(dup.id);
+    assert.equal(await auth(first, a.id), 403);
+    inspectOpening = async req => {
+      assert.equal(req.credential_id, a.id);
+      assert.equal(await auth(first, a.id), 200, 'login available before the adapter returns an id');
+      assert.equal(await auth(first, b.id), 403, 'no other login on that host');
+      assert.equal(await auth(second, a.id), 403, 'no other host');
+    };
+    nextError = { code: 'manager_error', message: 'adapter failed' };
+    denied(await open({ cwd: '/repo', credential: a.id }), 'manager_error');
+    assert.equal(await auth(first, a.id), 403, 'failed launch revoked the grant');
+    const made = await open({ cwd: '/repo', credential: a.name, model: 'fast-model' }, mcp(first, { session: source.session_id }));
+    inspectOpening = null;
+    assert.equal(made.credential?.id, a.id, JSON.stringify(made));
+    assert.doesNotMatch(JSON.stringify(made), /private-fixture|auth_json|encrypted_data/);
+    assert.equal(await auth(first, a.id), 200);
+    const change = patch => client.callTool('update_session_settings', { cli: 'codex', session_id: made.session_id, ...patch });
+    const updated = await change({ credential: b.id, effort: 'high' });
+    assert.deepEqual(updated.applied?.map(a => a.setting), ['credential', 'effort'], JSON.stringify(updated));
+    assert.equal(events.at(-1).credential_id, b.id);
+    const binding = () => ds.getRepository('AgentSessionExecution').findOneBy({ session_id: made.session_id });
+    assert.equal((await binding()).credential_override, true);
+    assert.equal((await binding()).credential_id, b.id);
+    const partial = await change({ credential: b.id, model: 'not-offered' });
+    assert.equal(partial.settings_error.code, 'config_value_invalid');
+    assert.equal(partial.applied[0].value, b.id);
+    denied(await change({ credential: outside.name }), 'credential_invalid');
+    assert.equal((await binding()).credential_id, b.id);
+    const rebound = await open({ session_id: made.session_id, credential: a.name });
+    assert.equal(rebound.session_id, made.session_id);
+    assert.equal((await binding()).credential_id, a.id);
+    assert.equal((await sessions.getCliSettings(account.id, first.id, 'codex')).credential_id, null);
+    assert.equal((await open({ cwd: '/repo' })).status, 'ready');
+    assert.equal(events.at(-1).credential_id, null);
+    await sessions.prompt(account.id, owner.id, first.id, 'codex', made.session_id, 'do not interrupt');
+    denied(await change({ credential: b.id }), 'session_busy');
+    assert.equal((await binding()).credential_id, a.id);
+  });
+
+  await t.test('operator login selection requires the operator user turn, including pending references', async () => {
+    const response = await fetch(base + '/api/voice/operators', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + app.get(AuthService).createSession(owner.id),
+        'X-Account-Id': account.id, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Test operator', manager_id: first.id, cli: 'codex', session_id: source.session_id }),
+    });
+    assert.equal(response.status, 201);
+    const op = mcp(first, { session: source.session_id });
+    const options = { cwd: '/operator', credential: 'Login.Two' };
+    const change = () => op.callTool('update_session_settings', { cli: 'codex', session_id: 'other-session', credential: 'Login.One' });
+    denied(await open(options, op), 'not_user_turn');
+    denied(await change(), 'not_user_turn');
+    denied(await open(options, mcp(first, { session: 'pending-unknown' })), 'session_unidentified');
+    const prompt = await sessions.prompt(account.id, owner.id, first.id, 'codex', source.session_id, 'switch login', undefined, { userPrompt: true });
+    sessions.relayEvents(first.id, 'codex', source.session_id, [
+      { type: 'turn', payload: { phase: 'started' }, turn_id: prompt.turn_id },
+    ], { status: 'busy', reason: 'turn_started' });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const made = await open(options, op);
+    assert.equal(made.credential?.name, options.credential, JSON.stringify(made));
+    assert.equal((await change()).applied?.[0].label, 'Login.One');
+    sessions.relayEvents(first.id, 'codex', source.session_id, [
+      { type: 'turn', payload: { phase: 'finished', stop_reason: 'end_turn' }, turn_id: prompt.turn_id },
+    ], { status: 'ready', reason: 'turn_finished' });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    denied(await change(), 'not_user_turn');
   });
 
   await t.test('bad inputs, offline or unsupported Hosts and cross-account targets cannot dispatch', async () => {

@@ -293,11 +293,19 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.deepEqual(info.awb, { opened: false });
     assert.equal(info.path, `/sessions/${first.id}/codex/cx-repo-1`);
 
+    const creds = ds.getRepository('Credential');
+    const visible = await creds.save({ account_id: account.id, name: 'Codex Login', provider: 'codex_subscription', encrypted_data: 'private-fixture' });
+    await creds.save({ account_id: foreign.id, name: 'Hidden', provider: 'codex_subscription', encrypted_data: 'foreign' });
+    await creds.save({ account_id: null, name: 'Wrong CLI', provider: 'claude_oauth_token', encrypted_data: 'other' });
+    await ds.getRepository('AgentSessionExecution').update({ session_id: 'cx-wt-2' }, { credential_id: visible.id });
     const opened = await client.callTool('get_session_info', { session_id: 'cx-wt-2' });
     assert.deepEqual(opened.settings.model, { value: 'gpt-record-wt', source: 'record' });
     assert.deepEqual(opened.settings.effort, { value: 'high', label: 'High', source: 'awb_launch' });
     assert.deepEqual(opened.settings.mode, { value: 'agent', source: 'awb_launch' });
     assert.equal(opened.awb.opened, true);
+    assert.deepEqual(opened.credential_candidates, [{ id: visible.id, name: 'Codex Login', provider: 'codex_subscription', scope: 'account' }]);
+    assert.deepEqual(opened.awb.credential, opened.credential_candidates[0]);
+    assert.doesNotMatch(JSON.stringify(opened), /private-fixture|encrypted_data/);
     assert.equal(opened.awb.launch_config.__permission_mode, 'agent');
     assert.ok(opened.awb.first_opened_at);
     assert.equal('context_tokens' in opened, false, 'unknown context size is omitted, not reported as 0');

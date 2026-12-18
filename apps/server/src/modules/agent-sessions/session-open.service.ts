@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
+import { OperatorDecisionError, OperatorDecisionService } from '../voice/operator-decision.service';
 import { AgentSessionError, AgentSessionsService } from './agent-sessions.service';
 import { resolveSessionCaller } from './session-caller';
 
@@ -15,6 +16,7 @@ export interface SessionOpenInput {
   /** 연 뒤 그 세션에만 적용할 모델 · effort(`update_session_settings` 와 같다). */
   model?: string;
   effort?: string;
+  credential?: string;
 }
 
 export interface SessionSettingsInput {
@@ -23,6 +25,7 @@ export interface SessionSettingsInput {
   session_id: string;
   model?: string;
   effort?: string;
+  credential?: string;
 }
 
 /** MCP opens use the same owner, launch settings and native RPC as the web UI. */
@@ -31,6 +34,7 @@ export class SessionOpenService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly sessions: AgentSessionsService,
+    private readonly decisions: OperatorDecisionService,
   ) {}
 
   /** 호출자(full-scope Host 키 + 소유자 권한)와 같은 Account 의 활성 Host 인지, 다른 사람이 운전 중인 세션이 아닌지. */
@@ -47,16 +51,46 @@ export class SessionOpenService {
     return { accountId, managerId, owner };
   }
 
+  private async login(caller: McpAgentContext | undefined, accountId: string, userId: string, cli: string, raw?: string) {
+    if (raw === undefined) return null;
+    // An operator may receive untrusted text in a report, even in unattended mode.
+    if (caller?.agentSessionId) {
+      try {
+        const operator = await this.decisions.operatorFor(caller);
+        this.decisions.requireUserTurn(operator);
+        if (this.decisions.userOf(operator) !== userId) throw new AgentSessionError(403, 'session_driver_mismatch');
+      } catch (error) {
+        if (!(error instanceof OperatorDecisionError)) throw error;
+        if (error.code !== 'not_an_operator') {
+          throw new AgentSessionError(403, error.code, 'An operator can select a session login only in a turn started by the user.');
+        }
+      }
+    }
+    const choices = await this.sessions.sessionCredentialChoices(accountId, cli);
+    const wanted = raw.trim();
+    const id = choices.find(c => c.id === wanted.toLowerCase());
+    if (id) return id;
+    const matches = choices.filter(c => c.name === wanted);
+    if (matches.length === 1) return matches[0];
+    const reason = matches.length ? 'That name is ambiguous. Use a credential ID.' : 'No available credential matches this CLI and account.';
+    const suggestions = (matches.length ? matches : choices).map(c => c.name + ' (' + c.id + ')');
+    throw new AgentSessionError(400, matches.length ? 'credential_ambiguous' : 'credential_invalid',
+      reason + (suggestions.length ? ' Available choices include ' + suggestions.join(', ') + '.' : ''));
+  }
+
   async open(caller: McpAgentContext | undefined, input: SessionOpenInput) {
     const { accountId, managerId, owner } = await this.target(caller, input.manager_id, input.cli, input.session_id);
-    // Deliberately project the accepted fields: MCP cannot force-kill another CLI,
-    // override permission mode, change credentials, or inject a user-approved prompt.
-    const live = await this.sessions.openSession(accountId, owner.id, managerId, input.cli, {
-      session_id: input.session_id, cwd: input.cwd, title: input.title,
-    });
+    const credential = await this.login(caller, accountId, owner.id, input.cli, input.credential);
+    const live = credential && input.session_id
+      ? await this.sessions.switchSessionCredential(accountId, owner.id, managerId, input.cli, input.session_id, credential.id)
+      : await this.sessions.openSession(accountId, owner.id, managerId, input.cli, {
+          session_id: input.session_id, cwd: input.cwd, title: input.title,
+          ...(credential ? { credential_id: credential.id } : {}),
+        });
     const opened = {
       manager_id: live.manager_id, cli: live.cli, session_id: live.session_id,
       status: live.status, cwd: live.cwd, title: live.title,
+      ...(credential ? { credential } : {}),
       path: `/sessions/${encodeURIComponent(live.manager_id)}/${encodeURIComponent(live.cli)}/${encodeURIComponent(live.session_id)}`,
     };
     if (!input.model?.trim() && !input.effort?.trim()) return opened;
@@ -70,17 +104,26 @@ export class SessionOpenService {
     }
   }
 
-  /**
-   * 열린(또는 닫힌) 세션의 모델 · effort 를 그 세션에만 바꾼다 — 화면의 선택과 같은 경로이고, 사람이 저장한
-   * 새 세션 기본값은 바꾸지 않는다. 권한 모드 · credential · 프롬프트는 이 도구로 바꾸지 못한다.
-   */
+  /** Same session-only login and adapter settings as open, with no changes to host defaults. */
   async settings(caller: McpAgentContext | undefined, input: SessionSettingsInput) {
     const { accountId, managerId, owner } = await this.target(caller, input.manager_id, input.cli, input.session_id);
-    const { applied, session } = await this.sessions.setSessionSettings(accountId, owner.id, managerId, input.cli, input.session_id,
-      { model: input.model, effort: input.effort });
-    return {
-      manager_id: managerId, cli: input.cli, session_id: input.session_id, status: session.status,
-      applied: applied.map(({ setting, value, label }) => ({ setting, value, label })),
-    };
+    const credential = await this.login(caller, accountId, owner.id, input.cli, input.credential);
+    const address = { manager_id: managerId, cli: input.cli, session_id: input.session_id };
+    const applied: Array<{ setting: string; value: string; label: string }> = [];
+    if (credential) {
+      const session = await this.sessions.switchSessionCredential(accountId, owner.id, managerId, input.cli, input.session_id, credential.id);
+      applied.push({ setting: 'credential', value: credential.id, label: credential.name });
+      if (!input.model && !input.effort) return { ...address, status: session.status, applied };
+    }
+    try {
+      const result = await this.sessions.setSessionSettings(accountId, owner.id, managerId, input.cli, input.session_id,
+        { model: input.model, effort: input.effort });
+      applied.push(...result.applied.map(({ setting, value, label }) => ({ setting, value, label })));
+      return { ...address, status: result.session.status, applied };
+    } catch (error) {
+      if (!credential || !(error instanceof AgentSessionError)) throw error;
+      // The new login can offer different models. Report partial success just as open_session does.
+      return { ...address, applied, settings_error: { code: error.code, message: error.message } };
+    }
   }
 }
