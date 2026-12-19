@@ -97,7 +97,12 @@ async function fixture(page) {
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api/, '');
-    if (request.method() !== 'GET') sent.push({ path, body: request.postData() ?? '' });
+    if (request.method() !== 'GET') sent.push({
+      path,
+      body: request.postData() ?? '',
+      bytes: request.postDataBuffer(),
+      contentType: request.headers()['content-type'],
+    });
     let body = [];
     if (path === '/auth/me') body = user;
     else if (path === '/auth/setup-status') body = { needs_setup: false };
@@ -201,12 +206,17 @@ for (const width of [1280, 390]) {
     await page.locator('.awb-composer-input').fill('What does this show?');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => sent.find(item => item.path.endsWith('/prompt'))).toBeTruthy();
-    const prompt = JSON.parse(sent.find(item => item.path.endsWith('/prompt')).body);
-    const images = prompt.images;
-    expect(prompt.text).toBe('What does this show?');
+    const request = sent.find(item => item.path.endsWith('/prompt'));
+    expect(request.contentType).toMatch(/^multipart\/form-data; boundary=/);
+    // 바이너리를 문자열로 바꾸면 JPEG가 손상되므로 원본 바이트로 multipart를 읽는다.
+    const prompt = await new Response(request.bytes, {
+      headers: { 'content-type': request.contentType },
+    }).formData();
+    const images = prompt.getAll('images');
+    expect(prompt.get('text')).toBe('What does this show?');
     expect(images).toHaveLength(1);
-    expect(images[0].mime_type).toBe('image/jpeg');
-    const bytes = Buffer.from(images[0].base64, 'base64');
+    expect(images[0].type).toBe('image/jpeg');
+    const bytes = Buffer.from(await images[0].arrayBuffer());
     expect(bytes.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     expect(bytes.length).toBeLessThan(8 * 1024 * 1024);
   });
