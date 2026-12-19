@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tokens, alpha } from '../../tokens';
 import type { AgentSessionCommand } from '../../types';
 import { applySlashCommand, matchSlashCommands, sessionComposerCommands, type ComposerCommand } from './sessionTranscript.logic';
-import { readFileAsBase64 } from '../chat/utils/attachments';
 import { useHandsFreeConversation, type ConversationPhase } from '../../voice/useVoice';
 import { WAKE_IDLE_SLEEP_MS } from '../../voice/wake.logic';
 import MediaLightbox from '../common/MediaLightbox';
@@ -24,7 +23,7 @@ import { loadSessionDraft, pruneSessionDrafts, saveSessionDraft } from './sessio
  *
  * 이미지는 ACP Image 블록으로 간다 — opencode 가 `promptCapabilities.image` 를
  * 광고하는(1.18.34 실측) 네이티브 경로라 별도 MCP 우회가 필요 없다. vision 을
- * 모르는 모델은 어댑터·모델이 직접 거절한다. 장수·용량 상한(5장·장당 8MB)은 서버가
+ * 모르는 모델은 어댑터·모델이 직접 거절한다. 장수·용량 상한(5장·합계 100MB)은 서버가
  * 최종 판정하고, 여기는 탭 OOM 전에 빨리 막는 용도로만 둔다.
  *
  * `busy` 동안에도 입력은 막지 않고 **화면이 붙잡아 두지도 않는다** — Claude Code/Codex
@@ -41,13 +40,12 @@ const ACCEPTED_IMAGE_MIMES = new Set([
 const ACCEPT_ATTR = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif';
 /** 서버 상한과 같은 값 — 빨리 막는 용도(서버가 최종 판정). */
 const MAX_IMAGES_PER_PROMPT = 5;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 100 * 1024 * 1024;
 /** 입력이 멈춘 뒤 이만큼 지나면 초안을 저장한다 — 글자마다 쓰지 않는다. */
 const DRAFT_SAVE_DELAY_MS = 600;
 
 export interface SessionPromptImage {
-  base64: string;
-  mime_type: string;
+  file: File;
   name: string;
   size: number;
   previewUrl: string;
@@ -172,56 +170,45 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
   useEffect(() => () => revokeImages(imagesRef.current), [revokeImages]);
 
   const removeImage = useCallback((localId: string) => {
-    setImages((prev) => {
-      const target = prev.find((p) => p.localId === localId);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.localId !== localId);
-    });
+    const target = imagesRef.current.find((p) => p.localId === localId);
+    if (target) URL.revokeObjectURL(target.previewUrl);
+    imagesRef.current = imagesRef.current.filter((p) => p.localId !== localId);
+    setImages(imagesRef.current);
+    setAttachError(null);
   }, []);
 
-  const addFiles = useCallback(async (files: FileList | File[]) => {
-    const list = Array.from(files);
-    if (!list.length) return;
-    // 동기 검증은 한 번에 — setState updater 안에서 setAttachError 같은 side effect 를
-    // 일으키지 않게 한다(StrictMode double-invoke 에서도 한 번만 보인다).
+  // Keep the original files for multipart upload. A 100 MiB prompt should never
+  // require a base64 copy and a second JSON copy in the WebView.
+  const addFiles = useCallback((files: FileList | File[]) => {
+    if (!files.length) return;
+    const next = [...imagesRef.current];
+    let total = next.reduce((sum, image) => sum + image.size, 0);
     let error: string | null = null;
-    const pendings: { localId: string; file: File; mime: string; previewUrl: string }[] = [];
-    const mkId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    for (const file of list) {
-      const mime = (file.type || '').toLowerCase();
-      if (!ACCEPTED_IMAGE_MIMES.has(mime)) {
-        error = translate('이미지만 보낼 수 있습니다 (png/jpeg/gif/webp/bmp/avif) — {0} 건너뜀', { 0: file.name || translate('이름 없음') });
-        continue;
-      }
-      if (file.size > MAX_IMAGE_BYTES) {
-        error = translate('8MB 이하만 보낼 수 있습니다 — {0} 건너뜀', { 0: file.name || translate('이름 없음') });
-        continue;
-      }
-      if (imagesRef.current.length + pendings.length >= MAX_IMAGES_PER_PROMPT) {
+    for (const file of Array.from(files)) {
+      if (next.length >= MAX_IMAGES_PER_PROMPT) {
         error = translate('한 번에 {0}장까지 보낼 수 있습니다', { 0: MAX_IMAGES_PER_PROMPT });
         break;
       }
-      pendings.push({ localId: mkId(), file, mime, previewUrl: URL.createObjectURL(file) });
-    }
-    setAttachError(error);
-    if (!pendings.length) return;
-    // base64 는 전송 직전이 아니라 여기서 읽는다 — 읽는 동안 썸네일은 반투명으로 보인다.
-    setImages((prev) => [...prev, ...pendings.map((p) => ({
-      base64: '', mime_type: p.mime, name: '', size: p.file.size, previewUrl: p.previewUrl, localId: p.localId,
-    }))]);
-    for (const p of pendings) {
-      try {
-        const base64 = await readFileAsBase64(p.file);
-        if (!base64) throw new Error(translate('empty'));
-        setImages((prev) => prev.map((img) => (img.localId === p.localId
-          ? { base64, mime_type: p.mime, name: p.file.name || 'image', size: p.file.size, previewUrl: p.previewUrl, localId: p.localId }
-          : img)));
-      } catch {
-        URL.revokeObjectURL(p.previewUrl);
-        setImages((prev) => prev.filter((img) => img.localId !== p.localId));
-        setAttachError(translate('읽지 못한 파일이 있습니다 — {0}', { 0: p.file.name || translate('이름 없음') }));
+      const name = file.name || translate('이름 없음');
+      if (!ACCEPTED_IMAGE_MIMES.has(file.type.toLowerCase())) {
+        error = translate('이미지만 보낼 수 있습니다 (png/jpeg/gif/webp/bmp/avif) — {0} 건너뜀', { 0: name });
+        continue;
       }
+      if (!file.size) {
+        error = translate('읽지 못한 파일이 있습니다 — {0}', { 0: name });
+        continue;
+      }
+      if (total + file.size > MAX_TOTAL_IMAGE_BYTES) {
+        error = translate('이미지는 합계 100MB까지 보낼 수 있습니다 — {0} 건너뜀', { 0: name });
+        continue;
+      }
+      total += file.size;
+      const previewUrl = URL.createObjectURL(file);
+      next.push({ file, name, size: file.size, previewUrl, localId: previewUrl });
     }
+    imagesRef.current = next;
+    setImages(next);
+    setAttachError(error);
   }, []);
 
   const onPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -234,7 +221,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
     }
     if (!files.length) return;
     e.preventDefault();
-    void addFiles(files);
+    addFiles(files);
   }, [addFiles]);
 
   const commands = useMemo<ComposerCommand[]>(() => {
@@ -270,14 +257,12 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [text]);
 
-  const canSend = text.trim().length > 0 || images.some((p) => p.base64);
-  const stillReading = images.some((p) => !p.base64);
+  const canSend = text.trim().length > 0 || images.length > 0;
 
   /** `overrideText` — 음성 전사처럼 입력창을 거치지 않고 바로 보낼 글자(그때는 말로 보낸 프롬프트다). */
   const submit = useCallback(async (overrideText?: string) => {
-    const ready = images.filter((p) => p.base64);
-    const value: SessionPrompt = { text: (overrideText ?? text).trim(), images: ready, ...(overrideText !== undefined ? { spoken: true } : {}) };
-    if ((!value.text && !ready.length) || disabled || submitting.current || stillReading) return;
+    const value: SessionPrompt = { text: (overrideText ?? text).trim(), images, ...(overrideText !== undefined ? { spoken: true } : {}) };
+    if ((!value.text && !images.length) || disabled || submitting.current) return;
     submitting.current = true;
     setSending(true);
     setCommandError('');
@@ -286,7 +271,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         ?? (cli === 'claude' ? /^\/(clear|new|reset)\s+([\s\S]*)$/i.exec(value.text) : null);
       const command = match && commands.find(c => c.name.toLowerCase() === match[1].toLowerCase());
       if (command?.action && onSessionCommand) {
-        if (ready.length) { setCommandError(translate('Remove the attachments to run this command.')); return; }
+        if (images.length) { setCommandError(translate('Remove the attachments to run this command.')); return; }
         if (match?.[2] && !command.input_hint) { setCommandError(translate('Enter /{0} on its own.', { 0: command.name })); return; }
         if (command.action === 'help') {
           setText('/'); setDismissedFor(null); ref.current?.focus();
@@ -301,7 +286,9 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
       draftTextRef.current = '';
       if (draftKey) saveSessionDraft(draftKey, '');
       revokeImages(images);
+      imagesRef.current = [];
       setImages([]);
+      setAttachError(null);
       requestAnimationFrame(() => ref.current?.focus());
     } catch (err) {
       setCommandError(err instanceof Error ? err.message : translate('Failed to send the prompt'));
@@ -309,7 +296,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
       submitting.current = false;
       setSending(false);
     }
-  }, [text, images, disabled, busy, stillReading, cli, commands, onSend, onSessionCommand, revokeImages, draftKey]);
+  }, [text, images, disabled, busy, cli, commands, onSend, onSessionCommand, revokeImages, draftKey]);
 
   const wake = voiceInput?.wake ?? null;
   const awake = !!wake?.awake;
@@ -323,13 +310,13 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
     const spoken = binding?.awake ? binding.transformUtterance(heard) : heard;
     if (!spoken) return;
     const merged = [text.trim(), spoken].filter(Boolean).join(' ');
-    // 보낼 수 없는 순간(다른 전송 중 · 이미지 읽는 중)이면 버리지 않고 입력창에 남긴다.
-    if (!stillReading && !sending && !disabled) {
+    // 보낼 수 없는 순간(다른 전송 중)이면 버리지 않고 입력창에 남긴다.
+    if (!sending && !disabled) {
       void submit(merged);
       return;
     }
     setText(merged);
-  }, [text, stillReading, sending, disabled, submit]), { liveCaptions: !!voiceInput?.liveCaptions, keepListeningWhenHidden: awake });
+  }, [text, sending, disabled, submit]), { liveCaptions: !!voiceInput?.liveCaptions, keepListeningWhenHidden: awake });
   const showMic = !!voiceInput && conversation.supported;
   const conversing = conversation.phase !== 'off';
 
@@ -408,9 +395,9 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         setFilesOpen(false);
         requestAnimationFrame(() => ref.current?.focus());
       }} />}
-      {cameraOpen && <CameraCapture mode="photo" title={translate('Take a photo')} maxBytes={MAX_IMAGE_BYTES}
+      {cameraOpen && <CameraCapture mode="photo" title={translate('Take a photo')} maxBytes={MAX_TOTAL_IMAGE_BYTES}
         onClose={() => setCameraOpen(false)}
-        onPhoto={file => { setCameraOpen(false); void addFiles([file]); requestAnimationFrame(() => ref.current?.focus()); }} />}
+        onPhoto={file => { setCameraOpen(false); addFiles([file]); requestAnimationFrame(() => ref.current?.focus()); }} />}
       {hint && (
         <div style={{ fontSize: 11.5, color: tokens.colors.textMuted, marginBottom: 6 }}>{hint}</div>
       )}
@@ -431,7 +418,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
                 aria-label={translate('Preview image {0}', { 0: img.name || 'attached' })}
                 style={{ display: 'block', width: '100%', height: '100%', padding: 0, border: 'none', background: 'transparent', cursor: 'zoom-in' }}
               >
-                <img src={img.previewUrl} alt={img.name || translate('attached image')} style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: img.base64 ? 1 : 0.5, display: 'block' }} />
+                <img src={img.previewUrl} alt={img.name || translate('attached image')} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
               </button>
               <button
                 type="button"
@@ -457,7 +444,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
         />
       )}
       {attachError && (
-        <div style={{ fontSize: 11.5, color: tokens.colors.warning, marginBottom: 6 }}>{attachError}</div>
+        <div style={{ fontSize: 11.5, color: tokens.colors.warning, marginBottom: 6, overflowWrap: 'anywhere' }}>{attachError}</div>
       )}
       {showMic && conversation.error && (
         <div role="status" style={{ fontSize: 11.5, color: tokens.colors.warning, marginBottom: 6 }}>{conversation.error}</div>
@@ -530,7 +517,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
           multiple
           style={{ display: 'none' }}
           aria-label={translate('Attach images')}
-          onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }}
+          onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ''; }}
         />
         <ComposerAddMenu
           label={translate('Add to prompt')}
@@ -538,7 +525,7 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
           badge={images.length}
           items={[
             { id: 'images', icon: '📎', label: translate('Attach images'), disabled: locked,
-              title: translate('이미지 첨부 (png/jpeg/gif/webp/bmp/avif, 장당 8MB, 최대 5장)'), onSelect: () => fileRef.current?.click() },
+              title: translate('이미지 첨부 (png/jpeg/gif/webp/bmp/avif, 합계 100MB, 최대 5장)'), onSelect: () => fileRef.current?.click() },
             { id: 'camera', icon: '📷', label: translate('Take a photo'), disabled: locked || images.length >= MAX_IMAGES_PER_PROMPT,
               title: translate('Take a photo with the camera and attach it'), onSelect: () => setCameraOpen(true) },
             { id: 'files', icon: '📁', label: translate('Workspace files'), disabled: locked, onSelect: () => setFilesOpen(true) },
@@ -628,18 +615,18 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
             type="button"
             className="awb-composer-send"
             onClick={() => void submit()}
-            disabled={locked || !canSend || stillReading}
+            disabled={locked || !canSend}
             title={busy ? translate('진행 중인 턴에 바로 보냅니다 — 에이전트가 작업 중에 읽고 이어서 답합니다') : undefined}
             style={{
               height: 40,
               padding: '0 16px',
               borderRadius: tokens.radii.lg,
               border: 'none',
-              background: locked || !canSend || stillReading ? tokens.colors.surfaceHover : tokens.gradients.accent,
-              color: locked || !canSend || stillReading ? tokens.colors.textMuted : '#fff',
+              background: locked || !canSend ? tokens.colors.surfaceHover : tokens.gradients.accent,
+              color: locked || !canSend ? tokens.colors.textMuted : '#fff',
               fontSize: 13,
               fontWeight: 600,
-              cursor: locked || !canSend || stillReading ? 'not-allowed' : 'pointer',
+              cursor: locked || !canSend ? 'not-allowed' : 'pointer',
             }}
           >
             {sending ? translate('Sending…') : translate('Send')}

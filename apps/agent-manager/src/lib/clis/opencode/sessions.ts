@@ -376,7 +376,7 @@ export const opencodeSessionStore: CliSessionStoreDriver = {
           if (!mime || !url) break;
           const base64 = await readFilePartImage(url, mime, sessionDir).catch(() => null);
           if (!base64) break;
-          const stored = await ctx.storeImage(sessionId, base64).catch(() => null);
+          const stored = await ctx.storeImage(sessionId, base64, role === 'user' ? 'user' : 'agent').catch(() => null);
           if (!stored) break;
           push('image', {
             image_ref: stored.ref,

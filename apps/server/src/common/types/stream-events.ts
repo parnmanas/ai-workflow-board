@@ -1054,7 +1054,7 @@ export interface AgentSessionRequestPayload {
    */
   project_check?: { folders: Array<{ path: string; project_id?: string; project?: string }>; remote?: boolean; session_days?: number };
   session_cleanup?: import('../../modules/agent-sessions/session-cleanup.service').CleanupCommand;
-  /** local_video — 읽을 조각의 시작 바이트와 최대 길이. 길이가 없거나 크면 매니저가 조각 상한(8MiB)으로 자른다. */
+  /** image · local_video 조각의 시작 바이트. local_video만 요청 길이를 받는다. */
   offset?: number;
   length?: number;
   /** set_config_option — ACP session config option id 와 값(select 는 value id, boolean 은 true/false). */

@@ -1447,6 +1447,27 @@ test('rpc reply: the largest image the manager can send (gzip, over the general 
   assert.equal(big.res.status, 200);
   assert.equal(big.bytes.equals(image), true, 'the bytes arrive intact');
 
+  // A new manager answers in chunks. The browser still gets one binary file.
+  const start = requests.length;
+  const pending = fetch(`${base}/api/agent-sessions/hosts/${managerId}/claude/sessions/${SID}/image/def456`, { headers: ownerHeaders })
+    .then(async res => ({ status: res.status, bytes: Buffer.from(await res.arrayBuffer()) }));
+  const tail = Buffer.from('last five');
+  for (const [i, bytes] of [image, tail].entries()) {
+    await waitFor(() => requests.length > start + i, 'image chunk');
+    const request = requests[start + i];
+    assert.equal(request.offset, i * image.length);
+    const reply = await call(`${base}/api/agent/sessions/rpc/${request.request_id}`, {
+      method: 'POST', headers: { 'X-Agent-Key': managerKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manager_id: managerId, ok: true, result: {
+        base64: bytes.toString('base64'), offset: request.offset, size: image.length + tail.length,
+      } }),
+    });
+    assert.equal(reply.status, 200);
+  }
+  const restored = await pending;
+  assert.equal(restored.status, 200);
+  assert.ok(restored.bytes.equals(Buffer.concat([image, tail])));
+
   const tooLarge = await ask({ ok: false, error: 'rejected as too large (HTTP 413)', code: 'too_large' });
   assert.equal(tooLarge.res.status, 413, 'the user sees the reason right away instead of a 30–40s timeout');
 });
@@ -1507,30 +1528,40 @@ test('prompt with images forwards bytes to the manager; bad input is rejected wi
   assert.equal(tooMany.status, 413);
   assert.equal(tooMany.body.error, 'too_many_images');
 
-  // Accepted files must survive the HTTP parser too: base64 adds one third,
-  // so even ONE valid 8MiB image exceeds the general 10MiB JSON limit.
-  const maxImage = { base64: Buffer.alloc(8 * 1024 * 1024, 7).toString('base64'), mime_type: 'image/png' };
-  for (const count of [1, 5]) {
-    const sid = `sess-pi-large-${count}`;
-    // Include the maximum text length, with characters JSON must escape.
-    const text = '\u0001'.repeat(100_000);
-    const large = await ask(sid, { text, images: Array(count).fill(maxImage) });
-    assert.equal(large.status, 202, large.text);
-    const forwarded = requests.find((r) => r.session_id === sid && r.op === 'prompt');
-    assert.equal(forwarded.images.length, count);
-    assert.ok(forwarded.images.every((image) => image.base64 === maxImage.base64 && image.mime_type === maxImage.mime_type),
-      'every image reaches the manager intact');
-    assert.ok(forwarded.text === text, 'the prompt text reaches the manager intact');
-    requests.splice(0); // Do not retain large payloads for the remaining checks.
-  }
+  const mib = 1024 * 1024;
+  const maxImage = { base64: Buffer.alloc(20 * mib, 7).toString('base64'), mime_type: 'image/png' };
+  const text = '\u0001'.repeat(100_000);
+  const large = await ask('sess-pi-large', { text, images: Array(5).fill(maxImage) });
+  assert.equal(large.status, 202, large.text);
+  assert.equal(requests.at(-1).images.length, 5);
+  assert.ok(requests.at(-1).images.every(image => image.base64 === maxImage.base64));
+  assert.ok(requests.at(-1).text === text);
+  requests.length = 0;
 
-  // The larger transport budget must not bypass per-image validation.
   const oversized = await ask('sess-pi-too-large', {
-    images: [{ base64: Buffer.alloc(8 * 1024 * 1024 + 1, 7).toString('base64'), mime_type: 'image/png' }],
+    images: [...Array(4).fill(maxImage), { ...maxImage, base64: Buffer.alloc(20 * mib + 1).toString('base64') }],
   });
   assert.equal(oversized.status, 413);
   assert.equal(oversized.body.error, 'image_too_large');
   assert.equal(requests.length, 0, 'invalid images are never dispatched');
+
+  const upload = async (...sizes) => {
+    const form = new FormData();
+    form.append('text', 'first\nsecond');
+    for (const size of sizes) form.append('images', new Blob([Buffer.alloc(size, 7)], { type: 'image/png' }), 'image');
+    const headers = { ...ownerHeaders };
+    delete headers['Content-Type'];
+    return call(`${base}/api/agent-sessions/hosts/${managerId}/claude/sessions/sess-pi-files/prompt`,
+      { method: 'POST', headers, body: form });
+  };
+  const single = await upload(100 * mib);
+  assert.equal(single.status, 202, single.text);
+  assert.equal(requests.at(-1).text, 'first\nsecond');
+  assert.equal(Buffer.byteLength(requests.at(-1).images[0].base64, 'base64'), 100 * mib);
+  assert.equal(requests.at(-1).images[0].mime_type, 'image/png');
+  requests.length = 0;
+  assert.equal((await upload(60 * mib, 40 * mib + 1)).status, 413);
+  assert.equal(requests.length, 0);
 
   // Only prompt uploads get this budget, not adjacent session operations.
   const otherRoute = await call(`${base}/api/agent-sessions/hosts/${managerId}/claude/sessions/sess-pi-1/cancel`, {

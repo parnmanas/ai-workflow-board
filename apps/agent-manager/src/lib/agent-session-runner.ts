@@ -25,7 +25,7 @@ import { HOST_AWB_MCP_INSTRUCTION } from './awb-mcp-preference.js';
 // AWB Agent identity·히스토리 재조립 없이 CLI 기록을 사용한다. 새 세션의 Git workflow
 // 지침은 prompt에 전달한다. 답변은 MCP 툴 호출이 아니라 agent_message_chunk 스트림이다.
 
-import { access, constants as fsConstants, lstat, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, constants as fsConstants, lstat, mkdir, open, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -45,7 +45,7 @@ import type { InterruptedAgentSession } from './restart-resume.js';
 import { log } from './logging.js';
 import { terminateDetachedProcessTree } from './process-tree.js';
 import { checkSessionProgress, type ProgressCheckResult } from './session-progress.js';
-import { LocalImageError, readLocalImage, readLocalVideoChunk, readReportMedia } from './session-local-image.js';
+import { LOCAL_IMAGE_MAX_BYTES, PROMPT_IMAGES_TOTAL_BYTES, STORED_IMAGE_CHUNK_BYTES, LocalImageError, readLocalImage, readLocalVideoChunk, readReportMedia } from './session-local-image.js';
 import { FsBrowser, type FsBrowserSection } from './fs-browser.js';
 import { workspaceFiles, type WorkspaceFileRequest } from './session-workspace-files.js';
 import {
@@ -121,7 +121,7 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** local_image · local_video — 에이전트가 답에 적은 미리보기 파일 경로(`![alt](path)` 이미지·html·md·영상). 상대 경로는 세션 cwd 기준. */
   image_path?: string;
   report_path?: string;
-  /** local_video — 읽을 조각의 시작 바이트와 최대 길이(매니저가 조각 상한으로 다시 자른다). */
+  /** image · local_video — 읽을 조각의 시작 바이트와 최대 길이(매니저가 조각 상한으로 다시 자른다). */
   offset?: number;
   length?: number;
   /** set_config_option */
@@ -432,8 +432,6 @@ function imageRefOf(base64: string): string {
   return createHash('sha256').update(base64).digest('hex').slice(0, 32);
 }
 
-/** 보관·전달할 이미지 한 장의 상한. 넘으면 사실을 알리고 버린다 — 조용히 사라지는 것보다 낫다. */
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 /**
  * history 응답이 413 으로 거절됐을 때 차례로 다시 접어 보낼 바이트 상한(최근 것을 지킨다). 처음 상한(6MiB)은
  * AWB 서버의 상한 안이지만, 서버 앞의 프록시는 더 작을 수 있다(nginx 기본 1MB). 실측: 89MB 세션이 한 시간 동안
@@ -638,7 +636,7 @@ export class AgentSessionRunner {
     }, (cli, id) => this.#live.has(this.#key(cli, id)) || this.#opening.has(this.#key(cli, id))
       || !!options.activeWorkSessions?.().some(key => key === id || (cli === 'claude' && resolveClaudeSessionId(key) === id)));
     // 기록에서 다시 읽은 이미지도 라이브와 같은 scratch·같은 참조 규칙으로 보관한다.
-    this.#store.setImageSink?.((cli, sessionId, base64) => this.storeHistoryImage(cli, sessionId, base64));
+    this.#store.setImageSink?.((cli, sessionId, base64, from) => this.storeHistoryImage(cli, sessionId, base64, from));
     this.#options = {
       getManagerId: options.getManagerId,
       idleMinutes: options.idleMinutes ?? DEFAULT_IDLE_MINUTES,
@@ -895,12 +893,12 @@ export class AgentSessionRunner {
           // 보관된 이미지 한 장의 바이트. 세션이 살아 있지 않아도 답한다 — 화면을 다시
           // 열면 전사의 이미지도 다시 그려져야 하고, 바이트는 프로세스가 아니라 디스크에 있다.
           if (!sessionId) throw Object.assign(new Error('session_id is required'), { code: 'not_found' });
-          const stored = await this.readStoredImage(cli, sessionId, String(request.image_ref || ''));
+          const stored = await this.readStoredImage(cli, sessionId, String(request.image_ref || ''), request.offset);
           if (!stored) {
             await this.#reply(requestId, op, { ok: false, error: 'Image not found on this Runtime Host.', code: 'not_found' });
             return;
           }
-          await this.#reply(requestId, op, { ok: true, result: { base64: stored.base64 } });
+          await this.#reply(requestId, op, { ok: true, result: stored });
           return;
         }
         case 'web_preview': {
@@ -2061,27 +2059,25 @@ export class AgentSessionRunner {
       { type: 'text', text },
     ];
     const validImages: { mimeType: string; data: string }[] = [];
+    let total = 0;
     for (const image of Array.isArray(images) ? images : []) {
       const base64 = typeof image?.base64 === 'string' ? image.base64.replace(/\s+/g, '') : '';
       const mimeType = this.#promptImageMime(image?.mime_type);
-      let size = 0;
-      try {
-        size = Buffer.from(base64, 'base64').length;
-      } catch {
-        size = 0;
-      }
-      if (!base64 || !mimeType || size === 0 || size > MAX_IMAGE_BYTES) {
+      const size = Buffer.byteLength(base64, 'base64');
+      const overBudget = total + size > PROMPT_IMAGES_TOTAL_BYTES;
+      if (!mimeType || !size || overBudget || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
         // 한 장이 문제여도 턴 전체를 죽이지 않는다 — 무엇이 빠졌는지만 남긴다.
         this.#enqueue(live, [{
           type: 'system',
           payload: {
-            text: `Skipped an attached image (${!mimeType ? 'unsupported type' : size > MAX_IMAGE_BYTES ? 'over the 8MB cap' : 'empty data'}) — the text was still sent.`,
+            text: `Skipped an attached image (${!mimeType ? 'unsupported type' : overBudget ? 'over the 100MB combined limit' : 'invalid data'}) — the text was still sent.`,
             code: 'prompt_image_skipped',
           },
           turn_id: turnId,
         }]);
         continue;
       }
+      total += size;
       validImages.push({ mimeType, data: base64 });
       blocks.push({ type: 'image', data: base64, mimeType });
     }
@@ -2126,7 +2122,7 @@ export class AgentSessionRunner {
     }
     // 보낸 이미지는 에코로 그린다 — 받은 이미지와 같은 `image` 파이프라인이라 전사·다시열기·
     // 이미지 RPC 가 그대로 동작한다(다시열기는 opencode `file` 파트에서 같은 그림을 복원한다).
-    for (const valid of validImages) this.#emitImage(live, { ...valid, uri: '' }, turnId);
+    for (const valid of validImages) this.#emitImage(live, { ...valid, uri: '', from: 'user' }, turnId);
     this.#armSilenceWatch(live, turnId);
     this.#armTurnWatch(live, turnId);
     try {
@@ -2315,7 +2311,7 @@ export class AgentSessionRunner {
       }]);
       return;
     }
-    for (const valid of content.validImages) this.#emitImage(live, { ...valid, uri: '' }, turnId);
+    for (const valid of content.validImages) this.#emitImage(live, { ...valid, uri: '', from: 'user' }, turnId);
     if (outcome === 'startedNewTurn') {
       // codex 는 promptRequired 를 모른다 — 턴이 끝난 바로 그 틈이면 어댑터가 따로 새 턴을 연다.
       this.#enqueue(live, [{
@@ -2860,7 +2856,7 @@ export class AgentSessionRunner {
    */
   #emitImage(
     live: LiveSession,
-    event: { mimeType: string; data: string; uri: string },
+    event: { mimeType: string; data: string; uri: string; from?: 'user' | 'agent' },
     turnId: string | undefined,
     toolCallId?: string,
   ): void {
@@ -2882,12 +2878,13 @@ export class AgentSessionRunner {
       return;
     }
     if (bytes.length === 0) return;
-    if (bytes.length > MAX_IMAGE_BYTES) {
+    const limit = event.from === 'user' ? PROMPT_IMAGES_TOTAL_BYTES : LOCAL_IMAGE_MAX_BYTES;
+    if (bytes.length > limit) {
       // 버리더라도 **조용히** 버리지 않는다 — 조용한 소실이 이 버그의 본질이었다.
       this.#enqueue(live, [{
         type: 'system',
         payload: {
-          text: `Agent sent a ${Math.round(bytes.length / 1024)}KB image — too large to show (cap ${Math.round(MAX_IMAGE_BYTES / 1024)}KB).`,
+          text: `Agent sent a ${Math.round(bytes.length / 1024)}KB image — too large to show (cap ${Math.round(limit / 1024)}KB).`,
           code: 'image_too_large',
         },
         turn_id: turnId,
@@ -2903,7 +2900,7 @@ export class AgentSessionRunner {
     void this.#persistImage(live.cli, live.sessionId, ref, bytes);
     this.#enqueue(live, [{
       type: 'image',
-      payload: { image_ref: ref, mime_type: mimeType, size: bytes.length, ...(toolCallId ? { tool_call_id: toolCallId } : {}) },
+      payload: { image_ref: ref, mime_type: mimeType, size: bytes.length, ...(event.from ? { from: event.from } : {}), ...(toolCallId ? { tool_call_id: toolCallId } : {}) },
       turn_id: turnId,
     }]);
   }
@@ -2941,14 +2938,14 @@ export class AgentSessionRunner {
    * 기록 파서용 이미지 저장 통로. 세션을 다시 열면 전사는 CLI 홈의 기록 파일에서 다시 만들어지는데,
    * 그 파일에 들어 있는 이미지(tool 결과의 PNG 등)도 같은 경로로 보이게 한다. 참조를 돌려준다.
    */
-  async storeHistoryImage(cli: string, sessionId: string, base64: string): Promise<{ ref: string; size: number } | null> {
+  async storeHistoryImage(cli: string, sessionId: string, base64: string, from?: 'user' | 'agent'): Promise<{ ref: string; size: number } | null> {
     let bytes: Buffer;
     try {
       bytes = Buffer.from(base64, 'base64');
     } catch {
       return null;
     }
-    if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return null;
+    if (!bytes.length || bytes.length > (from === 'user' ? PROMPT_IMAGES_TOTAL_BYTES : LOCAL_IMAGE_MAX_BYTES)) return null;
     const ref = imageRefOf(base64);
     await this.#persistImage(cli, sessionId, ref, bytes);
     return { ref, size: bytes.length };
@@ -2960,14 +2957,28 @@ export class AgentSessionRunner {
   }
 
   /** `image` RPC — 보관된 이미지 한 장의 바이트. 참조는 경로 조작이 불가능한 모양만 받는다. */
-  async readStoredImage(cli: string, sessionId: string, ref: string): Promise<{ mimeType: string; base64: string } | null> {
+  async readStoredImage(cli: string, sessionId: string, ref: string, offset = 0): Promise<{ base64: string; offset: number; size: number } | null> {
+    if (!Number.isSafeInteger(offset) || offset < 0) return null;
     if (!/^[A-Za-z0-9-]{1,80}$/.test(ref)) return null;
     // 화면이 이벤트를 받자마자 요청하면 쓰기가 아직 끝나지 않았을 수 있다 — 순서를 지키려고
     // 이벤트를 먼저 보내기 때문이다. 그 약속을 기다린 뒤에 읽는다(실패해도 아래 read 가 판정).
     await this.#imageWrites.get(`${this.#key(cli, sessionId)}:${ref}`)?.catch(() => undefined);
     try {
-      const bytes = await readFile(join(this.#imageDir(cli, sessionId), ref));
-      return { mimeType: '', base64: bytes.toString('base64') };
+      const file = await open(join(this.#imageDir(cli, sessionId), ref), 'r');
+      try {
+        const { size } = await file.stat();
+        if (offset >= size || size > PROMPT_IMAGES_TOTAL_BYTES) return null;
+        const bytes = Buffer.allocUnsafe(Math.min(STORED_IMAGE_CHUNK_BYTES, size - offset));
+        let read = 0;
+        while (read < bytes.length) {
+          const { bytesRead } = await file.read(bytes, read, bytes.length - read, offset + read);
+          if (!bytesRead) return null;
+          read += bytesRead;
+        }
+        return { offset, size, base64: bytes.toString('base64') };
+      } finally {
+        await file.close();
+      }
     } catch {
       return null;
     }

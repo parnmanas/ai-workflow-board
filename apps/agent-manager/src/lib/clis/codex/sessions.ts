@@ -336,9 +336,9 @@ export const codexSessionStore: CliSessionStoreDriver = {
     const nestedViews: string[] = [];
     const pushImage = async (value: unknown, from: 'user' | 'agent', ts: string | undefined, toolCallId?: string) => {
       if (!ctx.storeImage) return false;
-      const image = codexImageData(value);
+      const image = codexImageData(value, from);
       if (!image) return false;
-      const stored = await ctx.storeImage(sessionId, image.base64).catch(() => null);
+      const stored = await ctx.storeImage(sessionId, image.base64, from).catch(() => null);
       if (!stored) return false;
       if (toolCallId) {
         // A generated image can occur in the tool result and the legacy generation-complete event.

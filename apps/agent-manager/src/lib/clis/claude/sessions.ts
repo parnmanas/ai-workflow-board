@@ -348,11 +348,11 @@ export const claudeSessionStore: CliSessionStoreDriver = {
     };
     // 이미지 블록 → 보관 후 참조만 이벤트로. 바이트를 payload 에 실으면 상한에 걸려 잘리고, 창 안에
     // 원본 blob 이 남아 메모리도 먹는다. 보관 통로가 없으면(테스트·구버전 호출자) 건너뛴다.
-    const pushImage = async (block: unknown, toolCallId: string, ts: string | undefined): Promise<void> => {
+    const pushImage = async (block: unknown, toolCallId: string, ts: string | undefined, from: 'agent' | 'user' = 'agent'): Promise<void> => {
       if (!isRecord(block) || block.type !== 'image' || !ctx.storeImage) return;
       const source = isRecord(block.source) ? block.source : null;
       if (!source || source.type !== 'base64' || typeof source.data !== 'string' || !source.data) return;
-      const stored = await ctx.storeImage(sessionId, source.data).catch(() => null);
+      const stored = await ctx.storeImage(sessionId, source.data, from).catch(() => null);
       if (!stored) return;
       push('image', {
         image_ref: stored.ref,
@@ -431,7 +431,7 @@ export const claudeSessionStore: CliSessionStoreDriver = {
             push('user_prompt', { text }, ts);
           } else if (block.type === 'image') {
             // 사용자가 붙여 넣은 이미지.
-            await pushImage(block, '', ts);
+            await pushImage(block, '', ts, 'user');
           } else if (block.type === 'tool_result') {
             const toolCallId = typeof block.tool_use_id === 'string' ? block.tool_use_id : '';
             push('tool_update', {

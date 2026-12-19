@@ -331,9 +331,6 @@ test('composer: attach button takes images; text-empty image-only prompt still s
   const origRevoke = URL.revokeObjectURL;
   URL.createObjectURL = () => `blob:mock-${Math.random().toString(16).slice(2)}`;
   URL.revokeObjectURL = () => {};
-  // setupDom 은 FileReader 를 전역에 올리지 않는다 — jsdom 구현을 빌려 쓴다.
-  const hadFileReader = 'FileReader' in globalThis;
-  if (!hadFileReader) globalThis.FileReader = window.FileReader;
   try {
     const sent = [];
     const view = mount(h(SessionComposer, { disabled: false, busy: false, placeholder: 'Prompt…', commands: [], onSend: (p) => { sent.push(p); }, onCancel() {} }));
@@ -355,7 +352,7 @@ test('composer: attach button takes images; text-empty image-only prompt still s
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
     const started = Date.now();
     const sendBtnNow = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Send');
-    // 썸네일(읽는 중) → base64 resolve(전송 가능) 순서로 열린다.
+    // Files stay binary all the way to fetch.
     while (!document.querySelector('[aria-label="Attached images"] img') || sendBtnNow().disabled) {
       if (Date.now() - started > 5000) throw new Error('attachment never became sendable');
       await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
@@ -376,16 +373,45 @@ test('composer: attach button takes images; text-empty image-only prompt still s
     assert.equal(sent.length, 1);
     assert.equal(sent[0].text, '');
     assert.equal(sent[0].images.length, 1);
-    assert.equal(sent[0].images[0].mime_type, 'image/png');
-    assert.ok(sent[0].images[0].base64.length > 0);
+    assert.equal(sent[0].images[0].file, file);
+    assert.equal(sent[0].images[0].base64, undefined);
     assert.equal(Boolean(document.querySelector('[aria-label="Attached images"]')), false, '전송되면 스트립이 비워진다');
     view.unmount();
   } finally {
     URL.createObjectURL = origCreate;
     URL.revokeObjectURL = origRevoke;
-    if (!hadFileReader) delete globalThis.FileReader;
     dom.cleanup();
   }
+});
+
+test('composer: 100 MiB is shared across selections and paste, freeing space on removal', t => {
+  const dom = setupDom();
+  t.after(() => dom.cleanup());
+  t.mock.method(URL, 'createObjectURL', file => 'blob:' + file.name);
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  const view = mount(h(SessionComposer, { disabled: false, busy: false, commands: [], onSend() {}, onCancel() {} }));
+  const input = document.querySelector('input[aria-label="Attach images"]');
+  const file = (name, size) => ({ name, size, type: 'image/jpeg' });
+  function pick(...files) {
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    act(() => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  }
+  const mb = 1024 * 1024;
+  pick(file('big', 80 * mb));
+  pick(file('fits', 20 * mb), file('over', 1));
+  const count = () => document.querySelectorAll('[aria-label="Attached images"] img').length;
+  assert.equal(count(), 2);
+  assert.match(document.body.textContent, /100 MB.*over/);
+  click(document.querySelector('[aria-label="Remove image fits"]'));
+  const paste = new window.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { items: [
+    { kind: 'file', getAsFile: () => file('pasted', 20 * mb) },
+    { kind: 'file', getAsFile: () => file('overflow', 1) },
+  ] } });
+  act(() => { document.querySelector('textarea').dispatchEvent(paste); });
+  assert.equal(count(), 2);
+  assert.match(document.body.textContent, /100 MB.*overflow/);
+  view.unmount();
 });
 
 test('composer: SVG 는 첨부 단계에서 거절된다', async () => {

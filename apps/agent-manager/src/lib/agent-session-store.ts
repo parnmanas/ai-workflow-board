@@ -256,7 +256,7 @@ export class AgentSessionStore {
   readonly #historyLimit: number;
   readonly #exec: (bin: string, args: string[]) => Promise<string>;
   readonly #runToFile: (bin: string, args: string[]) => Promise<string>;
-  #imageSink: ((cli: string, sessionId: string, base64: string) => Promise<{ ref: string; size: number } | null>) | null = null;
+  #imageSink: ((cli: string, sessionId: string, base64: string, from?: 'user' | 'agent') => Promise<{ ref: string; size: number } | null>) | null = null;
 
   constructor(options: AgentSessionStoreOptions = {}) {
     this.#env = options.env ?? process.env;
@@ -278,7 +278,7 @@ export class AgentSessionStore {
   }
 
   /** 기록 파서가 이미지를 보관할 통로(런너가 건다 — scratch 위치와 참조 규칙은 런너의 것이다). */
-  setImageSink(sink: ((cli: string, sessionId: string, base64: string) => Promise<{ ref: string; size: number } | null>) | null): void {
+  setImageSink(sink: ((cli: string, sessionId: string, base64: string, from?: 'user' | 'agent') => Promise<{ ref: string; size: number } | null>) | null): void {
     this.#imageSink = sink;
   }
 
@@ -308,7 +308,7 @@ export class AgentSessionStore {
         exec: this.#exec,
         runToFile: this.#runToFile,
         ...(this.#imageSink
-          ? { storeImage: (sessionId: string, base64: string) => this.#imageSink!(cli, sessionId, base64) }
+          ? { storeImage: (sessionId: string, base64: string, from?: 'user' | 'agent') => this.#imageSink!(cli, sessionId, base64, from) }
           : {}),
       },
     };
@@ -550,7 +550,7 @@ export class AgentSessionStore {
     try {
       const sink = bound.ctx.storeImage;
       const ctx: CliSessionStoreContext = sink && nativeId !== sessionId
-        ? { ...bound.ctx, storeImage: (_, image) => sink(sessionId, image) }
+        ? { ...bound.ctx, storeImage: (_, image, from) => sink(sessionId, image, from) }
         : bound.ctx;
       read = await bound.driver.readHistory(ctx, nativeId, indexEntry);
     } catch (err) {

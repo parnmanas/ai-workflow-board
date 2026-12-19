@@ -88,8 +88,14 @@ export function feedSse(
   state: SseParseState,
   chunk: string,
 ): Array<{ eventType: string; data: string }> {
-  state.buffer += chunk;
-  const lines = state.buffer.split('\n');
+  // A prompt with attachments can span thousands of network chunks. Scan
+  // only new bytes and concatenate the pending line once it is complete.
+  const lines = chunk.split('\n');
+  if (lines.length === 1) {
+    state.buffer += chunk;
+    return [];
+  }
+  lines[0] = state.buffer + lines[0];
   state.buffer = lines.pop() ?? '';
   const out: Array<{ eventType: string; data: string }> = [];
   for (const line of lines) {

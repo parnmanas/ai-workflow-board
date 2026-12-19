@@ -347,6 +347,25 @@ test('codex: reopening restores attached, tool-returned and generated images fro
   assert.deepEqual((await store.readHistory('codex', CODEX_ID)).events, history.events);
 });
 
+test('codex: the large image allowance applies only to user attachments on reopen', async t => {
+  const home = await seedHome(t);
+  const bytes = Buffer.concat([Buffer.from(PNG_1x1, 'base64'), Buffer.alloc(8 * 1024 * 1024)]);
+  const image = { type: 'input_image', image_url: 'data:image/png;base64,' + bytes.toString('base64') };
+  await seedCodexImages(home, [
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [image] } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'view', output: [image] } },
+  ]);
+  const store = new AgentSessionStore(home);
+  const calls = [];
+  store.setImageSink(async (cli, sid, base64, from) => {
+    calls.push([cli, sid, Buffer.byteLength(base64, 'base64'), from]);
+    return { ref: 'test-image', size: bytes.length };
+  });
+  const history = await store.readHistory('codex', CODEX_ID);
+  assert.deepEqual(calls, [['codex', CODEX_ID, bytes.length, 'user']]);
+  assert.equal(history.events.find(event => event.type === 'image').payload.from, 'user');
+});
+
 test('codex: legacy image echoes reconstruct a prompt once, including at the end of a rollout', async (t) => {
   const home = await seedHome(t);
   const url = `data:image/png;base64,${PNG_1x1}`;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const exec = promisify(execFile);
@@ -86,6 +86,12 @@ async function screenshot(name) {
 const requests = [];
 async function fixture(name) {
   const server = createServer(async (request, response) => {
+    if (request.url === '/test-images') {
+      const form = await new Response(request, { headers: request.headers }).formData();
+      const files = form.getAll('images');
+      response.end(JSON.stringify(files.map(file => [file.type, file.size])));
+      return;
+    }
     let body = '';
     for await (const chunk of request) body += chunk;
     requests.push({ server: name, path: request.url, auth: request.headers.authorization,
@@ -196,6 +202,7 @@ async function addServer(item) {
   await fill('name_input', item.name);
   await byId('primary_button', true);
   const page = await pageAt(`${item.url}/`);
+  await until(() => page.evaluate('typeof AwbAndroid === "object"'), 'WebView bridge ready');
   await native(page, 'voice.setEnabled', { enabled: false });
   assert.equal((await native(page, 'session.loggedIn', { token: `session-${item.name}` })).ok, true);
   await page.evaluate(`localStorage.setItem('test-user', ${JSON.stringify(item.name)})`);
@@ -220,18 +227,61 @@ async function expectSelection(title) {
     node['resource-id'] === `${app}:id/navigation_title` && node.text === title), `selected ${title}`);
 }
 
+// English API 36 system photo picker on an empty, disposable emulator.
+// Its multiple mode returns ClipData even if only one photo was selected.
+async function attachments(server) {
+  const icon = resolve('apps/client/public/icons/icon-192.png');
+  const size = (await readFile(icon)).length;
+  for (const id of [1, 2]) {
+    const path = '/sdcard/Download/awb-pick-' + id + '.png';
+    await adb('push', icon, path);
+    await adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file://' + path);
+  }
+  const page = await addServer(server);
+  await page.evaluate(`document.body.innerHTML = '<input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif" style="width:100%;height:100px">';
+    const input = document.querySelector('input');
+    input.oncancel = () => window.outcome = 'cancelled';
+    input.onchange = async () => {
+      const form = new FormData();
+      for (const file of input.files) form.append('images', file, 'image');
+      input.value = '';
+      window.outcome = await (await fetch('/test-images', { method:'POST', body:form })).json();
+    }; true`);
+  for (const count of [0, 1, 2]) {
+    await page.evaluate('window.outcome = null');
+    await adb('shell', 'input', 'tap', '64', '137');
+    const photos = await until(async () => {
+      const items = (await nodes()).filter(n => n['content-desc']?.startsWith('Photo taken on'));
+      return items.length === 2 && items;
+    }, 'both photos available', 40_000);
+    if (!count) await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    else {
+      for (const photo of photos.slice(0, count)) {
+        const [l, t, r, b] = photo.bounds.match(/\d+/g).map(Number);
+        await adb('shell', 'input', 'tap', String((l + r) >> 1), String((t + b) >> 1));
+      }
+      await byText('Done');
+    }
+    const result = await until(() => page.evaluate('window.outcome'), 'picker callback and upload');
+    assert.deepEqual(result, count ? Array(count).fill(['image/png', size]) : 'cancelled');
+    console.log('PASS picker selection and upload', count);
+  }
+}
+
 let first, second;
-try {
+async function run() {
   first = await fixture('Server-A');
   second = await fixture('Server-B');
   await adb('shell', 'am', 'force-stop', 'com.android.chrome');
   await adb('shell', 'am', 'force-stop', app);
   await adb('shell', 'pm', 'clear', app);
-  await adb('shell', 'wm', 'size', '320x568');
+  const pickerTest = process.env.AWB_ANDROID_TEST_ATTACH === '1';
+  await adb('shell', 'wm', 'size', pickerTest ? '390x844' : '320x568');
   await adb('shell', 'wm', 'density', '160');
   await adb('shell', 'am', 'start', '-n', `${app}/.MainActivity`);
   await until(async () => (await adb('shell', 'pidof', app)), 'app running');
   await connectDebug();
+  if (pickerTest) return attachments(first);
 
   // Seed only Chrome, then launch the saved page through AWB. The embedded WebView has no cookie.
   // Disabling first-run UI only affects this disposable emulator, never the installed user's browser.
@@ -395,6 +445,10 @@ try {
   await closeBrowserTab();
   await expectSelection('Server-B');
   console.log('PASS upgrade restores the active server and keeps its old Chrome bookmark available');
+}
+
+try {
+  await run();
 } finally {
   await adb('shell', 'am', 'clear-debug-app').catch(() => {});
   await adb('shell', 'rm', '-f', '/data/local/tmp/chrome-command-line').catch(() => {});

@@ -98,7 +98,7 @@ export const AGENT_SESSION_REQUEST_OPS = [
   // 세션에는 새 모델이 끝내 나타나지 않았다). 기록은 CLI 홈에 있으므로 재시작해도
   // 대화는 이어진다 — 죽는 것은 프로세스뿐이다.
   'restart',
-  // 이 세션이 내보낸 이미지 한 장의 **바이트**를 가져온다. { image_ref }
+  // 이 세션이 내보낸 이미지 한 장의 **바이트**를 가져온다. { image_ref, offset? } → { base64, offset, size }
   //
   // 왜 이벤트에 싣지 않는가: base64 는 원본의 1.33배로 불어나므로 스크린샷 한 장이
   // 이벤트 payload 상한(AGENT_SESSION_EVENT_PAYLOAD_MAX_CHARS)을 쉽게 넘긴다. 예전에는
@@ -265,12 +265,13 @@ export interface AgentSessionEventRecord {
 export const AGENT_SESSION_LIST_LIMIT = 200;
 export const AGENT_SESSION_HISTORY_EVENT_LIMIT = 4000;
 export const AGENT_SESSION_PROMPT_MAX_CHARS = 100_000;
-/** prompt 첨부 이미지 — 장수 상한과 장당 바이트 상한(이미지 파이프라인의 8MB 와 같다). */
+/** Combined original bytes in a single prompt, independent of base64 padding. */
 export const AGENT_SESSION_PROMPT_MAX_IMAGES = 5;
-export const AGENT_SESSION_PROMPT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
-/** Base64 expansion per image + worst-case JSON text escaping + envelope headroom. */
-export const AGENT_SESSION_PROMPT_BODY_MAX_BYTES = AGENT_SESSION_PROMPT_MAX_IMAGES
-  * 4 * Math.ceil(AGENT_SESSION_PROMPT_IMAGE_MAX_BYTES / 3)
+export const AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES = 100 * 1024 * 1024;
+export const AGENT_SESSION_IMAGE_CHUNK_BYTES = 8 * 1024 * 1024;
+/** Each image is padded separately. Allow worst-case JSON escapes in the text. */
+export const AGENT_SESSION_PROMPT_BODY_MAX_BYTES =
+  4 * (Math.ceil(AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES / 3) + AGENT_SESSION_PROMPT_MAX_IMAGES - 1)
   + AGENT_SESSION_PROMPT_MAX_CHARS * 6 + 64 * 1024;
 export const AGENT_SESSION_EVENT_BATCH_MAX = 200;
 export const AGENT_SESSION_EVENT_PAYLOAD_MAX_CHARS = 256_000;

@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -295,6 +296,7 @@ public class MainActivity extends Activity {
     if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
       getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
     }
+    finishFileChooser(null);
     web.destroy();
     if (customPage != null) customPage.destroy();
     super.onDestroy();
@@ -450,6 +452,7 @@ public class MainActivity extends Activity {
 
       @Override
       public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        finishFileChooser(null);
         bridge.onPageStarted();
         pageFailed = false;
         progress.setVisibility(View.VISIBLE);
@@ -519,12 +522,22 @@ public class MainActivity extends Activity {
 
       @Override
       public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-        if (fileCallback != null) fileCallback.onReceiveValue(null);
+        if (fileCallback != null || view.getUrl() == null || !isBridged(Uri.parse(view.getUrl()))) return false;
+        Intent intent = params.createIntent();
+        // Some WebViews set only the first accepted type (PNG in the session composer).
+        String[] types = params.getAcceptTypes();
+        if (types.length > 1) {
+          boolean images = true;
+          for (String type : types) if (!type.startsWith("image/")) images = false;
+          intent.setType(images ? "image/*" : "*/*");
+          intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
+        }
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
         fileCallback = callback;
         try {
-          startActivityForResult(params.createIntent(), REQ_FILE);
+          startActivityForResult(intent, REQ_FILE);
           return true;
-        } catch (ActivityNotFoundException e) {
+        } catch (ActivityNotFoundException | SecurityException e) {
           fileCallback = null;
           return false;
         }
@@ -1581,10 +1594,31 @@ public class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int requestCode, int resultCode, Intent data) {
     super.onActivityResult(requestCode, resultCode, data);
-    if (requestCode == REQ_FILE && fileCallback != null) {
-      fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
-      fileCallback = null;
+    if (requestCode != REQ_FILE || fileCallback == null) return;
+    // The system photo picker may return only ClipData even for one selection
+    // when <input multiple> is used. parseResult can lose the entire selection.
+    List<Uri> selected = new ArrayList<>();
+    if (resultCode == RESULT_OK && data != null) {
+      ClipData clip = data.getClipData();
+      if (clip != null) {
+        for (int i = 0; i < clip.getItemCount(); i++) addPickedFile(selected, clip.getItemAt(i).getUri());
+      }
+      if (selected.isEmpty()) addPickedFile(selected, data.getData());
     }
+    finishFileChooser(selected.isEmpty() ? null : selected.toArray(new Uri[0]));
+  }
+
+  private void addPickedFile(List<Uri> selected, Uri uri) {
+    if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null
+        || (getPackageName() + ".files").equals(uri.getAuthority())) return;
+    if (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+        Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) selected.add(uri);
+  }
+
+  private void finishFileChooser(Uri[] result) {
+    ValueCallback<Uri[]> callback = fileCallback;
+    fileCallback = null;
+    if (callback != null) callback.onReceiveValue(result);
   }
 
   // ─── 내려받기 ────────────────────────────────────────────────────────────

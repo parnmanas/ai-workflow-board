@@ -1,6 +1,10 @@
 import { SessionCleanupService } from './session-cleanup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, Res, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import {
+  AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES, AGENT_SESSION_PROMPT_MAX_CHARS, AGENT_SESSION_PROMPT_MAX_IMAGES,
+} from '../../common/types/agent-sessions';
 import { Request, Response } from 'express';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
@@ -195,14 +199,25 @@ export class AgentSessionsController {
     const account = this.accountId(req, res);
     if (!account) return;
     try {
-      const bytes = await this.sessions.readImage(account, this.userId(req), managerId, cli, sessionId, imageRef);
-      // mime 은 이벤트 payload 가 들고 있다(화면이 아는 값) — 여기서는 바이트만 책임진다.
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Length', String(bytes.length));
-      // 참조는 내용 주소처럼 1회성이라 안전하게 캐시된다 — 같은 ref 는 같은 바이트다.
-      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
-      return res.end(bytes);
+      let offset = 0;
+      let size: number | undefined;
+      do {
+        if (res.destroyed) return;
+        const chunk = await this.sessions.readImage(account, this.userId(req), managerId, cli, sessionId, imageRef, offset);
+        if (size === undefined) {
+          size = chunk.size;
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('Content-Length', String(size));
+          res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+        } else if (size !== chunk.size) {
+          throw new Error('Stored image changed during transfer.');
+        }
+        offset += chunk.bytes.length;
+        if (offset === size) return res.end(chunk.bytes);
+        await new Promise<void>((resolve, reject) => res.write(chunk.bytes, err => err ? reject(err) : resolve()));
+      } while (offset < size);
     } catch (err: any) {
+      if (res.headersSent) return res.destroy();
       const status = typeof err?.status === 'number' ? err.status : 500;
       return res.status(status).json({ error: err?.code || 'image_failed', message: err?.message || 'Could not read the image.' });
     }
@@ -347,7 +362,12 @@ export class AgentSessionsController {
   }
 
   @Post('hosts/:managerId/:cli/sessions/:sessionId/prompt')
+  @UseInterceptors(FilesInterceptor('images', AGENT_SESSION_PROMPT_MAX_IMAGES, {
+    // Busboy marks the file as truncated when it reaches (not exceeds) fileSize.
+    limits: { fileSize: AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES + 1, fields: 1, fieldSize: AGENT_SESSION_PROMPT_MAX_CHARS * 4 },
+  }))
   async prompt(
+    @UploadedFiles() files: { buffer: Buffer; mimetype: string }[] | undefined,
     @Param('managerId') managerId: string,
     @Param('cli') cli: string,
     @Param('sessionId') sessionId: string,
@@ -357,7 +377,10 @@ export class AgentSessionsController {
   ) {
     const account = this.accountId(req, res);
     if (!account) return;
-    return this.run(res, 202, () => this.sessions.prompt(account, this.userId(req), managerId, cli, sessionId, body?.text, body?.images, { duringTurn: true, userPrompt: true }));
+    const images = files?.map(file => ({ bytes: file.buffer, mime_type: file.mimetype })) ?? body?.images;
+    // Browsers encode line breaks as CRLF when submitting form fields.
+    const text = files && typeof body?.text === 'string' ? body.text.replace(/\r\n/g, '\n') : body?.text;
+    return this.run(res, 202, () => this.sessions.prompt(account, this.userId(req), managerId, cli, sessionId, text, images, { duringTurn: true, userPrompt: true }));
   }
 
   @Post('hosts/:managerId/:cli/sessions/:sessionId/permission')

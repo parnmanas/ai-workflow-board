@@ -117,6 +117,10 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 세션의 이미지 · 영상과 첨부는 인증 헤더로 받아 `blob:` 주소로 그린다. WebView 의 내려받기(DownloadManager)는 `blob:` 을
 읽지 못하고, WebView 의 async Clipboard API 는 이미지를 쓰지 못한다. 그래서 앱 안에서는 바이트를 앱에 넘긴다.
 
+- **파일 첨부** — 활성 AWB 서버의 WebView가 허용 형식과 복수 선택 여부를 시스템 파일 선택기에 전달한다.
+  사진 한 장만 골라도 `<input multiple>`에는 `Intent.data` 없이 `ClipData`만 올 수 있다.
+  `MainActivity`는 두 형식을 모두 처리하고 앱에 읽기 권한을 부여한 외부 `content://` 항목만 돌려준다.
+  취소하거나 페이지를 벗어나면 대기 중인 콜백을 해제한다. WebView의 일반 파일·콘텐츠 접근은 계속 꺼 둔다.
 - **내려받기** — `interceptDownloadsInAndroidApp`(`components/common/mediaActions.ts`, `AndroidAppBridge` 가 건다)이 문서의
   모든 `<a download>` 클릭을 캡처 단계에서 받는다. 화면이 든 바이트(`blob:` · `data:`)는 `file.begin` → `file.chunk`(2MiB,
   답을 받은 뒤 다음 조각) → `file.end` 로 넘기고, `Downloads` 가 Android 10+ 는 MediaStore Downloads(권한 없음, 다 쓸 때까지
@@ -333,6 +337,10 @@ Chrome에만 테스트 로그인 쿠키를 만들고, 앱이 연 Custom Tab에�
 AWB_ANDROID_TEST_SERIAL=emulator-5580 ANDROID_HOME=<sdk> \
   node apps/android/app/src/androidTest/navigation.e2e.mjs  # 저장소 루트에서
 ```
+
+같은 명령에 `AWB_ANDROID_TEST_ATTACH=1`을 추가하면 사진 선택 전용 검사를 실행한다.
+사진이 없는 영어 API 36 일회용 에뮬레이터에 테스트 PNG 두 장을 넣고 취소 후 재선택, 한 장과 두 장의
+multipart 전송을 확인한다. 이 검사는 Chrome 설치 없이도 실행할 수 있다.
 
 - `applicationId com.parnmanas.awb` 와 릴리즈 키가 Capacitor 껍데기와 같아 덮어 설치로 올라간다. 자동 배포의 `versionCode`는
   기존 릴리스·미완료 초안의 최댓값 다음 번호다. 소스 값은 최초 하한이며 손으로 올릴 필요가 없다.

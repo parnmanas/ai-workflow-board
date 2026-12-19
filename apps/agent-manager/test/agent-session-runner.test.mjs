@@ -491,6 +491,32 @@ for (const mode of ['folder', 'repository', 'existing']) {
   });
 }
 
+test('large prompt attachment is echoed, restored and returned in bounded RPCs', async t => {
+  const { cwd, server, runner } = await harness(t, {}, { FAKE_ACP_FAST_PROMPT: '1' });
+  await runner.handle(request('open', { request_id: 'open-large', cwd }));
+  const sid = server.rpc('open-large').result.session_id;
+  const chunk = 8 * 1024 * 1024;
+  const original = Buffer.alloc(chunk + 5, 17);
+  const base64 = original.toString('base64');
+  await runner.handle(request('prompt', { session_id: sid, turn_id: 'large', text: '',
+    images: [{ base64, mime_type: 'image/png' }] }));
+  const echo = server.events(sid).find(e => e.type === 'image');
+  assert.equal(echo?.payload.size, original.length);
+  const ref = echo.payload.image_ref;
+  assert.equal((await runner.storeHistoryImage('claude', sid, base64, 'user')).ref, ref);
+  assert.equal(await runner.storeHistoryImage('claude', sid, base64, 'agent'), null);
+  for (const offset of [0, chunk]) {
+    const request_id = 'chunk-' + offset;
+    await runner.handle(request('image', { request_id, session_id: sid, image_ref: ref, offset }));
+    const part = server.rpc(request_id).result;
+    assert.equal(part.size, original.length);
+    assert.equal(part.offset, offset);
+    assert.ok(Buffer.from(part.base64, 'base64').equals(original.subarray(offset, offset + chunk)));
+  }
+  assert.equal(await runner.readStoredImage('claude', sid, ref, original.length), null);
+  assert.equal(await runner.readStoredImage('claude', sid, ref, -1), null);
+});
+
 test('prompt with images sends ACP image blocks and echoes them as image events', async (t) => {
   // 세션에 이미지를 올려 opencode 같은 CLI 가 보게 한다 — 텍스트 전용이던 prompt 에
   // Image 블록을 덧붙이는 네이티브 경로다(opencode `promptCapabilities.image` 실측).

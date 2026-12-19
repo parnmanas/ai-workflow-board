@@ -2034,13 +2034,24 @@ export const api = {
     if (!range || blob.size !== Number(range[1]) + 1) throw new Error(translate('영상 응답을 해석하지 못했습니다.'));
     return { blob, size: Number(range[2]) };
   },
-  /** 세션 프롬프트 — 텍스트 + 이미지 첨부. 이미지는 base64 그대로 실어 보내고 서버는 저장하지 않고
-   *  매니저로 흘려보낸다(매니저가 ACP Image 블록으로 변환). 빈 텍스트 + 이미지 1장 이상도 된다. */
-  promptHostSession: (managerId: string, cli: string, sessionId: string, text: string, images?: { base64: string; mime_type: string }[]) =>
-    request<{ turn_id: string; live: AgentSessionLiveSnapshot }>(
+  /** Send the original files without inflating them to base64 in the browser. */
+  promptHostSession: (managerId: string, cli: string, sessionId: string, text: string, images?: File[]) => {
+    const headers = getAuthHeaders();
+    let body: BodyInit;
+    if (images?.length) {
+      const form = new FormData();
+      form.append('text', text);
+      for (const file of images) form.append('images', file, 'image');
+      delete headers['Content-Type']; // fetch supplies the multipart boundary
+      body = form;
+    } else {
+      body = JSON.stringify({ text });
+    }
+    return request<{ turn_id: string; live: AgentSessionLiveSnapshot }>(
       `/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions/${encodeURIComponent(sessionId)}/prompt`,
-      { method: 'POST', body: JSON.stringify({ text, ...(images?.length ? { images } : {}) }) },
-    ),
+      { method: 'POST', headers, body },
+    );
+  },
   decideHostSessionPermission: (managerId: string, cli: string, sessionId: string, requestId: string, optionId: string | null) =>
     request<AgentSessionLiveSnapshot>(
       `/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}/sessions/${encodeURIComponent(sessionId)}/permission`,

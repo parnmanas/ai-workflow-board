@@ -782,7 +782,7 @@ SSE의 `history_before`는 네이티브 이벤트 id라 새 턴이 뒤에 추가
 `rpc(...) POST failed: HTTP 413` 이 56번 남았다. 응답이 413 으로 버려지면 서버는 답을 받지 못해 화면은 매번
 타임아웃(history 40초)만 본다. 본문 상한을 두는 곳은 둘이다:
 
-- **AWB 서버** — 일반 JSON 상한은 10MB 인데, 매니저가 정상적으로 보내는 가장 큰 응답은 이미지 한 장(8MiB →
+- **AWB 서버** — 일반 JSON 상한은 10MB 인데, 매니저가 정상적으로 보내는 가장 큰 응답은 이미지 한 조각(8MiB →
   base64 10.7MiB)이라 그보다 컸다. RPC 응답 경로(`/api/agent/sessions/rpc`)만 16MB 로 받는다(`http-body-parsers.ts`).
 - **서버 앞의 프록시** — nginx 기본 `client_max_body_size` 는 1MB 다. AWB 가 정할 수 없는 값이다.
 
@@ -852,13 +852,14 @@ Codex의 `view_image`는 ACP에서 경로만 담긴 완료 카드로 끝날 수 
 
 1. 매니저가 바이트를 자기 scratch(`session-images/<cli>/<sessionId>/<ref>`)에 쓰고,
    이벤트는 `{image_ref, mime_type, size}` 만 싣는다. 어댑터가 URL 로 준 외부 이미지는
-   `{uri}` 만 싣는다(가져올 바이트가 없다). 상한(8MB) 초과는 **버리되 조용히 버리지 않고**
-   system 줄로 알린다 — 조용한 소실이 이 버그의 본질이었다.
+   `{uri}` 만 싣는다(가져올 바이트가 없다). 에이전트의 출력 이미지가 8MiB를 넘으면 system 줄로 알린다.
+   사용자가 올린 이미지는 아래 프롬프트 첨부 한도를 따른다.
 2. **이벤트는 동기로 찍는다.** 파일 쓰기를 await 한 뒤 enqueue 하면 seq 가 늦게 매겨져
    이미지가 전사 맨 뒤로 밀린다(문장 중간의 그림이 대화 끝에 붙는다 — 회귀 테스트가 고정).
    쓰기 완료 전에 화면이 요청할 수 있으므로 `readStoredImage` 가 그 약속을 기다린다.
 3. 화면은 `GET /api/agent-sessions/hosts/:managerId/:cli/sessions/:sessionId/image/:ref` 로
-   바이트를 받는다. 서버는 `image` RPC 로 매니저에서 읽어 와 **저장하지 않고** 흘려보낸다.
+   바이트를 받는다. 서버는 `image` RPC에 `offset`을 담아 최대 8MiB씩 읽고 하나의 응답으로 스트리밍한다.
+   매니저의 `{base64, offset, size}`에서 위치와 총 크기를 검사한다. 구버전의 `{base64}`는 한 조각으로 처리한다.
    `image`·`local_image`·`local_video`·`report_media`를 포함한 모든 세션 RPC payload 에 검증된 Host 소유 `account_id` 를
    반드시 싣는다. SSE envelope 에만 소유권이 있으면 매니저는 빈 payload 소유권을 거절한다.
    재연결 재전송도 같은 계정을 유지한다(`test/agent-session-media-ownership.test.mjs`).
@@ -1050,19 +1051,20 @@ opencode 가 `promptCapabilities.image` 를 광고하는(1.18.34 실측) 네이�
 비-vision 모델이 "this model doesn't support image input" 으로 답하고 턴은 산다).
 
 1. 화면(`SessionComposer`)이 파일·붙여넣기를 받아 썸네일로 보여 준다(png/jpeg/gif/webp/bmp/avif,
-   SVG 제외, 장당 8MB·최대 5장 — 서버가 최종 판정). 텍스트 없이 그림만 보내도 턴이 열린다.
+   SVG 제외, 프롬프트당 원본 합계 **100MiB** 이하, 최대 5장). 텍스트 없이 그림만 보내도 턴이 열린다.
    **+** 메뉴의 📷 **Take a photo**는 카메라로 찍은 사진을 같은 경로로 붙인다. 미리보기 → 셔터 → 다시 찍기/사용 순서이고,
-   긴 변 2048px 이하 JPEG 로 줄여 8MB 안에 맞춘다. 카메라 창은 비밀번호 관리자의 QR 스캔과 같은
+   긴 변 2048px 이하 JPEG로 줄여 같은 합계에 포함한다. 카메라 창은 비밀번호 관리자의 QR 스캔과 같은
    `components/camera/CameraCapture` 다 — 기본은 후면 카메라, 여러 대면 전환 버튼, 닫거나 다 쓰면 트랙을 멈춘다.
    권한 거부·카메라 없음·HTTPS 가 아닌 주소(LAN `http://` 등 — 브라우저가 카메라를 아예 막는다)는 이유를 보여 주고
    이미지 선택(휴대폰은 `capture` 입력으로 카메라 앱)으로 안내한다. Android 앱의 WebView 는 카메라 권한을 주지 않아
    이 대안 경로를 쓴다.
-2. `POST …/sessions/:sessionId/prompt { text, images: [{ base64, mime_type }] }` —
-   서버는 검증만 하고 저장하지 않은 채 매니저로 흘려보낸다. 이 경로의 JSON 본문 상한은
-   장당 8MiB·5장의 base64 확장(약 53.4MiB) + 최대 텍스트의 JSON 이스케이프 + 메타데이터 여유분으로
-   계산한다(`AGENT_SESSION_PROMPT_BODY_MAX_BYTES`, `http-body-parsers.ts`). 일반 10MiB 상한을
-   그대로 적용하면 미리보기에 붙은 정상 이미지도 보내는 순간 413으로 거절된다. 개별 파일·장수·텍스트
-   검증은 서비스에서 유지하며, 다른 API의 본문 상한은 그대로다. 회귀: `test/agent-sessions.test.mjs`.
+2. `POST …/sessions/:sessionId/prompt`에 이미지가 있으면 브라우저와 Android WebView는 `multipart/form-data`로
+   `text`와 원본 `images` 파일을 보낸다. 여러 번 선택하거나 붙여넣은 파일도 합산하고, 제거한 파일은 빼고 계산한다.
+   서버는 본문 길이와 파일 수를 먼저 제한한 뒤 파일의 합계, MIME, 텍스트 길이를 검사한다.
+   서버에 저장하지 않고 매니저로 전달할 때만 base64로 변환한다.
+   기존 JSON `{text, images: [{base64, mime_type}]}`도 원본 합계에 같은 기준을 적용한다.
+   이 경로의 JSON 파서는 합계 100MiB의 base64 확장과 각 파일의 패딩, 텍스트 이스케이프를 별도로 허용한다.
+   프록시가 있으면 multipart 부가 정보나 JSON 확장을 포함한 요청 크기를 허용해야 한다.
 3. 매니저(`#runPrompt`)가 `[{text}, {type:'image', data, mimeType}…]` 로 `session/prompt` 를
    부른다. 깨진 1장은 턴을 죽이지 않고 `prompt_image_skipped` 로 알린다.
 4. Codex 세션을 다시 열면 첨부한 그림은 원래 사용자 턴에 표시된다. 그림만 보낸 경우도 포함한다.

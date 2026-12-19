@@ -32,7 +32,8 @@ import {
   AGENT_SESSION_MODE_DEFAULT_KEY,
   AGENT_SESSION_PROMPT_MAX_CHARS,
   AGENT_SESSION_PROMPT_MAX_IMAGES,
-  AGENT_SESSION_PROMPT_IMAGE_MAX_BYTES,
+  AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES,
+  AGENT_SESSION_IMAGE_CHUNK_BYTES,
   AGENT_SESSION_RECORD_SETTING_KEYS,
   AGENT_SESSION_STATUSES,
   agentSessionAcceptsPrompt,
@@ -1662,14 +1663,24 @@ export class AgentSessionsService implements OnModuleDestroy {
     cli: string,
     sessionId: string,
     imageRef: string,
-  ): Promise<Buffer> {
+    offset = 0,
+  ): Promise<{ bytes: Buffer; size: number }> {
     this.requireHost(accountId, managerId, cli);
     this.assertSessionId(sessionId);
     if (!/^[A-Za-z0-9-]{1,80}$/.test(imageRef)) throw new AgentSessionError(400, 'image_ref_invalid');
-    const result = await this.rpc<{ base64?: string }>(managerId, cli, 'image', { account_id: accountId, session_id: sessionId, image_ref: imageRef }, userId);
-    const base64 = typeof result?.base64 === 'string' ? result.base64 : '';
-    if (!base64) throw new AgentSessionError(404, 'image_not_found');
-    return Buffer.from(base64, 'base64');
+    const result = await this.rpc<{ base64?: string; size?: number; offset?: number }>(managerId, cli, 'image', {
+      account_id: accountId, session_id: sessionId, image_ref: imageRef, offset,
+    }, userId);
+    if (!result?.base64 || typeof result.base64 !== 'string') throw new AgentSessionError(404, 'image_not_found');
+    const bytes = Buffer.from(result.base64, 'base64');
+    // Legacy managers always return the entire image and omit both fields.
+    const size = result.size ?? bytes.length;
+    if (!Number.isSafeInteger(size) || size > AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES ||
+        (result.offset ?? 0) !== offset || !bytes.length ||
+        bytes.length !== Math.min(size - offset, AGENT_SESSION_IMAGE_CHUNK_BYTES)) {
+      throw new AgentSessionError(502, 'image_chunk_invalid');
+    }
+    return { bytes, size };
   }
 
   /**
@@ -1936,21 +1947,23 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (imagesInput !== undefined && imagesInput !== null) {
       if (!Array.isArray(imagesInput)) throw new AgentSessionError(400, 'images_invalid');
       if (imagesInput.length > AGENT_SESSION_PROMPT_MAX_IMAGES) throw new AgentSessionError(413, 'too_many_images');
+      let total = 0;
       for (const raw of imagesInput) {
-        const base64 = typeof raw?.base64 === 'string' ? raw.base64.replace(/\s+/g, '') : '';
         const mime = typeof raw?.mime_type === 'string' ? raw.mime_type.trim().toLowerCase() : '';
         if (!/^image\/(png|jpe?g|gif|webp|bmp|avif)$/.test(mime)) {
           throw new AgentSessionError(415, 'image_not_supported');
         }
-        let size = 0;
-        try {
-          size = Buffer.from(base64, 'base64').length;
-        } catch {
-          size = 0;
+        const bytes: Buffer | undefined = Buffer.isBuffer(raw?.bytes) ? raw.bytes : undefined;
+        const encoded = typeof raw?.base64 === 'string' ? raw.base64.replace(/\s+/g, '') : '';
+        if (!bytes && (!encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ||
+            encoded.length % 4 === 1 || (encoded.endsWith('=') && encoded.length % 4 !== 0))) {
+          throw new AgentSessionError(400, 'image_empty');
         }
-        if (!base64 || size === 0) throw new AgentSessionError(400, 'image_empty');
-        if (size > AGENT_SESSION_PROMPT_IMAGE_MAX_BYTES) throw new AgentSessionError(413, 'image_too_large');
-        images.push({ base64, mime_type: mime });
+        const size = bytes?.length ?? Buffer.byteLength(encoded, 'base64');
+        if (!size) throw new AgentSessionError(400, 'image_empty');
+        total += size;
+        if (total > AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES) throw new AgentSessionError(413, 'image_too_large');
+        images.push({ base64: bytes ? bytes.toString('base64') : encoded, mime_type: mime });
       }
     }
     if (!text.trim() && images.length === 0) throw new AgentSessionError(400, 'text_required');

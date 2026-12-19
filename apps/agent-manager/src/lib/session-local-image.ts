@@ -22,7 +22,9 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, posix, relative, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** 세션 이미지(`MAX_IMAGE_BYTES`)와 같은 상한. 넘으면 이유를 붙여 거절한다. */
+/** Only user attachments get the larger budget. Local previews and tool results stay bounded. */
+export const PROMPT_IMAGES_TOTAL_BYTES = 100 * 1024 * 1024;
+export const STORED_IMAGE_CHUNK_BYTES = 8 * 1024 * 1024;
 export const LOCAL_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif']);

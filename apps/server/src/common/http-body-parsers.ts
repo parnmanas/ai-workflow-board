@@ -1,6 +1,6 @@
 import { json, urlencoded, raw, type Request, type Response, type NextFunction } from 'express';
 import type { INestApplication } from '@nestjs/common';
-import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES } from './types/agent-sessions';
+import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES, AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES, AGENT_SESSION_PROMPT_MAX_CHARS } from './types/agent-sessions';
 
 // Shared HTTP body-parser wiring for the Express adapter.
 //
@@ -58,16 +58,25 @@ export function applyHttpBodyParsers(app: INestApplication): void {
     return parseWellnessIngest(req, res, next);
   });
 
-  // 매니저의 세션 RPC 응답(docs/agent-sessions.md) — 아래 10MB 보다 큰 답이 정상이다. 이미지 한 장의
-  // 상한이 8MiB(매니저 MAX_IMAGE_BYTES · LOCAL_IMAGE_MAX_BYTES)라 base64 로 10.7MiB 가 되고, 기록은 6MiB 까지
+  // 매니저의 세션 RPC 응답(docs/agent-sessions.md) — 아래 10MB 보다 큰 답이 정상이다. 이미지 한 조각이
+  // 최대 8MiB라 base64 로 10.7MiB 가 되고, 기록은 6MiB 까지
   // 온다. 10MB 로 받으면 큰 이미지의 응답이 413 으로 버려져 화면은 타임아웃만 봤다. 매니저는 큰 응답을
   // gzip 으로 보내지만 이 상한은 푼 크기로 잰다.
   app.use('/api/agent/sessions/rpc', json({ limit: '16mb' }));
 
-  // Prompt uploads allow five 8MiB images: base64 alone can reach 53.4MiB.
-  // Even one valid image can exceed the general 10MiB cap. Size this parser
-  // from the prompt limits; the service still checks each image and the count.
+  // Browsers send files as multipart. Bound the whole request before Multer
+  // buffers any files. Older clients send JSON with individually padded base64.
   app.use('/api/agent-sessions/hosts/:managerId/:cli/sessions/:sessionId/prompt',
+    (req: Request, res: Response, next: NextFunction) => {
+      if (req.is('multipart/form-data')) {
+        const length = Number(req.headers['content-length']);
+        if (!Number.isSafeInteger(length)) return res.status(411).json({ error: 'length_required' });
+        if (length > AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES + AGENT_SESSION_PROMPT_MAX_CHARS * 4 + 64 * 1024) {
+          return res.status(413).json({ error: 'image_too_large' });
+        }
+      }
+      next();
+    },
     json({ limit: AGENT_SESSION_PROMPT_BODY_MAX_BYTES }));
 
   // Raise the JSON/urlencoded limit from Express's 100KB default to 10MB. Agent

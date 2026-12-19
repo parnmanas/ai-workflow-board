@@ -1,5 +1,5 @@
 import { isRecord } from '../../agent-session-history.js';
-import { LOCAL_IMAGE_MAX_BYTES, sniffImageMime } from '../../session-local-image.js';
+import { LOCAL_IMAGE_MAX_BYTES, PROMPT_IMAGES_TOTAL_BYTES, sniffImageMime } from '../../session-local-image.js';
 import type { CliNativeToolEvent } from '../cli-module.js';
 
 export function isInputImage(block: unknown): block is { type: 'input_image'; image_url?: string } {
@@ -7,16 +7,17 @@ export function isInputImage(block: unknown): block is { type: 'input_image'; im
 }
 
 /** Messages and tool results use data URLs. Native image-generation results use bare base64. */
-export function codexImageData(value: unknown): { base64: string; mime: string } | null {
+export function codexImageData(value: unknown, from: 'user' | 'agent' = 'agent'): { base64: string; mime: string } | null {
   if (typeof value !== 'string') return null;
+  const limit = from === 'user' ? PROMPT_IMAGES_TOTAL_BYTES : LOCAL_IMAGE_MAX_BYTES;
   const header = /^data:(image\/[\w.+-]+);base64,/i.exec(value);
   const base64 = header ? value.slice(header[0].length) : value;
-  if (!base64 || base64.length > 4 * Math.ceil(LOCAL_IMAGE_MAX_BYTES / 3)) return null;
+  if (!base64 || base64.length > 4 * Math.ceil(limit / 3)) return null;
   const mime = sniffImageMime(Buffer.from(base64.slice(0, 24), 'base64'));
   if (!mime || (header && header[1].toLowerCase().replace(/^image\/jpg$/, 'image/jpeg') !== mime)) return null;
   const remainder = base64.length % 4;
   if (remainder === 1 || (base64.endsWith('=') && remainder !== 0)) return null;
-  if (Buffer.byteLength(base64, 'base64') > LOCAL_IMAGE_MAX_BYTES || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
+  if (Buffer.byteLength(base64, 'base64') > limit || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
   return { base64, mime };
 }
 
