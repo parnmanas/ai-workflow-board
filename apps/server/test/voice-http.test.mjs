@@ -100,6 +100,10 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
   assert.equal((await call(`${base}/api/voice/lab/speech`, { method: 'POST', headers: { ...plainAuth, ...json }, body: '{}' })).status, 403);
 
   await t.test('live sessions require voice.use and configured credentials', async () => {
+    const transcription = (headers = {}) => call(base + '/api/voice/live/transcription', { method: 'POST', headers });
+    assert.equal((await transcription()).status, 401);
+    assert.equal((await transcription(plainAuth)).status, 403);
+    assert.equal((await transcription(adminAuth)).status, 409);
     const negotiate = (auth = {}) => call(`${base}/api/voice/live/sessions`, {
       method: 'POST', headers: { ...auth, ...json }, body: JSON.stringify({ provider: 'gemini' }),
     });
@@ -112,6 +116,7 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
       method: 'PATCH', headers: { ...adminAuth, ...json }, body: JSON.stringify({ settings: { 'voice.live.provider': provider } }),
     });
     assert.equal((await select('gemini')).status, 200);
+    assert.equal((await transcription(adminAuth)).status, 409);
     const unconfigured = await negotiate(adminAuth);
     assert.equal(unconfigured.status, 409);
     assert.match(unconfigured.body.error, /key/i);
@@ -138,11 +143,21 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
     const original = globalThis.fetch;
     globalThis.fetch = (url, options) => {
       if (String(url).startsWith(base + '/')) return original(url, options);
+      if (url === 'https://api.openai.com/v1/realtime/client_secrets') {
+        return Response.json({ value: 'temporary', expires_at: Math.floor(Date.now() / 1000) + 60,
+          session: JSON.parse(options.body).session });
+      }
       assert.equal(url, 'https://api.openai.com/v1/live/sessions');
       seen.push(JSON.parse(options.body).session.audio.output.voice);
       return Response.json({ transport: { sdp: 'v=0-answer' } });
     };
     try {
+      const transcription = await call(base + '/api/voice/live/transcription', { method: 'POST', headers: adminAuth });
+      assert.equal(transcription.status, 201);
+      assert.equal(transcription.headers.get('cache-control'), 'no-store');
+      assert.equal(transcription.body.model, 'gpt-live-transcribe');
+      assert.equal(transcription.body.token, 'temporary');
+      assert.doesNotMatch(transcription.buf.toString(), /test-live-secret/);
       assert.equal((await session('unknown')).status, 400);
       assert.equal((await session()).status, 201);
       assert.equal((await session('marin')).status, 201);

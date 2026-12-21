@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { VoiceConfig } from './voice-config';
 import { builtInVoice, LIVE_DEFAULT_VOICES } from './live-voices';
 
@@ -24,6 +25,43 @@ export class LiveSessionError extends Error {
 }
 
 type LiveConfig = VoiceConfig['live'];
+
+// A fixed transcription-only credential. Clients cannot supply model settings,
+// instructions or tools through this endpoint. No audio passes through AWB.
+export async function createLiveTranscription(config: LiveConfig, userId: string, fetcher = fetch) {
+  if (config.provider === 'none') throw new LiveSessionError(409, 'voice_live_disabled', 'Live voice is disabled in Voice settings.');
+  if (!config.openaiKey) throw new LiveSessionError(409, 'voice_live_key_missing', 'Configure the OpenAI Live key in Voice settings.');
+  const model = 'gpt-live-transcribe';
+  const signal = AbortSignal.timeout(15000);
+  try {
+    const response = await fetcher('https://api.openai.com/v1/realtime/client_secrets', {
+      method: 'POST', signal, redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json', Authorization: 'Bearer ' + config.openaiKey,
+        'OpenAI-Safety-Identifier': createHash('sha256').update('voice:' + userId).digest('hex'),
+      },
+      body: JSON.stringify({
+        expires_after: { anchor: 'created_at', seconds: 60 },
+        session: {
+          type: 'transcription',
+          audio: { input: { format: { type: 'audio/pcm', rate: 24000 }, transcription: { model }, turn_detection: null } },
+        },
+      }),
+    });
+    if (!response.ok) throw new LiveSessionError(502, 'voice_live_upstream', 'OpenAI Live transcription is unavailable.');
+    const data = await response.json();
+    if (typeof data?.value !== 'string' || !data.value.trim() || data.value === config.openaiKey ||
+        !Number.isSafeInteger(data.expires_at) || data.expires_at <= Date.now() / 1000 ||
+        data.session?.type !== 'transcription' || data.session.audio?.input?.transcription?.model !== model) {
+      throw new LiveSessionError(502, 'voice_live_session_invalid', 'Invalid OpenAI transcription session.');
+    }
+    return { provider: 'openai', model, token: data.value, expires_at: data.expires_at };
+  } catch (err) {
+    if (err instanceof LiveSessionError) throw err;
+    throw new LiveSessionError(signal.aborted ? 504 : 502, 'voice_live_upstream', 'Could not connect to OpenAI Live transcription.');
+  }
+}
+
 export async function createLiveSession(config: LiveConfig, provider: unknown, sdp: unknown, fetcher = fetch, requestedVoice?: unknown) {
   if (config.provider === 'none') throw new LiveSessionError(409, 'voice_live_disabled', 'Live voice is disabled in Voice settings.');
   if (provider !== 'openai' && provider !== 'gemini' && provider !== 'elevenlabs') {

@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLiveSession } from '../dist/modules/voice/live-session.js';
+import { createLiveSession, createLiveTranscription } from '../dist/modules/voice/live-session.js';
 import { checkLiveProvider } from '../dist/modules/voice/live-check.js';
 
 const config = { provider: 'openai', openaiKey: 'openai-main-key', geminiKey: 'gemini-main-key', elevenlabsKey: 'eleven-main-key' };
+
+test('transcription uses the configured OpenAI key, only grants live STT and keeps the primary key private', async () => {
+  const expires_at = Math.floor(Date.now() / 1000) + 60;
+  const session = { type: 'transcription', audio: { input: {
+    format: { type: 'audio/pcm', rate: 24000 }, transcription: { model: 'gpt-live-transcribe' }, turn_detection: null,
+  } } };
+  const result = await createLiveTranscription({ ...config, provider: 'gemini' }, 'alice', async (url, init) => {
+    assert.equal(url, 'https://api.openai.com/v1/realtime/client_secrets');
+    assert.equal(init.headers.Authorization, 'Bearer ' + config.openaiKey);
+    assert.match(init.headers['OpenAI-Safety-Identifier'], /^[a-f0-9]{64}$/);
+    assert.equal(init.redirect, 'error');
+    assert.deepEqual(JSON.parse(init.body), { session, expires_after: { anchor: 'created_at', seconds: 60 } });
+    return Response.json({ value: 'temporary', expires_at, session, extra: config.openaiKey });
+  });
+  assert.deepEqual(result, { provider: 'openai', token: 'temporary', expires_at, model: 'gpt-live-transcribe' });
+  for (const value of [{ value: config.openaiKey, session }, { value: 'abc', session: { type: 'realtime' } },
+    { value: 'abc', session, expires_at: 1 }, { value: 'abc', session: { type: 'transcription' } }]) {
+    await assert.rejects(createLiveTranscription(config, 'alice', async () => Response.json({ expires_at, ...value })),
+      e => e.code === 'voice_live_session_invalid' && !e.message.includes(config.openaiKey));
+  }
+  for (const cfg of [{ ...config, provider: 'none' }, { ...config, openaiKey: '' }]) {
+    await assert.rejects(createLiveTranscription(cfg, 'alice', () => assert.fail()), e => e.status === 409);
+  }
+  await assert.rejects(createLiveTranscription(config, 'alice', async () => { throw new Error(config.openaiKey); }),
+    e => e.code === 'voice_live_upstream' && !e.message.includes(config.openaiKey));
+});
+
 const cases = [
   { provider: 'openai', endpoint: 'https://api.openai.com/v1/live/sessions', data: { transport: { sdp: 'v=0-answer' } } },
   { provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/auth_tokens', data: { name: 'auth_tokens/one-use' } },
