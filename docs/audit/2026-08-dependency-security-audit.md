@@ -5101,3 +5101,30 @@ lockfile에 반영하고, 나머지 항목은 유지했다. `npm audit fix`는 �
 - vite 8.2.6 dev 서버로 도는 브라우저 스모크가 통과했다. CI와 같은 `test:e2e:responsive`는 **198개 통과**했고,
   환경변수로만 켜는 2개는 건너뛰었다. `test:e2e:ontology`는 1개 통과했다.
   클라이언트 단위 테스트는 **1523개 + 72개** 통과했다. 테스트 DB는 SQLite 임시 파일만 썼다.
+
+## 2026-12-22 — parse5 두 경로의 서비스 거부 취약점 해소
+
+[정기 CI #1799](https://github.com/parnmanas/ai-workflow-board/actions/runs/51047807133)는
+`6215e217`의 lockfile에서 [GHSA-wp8c-jm64-5g84 / CVE-2026-133245](https://github.com/advisories/GHSA-wp8c-jm64-5g84)를
+발견했다. 취약 범위는 `>=7.0.0 <8.1.1`이다. 이 실행에서는 의존성 감사만 실행됐다.
+
+| 경로 | 이전 parse5 | 변경 |
+| --- | --- | --- |
+| 테스트용 `jsdom@29.1.1` | 8.0.1 | 기존 `^8.0.1` 범위에서 8.1.1로 갱신 |
+| `rehype-katex → hast-util-from-html-isomorphic → hast-util-from-html` | 7.3.0 | [hast-util-from-html 2.1.0](https://github.com/syntax-tree/hast-util-from-html/releases/tag/2.1.0)의 `^8.0.0` 범위로 전환해 같은 8.1.1 사용 |
+
+`npm update hast-util-from-html parse5 --package-lock-only --ignore-scripts --no-audit`로
+lockfile을 갱신했다. parse5가 요구하는 `entities`는 9.0.0으로 올라갔고 중첩된 두 패키지는 제거됐다.
+기존 루트 overrides, 설치 스크립트 허용목록, 감사 기준과 예외는 그대로 유지했다.
+
+- `npm ci` 후 `npm ls parse5 --all`과 설치 디렉터리에서 8.1.1 한 사본을 확인했다.
+  `--omit=dev`로 조회해도 KaTeX 경로에 같은 버전이 남는다.
+- `node scripts/audit-lockfile-advisories.mjs --audit-level=moderate`로 전체를 검사해
+  moderate 이상 1건에서 0건으로 감소했다. `npm audit`에는 변경 전부터 있던
+  [KaTeX의 low 권고](https://github.com/advisories/GHSA-238p-pmpm-9mq7)가 `katex`와 `rehype-katex`에 표시된다.
+- Node에서 실행하는 `markdown-rendering.test.mjs`는 실제 수식 변환과 jsdom 파싱을 모두 거친다.
+  브라우저에서는 `hast-util-from-html-isomorphic`이 DOM API를 사용하고, Vite 빌드의 JS 청크에는 parse5가 포함되지 않는다.
+  따라서 운영 반영은 브라우저 파일명만으로 판단할 수 없다. 배포한 커밋과 설치 트리, 빌드 및 서버 재시작 결과를 함께 확인한다.
+- Chromium에서 세션·채팅·티켓·산출물의 Markdown 렌더링과 스트리밍 회귀를 확인했다.
+  `session-history-paging.e2e.mjs`에는 세션 화면으로 들어가 모의 실시간 응답의 굵은 글씨와
+  인라인·블록 수식, 지수와 분수의 MathML을 확인하는 테스트를 추가했다.

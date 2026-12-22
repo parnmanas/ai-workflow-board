@@ -244,6 +244,20 @@ test.describe('bottom notification gestures', () => {
   });
 });
 
+test('live session answers render Markdown with inline and display math', async ({ page }) => {
+  const session = await fixture(page);
+  await expect(page.getByText(message(79), { exact: true })).toBeVisible();
+  await session.emit(80, '**제곱** \\(x^2\\)\n\n\\[\\frac{1}{2}\\]');
+
+  const answer = page.locator('[data-block="assistant"]').filter({ hasText: '제곱' });
+  await expect(answer.locator('strong')).toHaveText('제곱');
+  await expect(answer.locator('p > .katex')).toHaveCSS('font-family', /KaTeX/);
+  await expect(answer.locator('p > .katex .katex-html')).toBeVisible();
+  await expect(answer.locator('math msup')).toHaveText('x2');
+  await expect(answer.locator('.katex-display .katex-html')).toBeVisible();
+  await expect(answer.locator('math mfrac mn')).toHaveText(['1', '2']);
+});
+
 test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page, baseURL }) => {
   // A sandboxed frame can issue requests before Playwright attaches to its
   // renderer. Serve its media on a real socket and pass the app through to Vite.
