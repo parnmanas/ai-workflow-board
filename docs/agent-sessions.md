@@ -492,6 +492,13 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
 
 client capabilities 로 `elicitation: {form, url}`, `session.configOptions.boolean`, `plan` 을 광고하므로 어댑터가 이 기능을 켠다.
 
+Codex의 `send_message_to_user_async` 알림은 별도 에이전트 답변으로 표시한다. 실시간 ACP의
+`agent_message_chunk.messageId`와 기록의 `event_msg.item_completed` 안에 있는 `AgentMessage.id`는
+같은 호출 ID다. 기록을 읽을 때는 `delivery: "async"`이고 질문이 없는 메시지를 원래 호출 위치에
+복원한다. 완료 이벤트가 없으면 결과의 `metadata.delivered_assistant_message` 또는 전송에 성공한
+호출의 본문을 쓴다. 화면은 호출 ID로 중복을 제거하고, 구버전 매니저의 도구 기록은 같은 턴과
+호출 ID의 결과에 `accepted: true`가 있을 때만 답변으로 표시한다.
+
 질문 도구의 실행 행과 `tool_call_id`로 연결된 폼은 화면에서 카드 하나로 표시한다. 도구의 입력·결과는 그 카드의
 접힌 상세에 남기고, 같은 `elicitation_id`의 요청 재전송은 새 카드를 만들거나 이미 답한 질문을 다시 열지 않는다.
 Codex의 `request_user_input_async`는 네이티브 기록의 비동기 질문을 `elicitation_request{async:true}`로 옮긴다.

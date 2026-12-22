@@ -19,6 +19,7 @@ import {
   splitManagerPromptPrefix,
   latestContextTokens,
   latestRecordFields,
+  parseJsonObject,
   parseLines,
   readChunk,
   readJsonlRecords,
@@ -329,7 +330,27 @@ export const codexSessionStore: CliSessionStoreDriver = {
     let turnCounter = 0;
     // payload 크기는 담는 시점에 정리한다 — 이유는 claude 스캐너의 같은 자리 주석 참조.
     const push = (type: string, payload: Record<string, unknown>, ts: string | undefined) => {
-      events.push({ id: '', seq: 0, turn_id: turnId, type, payload: boundHistoryPayload(payload), created_at: ts || createdAt || new Date().toISOString() });
+      const event = { id: '', seq: 0, turn_id: turnId, type, payload: boundHistoryPayload(payload), created_at: ts || createdAt || new Date().toISOString() };
+      events.push(event);
+      return event;
+    };
+    // One Codex send can leave three records. Keep the original position of the
+    // call, replacing it only when delivery is confirmed. Failed calls stay tools.
+    // Release the event once delivered. Only its ID is needed for later echoes.
+    const notices = new Map<string, HistoryEvent | null>();
+    const deliverNotice = (id: string, text: unknown, ts: string | undefined) => {
+      const existing = notices.get(id);
+      if (existing === null) return true;
+      if (!id || typeof text !== 'string' || !text.trim()) return false;
+      const payload = { text, message_id: id, delivery: 'async' };
+      if (existing) {
+        existing.type = 'text';
+        existing.payload = boundHistoryPayload(payload);
+      } else {
+        push('text', payload, ts);
+      }
+      notices.set(id, null);
+      return true;
     };
     const seenToolImages = new Set<string>();
     const viewCalls = new Set<string>();
@@ -359,6 +380,7 @@ export const codexSessionStore: CliSessionStoreDriver = {
       const { prompt, ts } = pendingPrompt;
       pendingPrompt = null;
       turnId = `turn-${++turnCounter}`;
+      notices.clear();
       seenToolImages.clear();
       viewCalls.clear();
       nestedViews.length = 0;
@@ -420,6 +442,10 @@ export const codexSessionStore: CliSessionStoreDriver = {
         switch (payload.type) {
           case 'message': {
             if (payload.role !== 'assistant') break;
+            if (notices.has(payload.id)) {
+              deliverNotice(payload.id, textOfBlocks(payload.content), ts);
+              break;
+            }
             const blocks = Array.isArray(payload.content) ? payload.content : [payload.content];
             let textBlocks: unknown[] = [];
             const flushText = () => {
@@ -444,14 +470,17 @@ export const codexSessionStore: CliSessionStoreDriver = {
           case 'function_call':
           case 'custom_tool_call': {
             const name = typeof payload.name === 'string' ? payload.name : 'tool';
+            const callId = typeof payload.call_id === 'string' ? payload.call_id : '';
+            const notice = name === 'send_message_to_user_async' && !payload.namespace && !!callId;
+            if (notice && notices.has(callId)) break;
             if (name === 'view_image' && typeof payload.call_id === 'string') viewCalls.add(payload.call_id);
             let input: unknown = payload.arguments ?? payload.input;
             if (typeof input === 'string') {
               const raw: string = input;
               try { input = JSON.parse(raw); } catch { input = truncate(raw, TOOL_TEXT_MAX); }
             }
-            push('tool_call', {
-              tool_call_id: typeof payload.call_id === 'string' ? payload.call_id : '',
+            const event = push('tool_call', {
+              tool_call_id: callId,
               title: name,
               kind: codexToolKind(name),
               input,
@@ -459,6 +488,7 @@ export const codexSessionStore: CliSessionStoreDriver = {
               // 있으므로(중단된 턴 등) 이걸 무시하면 기록이 영원히 "running" 으로 보인다.
               ...(typeof payload.status === 'string' && payload.status ? { status: payload.status } : {}),
             }, ts);
+            if (notice) notices.set(callId, event);
             break;
           }
           case 'local_shell_call': {
@@ -476,6 +506,14 @@ export const codexSessionStore: CliSessionStoreDriver = {
           case 'custom_tool_call_output': {
             const toolCallId = typeof payload.call_id === 'string' ? payload.call_id : '';
             const output = payload.output;
+            const notice = notices.get(toolCallId);
+            if (notice === null) break;
+            const delivered = rec.metadata?.delivered_assistant_message;
+            if (delivered && deliverNotice(toolCallId, delivered, ts)) break;
+            if (notice && notice.payload.status !== 'failed' && parseJsonObject(output)?.accepted === true) {
+              const input = notice.payload.input;
+              if (isRecord(input) && deliverNotice(toolCallId, input.message, ts)) break;
+            }
             push('tool_update', {
               tool_call_id: toolCallId,
               status: 'completed',
@@ -498,6 +536,14 @@ export const codexSessionStore: CliSessionStoreDriver = {
         continue;
       }
       if (rec.type === 'event_msg' || rec.type === 'token_usage_record') {
+        const item = payload.item;
+        if (rec.type === 'event_msg' && payload.type === 'item_completed' && item?.type === 'AgentMessage'
+            && item.delivery === 'async' && !item.questions?.length && typeof item.id === 'string') {
+          await flushPrompt();
+          const parts = Array.isArray(item.content)
+            ? item.content.filter((part: any) => part?.type === 'Text' && typeof part.text === 'string') : [];
+          deliverNotice(item.id, textOfBlocks(parts), ts);
+        }
         // codex 는 API 호출마다 token_count 를 남긴다 — 턴의 마지막 것이 그 턴의 값이라
         // 턴 종료 때 한 번만 낸다(호출마다 내면 전사가 숫자로 뒤덮인다).
         const usage = codexUsageFromRecord(rec);

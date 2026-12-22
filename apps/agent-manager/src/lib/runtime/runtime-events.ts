@@ -9,6 +9,7 @@ export type RuntimeEvent =
   | {
       type: 'message_delta';
       sessionId: string;
+      messageId?: string;
       text: string;
     }
   /**

@@ -2487,6 +2487,13 @@ export class AgentSessionRunner {
     const turnId = live.turn?.turnId;
     switch (event.type) {
       case 'message_delta':
+        // codex-acp sends asynchronous notices and question echoes as text
+        // with the native call ID. Don't concatenate them with nearby replies.
+        if (live.cli === 'codex' && event.messageId?.startsWith('call_')) {
+          this.#flushBuffers(live, turnId);
+          this.#enqueue(live, [{ type: 'text', payload: { text: event.text, message_id: event.messageId }, turn_id: turnId }]);
+          return;
+        }
         live.textBuffer += event.text;
         this.#scheduleFlush(live);
         return;

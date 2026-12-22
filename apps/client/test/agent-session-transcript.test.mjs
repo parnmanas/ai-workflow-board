@@ -921,3 +921,46 @@ test('only completed legacy View Image reads with matching absolute local paths 
     assert.equal(preview('/tmp/a.png', patch), undefined);
   }
 });
+
+test('async notices remain separate from text and appear once across a history/live overlap', () => {
+  const notice = (id, text, delivery) => ev('text', { message_id: id, text, delivery }, delivery ? 'turn-1' : 'live');
+  const replay = notice('call_1', 'Ready', 'async');
+  const first = notice('call_1', 'Re');
+  const last = notice('call_1', 'ady');
+  for (const rows of [[first, last], [replay, first, last], [first, replay, last]]) {
+    const blocks = buildTranscript([ev('text', { text: 'Before' }, 'live'), ...rows, notice('call_2', 'Ready'),
+      ev('text', { text: 'After' }, 'live')]);
+    assert.deepEqual(blocks.map(b => b.text), ['Before', 'Ready', 'Ready', 'After']);
+    assert.ok(blocks.every(b => b.kind === 'assistant'));
+  }
+});
+
+test('older manager restores only a confirmed send_message_to_user_async in its original position', () => {
+  const call = (id, title = 'send_message_to_user_async') => ev('tool_call', {
+    tool_call_id: id, title, input: { message: 'Proceed **now**' }, status: 'completed',
+  });
+  const done = (id, output = '{"accepted":true}', status = 'completed') => ev('tool_update', { tool_call_id: id, status, output });
+  const rows = [ev('text', { text: 'Before' }), call('call_1'), done('call_1'), ev('text', { text: 'After' }),
+    call('call_2'), done('call_2', { accepted: false }), call('call_3'), done('call_3', undefined, 'failed'),
+    call('call_4', 'request_user_input_async'), done('call_4'), call('call_5'), call('call_6'), done('call_6', 'bad')];
+  const blocks = buildTranscript(rows);
+  assert.deepEqual(blocks.slice(0, 3).map(b => [b.kind, b.text]), [
+    ['assistant', 'Before'], ['assistant', 'Proceed **now**'], ['assistant', 'After'],
+  ]);
+  assert.equal(blocks[1].key, rows[1].id);
+  assert.deepEqual(blocks.slice(3).map(b => b.toolCallId), ['call_2', 'call_3', 'call_4', 'call_5', 'call_6']);
+});
+
+test('an async notice survives a simultaneous question with the same wording and a partial history', () => {
+  const text = 'Confirm?';
+  const notice = ev('text', { message_id: 'call_send', text });
+  const echo = ev('text', { message_id: 'call_ask', text });
+  const question = ev('elicitation_request', { elicitation_id: 'call_ask', async: true, echo_text: text, message: text });
+  const call = ev('tool_call', { tool_call_id: 'call_send', title: 'send_message_to_user_async', input: { message: text } }, 'history');
+  const output = ev('tool_update', { tool_call_id: 'call_send', status: 'completed', output: { accepted: true } }, 'history');
+  for (const rows of [[call, notice], [notice, call, output], [call, output, notice]]) {
+    const blocks = buildTranscript([...rows, echo, question]);
+    assert.deepEqual(blocks.map(b => b.kind), ['assistant', 'elicitation']);
+    assert.equal(blocks[0].text, text);
+  }
+});

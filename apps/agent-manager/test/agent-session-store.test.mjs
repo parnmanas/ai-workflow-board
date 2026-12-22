@@ -291,13 +291,47 @@ test('a long codex session returns only the newest events, numbered by absolute 
 // `image` 이벤트로 낸다 — 바이트를 payload 에 실으면 상한에 걸리고 창 안에 blob 이 남는다.
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 
-async function seedCodexImages(home, records) {
+async function seedCodexRollout(home, records) {
   const path = join(home.codexHome, 'sessions', '2026', '09', '17', `rollout-2026-09-17T10-00-00-${CODEX_ID}.jsonl`);
   await writeFile(path, jsonl([
     { type: 'session_meta', payload: { id: CODEX_ID, cwd: '/tmp/work/codex' } },
     ...records.map((record, index) => ({ timestamp: new Date(1_000 * index).toISOString(), ...record })),
   ]));
 }
+
+test('codex: replay uses delivery records once, with no false notices from failed sends or questions', async (t) => {
+  const home = await seedHome(t);
+  const call = (call_id, message, name = 'send_message_to_user_async') => ({ type: 'response_item', payload: {
+    type: 'function_call', name, call_id, arguments: JSON.stringify({ message }), status: 'completed',
+  } });
+  const output = (call_id, accepted, delivered_assistant_message) => ({
+    type: 'response_item', payload: { type: 'function_call_output', call_id, output: JSON.stringify({ accepted }) },
+    metadata: { delivered_assistant_message },
+  });
+  const completed = (id, text, extra) => ({ type: 'event_msg', payload: { type: 'item_completed', item: {
+    type: 'AgentMessage', delivery: 'async', id, content: [{ type: 'Text', text }], ...extra,
+  } } });
+  const reply = (id, text) => ({ type: 'response_item', payload: {
+    type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text }],
+  } });
+  await seedCodexRollout(home, [
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: 'Proceed' } },
+    call('a', 'Draft'), reply('msg', 'Next'), completed('a', 'Sent'), completed('a', 'Sent'),
+    output('a', true, 'Sent'), reply('a', 'Sent'),
+    call('b', 'Draft'), output('b', true, 'Sent'), call('c', 'Accepted'), output('c', true),
+    completed('d', 'Standalone'), output('e', true, 'Only metadata'),
+    completed('q', 'Question?', { questions: [{ title: 'Question?' }] }),
+    completed('f', 'Other', { delivery: 'sync' }),
+    call('failed', 'Rejected'), output('failed', false), call('pending', 'Waiting'),
+    call('other', 'Unrelated', 'another_tool'), output('other', true),
+  ]);
+  const { events } = await new AgentSessionStore(home).readHistory('codex', CODEX_ID);
+  assert.deepEqual(events.filter(e => e.type === 'text').map(e => [e.payload.message_id, e.payload.text]), [
+    ['a', 'Sent'], [undefined, 'Next'], ['b', 'Sent'], ['c', 'Accepted'], ['d', 'Standalone'], ['e', 'Only metadata'],
+  ]);
+  assert.deepEqual(events.filter(e => e.type.startsWith('tool_')).map(e => e.payload.tool_call_id),
+    ['failed', 'failed', 'pending', 'other', 'other']);
+});
 
 test('codex: reopening restores attached, tool-returned and generated images from the native rollout', async (t) => {
   const { AgentSessionRunner } = await import('../dist/lib/agent-session-runner.js');
@@ -307,7 +341,7 @@ test('codex: reopening restores attached, tool-returned and generated images fro
   const text = (text) => ({ type: 'input_text', text });
   const response = (payload) => ({ type: 'response_item', payload });
   const user = (content) => response({ type: 'message', role: 'user', content });
-  await seedCodexImages(home, [
+  await seedCodexRollout(home, [
     user([text('<image name=[Image #1] path="/tmp/sample.png">'), image, text('</image>'), text('Check the screenshot')]),
     { type: 'event_msg', payload: { type: 'user_message', message: 'Check the screenshot', images: [url] } },
     response({ type: 'function_call', name: 'view_image', call_id: 'view', arguments: '{}' }),
@@ -351,7 +385,7 @@ test('codex: the large image allowance applies only to user attachments on reope
   const home = await seedHome(t);
   const bytes = Buffer.concat([Buffer.from(PNG_1x1, 'base64'), Buffer.alloc(8 * 1024 * 1024)]);
   const image = { type: 'input_image', image_url: 'data:image/png;base64,' + bytes.toString('base64') };
-  await seedCodexImages(home, [
+  await seedCodexRollout(home, [
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [image] } },
     { type: 'response_item', payload: { type: 'function_call_output', call_id: 'view', output: [image] } },
   ]);
@@ -372,7 +406,7 @@ test('codex: legacy image echoes reconstruct a prompt once, including at the end
   const echo = { type: 'event_msg', payload: { type: 'user_message', message: '', images: [url] } };
   const model = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_image', file_id: 'opaque' }] } };
   const finished = { type: 'event_msg', payload: { type: 'task_complete' } };
-  await seedCodexImages(home, [
+  await seedCodexRollout(home, [
     echo, model, finished, model, echo, finished,
     { type: 'response_item', payload: { type: 'image_generation_call', id: 'g1', result: PNG_1x1 } },
     { type: 'event_msg', payload: { type: 'image_generation_end', call_id: 'g1', result: PNG_1x1 } },
@@ -397,7 +431,7 @@ test('codex: rejects unusable image blocks without leaking them into tool output
     `data:image/svg+xml;base64,${PNG_1x1}`, `data:image/jpeg;base64,${PNG_1x1}`,
     `data:image/png;base64,${PNG_1x1}!`, `data:image/png;base64,${'A'.repeat(4 * Math.ceil(8 * 1024 * 1024 / 3) + 4)}`,
   ];
-  await seedCodexImages(home, [
+  await seedCodexRollout(home, [
     { type: 'response_item', payload: { type: 'message', role: 'user', content: 'Look' } },
     { type: 'response_item', payload: { type: 'function_call_output', call_id: 'bad', output: images.map(image_url => ({ type: 'input_image', image_url })) } },
     { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'Done' } },
@@ -642,7 +676,7 @@ test('session info: the newest recorded model, effort and mode per field, read f
 test('Codex code mode preserves the nested ImageView card and associates the outer exec image once', async t => {
   const home = await seedHome(t);
   const view = { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'ImageView', id: 'exec-child', path: 'file:///tmp/view.png' } } };
-  await seedCodexImages(home, [
+  await seedCodexRollout(home, [
     { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'outer', input: 'image(...)' } },
     view, view,
     { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'outer', output: [

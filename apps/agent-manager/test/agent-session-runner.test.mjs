@@ -2259,3 +2259,21 @@ test('Codex view_image shows the same single tool and image live and after reloa
   assert.equal(image.payload.image_ref, replay.find(e => e.type === 'image').payload.image_ref);
   assert.ok((await h.runner.readStoredImage('codex', session_id, image.payload.image_ref)).base64.startsWith('iVBOR'));
 });
+
+test('Codex async notice appears once between adjacent replies, both live and on reopening', async t => {
+  const h = await credentialHarness(t, 'codex_api_key', { api_key: 'fixture' }, 'codex', { FAKE_CODEX_LAZY: '1' });
+  const invoke = (op, params) => h.runner.handle(request(op, { cli: 'codex', account_id: 'ws-1', credential_id: 'cred', ...params }));
+  await invoke('open', { request_id: 'notice-open', cwd: h.cwd });
+  const session_id = h.server.rpc('notice-open').result.session_id;
+  await invoke('prompt', { session_id, turn_id: 'notice-turn', text: 'ASYNC_MESSAGE_TEST' });
+  const live = h.server.events(session_id);
+  await invoke('history', { session_id, request_id: 'notice-refresh' });
+  await invoke('close', { session_id });
+  await invoke('history', { session_id, request_id: 'notice-reopen' });
+  for (const rows of [h.server.rpc('notice-refresh').result.events, h.server.rpc('notice-reopen').result.events, live]) {
+    const messages = rows.filter(e => e.type === 'text');
+    assert.deepEqual(messages.map(e => e.payload.text), ['Before', 'The build **passed**.', 'After']);
+    assert.equal(messages[1].payload.message_id, 'call_notice');
+    assert.ok(!rows.some(e => e.payload.tool_call_id === 'call_notice' || e.type === 'elicitation_request'));
+  }
+});

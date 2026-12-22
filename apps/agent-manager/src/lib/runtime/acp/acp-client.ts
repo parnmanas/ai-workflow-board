@@ -185,7 +185,8 @@ function normalizeUpdate(
         uri: stringValue(content.uri),
       };
     }
-    return { type: 'message_delta', sessionId, text: stringValue(content.text) };
+    const messageId = kind === 'agent_message_chunk' && stringValue(field(update, 'messageId', 'message_id'));
+    return { type: 'message_delta', sessionId, text: stringValue(content.text), ...(messageId ? { messageId } : {}) };
   }
   if (kind === 'agent_thought_chunk') {
     const content = objectValue(update.content);

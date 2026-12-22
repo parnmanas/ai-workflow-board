@@ -437,6 +437,32 @@ rl.on('line', (line) => {
           JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'first prompt' } }),
         ].join('\n') + '\n');
       }
+      if (process.env.FAKE_CODEX_LAZY && JSON.stringify(message.params.prompt).includes('ASYNC_MESSAGE_TEST')) {
+        const { sessionId } = message.params;
+        const call_id = 'call_notice';
+        const messageText = 'The build **passed**.';
+        const rows = [];
+        for (const [id, text] of [['msg_1', 'Before'], [call_id, messageText], ['msg_2', 'After']]) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: {
+            sessionUpdate: 'agent_message_chunk', messageId: id, content: { type: 'text', text },
+          } } });
+          if (id === call_id) {
+            rows.push(
+              { type: 'response_item', payload: { type: 'function_call', name: 'send_message_to_user_async', call_id,
+                arguments: JSON.stringify({ message: text }), status: 'completed' } },
+              { type: 'event_msg', payload: { type: 'item_completed', item: {
+                type: 'AgentMessage', id, delivery: 'async', phase: 'final_answer', content: [{ type: 'Text', text }],
+              } } },
+              { type: 'response_item', payload: { type: 'function_call_output', call_id, output: '{"accepted":true}' },
+                metadata: { delivered_assistant_message: text } },
+            );
+          } else rows.push({ type: 'response_item', payload: { type: 'message', id, role: 'assistant',
+            content: [{ type: 'output_text', text }] } });
+        }
+        appendFileSync(lazyRollout(sessionId), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+        result(message.id, { stopReason: 'end_turn' });
+        break;
+      }
       if (process.env.FAKE_CODEX_LAZY && JSON.stringify(message.params.prompt).includes('VIEW_IMAGE_TEST')) {
         const sessionId = message.params.sessionId;
         const path = '/tmp/not-present.png';

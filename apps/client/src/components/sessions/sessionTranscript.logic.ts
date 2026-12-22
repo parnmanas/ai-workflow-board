@@ -165,7 +165,7 @@ export type TranscriptBlock =
    */
   | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean; origin: PromptOrigin }
   | { kind: 'automatic_prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string }
-  | { kind: 'assistant'; key: string; seq: number; turnId: string; text: string; createdAt: string }
+  | { kind: 'assistant'; key: string; seq: number; turnId: string; text: string; createdAt: string; messageId?: string }
   | { kind: 'reasoning'; key: string; seq: number; turnId: string; text: string }
   | {
       kind: 'tool';
@@ -463,11 +463,26 @@ function withViewImages(events: AgentSessionEventRecord[], previews: Map<string,
   return ordered;
 }
 
+// Older Codex managers only returned the function call and its output.
+// A completed call alone does not establish that the user received a message.
+function legacyNotice(tool: Extract<TranscriptBlock, { kind: 'tool' }>): string | null {
+  if (tool.title !== 'send_message_to_user_async' || tool.status !== 'completed') return null;
+  const message = (tool.input as { message?: unknown } | null)?.message;
+  if (typeof message !== 'string' || !message.trim()) return null;
+  try {
+    const result = typeof tool.output === 'string' ? JSON.parse(tool.output) : tool.output;
+    return result?.accepted === true ? message : null;
+  } catch { return null; }
+}
+
 export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBlock[] {
   const blocks: TranscriptBlock[] = [];
   // A prompt sent while an answer streams has its own turn id. Its local echo
   // must not split the running answer (including a half-written table/code block).
   const assistantByTurn = new Map<string, Extract<TranscriptBlock, { kind: 'assistant' }>>();
+  // Live and history have different turn/event IDs. Codex preserves the call
+  // ID, so a complete replay can replace partial chunks in either arrival order.
+  const notices = new Map<string, { block: Extract<TranscriptBlock, { kind: 'assistant' }>; complete: boolean }>();
   const reasoningByTurn = new Map<string, Extract<TranscriptBlock, { kind: 'reasoning' }>>();
   const endTextSegment = (turnId: string) => {
     assistantByTurn.delete(turnId);
@@ -528,6 +543,27 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
         break;
       }
       case 'text': {
+        const id = str(p.message_id);
+        if (id) {
+          endTextSegment(turnId);
+          const prior = notices.get(id);
+          const complete = p.delivery === 'async';
+          if (prior) {
+            if (!prior.complete) {
+              prior.block.text = complete ? str(p.text) : prior.block.text + str(p.text);
+              prior.complete = complete;
+            }
+            break;
+          }
+          const block = { kind: 'assistant' as const, key: ev.id, seq: ev.seq, turnId, messageId: id, text: str(p.text), createdAt: ev.created_at };
+          notices.set(id, { block, complete });
+          // A refresh can catch the call just before its output is recorded.
+          const idx = toolIndex.get(id);
+          const call = idx === undefined ? undefined : blocks[idx];
+          if (idx !== undefined && call?.kind === 'tool' && call.title === 'send_message_to_user_async') blocks[idx] = block;
+          else blocks.push(block);
+          break;
+        }
         const current = assistantByTurn.get(turnId);
         // Without a turn id we cannot correlate non-adjacent chunks safely.
         if (current && (turnId || current === last)) {
@@ -556,6 +592,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
       }
       case 'tool_call': {
         const toolCallId = str(p.tool_call_id);
+        if (p.title === 'send_message_to_user_async' && notices.has(toolCallId)) break;
         blocks.push({
           kind: 'tool',
           key: ev.id,
@@ -577,10 +614,18 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
       case 'tool_update': {
         const toolCallId = str(p.tool_call_id);
         const idx = toolCallId ? toolIndex.get(toolCallId) : undefined;
+        if (notices.has(toolCallId) && (idx === undefined || blocks[idx]?.kind === 'assistant')) break;
         if (idx !== undefined && blocks[idx]?.kind === 'tool') {
           const block = blocks[idx] as Extract<TranscriptBlock, { kind: 'tool' }>;
+          const failed = block.status === 'failed';
           block.status = str(p.status) || block.status;
           if (p.output !== undefined) block.output = p.output;
+          const text = !failed && block.turnId === turnId && legacyNotice(block);
+          if (text) {
+            const reply = { kind: 'assistant' as const, key: block.key, seq: block.seq, turnId, messageId: toolCallId, text, createdAt: ev.created_at };
+            blocks[idx] = reply;
+            notices.set(toolCallId, { block: reply, complete: true });
+          }
         } else {
           endTextSegment(turnId);
           blocks.push({
@@ -764,6 +809,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
     const echo = question.echoText.trim();
     for (const block of blocks) {
       if (block.kind !== 'assistant' || block.turnId !== question.turnId) continue;
+      if (block.messageId && block.messageId !== question.toolCallId) continue;
       const at = block.text.indexOf(echo);
       if (at < 0) continue;
       const before = block.text.slice(0, at);
