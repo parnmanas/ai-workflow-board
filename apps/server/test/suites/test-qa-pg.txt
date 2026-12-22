@@ -58,6 +58,7 @@ test/qa-multi-role-pg-race.test.mjs
 test/reports-http.test.mjs
 test/session-messages.test.mjs
 test/site-access-entry.test.mjs
+test/skill-catalog-tools.test.mjs
 test/ticket-create-assignee-inheritance.test.mjs
 test/ticket-intake-idempotency.test.mjs
 test/voice-operator-host-check.test.mjs

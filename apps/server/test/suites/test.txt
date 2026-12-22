@@ -308,6 +308,7 @@ test/session-messages.test.mjs
 test/session-open.test.mjs
 test/single-instance-work.test.mjs
 test/site-access-entry.test.mjs
+test/skill-catalog-tools.test.mjs
 test/skill-global-scope.test.mjs
 test/spa-fallback-assets-404.test.mjs
 test/spa-fallback-dotsegment.test.mjs

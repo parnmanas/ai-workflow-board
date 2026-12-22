@@ -196,6 +196,13 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   get_knowledge: 'caller',
   get_skill: 'caller',
   configure_host_session_checks: 'full',
+  // Skill catalog writes (docs/skills.md "MCP로 카탈로그 관리"): every handler goes through
+  // resolveSessionCaller, which unconditionally calls requireFullScopeCaller for Host keys and
+  // refuses runtime (ticket-run) keys, then checks the owner's admin.agents and the native session.
+  list_skills: 'full',
+  save_skill: 'full',
+  assign_skill: 'full',
+  unassign_skill: 'full',
   // Project check (docs/project-check.md): resolveSessionCaller on every call, like the session directory.
   check_host_projects: 'full',
   // Coordinated multi-role QA (docs/qa-multi-role.md). Same audience as the

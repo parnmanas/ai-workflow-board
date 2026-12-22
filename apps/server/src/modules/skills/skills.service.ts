@@ -357,6 +357,107 @@ export class SkillsService {
     return { deleted: true };
   }
 
+  /**
+   * MCP `list_skills`(docs/skills.md "MCP로 카탈로그 관리"): 화면의 카탈로그와 배정 현황을 한 번에.
+   * global 행은 계정 fork 에 가려졌으면 `shadowed: true` 로 함께 보낸다. 본문은 싣지 않는다.
+   */
+  async catalog(accountId: string) {
+    const rows = await this.list(accountId, { includeShadowed: true });
+    const ids = rows.map((row) => row.id);
+    const versions = ids.length
+      ? await this.versions.find({ where: { skill_id: In(ids) }, select: ['skill_id', 'version'], order: { version: 'DESC' } })
+      : [];
+    const latest = new Map<string, number>();
+    for (const v of versions) if (!latest.has(v.skill_id)) latest.set(v.skill_id, v.version);
+    return {
+      skills: rows.map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        description: row.description,
+        scope: row.scope,
+        status: row.status,
+        source_kind: row.source_kind,
+        shadowed: row.shadowed,
+        latest_version: latest.get(row.id) ?? null,
+      })),
+      assignments: await this.listAssignments(accountId),
+    };
+  }
+
+  /**
+   * MCP `save_skill`: slug 하나로 계정 skill 을 만들거나 새 불변 버전을 붙인다. 화면과 같은 create()/publish() 를 탄다.
+   * - global slug 만 있으면 거절한다 — 조용히 built-in 을 가리지 않게, fork 는 화면에서 명시적으로 한다.
+   * - quarantine 은 운영자의 거부권이라 새 버전으로 되살리지 않는다.
+   * - 같은 본문·지원 파일이면 기존 버전을 돌려준다(멱등). name/description 은 카탈로그 항목을 갱신한다
+   *   (내장 팩 동기화가 메타데이터를 갱신하는 것과 같은 성질 — 버전은 본문만 고정한다).
+   */
+  async saveBySlug(accountId: string, body: any, actorId: string) {
+    const slug = String(body?.slug || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)) {
+      throw httpError(400, 'skill_slug_invalid', 'Skill slug is invalid');
+    }
+    const canonical = canonicalizeSkillContent(body?.body, body?.support_files);
+    const own = await this.skills.findOne({ where: { account_id: accountId, slug } });
+    if (!own) {
+      if (await this.skills.findOne({ where: { account_id: IsNull(), slug }, select: ['id'] })) {
+        throw httpError(409, 'skill_slug_global', 'A global skill uses this slug. Fork it in Knowledge → Skills first, then save versions to the fork, or choose another slug.');
+      }
+      const created = await this.create(accountId, { ...body, slug }, actorId, 'account');
+      const { version, ...skill } = created;
+      return { action: 'created' as const, skill, version, metadata_updated: false };
+    }
+    if (own.status !== 'active') {
+      throw httpError(409, 'skill_quarantined', 'This skill is quarantined by an operator and cannot receive new versions.');
+    }
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const description = typeof body?.description === 'string' ? body.description : undefined;
+    let metadataUpdated = false;
+    if ((name && name !== own.name) || (description !== undefined && description !== own.description)) {
+      if (name) own.name = name;
+      if (description !== undefined) own.description = description;
+      await this.skills.save(own);
+      metadataUpdated = true;
+    }
+    const skill = { ...own, scope: skillScopeOf(own) };
+    const same = await this.versions.findOne({ where: { skill_id: own.id, digest: canonical.digest } });
+    if (same) return { action: 'unchanged' as const, skill, version: same, metadata_updated: metadataUpdated };
+    const version = await this.publish(accountId, own.id, { body: canonical.body, support_files: canonical.supportFiles }, actorId);
+    return { action: 'published' as const, skill, version, metadata_updated: metadataUpdated };
+  }
+
+  /**
+   * MCP `assign_skill`: slug 로 고른 skill 의 버전 하나(기본 최신)를 공용·프로젝트에 핀한다. 계정 fork 가 같은 slug 의
+   * global 을 가린다. 핀 자체는 assign() 이 하고(같은 대상이면 버전만 바뀐다), quarantine 된 skill 은 배정하지 않는다.
+   */
+  async assignBySlug(
+    accountId: string,
+    input: { slug: string; version?: number; target: unknown },
+    actorId: string,
+  ) {
+    const slug = String(input.slug || '').trim().toLowerCase();
+    const skill = await this.skills.findOne({ where: { account_id: accountId, slug } })
+      ?? await this.skills.findOne({ where: { account_id: IsNull(), slug } });
+    if (!skill) throw httpError(404, 'skill_not_found', 'No skill with this slug is visible to the account');
+    if (skill.status !== 'active') throw httpError(409, 'skill_quarantined', 'A quarantined skill cannot be assigned');
+    const version = await this.versions.findOne({
+      where: { skill_id: skill.id, ...(input.version ? { version: input.version } : {}) },
+      order: { version: 'DESC' },
+    });
+    if (!version) throw httpError(404, 'skill_version_not_found', 'Skill version not found');
+    const row = await this.assign(accountId, skill.id, { skill_version_id: version.id, target: input.target }, actorId);
+    const target = parseAssignmentTarget(row.runtime_key);
+    return {
+      assignment_id: row.id,
+      scope: target.scope,
+      project_id: target.project_id,
+      skill_id: skill.id,
+      skill_slug: skill.slug,
+      skill_scope: skillScopeOf(skill),
+      version: version.version,
+    };
+  }
+
   async propose(accountId: string, body: any, source: { agentId?: string; runId?: string }) {
     if (body.skill_id) await this.requireSkill(accountId, String(body.skill_id));
     const canonical = canonicalizeSkillContent(body.body, body.support_files);

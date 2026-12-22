@@ -133,7 +133,11 @@ describe('MCP tool schema wire-size budget (ticket faa32380)', () => {
     // added 63 tools (81,147 bytes excluding array separators). No duplicate
     // names; largest tool is create_qa_scenario (8,926 bytes), below the
     // unchanged per-tool ceiling. Compact-profile limits remain unchanged.
-    const CURRENT_BASELINE_BYTES = 316_173;
+    // 2026-12-23 re-baseline: 332 tools, 397,047 bytes. Before the skill catalog
+    // tools (list_skills / save_skill / assign_skill / unassign_skill, 3,184 bytes
+    // after trimming their descriptions) the surface was already 393,863 bytes,
+    // 1,354 under the old ceiling, after two months of organic additions.
+    const CURRENT_BASELINE_BYTES = 397_047;
     const TOTAL_BYTES_CEILING = Math.ceil(CURRENT_BASELINE_BYTES * 1.25);
     assert.ok(
       totalBytes <= TOTAL_BYTES_CEILING,

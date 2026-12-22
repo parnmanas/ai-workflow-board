@@ -54,6 +54,25 @@ account에 복사한다. 그 순간부터 fork가 shadow하고, **그 아래의 
   (`target`: `{scope:'account'}` · `{scope:'project', project_id}` · `{scope:'runtime', runtime}`; `runtime` 만
   보내는 예전 호출도 된다), `PATCH …/skills/assignments/:id` `{ skill_version_id }`(재핀), `DELETE` (해제).
 
+### MCP로 카탈로그 관리
+
+소유자가 AWB에서 연 네이티브 세션은 화면의 Knowledge → Skills와 같은 일을 MCP로 한다. 경계는
+`configure_host_session_checks`와 같다. 호출은 Runtime Host 키의 네이티브 세션에서만 받는다. 계정 소유자에게
+`agent_sessions.use`와 `admin.agents`(에이전트 관리)가 있어야 한다. 실행 키를 쓰는 티켓 런은 지금처럼
+`propose_skill_change`로 제안만 한다. 버전과 배정의 작성자는 계정 소유자다.
+
+| 도구 | 하는 일 |
+| --- | --- |
+| `list_skills` | 계정 skill과 쓸 수 있는 global skill의 최신 버전, 공용·프로젝트·실행 배정 현황을 준다. 본문은 싣지 않는다 |
+| `save_skill` | slug 하나로 계정 skill을 만들거나 새 불변 버전을 붙인다. 같은 본문·지원 파일이면 기존 버전을 돌려준다. `name`·`description`은 카탈로그 항목을 갱신한다 |
+| `assign_skill` | 버전 하나(기본 최신)를 공용(`account`) 또는 프로젝트에 핀한다. 같은 대상에 다시 배정하면 버전만 바뀐다 |
+| `unassign_skill` | 배정 하나를 해제한다 |
+
+- global skill만 쓰는 slug는 `save_skill`이 거절한다(`skill_slug_global`). built-in을 조용히 가리지 않도록
+  fork는 화면에서 명시적으로 한다. fork 뒤에는 그 계정 skill에 새 버전을 저장할 수 있다.
+- quarantine된 skill에는 새 버전도 배정도 하지 않는다. quarantine은 운영자의 거부권이다.
+- 새 버전을 저장해도 기존 배정은 핀한 버전을 계속 쓴다. 새 버전을 쓰게 하려면 `assign_skill`로 다시 핀한다.
+
 ### 세션 점검 전담 오퍼레이터
 
 AWB 네이티브 세션에서 `configure_host_session_checks({enabled: true})`를 호출하면 계정 공용 범위에
@@ -194,6 +213,7 @@ key·custom tag가 포함된 임의 YAML을 실행할 이유가 없다. 최상�
 | 배정 범위 · Knowledge 계산 | `.../skill-assignment-target.ts`, `.../knowledge.ts` |
 | Knowledge 섹션 렌더 | `apps/server/src/common/ticket-work-order.ts` (`renderKnowledgeSection`) |
 | MCP 읽기 | `apps/server/src/modules/mcp/tools/knowledge-tools.ts` |
+| MCP 카탈로그 쓰기 | `apps/server/src/modules/mcp/tools/skill-catalog-tools.ts` (`SkillsService.catalog` · `saveBySlug` · `assignBySlug`) |
 | 화면 | `apps/client/src/components/knowledge/*`, `components/admin/SkillsPage.tsx` (`/skills`) |
 | 유일성 | `apps/server/src/entities/Skill.ts` 의 부분 유니크 인덱스 `uq_skills_global_slug` / `uq_skills_account_slug` (엔티티에 선언해야 synchronize 가 지우지 않는다) |
 
@@ -203,7 +223,8 @@ key·custom tag가 포함된 임의 YAML을 실행할 이유가 없다. 최상�
 npm run build
 cd apps/server
 node test/run-suite.mjs test/skill-global-scope.test.mjs \
-  test/skill-lifecycle.test.mjs test/run-skill-snapshot.test.mjs test/knowledge-scopes.test.mjs
+  test/skill-lifecycle.test.mjs test/run-skill-snapshot.test.mjs test/knowledge-scopes.test.mjs \
+  test/skill-catalog-tools.test.mjs
 # client: test/knowledge-logic.test.mjs (범위 묶기 · 호스트 동기화 블록), test/skill-governance-ui.test.mjs
 # Postgres partial unique index (sql.js로는 검증 불가)
 npm run test:qa:pg        # CI job: postgres-dialect-matrix

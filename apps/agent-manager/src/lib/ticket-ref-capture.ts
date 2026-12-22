@@ -443,7 +443,7 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   get_api_key: 'read', get_chat_room_messages: 'read',
   get_function: 'read',
   // Knowledge(공용 메모리 · 프로젝트 메모리 · skill) 읽기 — 티켓을 바꾸지 않는다.
-  get_knowledge: 'read', get_skill: 'read',
+  get_knowledge: 'read', get_skill: 'read', list_skills: 'read',
   get_latest_artifact: 'read',
   get_mcp_connection_diagnostics: 'read',
   get_my_tickets: 'read', get_qa_batch: 'read', get_qa_run: 'read', get_qa_scenario: 'read',
@@ -557,6 +557,8 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   graph_status: 'non-ticket',
   graph_refresh: 'non-ticket',
   propose_skill_change: 'non-ticket', configure_host_session_checks: 'non-ticket',
+  // Skill 카탈로그 쓰기(docs/skills.md "MCP로 카탈로그 관리") — skill·버전·배정만 바꾸고 티켓은 건드리지 않는다.
+  save_skill: 'non-ticket', assign_skill: 'non-ticket', unassign_skill: 'non-ticket',
   qa_run_heartbeat: 'non-ticket', record_outreach_classification: 'non-ticket',
   record_qa_step: 'non-ticket', wait_for_qa_steps: 'non-ticket', cancel_qa_run: 'non-ticket',
   record_security_finding: 'non-ticket', refresh_security_checklist: 'non-ticket',
