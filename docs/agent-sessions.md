@@ -496,8 +496,13 @@ Codex의 `send_message_to_user_async` 알림은 별도 에이전트 답변으로
 `agent_message_chunk.messageId`와 기록의 `event_msg.item_completed` 안에 있는 `AgentMessage.id`는
 같은 호출 ID다. 기록을 읽을 때는 `delivery: "async"`이고 질문이 없는 메시지를 원래 호출 위치에
 복원한다. 완료 이벤트가 없으면 결과의 `metadata.delivered_assistant_message` 또는 전송에 성공한
-호출의 본문을 쓴다. 화면은 호출 ID로 중복을 제거하고, 구버전 매니저의 도구 기록은 같은 턴과
-호출 ID의 결과에 `accepted: true`가 있을 때만 답변으로 표시한다.
+호출의 본문을 쓴다. 화면은 호출 ID로 중복을 제거한다.
+
+1.6.389까지의 매니저는 도구 호출과 결과만 돌려준다. 서버가 같은 턴과 호출 ID의 결과에서
+`accepted: true`를 확인하면 웹 세션과 MCP `get_session_messages` 양쪽에 원래 호출 위치의
+`text` 한 건으로 보낸다. 페이지가 성공 결과로 시작하면 바로 앞 호출을 대조하고, 복원한 경우에만
+과거 페이지의 커서를 그 호출 앞으로 옮긴다. 기존 서버에 연결한 화면도 같은 페이지 안의
+호출과 결과를 직접 복원할 수 있다.
 
 질문 도구의 실행 행과 `tool_call_id`로 연결된 폼은 화면에서 카드 하나로 표시한다. 도구의 입력·결과는 그 카드의
 접힌 상세에 남기고, 같은 `elicitation_id`의 요청 재전송은 새 카드를 만들거나 이미 답한 질문을 다시 열지 않는다.

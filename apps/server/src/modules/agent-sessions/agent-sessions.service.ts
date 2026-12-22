@@ -1,4 +1,5 @@
 import { mergeSessionConfig } from '../../common/session-launch-options';
+import { isAcceptedOutput, restoreCodexNotices } from './codex-session-history';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1527,14 +1528,36 @@ export class AgentSessionsService implements OnModuleDestroy {
       throw new AgentSessionError(400, 'history_cursor_invalid');
     }
     const revisionBefore = this.liveRevision;
-    const result = await this.rpc<{ session?: unknown; events?: unknown; live?: unknown; next_before?: unknown }>(managerId, cli, 'history', {
-      account_id: accountId, session_id: sessionId, history_page_bytes: 128 * 1024,
-      ...(before ? { history_before: before } : {}),
+    const readPage = (cursor?: string, bytes = 128 * 1024) => this.rpc<{
+      session?: unknown; events?: unknown; live?: unknown; next_before?: unknown;
+    }>(managerId, cli, 'history', {
+      account_id: accountId, session_id: sessionId, history_page_bytes: bytes,
+      ...(cursor ? { history_before: cursor } : {}),
     }, userId);
+    const result = await readPage(before);
     const summary = this.normalizeSummary(cli, result?.session);
-    const events = Array.isArray(result?.events)
+    let events = Array.isArray(result?.events)
       ? result.events.map((e: any, i: number) => this.normalizeEvent(e, i)).filter((e): e is AgentSessionEventRecord => !!e)
       : [];
+    let next = result?.next_before;
+    if (cli === 'codex') {
+      // A byte boundary can split a legacy call from its confirmation.
+      // Only look back for that shape, and advance the cursor past the call
+      // only if it really was consumed. A failed lookup keeps the page intact.
+      if (typeof next === 'string' && next.length <= 512 && next !== before && next === events[0]?.id && isAcceptedOutput(events[0])) {
+        const older = await readPage(next, 16 * 1024).catch(() => null);
+        const prior = Array.isArray(older?.events) ? older.events : [];
+        const call = this.normalizeEvent(prior.at(-1), 0);
+        if (call && call.id !== next && call.id !== before && call.id.length <= 512) {
+          const pair = restoreCodexNotices([call, events[0]]);
+          if (pair.length === 1) {
+            events[0] = pair[0];
+            next = (older?.next_before || prior.length > 1) ? call.id : null;
+          }
+        }
+      }
+      events = restoreCodexNotices(events);
+    }
     // 매니저의 `live` (프로세스가 있으면 status/cwd/title, 없으면 null) 가 진실이다. 매니저가
     // 재시작해 프로세스가 사라졌는데 서버 메모리만 awaiting_permission 으로 남아 있으면
     // 화면은 "Needs your approval" 인데 트랜스크립트에는 권한 카드가 없는 상태가 된다.
@@ -1568,7 +1591,6 @@ export class AgentSessionsService implements OnModuleDestroy {
       });
     }
     if (!advancedDuringRead) this.reconcileWithManager(state, reportedStatus, 'history', reportedLive ?? undefined);
-    const next = result?.next_before;
     return { session: summary, live: this.snapshot(state), events,
       next_before: typeof next === 'string' && next.length > 0 && next.length <= 512 && next !== before ? next : null };
   }

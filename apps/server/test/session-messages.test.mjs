@@ -83,6 +83,7 @@ test('native session DMs route by session ID with account isolation and no human
   };
   const rpcErrors = [];
   const conversation = [];
+  const pages = new Map();
   const respond = (p) => {
     if (!p.request_id || !keys.has(p.manager_id)) return;
     const ids = onHost[p.manager_id]?.[p.cli] ?? [];
@@ -90,7 +91,8 @@ test('native session DMs route by session ID with account isolation and no human
     if (p.op === 'list') {
       reply = { ok: true, result: { sessions: ids.map((id) => ({ session_id: id, cwd: '/repo', title: id, created_at: null, updated_at: new Date().toISOString(), source: 'cli' })) } };
     } else if (p.op === 'history') {
-      reply = { ok: true, result: { session: { session_id: p.session_id, cwd: '/repo', title: p.session_id }, events: conversation, next_before: p.history_before ? null : 'older-page' } };
+      const page = pages.get(p.history_before) ?? { events: conversation, next_before: p.history_before ? null : 'older-page' };
+      reply = { ok: true, result: { session: { session_id: p.session_id, cwd: '/repo', title: p.session_id }, ...page } };
     } else if (p.op === 'info') {
       reply = ids.includes(p.session_id)
         ? { ok: true, result: { session: { session_id: p.session_id, cwd: '/repo', title: p.session_id, updated_at: new Date().toISOString() }, settings: null, live: null } }
@@ -346,6 +348,47 @@ test('native session DMs route by session ID with account isolation and no human
     error(await connector.callTool('get_session_messages', outsider), 'session_not_found');
     error(await send(connector, outsider), 'session_not_found');
     assert.equal(requests.length, before);
+  });
+
+  await t.test('legacy Codex notices are replies in both the HTTP transcript and MCP history', async () => {
+    const row = (id, type, payload, turn_id = 'turn-1') => ({
+      id: 'notice-' + id, seq: id, type, turn_id, created_at: new Date().toISOString(), payload,
+    });
+    const call = (id, tool_call_id, title = 'send_message_to_user_async') => row(id, 'tool_call', {
+      title, tool_call_id, input: { message: 'Build **ready**' }, status: 'completed',
+    });
+    const output = (id, tool_call_id, accepted = true, turn) => row(id, 'tool_update', {
+      tool_call_id, status: 'completed', output: JSON.stringify({ accepted }),
+    }, turn);
+    conversation.splice(0, conversation.length,
+      row(1, 'text', { text: 'Before' }), call(2, 'call_first'), output(3, 'call_first'),
+      row(4, 'text', { text: 'After' }), call(5, 'call_rejected'), output(6, 'call_rejected', false),
+      call(7, 'call_question', 'request_user_input_async'), output(8, 'call_question'),
+      call(9, 'call_pending'), call(10, 'call_mismatch'), output(11, 'call_mismatch', true, 'turn-2'),
+      row(12, 'text', { text: 'New manager', message_id: 'call_next', delivery: 'async' }),
+    );
+    const response = await fetch(`${base}/api/agent-sessions/hosts/${to.manager_id}/codex/sessions/${to.session_id}`, { headers: userHeaders });
+    assert.equal(response.status, 200);
+    const { events, next_before } = await response.json();
+    assert.equal(next_before, 'older-page');
+    assert.equal(events[1].id, 'notice-2');
+    assert.equal(events[1].type, 'text');
+    assert.deepEqual(events[1].payload, { text: 'Build **ready**', message_id: 'call_first', delivery: 'async' });
+    assert.deepEqual(events.filter(e => e.type.startsWith('tool_')).map(e => e.seq), [5, 6, 7, 8, 9, 10, 11]);
+    const history = await sender.callTool('get_session_messages', to);
+    assert.deepEqual(history.messages.map(m => m.text), ['Before', 'Build **ready**', 'After', 'New manager']);
+    assert.ok(history.messages.every(m => m.role === 'assistant'));
+
+    // The page byte budget can put a boundary immediately after the call.
+    pages.set(undefined, { events: conversation.slice(2, 4), next_before: 'notice-3' });
+    pages.set('notice-3', { events: conversation.slice(0, 2), next_before: null });
+    pages.set('notice-2', { events: conversation.slice(0, 1), next_before: null });
+    const tail = await sender.callTool('get_session_messages', to);
+    assert.equal(tail.next_before, 'notice-2');
+    const head = await sender.callTool('get_session_messages', { ...to, before: tail.next_before });
+    assert.equal(head.next_before, null);
+    assert.deepEqual([...head.messages, ...tail.messages].map(m => m.text), ['Before', 'Build **ready**', 'After']);
+    pages.clear();
   });
 
   await t.test('no live Host stream produces an explicit error instead of silent success', async () => {
