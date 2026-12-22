@@ -49,6 +49,9 @@
     "minimatch": "^11.0.10",
     "fork-ts-checker-webpack-plugin": {
       "minimatch": "file:../../tools/minimatch-compat"
+    },
+    "rehype-katex": {
+      "katex": "^0.19.1"
     }
   },
   "scarfSettings": {

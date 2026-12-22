@@ -5128,3 +5128,26 @@ lockfile을 갱신했다. parse5가 요구하는 `entities`는 9.0.0으로 올�
 - Chromium에서 세션·채팅·티켓·산출물의 Markdown 렌더링과 스트리밍 회귀를 확인했다.
   `session-history-paging.e2e.mjs`에는 세션 화면으로 들어가 모의 실시간 응답의 굵은 글씨와
   인라인·블록 수식, 지수와 분수의 MathML을 확인하는 테스트를 추가했다.
+
+## 2026-12-23 — KaTeX의 trust 설정 관련 Low 권고 해소
+
+[GHSA-238p-pmpm-9mq7 / CVE-2026-103923](https://github.com/advisories/GHSA-238p-pmpm-9mq7)의
+수정 하한은 0.18.2다. 이전 lockfile은 스타일을 가져오는 클라이언트와 수식 변환을 맡는
+`rehype-katex`에 각각 KaTeX 0.16.47을 설치했다. 두 경로를 0.19.1 한 사본으로 통합했다.
+
+- `rehype-katex@7.0.1`은 여전히 `katex@^0.16.0`을 요구한다. 클라이언트의 직접 의존성을
+  `^0.19.1`로 올리고 루트에서 `rehype-katex`의 하위 `katex`에만 같은 범위를 지정했다.
+  플러그인이 수정판을 허용하면 이 override를 제거하고 두 경로의 실제 버전을 다시 확인한다.
+  KaTeX CLI의 `commander@15.1.0`은 프로젝트의 Node.js 22.12 이상 요구사항과 맞는다.
+- npm 11.11.0의 `npm ls katex --all`은 원래 범위와 달라 `invalid`를 표시한다.
+  Node 22의 npm 10.9.4에서는 같은 트리가 `overridden`과 `deduped`로 표시된다.
+  양쪽 모두 깨끗한 설치에서 0.19.1만 확인했다. `markdown-rendering.test.mjs`에서
+  클라이언트와 플러그인 위치를 기준으로 실제로 해석되는 버전도 비교한다.
+- 모든 클라이언트 의존성이 루트에 설치돼 별도 `apps/client/node_modules`가 생기지 않는다.
+  Docker 빌드에서는 `deps` 단계의 `apps/client/`를 복사해 이 경우와 하위 설치가 있는 경우를 모두 지원한다.
+- [0.18의 내부 CSS 클래스 변경](https://github.com/KaTeX/KaTeX/releases/tag/v0.18.0)에 맞춰
+  세션 화면에서 `.katex-base`의 계산된 스타일, 실제 글꼴 로드, 인라인 지수와 블록 분수,
+  잘못된 수식의 원문과 후속 문장을 1280px와 390px에서 검증한다. 기존 `trust: false` 등 렌더링 제한은 유지했다.
+- `npm audit --audit-level=low`의 Low 항목은 2개에서 0개로, 전체 lockfile의
+  `node scripts/audit-lockfile-advisories.mjs --audit-level=low` 결과는 1건에서 0건으로 줄었다.
+  CI의 moderate 기준과 예외, 기존 overrides, parse5 8.1.1은 그대로 유지했다.

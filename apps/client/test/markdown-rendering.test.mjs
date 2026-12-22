@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
@@ -8,6 +9,13 @@ import Markdown, { renderMarkdown } from '../src/components/common/Markdown.tsx'
 import MessageList from '../src/components/chat/MessageList.tsx';
 import { TicketArtifactView } from '../src/components/TicketArtifact.tsx';
 import { splitMarkdownImages } from '../src/components/sessions/markdownImages.ts';
+
+test('the Markdown renderer uses the same KaTeX version as the client stylesheet', () => {
+  // rehype-katex 7 still requests 0.16.x. A nested copy can silently bypass the client upgrade.
+  const client = createRequire(import.meta.url);
+  const renderer = createRequire(client.resolve('rehype-katex'));
+  assert.equal(renderer('katex/package.json').version, client('katex/package.json').version);
+});
 
 export const gravity = String.raw`\[
 \text{아래로 당기는 힘}

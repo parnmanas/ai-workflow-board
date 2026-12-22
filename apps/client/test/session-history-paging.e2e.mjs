@@ -79,6 +79,26 @@ async function fixture(page, origin = '') {
 }
 
 for (const width of [1280, 390]) {
+  test(`live session answers render Markdown with inline and display math at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 820 });
+    const session = await fixture(page);
+    await expect(page.getByText(message(79), { exact: true })).toBeVisible();
+    await session.emit(80, '**제곱** \\(x^2\\)\n\n\\[\\frac{1}{2}\\]\n\n분수 \\(\\frac{1}\\)에서 분모가 빠졌습니다.');
+
+    const answer = page.locator('[data-block="assistant"]').filter({ hasText: '제곱' });
+    await expect(answer.locator('strong')).toHaveText('제곱');
+    await expect(answer.locator('p > .katex')).toHaveCSS('font-family', /KaTeX_Main/);
+    await expect(answer.locator('p > .katex .katex-html')).toBeVisible();
+    await expect(answer.locator('p > .katex .katex-base')).toHaveCSS('display', 'inline-block');
+    await expect(answer.locator('math msup')).toHaveText('x2');
+    await expect(answer.locator('.katex-display .katex-html')).toBeVisible();
+    await expect(answer.locator('math mfrac mn')).toHaveText(['1', '2']);
+    await expect(answer.locator('.katex-error')).toHaveText('\\frac{1}');
+    await expect(answer.locator('p').last()).toHaveText('분수 \\frac{1}에서 분모가 빠졌습니다.');
+    await expect.poll(() => page.evaluate(() =>
+      [...document.fonts].some(face => /KaTeX_Main/.test(face.family) && face.status === 'loaded'))).toBe(true);
+  });
+
   test(`session workspace files upload and add paths to the draft at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 820 });
     const { live } = await fixture(page);
@@ -242,20 +262,6 @@ test.describe('bottom notification gestures', () => {
     await expect(page).toHaveURL(/\/no-click-proposal$/);
     expect(await page.evaluate(() => window.toastNavigations.filter(url => url.endsWith('/no-click-proposal')))).toHaveLength(1);
   });
-});
-
-test('live session answers render Markdown with inline and display math', async ({ page }) => {
-  const session = await fixture(page);
-  await expect(page.getByText(message(79), { exact: true })).toBeVisible();
-  await session.emit(80, '**제곱** \\(x^2\\)\n\n\\[\\frac{1}{2}\\]');
-
-  const answer = page.locator('[data-block="assistant"]').filter({ hasText: '제곱' });
-  await expect(answer.locator('strong')).toHaveText('제곱');
-  await expect(answer.locator('p > .katex')).toHaveCSS('font-family', /KaTeX/);
-  await expect(answer.locator('p > .katex .katex-html')).toBeVisible();
-  await expect(answer.locator('math msup')).toHaveText('x2');
-  await expect(answer.locator('.katex-display .katex-html')).toBeVisible();
-  await expect(answer.locator('math mfrac mn')).toHaveText(['1', '2']);
 });
 
 test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page, baseURL }) => {

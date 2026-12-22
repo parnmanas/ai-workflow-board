@@ -49,11 +49,9 @@ WORKDIR /app
 
 # Copy all dependencies (npm workspaces hoists to root)
 COPY --from=deps /app/node_modules ./node_modules
-# 호이스팅되지 못한 workspace 전용 의존성(lockfile 의 `apps/client/node_modules/*`,
-# 예: katex)은 루트가 아니라 workspace 아래에 깔린다 — 같이 복사하지 않으면
-# client 빌드가 import 를 못 찾는다(.dockerignore 가 node_modules 를 빼므로
-# 아래 `COPY . .` 로는 오지 않는다).
-COPY --from=deps /app/apps/client/node_modules ./apps/client/node_modules
+# 클라이언트 의존성이 모두 루트에 설치되면 apps/client/node_modules는 생기지 않는다.
+# 항상 존재하는 패키지 폴더를 복사해 워크스페이스 전용 의존성이 생겨도 함께 가져온다.
+COPY --from=deps /app/apps/client/ ./apps/client/
 COPY --from=deps /app/package-lock.json ./
 # The webpack compatibility adapter has its own patched minimatch dependency.
 COPY --from=deps /app/tools/minimatch-compat ./tools/minimatch-compat
