@@ -84,8 +84,21 @@ for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { 
     expect(Math.abs(divider.x - header.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(divider.width - header.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(divider.y + divider.height - header.y - header.height)).toBeLessThanOrEqual(1);
+    // 낮은 가로 화면에서는 원래 입력이 가려져 헤더와 대화 사이에 미리보기 한 줄이 나타난다.
+    const preview = page.getByRole('button', { name: 'View my last message', exact: true });
+    let contentTop = header.y + header.height;
+    if (size.height === 375) {
+      await expect(preview).toBeInViewport();
+      await expect(preview).toContainText('Original request');
+      const previewBox = await preview.boundingBox();
+      expect(Math.abs(previewBox.y - contentTop)).toBeLessThanOrEqual(1);
+      expect(previewBox.height).toBeLessThanOrEqual(42);
+      contentTop = previewBox.y + previewBox.height;
+    } else {
+      await expect(preview).toHaveCount(0);
+    }
     const transcript = await page.locator('.awb-session-transcript').boundingBox();
-    expect(transcript.y).toBeLessThanOrEqual(header.y + header.height + 1);
+    expect(Math.abs(transcript.y - contentTop)).toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('usage-limits-boundary.png') });
     const trigger = page.getByRole('button', { name: 'Session menu', exact: true });
