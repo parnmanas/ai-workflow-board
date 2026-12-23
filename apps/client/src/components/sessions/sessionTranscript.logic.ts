@@ -853,6 +853,18 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
   return out;
 }
 
+/** Direct/voice bubbles only. Native histories can also contain AWB relays as plain prompts. */
+export function lastUserInput(blocks: TranscriptBlock[]) {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (block.kind !== 'prompt' || (block.origin !== 'user' && block.origin !== 'voice')) continue;
+    if (!block.text.trim()) continue;
+    if (!block.key.startsWith('local:') && /^\[AWB (?:session message|connected app: [^\n]+|host session check · [^\n]+)\]\r?\n/.test(block.text)) continue;
+    return block;
+  }
+  return null;
+}
+
 /**
  * 화면이 들고 있는 트랜스크립트 행 수 상한. 매니저가 기록을 돌려줄 때 쓰는 창(4000)과 같은 크기다 —
  * 긴 세션은 어차피 최근 대화만 보게 되고, 넘치면 앞에서 버린다. 상한이 없으면 오래 켜 둔 세션에서

@@ -24,6 +24,7 @@ export type ElicitationAction = 'accept' | 'decline' | 'cancel';
 
 export interface SessionTranscriptProps {
   blocks: TranscriptBlock[];
+  lastInput?: { key: string; ref: React.Ref<HTMLDivElement> };
   /** 결정 중인 request_id / elicitation_id (버튼 잠금). */
   decidingRequestId: string | null;
   onDecidePermission: (requestId: string, optionId: string | null) => void;
@@ -270,11 +271,11 @@ function SystemPromptBlock({ origin, label, text, createdAt, dropFirstLine }: {
   );
 }
 
-function PromptBlock({ text, voice, createdAt }: { text: string; voice?: boolean; createdAt?: string }) {
+function PromptBlock({ text, voice, createdAt, anchor }: { anchor?: React.Ref<HTMLDivElement>; text: string; voice?: boolean; createdAt?: string }) {
   useLocale();
   const time = createdAt ? promptTime(createdAt) : '';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+    <div ref={anchor} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
       <SenderLabel align="right">{voice ? translate('🎙 음성으로 입력') : translate('👤 직접 입력')}{time ? ` · ${time}` : ''}</SenderLabel>
       <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
       <div
@@ -1701,7 +1702,7 @@ function VideoLink({
   );
 }
 
-export default function SessionTranscript({ blocks, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, webPreviewPath }: SessionTranscriptProps) {
+export default function SessionTranscript({ blocks, lastInput, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, webPreviewPath }: SessionTranscriptProps) {
   useLocale();
   // A question tool also emits an elicitation form. Show one card and retain
   // the linked tool's input/result in its details, regardless of arrival order.
@@ -1761,7 +1762,7 @@ export default function SessionTranscript({ blocks, decidingRequestId, onDecideP
             if (origin === 'restart-resume') {
               return <SystemPromptBlock key={block.key} origin="restart-resume" label={translate('🔄 재시작으로 끊긴 턴 이어서 · AWB')} text={block.text} createdAt={block.createdAt} />;
             }
-            return <PromptBlock key={block.key} text={block.text} voice={block.voice || origin === 'voice'} createdAt={block.createdAt} />;
+            return <PromptBlock key={block.key} anchor={lastInput?.key === block.key ? lastInput.ref : undefined} text={block.text} voice={block.voice || origin === 'voice'} createdAt={block.createdAt} />;
           }
           case 'automatic_prompt':
             return <AutomaticPromptBlock key={block.key} text={block.text} />;

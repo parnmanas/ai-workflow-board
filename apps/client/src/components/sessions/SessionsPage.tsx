@@ -34,6 +34,7 @@ import SessionComposer from './SessionComposer';
 import { sessionDraftKey } from './sessionDraft';
 import type { SessionPrompt, VoiceWakeBinding } from './SessionComposer';
 import SessionTranscript from './SessionTranscript';
+import SessionLastInput from './SessionLastInput';
 import SessionUsageLimits from './SessionUsageLimits';
 import { useSessionUsageRefresh } from './useSessionUsageRefresh';
 import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentSessions, type CwdGroup, type NewSessionSource } from './sessionList.logic';
@@ -59,6 +60,7 @@ import {
   describeSessionStatus,
   headerControlLabel,
   isWaitingStatus,
+  lastUserInput,
   mergeLiveSnapshot,
   pendingInteraction,
   runtimeLabel,
@@ -650,6 +652,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
   }, [isConnected, load]);
 
   const blocks = useMemo(() => buildTranscript(events), [events, getLocale()]);
+  const lastInput = lastUserInput(blocks);
+  const inputRef = useRef<HTMLDivElement>(null);
   const pending = useMemo(() => pendingInteraction(blocks), [blocks, getLocale()]);
 
   // 상태는 "승인/입력 대기" 인데 트랜스크립트에 미결 카드가 없다 — permission/elicitation 행을
@@ -1246,6 +1250,12 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
         showTarget={(p) => !(p.target.manager_id === managerId && p.target.cli === cli && p.target.session_id === sessionId)}
       />
 
+      {!loading && (
+        <SessionLastInput
+          input={lastInput} inputRef={inputRef} scrollRef={scrollRef} follow={follow}
+          hasOlder={!!nextHistoryBefore} loadingOlder={loadingOlder} error={olderError} loadOlder={loadOlder}
+        />
+      )}
       <div className="awb-session-transcript" ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 20px 24px' }}>
         {olderError && <div role="alert" style={{ color: tokens.colors.dangerLight, fontSize: 12, marginBottom: 8 }}>{olderError}</div>}
         {nextHistoryBefore && (
@@ -1261,6 +1271,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
           <div ref={contentRef}>
           <SessionTranscript
             blocks={blocks}
+            lastInput={lastInput ? { key: lastInput.key, ref: inputRef } : undefined}
             decidingRequestId={decidingRequestId}
             onDecidePermission={(requestId, optionId) => void decide(requestId, optionId)}
             onAnswerElicitation={(elicitationId, action, content) => void answerElicitation(elicitationId, action, content)}

@@ -62,18 +62,18 @@ async function fixture(page, origin = '') {
   return {
     reads,
     live,
-    async respond(before, from, to, next, error = null) {
+    async respond(before, from, to, next, error = null, rows = events(from, to)) {
       await expect.poll(() => pending.some(item => item.before === before)).toBe(true);
       const index = pending.findIndex(item => item.before === before);
       const item = pending.splice(index, 1)[0];
       await item.route.fulfill({ status: error ? 503 : 200, contentType: 'application/json',
-        body: JSON.stringify(error ? { error } : { session: live, live, events: events(from, to), next_before: next }) });
+        body: JSON.stringify(error ? { error } : { session: live, live, events: rows, next_before: next }) });
       item.resolve();
     },
-    async emit(index, text = message(index)) {
+    async emit(index, text = message(index), type = 'text') {
       await page.evaluate(data => window.historyTestStream.dispatchEvent(new MessageEvent('agent_session_event', {
         data: JSON.stringify(data),
-      })), { manager_id: host.manager_id, cli: 'codex', session_id: live.session_id, event: { ...event(index), payload: { text } } });
+      })), { manager_id: host.manager_id, cli: 'codex', session_id: live.session_id, event: { ...event(index), type, payload: { text } } });
     },
   };
 }
@@ -496,7 +496,73 @@ test('/clear opens a fresh session and the previous history is still reachable',
   expect(calls).toEqual([['POST', { title: '' }], ['POST', { title: '' }]]);
 });
 
+test('last input stops paging when closed, retries errors and follows new direct input', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const f = await fixture(page);
+  const preview = page.getByRole('button', { name: 'View my last message' });
+  const dialog = page.getByRole('dialog', { name: 'My last message' });
+  await preview.click();
+  await expect.poll(() => f.reads).toEqual([null, 'event-40']);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await f.respond('event-40', 20, 40, 'event-20');
+  await expect(page.getByText(message(20), { exact: true })).toHaveCount(1);
+  expect(f.reads).toEqual([null, 'event-40']);
+  await preview.click();
+  await f.respond('event-20', 0, 20, null, 'Temporary error');
+  await expect(dialog.getByRole('alert')).toHaveText('Temporary error');
+  await dialog.getByRole('button', { name: 'Retry' }).click();
+  await f.emit(80, 'Latest request', 'user_prompt');
+  await f.respond('event-20', 0, 20, 'event-0');
+  await expect(dialog).toContainText('Latest request');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(preview).toHaveCount(0);
+  await f.emit(81, 'A long answer. '.repeat(400));
+  await expect(preview).toContainText('Latest request');
+  await expect.poll(() => page.locator('.awb-session-transcript').evaluate(el =>
+    el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(2);
+  expect(f.reads).toEqual([null, 'event-40', 'event-20', 'event-20']);
+});
+
 for (const size of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  test(`last input opens without losing the reading position at ${size.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(size);
+    const f = await fixture(page);
+    const preview = page.getByRole('button', { name: 'View my last message' });
+    const dialog = page.getByRole('dialog', { name: 'My last message' });
+    const transcript = page.locator('.awb-session-transcript');
+    const end = page.getByText(message(79), { exact: true });
+    await expect(end).toBeInViewport();
+    await transcript.evaluate(el => { el.scrollTop -= 350; });
+    const reading = await end.boundingBox();
+    expect(f.reads).toEqual([null]);
+    await preview.click();
+    await f.respond('event-40', 20, 40, 'event-20');
+    const text = 'Check the deployment and summarize the remaining changes.\n' + 'a'.repeat(130);
+    const prompt = (i, text) => ({ ...event(i), type: 'user_prompt', payload: { text } });
+    await f.respond('event-20', 0, 20, null, null, [
+      prompt(0, 'First request'), ...events(1, 8), prompt(8, text),
+      prompt(9, '[AWB 재개] Continue the interrupted task.'), ...events(10, 20),
+    ]);
+    await expect(dialog).toContainText(text);
+    await expect(dialog).not.toContainText('First request');
+    expect(f.reads).toEqual([null, 'event-40', 'event-20']);
+    await f.emit(80);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(preview).toContainText('Check the deployment');
+    expect(Math.abs((await end.boundingBox()).y - reading.y)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(size.width);
+    await page.screenshot({ path: testInfo.outputPath('last-input.png') });
+    await preview.click();
+    await page.screenshot({ path: testInfo.outputPath('last-input-full.png') });
+    await dialog.getByRole('button', { name: 'Show in conversation' }).click();
+    await expect(transcript.locator('[data-block="prompt"]').last()).toBeInViewport();
+    await expect(preview).toHaveCount(0);
+    await page.getByRole('button', { name: '↓ Latest' }).click();
+    await expect(preview).toBeVisible();
+    await expect(page.getByText(message(80), { exact: true })).toBeInViewport();
+  });
+
   test(`scrolling up pages through history without moving the reader at ${size.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(size);
     const f = await fixture(page);

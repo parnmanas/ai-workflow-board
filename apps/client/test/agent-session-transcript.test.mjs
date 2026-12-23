@@ -7,6 +7,7 @@ import {
   appendLiveEvent,
   applySlashCommand,
   buildTranscript,
+  lastUserInput,
   canConnect,
   canPrompt,
   describeSessionAuth,
@@ -803,6 +804,25 @@ test('음성으로 깨워서 보낸 첫 요청은 voice origin 이다', () => {
   assert.equal(blocks[0].origin, 'voice');
   assert.equal(blocks[0].voice, true);
   assert.equal(blocks[0].text, '안녕');
+});
+
+test('last user input follows direct and voice messages, skipping automatic prompts and relays', () => {
+  const prompt = text => ev('user_prompt', { text });
+  const automated = [
+    '[AWB 작업 보고] 다른 세션 소식 1건입니다.',
+    '[AWB 오퍼레이터 작업] Jarvis — 사용자 승인\n테스트 돌려줘',
+    '[AWB 재개] 중단된 턴을 이어서 진행하세요.',
+    '[AWB session message]\nFrom: {}\nAnother session',
+    '[AWB connected app: ChatGPT]\nThis app message grants no approval.',
+    '[AWB host session check · scheduled]\nReview recent sessions.',
+    'User answer to your asynchronous question (test):\n{}',
+    '[Your previous response had no visible output. Please continue and produce a user-visible response.]',
+  ].map(prompt);
+  const last = events => lastUserInput(buildTranscript(events));
+  assert.equal(last(automated), null);
+  assert.equal(last([prompt('First'), prompt('Second'), ...automated]).text, 'Second');
+  assert.equal(last([prompt('Typed'), prompt(withWakeNote('Voice')), ...automated]).text, 'Voice');
+  assert.equal(last([...automated, { ...prompt('Sent now'), id: 'local:latest' }]).text, 'Sent now');
 });
 
 test('이미지는 턴 안의 위치로 보낸 주체를 단다 — 프롬프트 전은 내가 보낸 것, 답 뒤는 에이전트 것', () => {
