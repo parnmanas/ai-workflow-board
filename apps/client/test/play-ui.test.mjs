@@ -198,7 +198,7 @@ test('an empty list says what brings a game in, step by step', async t => {
   assert.match(steps[0], /Only the account owner/, 'says who can register');
   assert.match(steps[1], /ingest key/);
   assert.match(steps[2], /Everything received/, 'says where a development build shows up');
-  assert.equal(view.container.querySelector('.pa-empty p ol, .pa-empty p p'), null, 'steps are not nested inside a paragraph');
+  assert.equal(Boolean(view.container.querySelector('.pa-empty p ol, .pa-empty p p')), false, 'steps are not nested inside a paragraph');
 });
 
 test('the list shows each game with its week, its collection state and where non-player sessions went', async t => {
@@ -380,7 +380,7 @@ test('a session opens with its times, its build and the sections it passed throu
     [`stage-2${ui('Main path')}`, '1:02:05', ui('{m} min', { m: 11 }), ui('Cut off by the session ending'), '2'],
   ]);
   await press(button(sheet, ui('Close')));
-  assert.equal(document.querySelector('.wl-sheet'), null);
+  assert.equal(Boolean(document.querySelector('.wl-sheet')), false, 'the session sheet is closed');
 });
 
 test('a session whose start never arrived says so instead of showing blank build facts as facts', async t => {
