@@ -22,6 +22,7 @@ import { applyHttpBodyParsers } from './common/http-body-parsers';
 import { applySpaFallback } from './common/spa-fallback';
 import { applyMcpOAuth } from './modules/mcp-oauth/mcp-oauth-http';
 import { applyWebPreview } from './modules/agent-sessions/web-preview-http';
+import { applyPlayIngest } from './modules/play-analytics/play-ingest.http';
 
 async function bootstrap() {
   // Runs BEFORE NestFactory so TypeORM's auto-synchronize doesn't trip on
@@ -54,7 +55,11 @@ async function bootstrap() {
   // on a graceful stop (ticket d5a8594a — dev sql.js autoSave is off); also lets
   // every sweep service clear its timers cleanly. No-op effect on prod backends.
   app.enableShutdownHooks();
+  // Web Preview 는 자기 예약 호스트 이름만 처리하고 그 이름에서는 모든 경로를 미리보기에 넘긴다. 나머지는 그대로 통과한다.
   applyWebPreview(app);
+  // 공개 수집 경로(docs/play-analytics.md) — 수집 전용 호스트 이름은 이 경로 말고 아무것도 열지 않아야 하므로
+  // 본문 파서 · 보안 헤더 · 정적 파일 · Nest 라우트보다 앞에 건다.
+  applyPlayIngest(app);
 
   // 보안 응답 헤더(M1) — nosniff/frameguard/HSTS 등은 helmet 기본값 그대로 전
   // 라우트에 적용한다. CSP는 별도 미들웨어로 분리해 /api-docs(Swagger UI, 인라인

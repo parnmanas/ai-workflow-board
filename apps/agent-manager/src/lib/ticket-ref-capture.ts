@@ -359,6 +359,8 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   list_wellness_sleep: 'read',
   get_wellness_metric: 'read',
   list_wellness_sources: 'read',
+  // Play analytics (docs/play-analytics.md) — which games collect play data; never a Ticket.
+  list_play_apps: 'read',
   // Reports (docs/reports.md) — topics and the reports an agent writes; never a Ticket.
   list_report_topics: 'read',
   get_report_topic: 'read',
@@ -559,6 +561,8 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   propose_skill_change: 'non-ticket', configure_host_session_checks: 'non-ticket',
   // Skill 카탈로그 쓰기(docs/skills.md "MCP로 카탈로그 관리") — skill·버전·배정만 바꾸고 티켓은 건드리지 않는다.
   save_skill: 'non-ticket', assign_skill: 'non-ticket', unassign_skill: 'non-ticket',
+  // Play analytics 등록(docs/play-analytics.md "MCP 도구") — 수집 대상 · 수집 키 · 구간 목록만 바꾸고 티켓은 건드리지 않는다.
+  save_play_app: 'non-ticket', create_play_ingest_key: 'non-ticket', revoke_play_ingest_key: 'non-ticket', register_play_section_catalog: 'non-ticket',
   qa_run_heartbeat: 'non-ticket', record_outreach_classification: 'non-ticket',
   record_qa_step: 'non-ticket', wait_for_qa_steps: 'non-ticket', cancel_qa_run: 'non-ticket',
   record_security_finding: 'non-ticket', refresh_security_checklist: 'non-ticket',

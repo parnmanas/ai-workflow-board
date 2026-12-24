@@ -39,6 +39,7 @@ import { MarketingModule } from './modules/marketing/marketing.module';
 import { BusinessModule } from './modules/business/business.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { WellnessModule } from './modules/wellness/wellness.module';
+import { PlayAnalyticsModule } from './modules/play-analytics/play-analytics.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { OrchestrationModule } from './modules/orchestration/orchestration.module';
 import { OntologyModule } from './modules/ontology/ontology.module';
@@ -124,6 +125,7 @@ import { VoiceModule } from './modules/voice/voice.module';
     BusinessModule,
     InventoryModule,
     WellnessModule,
+    PlayAnalyticsModule,
     ReportsModule,
     OrchestrationModule,
     OntologyModule,

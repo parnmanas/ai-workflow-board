@@ -92,7 +92,9 @@ test('the limits in v1.json are the limits the server enforces', () => {
     body_bytes: PLAY_LIMITS.bodyBytes,
     body_bytes_inflated: PLAY_LIMITS.bodyBytesInflated,
     events_per_batch: PLAY_LIMITS.eventsPerBatch,
+    sessions_per_batch: PLAY_LIMITS.sessionsPerBatch,
     stored_events_per_session: PLAY_LIMITS.storedEventsPerSession,
+    json_depth: PLAY_LIMITS.jsonDepth,
     clock_tolerance_ms: PLAY_LIMITS.clockToleranceMs,
     accept_window: { past_days: PLAY_LIMITS.pastWindowMs / 86_400_000, future_minutes: PLAY_LIMITS.futureWindowMs / 60_000 },
   });

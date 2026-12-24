@@ -217,3 +217,14 @@ export { ReportTopic } from './ReportTopic';
 export { ReportTopicShare } from './ReportTopicShare';
 export { Report } from './Report';
 export { ReportConversation } from './ReportConversation';
+// Play analytics(플레이 분석, docs/play-analytics.md) — 게임이 보낸 세션 · 구간 이벤트와 그 집계.
+// Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
+export { PlayApp } from './PlayApp';
+export { PlayIngestKey } from './PlayIngestKey';
+export { PlaySection } from './PlaySection';
+export { PlayInstall } from './PlayInstall';
+export { PlaySession } from './PlaySession';
+export { PlaySectionVisit } from './PlaySectionVisit';
+export { PlayEvent } from './PlayEvent';
+export { PlayDailyStat } from './PlayDailyStat';
+export { PlayDirtyDay } from './PlayDirtyDay';

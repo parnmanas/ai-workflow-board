@@ -154,8 +154,11 @@ export async function bootApp({ port = 0, logger = false } = {}) {
   const { applyHttpBodyParsers } = await import(
     'file://' + path.join(DIST_ROOT, 'common', 'http-body-parsers.js')
   );
+  // The public play-analytics ingest route is middleware mounted ahead of everything else (main.ts).
   const { applyWebPreview } = await import('file://' + path.join(DIST_ROOT, 'modules/agent-sessions/web-preview-http.js'));
   applyWebPreview(app);
+  const { applyPlayIngest } = await import('file://' + path.join(DIST_ROOT, 'modules/play-analytics/play-ingest.http.js'));
+  applyPlayIngest(app);
   applyHttpBodyParsers(app);
   const { applyMcpOAuth } = await import('file://' + path.join(DIST_ROOT, 'modules/mcp-oauth/mcp-oauth-http.js'));
   applyMcpOAuth(app);

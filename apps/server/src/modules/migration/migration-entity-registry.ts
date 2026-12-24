@@ -163,6 +163,10 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   // Reports(docs/reports.md) — 평문 varchar 참조뿐(실FK 없음). 주제가 부모, 공유와 레포트가 topic_id 로 붙는다.
   // 대화는 레포트(report_id)와 그 대화의 채팅방(room_id)을 가리킨다.
   'ReportTopic', 'ReportTopicShare', 'Report', 'ReportConversation',
+  // Play analytics(docs/play-analytics.md) — 평문 varchar 참조뿐(실FK 없음). 앱이 부모이고 키 · 구간 · 설치 · 세션 ·
+  // 방문 · 원본 이벤트 · 집계가 app_id 로 붙는다. 다시 집계할 날짜 표시도 함께 옮겨야 이관 직후 집계가 빠지지 않는다.
+  'PlayApp', 'PlayIngestKey', 'PlaySection', 'PlayInstall', 'PlaySession', 'PlaySectionVisit', 'PlayEvent',
+  'PlayDailyStat', 'PlayDirtyDay',
 
   // 완전 다형적(polymorphic)/미강제 — 어디에 있어도 안전, 맨 뒤에 배치
   'ActivityLog',

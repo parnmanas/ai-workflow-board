@@ -409,6 +409,14 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   get_wellness_metric: 'caller',
   list_wellness_sources: 'caller',
 
+  // Play analytics(docs/play-analytics.md "MCP 도구") — 읽기는 핸들러가 키의 계정과 그 Host 의 소유를 확인한다(런북 (d)).
+  // 등록 셋은 save_skill 과 같은 경계다: 핸들러가 매번 resolveSessionCaller(= requireFullScopeCaller) 와 네이티브 세션을 확인한다.
+  list_play_apps: 'caller',
+  save_play_app: 'full',
+  create_play_ingest_key: 'full',
+  revoke_play_ingest_key: 'full',
+  register_play_section_catalog: 'full',
+
   // Reports(docs/reports.md) — 핸들러(ReportService)가 직접 인가한다(런북 (d)). 읽기는 호출자 계정이
   // 소유한 주제와 그 계정 소유자에게 공유된 주제만 보인다(REST 와 같은 accessOf). submit/fail 은 그 실행을 받은
   // 에이전트(같은 계정 + 실행 키)만 닫을 수 있다. 제한 시간 수정은 full 키와 주제 편집 권한을 요구한다.

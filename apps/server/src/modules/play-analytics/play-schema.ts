@@ -15,9 +15,15 @@ export const PLAY_LIMITS = {
   bodyBytes: 256 * 1024,
   bodyBytesInflated: 1024 * 1024,
   eventsPerBatch: 200,
+  /** Sessions one batch may touch. An SDK sends one session at a time; a spool flush after time offline, a few. */
+  sessionsPerBatch: 8,
   storedEventsPerSession: 2000,
+  /** End records kept past that cap: the game's own and one rebuilt from its journal. */
+  endsPastSessionCap: 2,
+  /** A batch nests envelope → events → event → data → build/platform → tags. */
+  jsonDepth: 8,
   clockToleranceMs: 2000,
-  maxMs: 2_592_000_000,
+  maxMs: 1_209_600_000,
   pastWindowMs: 45 * 86_400_000,
   futureWindowMs: 10 * 60_000,
   warnings: 20,
