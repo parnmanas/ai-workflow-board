@@ -134,6 +134,7 @@ test/knowledge-scopes.test.mjs
 test/library-mcp.test.mjs
 test/library.test.mjs
 test/lockfile-advisory-audit-guard.test.mjs
+test/mail-html-body.test.mjs
 test/manager-capabilities-heartbeat.test.mjs
 test/manager-capability-gate.test.mjs
 test/manager-drift-monitor-behavior.test.mjs

@@ -22,6 +22,9 @@
     "preflight": "node scripts/preflight.mjs",
     "prepare": "node -e \"import('./scripts/install-git-hooks.mjs').then((m) => m.install()).catch(() => {})\""
   },
+  "dependencies": {
+    "htmlparser2": "^10.1.0"
+  },
   "devDependencies": {
     "turbo": "^2.4.0"
   },
@@ -54,6 +57,9 @@
     },
     "rehype-katex": {
       "katex": "^0.19.1"
+    },
+    "htmlparser2": {
+      "domutils": "^4.1.2"
     }
   },
   "scarfSettings": {

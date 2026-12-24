@@ -128,3 +128,11 @@ OnUnitInactiveSec=2min
 - push · PR 의 감사는 **그 변경이 lockfile 에 들인 버전**만 실패시킨다. 기존 버전의 advisory 는 경고로 지나가는데, **경고로 지나간 것은 해결된 것이 아니다.**
 - 감사 결과의 첫 줄 `audit-result: mode=… introduced=N existing_unresolved=M` 로 둘을 구분한다. `introduced` 는 이 변경의 회귀, `existing_unresolved` 는 따로 고쳐야 하는 기존 문제다.
 - 구조(cron 은 호출 워크플로에, `ci.yml` 은 `workflow_call`, 무거운 잡은 스킵)는 `scripts/audit-cron-coverage.mjs` 가 가드한다.
+
+### 이미 있던 advisory 를 고칠 때
+
+- `npm audit fix` 와 `npm update` 는 쓰지 않는다. 루트 `overrides` 의 `file:` 항목을 지워 버린다. 버전을 정해서 올리고, lockfile 에서 바뀐 항목이 의도한 것뿐인지 diff 로 확인한다.
+- 고친 뒤에는 **전체** 감사로 증명한다: `node scripts/audit-lockfile-advisories.mjs --audit-level=moderate` (`--base` 없이). push CI 의 감사는 그 변경이 들인 버전만 보므로, 그것이 녹색이라는 사실은 기존 advisory 가 없어졌다는 증거가 아니다.
+- 상위 패키지가 아직 요구하지 않는 버전으로 올려야 하면 루트 `overrides` 를 쓴다. **npm 11 은 lockfile 이 있는 워크스페이스 저장소에서, 워크스페이스를 거쳐서만 닿는 패키지에는 루트 override 를 적용하지 않는다**(오류도 경고도 없다). 루트에서도 닿는 패키지에는 적용하므로, override 가 걸린 패키지를 루트 `dependencies` 에 같은 범위로 적어 닿게 만든다. `htmlparser2` 가 그 예다: `overrides.htmlparser2.domutils` 가 버전을 정하고 루트의 `dependencies.htmlparser2` 가 그것을 적용되게 한다. 상위 패키지가 그 버전을 직접 요구하게 되면 둘을 함께 지운다. `apps/server/test/mail-html-body.test.mjs` 가 둘이 어긋나거나 lockfile 에 옛 버전이 돌아오면 실패한다.
+- override 가 실제로 먹었는지는 lockfile 로 확인한다. `npm query ':overridden'` 은 먹은 경우에도 비어 있다.
+- 메이저 버전을 올리면 모듈 형식이 바뀌었는지 본다. CommonJS 가 `require()` 하던 패키지가 ES 모듈 전용이 되면, Node 22 에서는 Playwright 의 모듈 로더 아래에서 로드에 실패한다(평범한 Node 22 와 Node 24 는 괜찮다). 서버를 Playwright 프로세스 안에서 띄우는 브라우저 테스트는 그래서 `PW_DISABLE_TS_ESM=1` 로 로더 없이 돌고(`test:e2e:ontology`), 그런 테스트는 TypeScript 를 import 하지 않는다. `apps/client/test/e2e-server-boot-guard.test.mjs` 가 이 구분을 지킨다.
