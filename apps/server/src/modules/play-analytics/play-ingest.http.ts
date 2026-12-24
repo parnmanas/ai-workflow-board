@@ -54,6 +54,15 @@ export function playClientAddress(req: Request): string {
 }
 
 /**
+ * True when a proxy on this machine says the visitor reached it without TLS. A key must not travel in the
+ * clear, so such a request is refused rather than served; a direct connection states nothing and is served.
+ */
+export function playCameInPlain(req: Request): boolean {
+  if (!isLoopback(req.socket?.remoteAddress || '')) return false;
+  return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'http';
+}
+
+/**
  * The unit an address is counted by. An IPv6 subscriber holds a whole /64 and can use a new address for every
  * request, so IPv6 is counted by its first four groups; IPv4 (also when written as IPv6) by the address.
  */
@@ -212,6 +221,7 @@ export function applyPlayIngest(app: INestApplication): void {
       return sendAndClose(req, res, 404, { ok: false, code: 'not_found' });
     }
     const route = path.slice(PLAY_INGEST_PREFIX.length);
+    if (playCameInPlain(req)) return sendAndClose(req, res, 403, { ok: false, code: 'https_required' });
     if (req.method === 'OPTIONS') {
       return send(res, 204, undefined, {
         'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding',

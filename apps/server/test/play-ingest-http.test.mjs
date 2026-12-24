@@ -123,6 +123,13 @@ test('play analytics: public ingest route, projection and rollup against hand-co
     // A name written as a URL or with a port would guard nothing, so it is reported instead of used.
     const parsed = playIngestHosts('play.example.test, https://play.example.test, other.example.test:8443, Second.Example.Test., ');
     assert.deepEqual([[...parsed.hosts], parsed.ignored], [['play.example.test', 'second.example.test'], ['https://play.example.test', 'other.example.test:8443']]);
+    // A key must not travel in the clear: when the proxy in front says the visitor used plain http, nothing is served.
+    for (const [method, url] of [['GET', '/api/play/v1/health'], ['POST', '/api/play/v1/ingest'], ['OPTIONS', '/api/play/v1/ingest']]) {
+      const plain = await raw(method, url, { host: INGEST_HOST, headers: { 'X-Forwarded-Proto': 'http' }, ...(method === 'POST' ? { body: {} } : {}) });
+      assert.deepEqual([plain.status, plain.body.code], [403, 'https_required'], `${method} ${url}`);
+    }
+    assert.equal((await raw('GET', '/api/play/v1/health', { host: INGEST_HOST, headers: { 'X-Forwarded-Proto': 'https' } })).status, 200);
+    assert.equal((await raw('GET', '/api/play/v1/health', { headers: { 'X-Forwarded-Proto': 'http' } })).status, 403, 'on any hostname');
     // On any other hostname the rest of the server is where it always was, and ingest answers there too.
     assert.equal((await raw('GET', '/api/play/apps')).status, 401);
     assert.equal((await api('')).status, 200);

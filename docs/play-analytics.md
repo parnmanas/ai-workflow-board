@@ -64,6 +64,7 @@ AWB 서버가 받아 세션 · 구간 방문 · 일별 집계로 정리하고, `
 | 400 | `bad_batch`, `bad_json`, `bad_encoding`, `bad_body` | 버린다(다시 보내도 같다) |
 | 401 | `bad_key` | 버린다. 키 모양이 아니거나 없는 키 · 폐기된 키 |
 | 403 | `app_mismatch`, `source_not_allowed` | 버린다. 키와 `app` 이 다르거나, 키 종류와 `source` 가 다르다 |
+| 403 | `https_required` | 주소를 `https://` 로 고친다. 앞단 프록시가 평문 `http` 로 들어온 요청이라고 알린 경우다 |
 | 408 | `timeout` | 나중에 다시 보낸다 |
 | 410 | `disabled` | 수집을 멈추고 쌓아 둔 것을 비운다. 앱의 `enabled` 가 꺼져 있다 |
 | 413 | `too_large`, `too_many_events`, `too_many_sessions` | 묶음을 반으로 나눠 다시 보낸다 |
@@ -71,6 +72,9 @@ AWB 서버가 받아 세션 · 구간 방문 · 일별 집계로 정리하고, `
 | 429 | `rate_limited`(`scope`: `address` \| `key` \| `install`), `daily_cap` | `Retry-After` 뒤에 다시 보낸다 |
 | 503 | `busy` | `Retry-After` 뒤에 다시 보낸다. 서버가 한 번에 처리하는 양을 넘었다 |
 | 500 | `server_error` | 나중에 다시 보낸다 |
+
+키가 평문으로 지나가면 안 되므로, 같은 장비의 프록시(터널)가 `X-Forwarded-Proto: http` 로 넘긴 요청은 health 를
+포함해 수집 경로 전체에서 403 `https_required` 다. 프록시 없이 직접 온 요청(로컬 시험 서버)은 그대로 받는다.
 
 경로나 메서드가 틀린 요청도 JSON 으로 답한다(404 `not_found`, 405 `method_not_allowed`). 본문을 다 받기 전에 거절한
 요청은 답을 보낸 뒤 연결을 닫아, 거절된 업로드가 계속 올라오지 않게 한다.

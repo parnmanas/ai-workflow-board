@@ -251,6 +251,7 @@
     "Event codes: not_object, unknown_type, missing_field, bad_field, inconsistent_time, time_out_of_range, type_not_allowed, channel_not_allowed, session_event_cap.",
     "A heartbeat does not start a session. One that arrives before any stored event of its session is accepted but only held in memory for a few minutes, and applied if an event of that session follows. Send a session's events before its heartbeats.",
     "503 {code: busy} with Retry-After means the server is shedding load: keep the batch and send it again after that many seconds.",
+    "403 {code: https_required}: the request reached the edge over plain http. Use an https address; nothing is accepted without TLS.",
     "source=server may not send session_start, session_end or heartbeat (type_not_allowed). Sessions are opened and closed by the client only.",
     "@boot, @menu and @none are valid only on the place lane: section_enter/section_exit with another lane, and heartbeat.main, refuse them (bad_field).",
     "consent=dev is valid only when build.channel=dev (bad_field: consent).",
