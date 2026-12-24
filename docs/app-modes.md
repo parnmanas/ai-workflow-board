@@ -7,7 +7,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 순서 | 작업 공간 | 홈 | 하는 일 | 전환기 표시 조건 |
 | --- | --- | --- | --- | --- |
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과. 주기 레포트([reports.md](reports.md)) | 모든 사용자 |
-| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지 | 모든 사용자 |
+| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석 | 모든 사용자 |
 | 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
@@ -48,6 +48,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/qa` | QA 시나리오·일정 | 개발 소유(배포 확인 포함) | QA 권한 | 변경 없음 |
 | `/security` | 보안 점검 프로필·일정 | 개발 소유, **“프로젝트 보안 점검”** | 기존 | 변경 없음. 설정의 “보안(비밀·접근)”과 이름·아이콘을 구분 |
 | `/ontology-graph` | Ontology Graph | 개발 소유, “코드 온톨로지” | 기존 | 변경 없음 |
+| `/play`, `/play/*` (`/play/:appId?tab=overview\|sessions&range=&who=&version=&os=`) | (신규) 플레이 분석: 게임 목록 · 게임별 개요 · 세션([play-analytics.md](play-analytics.md)) | 개발 소유 | 로그인. 게임이 속한 계정을 열 수 있는 사용자만(서버가 요청마다 확인) | 신규 |
 | `/business/home` (`?company=`) | 회사 운영 홈 | 선택한 회사의 답장 검토·기한·업무 | business/marketing 권한 | 신규 |
 | `/business` (`?company=`) | 회사 정보와 진행 중인 설립 | 회사 운영 소유 | `business.manage` | 변경 없음 |
 | `/business/operations` (`?company=&stage=&task=`) | 업무 목록과 영역별 상세·수정 요청 | 회사 운영 소유 | `business.manage` | 변경 없음 |

@@ -82,6 +82,8 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { key: 'qa', path: '/qa', label: () => t('QA'), icon: 'Q' },
       { key: 'security', path: '/security', label: () => t('Project security checks'), icon: '🛡' },
       { key: 'ontology-graph', path: '/ontology-graph', label: () => t('Code ontology'), icon: 'G' },
+      // docs/play-analytics.md — how people play the games an account ships; reading needs account access only.
+      { key: 'play', path: '/play', label: () => t('Play analytics'), icon: '▶' },
     ],
   },
   {
@@ -229,6 +231,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'qa', cls: ws('dev') },
   { path: 'security', cls: ws('dev') },
   { path: 'ontology-graph', cls: ws('dev') },
+  // Play analytics — one App.tsx route; PlayAnalyticsApp routes its own pages
+  { path: 'play/*', cls: ws('dev') },
 
   // Business
   { path: 'business/home', cls: ws('business') },

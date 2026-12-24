@@ -1,0 +1,109 @@
+/*
+ * Play analytics (docs/play-analytics.md). These pages sit inside `.wl-root`, so the frame, controls, charts,
+ * tables and sheets are the Health workspace's rules and tokens; only what these pages add is here.
+ * Spacing on a 4/8 grid, 1px borders, touch targets ≥ 44px. One data hue (--wl-series): the bars are parts of
+ * one series, so they share it; an abnormal end is marked with a glyph and a word, never by colour.
+ */
+
+/* Tabs */
+.pa-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--wl-border); overflow-x: auto; scrollbar-width: none; }
+.pa-tabs::-webkit-scrollbar { display: none; }
+.pa-tabs button { min-height: 44px; padding: 0 16px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--wl-text-secondary); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.pa-tabs button:hover { color: var(--wl-text); }
+.pa-tabs button.is-selected { color: var(--wl-accent-on-soft); border-bottom-color: var(--wl-accent-on-soft); }
+.pa-panel { min-width: 0; }
+
+/* Filters: one row above everything they scope */
+.pa-filters { display: flex; flex-direction: column; gap: 8px; }
+.pa-filters .wl-select-label { flex-wrap: wrap; }
+.pa-filters .wl-select { min-width: 0; max-width: 100%; }
+.pa-select-narrow { min-width: 132px; }
+
+/* Headline numbers. Proportional figures: these are read one at a time, not down a column. */
+/* Dividers are each tile's own right and bottom edge, drawn into the 1px gap, so an unfilled last row stays plain surface. */
+.pa-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 1px; border: 1px solid var(--wl-border); border-radius: var(--wl-radius-lg); background: var(--wl-surface); overflow: hidden; }
+.pa-tile { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 16px; box-shadow: 1px 0 0 var(--wl-border), 0 1px 0 var(--wl-border); }
+.pa-tile dt { font-size: 12px; color: var(--wl-text-muted); }
+.pa-tile dd { font-size: 24px; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.pa-tile dd.pa-tile-note { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--wl-text-secondary); }
+
+/* Bar lists: name, bar, one figure per row; bars share a baseline */
+.pa-bars-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.pa-bars h3 { font-size: 14px; font-weight: 650; }
+.pa-bars .wl-chart-titles p { color: var(--wl-text-secondary); font-size: 13px; }
+.pa-bar-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.pa-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name value" "track track"; gap: 4px 12px; align-items: baseline; padding: 6px 8px; margin: 0 -8px; border-radius: var(--wl-radius); }
+.pa-bar-row:hover { background: var(--wl-surface-sunken); }
+.pa-bar-name { grid-area: name; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.pa-bar-value { grid-area: value; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pa-bar-track { grid-area: track; display: block; height: 8px; }
+.pa-bar-fill { display: block; height: 100%; min-width: 4px; border-radius: 0 4px 4px 0; background: var(--wl-series); }
+.pa-bar-row:hover .pa-bar-fill { background: var(--wl-series-hover); }
+.pa-flag { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 6px; background: var(--wl-danger-soft); color: var(--wl-danger); font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+/* Sessions and visits tables */
+.pa-table-wrap { overflow-x: auto; border: 1px solid var(--wl-border); border-radius: var(--wl-radius-lg); background: var(--wl-surface); }
+.pa-table-wrap .wl-table th, .pa-table-wrap .wl-table td { padding: 8px 12px; vertical-align: top; }
+.pa-table-wrap .wl-table tbody tr:last-child > * { border-bottom: 0; }
+.pa-table-wrap .wl-table tbody th { font-weight: 400; }
+.pa-sessions { min-width: 720px; }
+.pa-sub { display: block; color: var(--wl-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.pa-row-open { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--wl-accent-on-soft); font-weight: 600; text-align: left; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; cursor: pointer; }
+.pa-row-open:hover { text-decoration-color: currentColor; }
+.pa-definitions { display: flex; flex-direction: column; gap: 4px; }
+
+/* List of games */
+.pa-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; transition: opacity 120ms ease; }
+.pa-apps.is-refreshing { opacity: 0.6; }
+.pa-app-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.pa-app-titles { min-width: 0; flex: 1 1 200px; }
+.pa-app-titles h2 { font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.pa-app-titles h2 a { text-decoration: none; }
+.pa-app-titles h2 a:hover { text-decoration: underline; }
+.pa-app-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; color: var(--wl-text-secondary); font-size: 13px; }
+.pa-app-meta span { overflow-wrap: anywhere; min-width: 0; }
+.pa-app-figures { display: flex; flex-direction: column; gap: 6px; }
+.pa-app-caption { margin: 0; font-size: 12px; color: var(--wl-text-muted); }
+/* Play time is the longest figure ("62 h 27 min"), so its column is the widest. */
+.pa-app-week { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.7fr); gap: 12px; margin: 0; }
+.pa-app-week > div { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.pa-app-week dt { font-size: 12px; color: var(--wl-text-secondary); }
+.pa-app-week dd { margin: 0; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
+.pa-app-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px 12px; flex-wrap: wrap; }
+.pa-app-foot .wl-footnote { flex: 1 1 200px; min-width: 0; }
+.pa-app-foot .wl-btn { min-height: 44px; }
+.pa-empty-body { display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: 620px; }
+.pa-empty-body p { margin: 0; }
+.pa-steps-lead { margin: 0; }
+.pa-steps { margin: 8px 0 0; padding-left: 20px; text-align: left; display: flex; flex-direction: column; gap: 6px; list-style: decimal; }
+
+/* Session sheet */
+.pa-session { display: flex; flex-direction: column; gap: 16px; }
+.pa-session-end { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.pa-session-end .wl-muted { font-size: 13px; flex: 1 1 240px; }
+/* Row lines are each fact's own bottom edge, so a last row with fewer facts leaves no broken line above it. */
+.pa-facts { overflow: hidden; }
+.pa-facts.wl-stats.is-wide > div { border-top: 0; margin-top: 0; box-shadow: 0 1px 0 var(--wl-border); }
+.pa-facts dd { font-size: 15px; }
+.pa-visits { min-width: 420px; }
+
+@container wellness (max-width: 760px) {
+  .pa-apps { grid-template-columns: minmax(0, 1fr); }
+  .pa-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pa-tile dd { font-size: 20px; }
+  .pa-filters .wl-select-label { flex: 1 1 100%; }
+  .pa-filters .wl-select { width: 100%; }
+  /* The sessions table becomes one block per session: every value keeps its column name beside it. */
+  .pa-sessions { min-width: 0; }
+  .pa-sessions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .pa-sessions, .pa-sessions tbody, .pa-sessions tr { display: block; }
+  .pa-sessions tr { padding: 8px 12px; border-bottom: 1px solid var(--wl-border); }
+  .pa-sessions tbody tr:last-child { border-bottom: 0; }
+  .pa-table-wrap .pa-sessions th, .pa-table-wrap .pa-sessions td { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 3px 0; border: 0; text-align: right; }
+  .pa-sessions tbody th[scope="row"] { flex-direction: column; align-items: flex-start; text-align: left; }
+  .pa-sessions td::before { content: attr(data-label); color: var(--wl-text-muted); font-size: 12px; text-align: left; flex: 0 0 auto; }
+  .pa-sessions .pa-sub { display: inline; margin-left: 8px; }
+  .pa-sessions tbody th[scope="row"] .pa-sub { margin-left: 0; }
+  .pa-sessions .pa-cell { min-width: 0; }
+  .pa-row-open { min-height: 44px; }
+}

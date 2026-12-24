@@ -66,6 +66,8 @@ const MarketingContactsPage = lazy(() => import('./components/marketing/Marketin
 const InventoryApp = lazy(() => import('./inventory/InventoryApp'));
 // Health — 이미 쓰는 건강 · 운동 앱의 기록을 모아 보여 준다(docs/wellness.md). /wellness/* 를 스스로 라우팅한다.
 const WellnessApp = lazy(() => import('./wellness/WellnessApp'));
+// Play analytics — 게임의 플레이 기록을 보여 준다(docs/play-analytics.md). /play/* 를 스스로 라우팅한다.
+const PlayAnalyticsApp = lazy(() => import('./play/PlayAnalyticsApp'));
 
 // 지연 로드되는 라우트 청크를 가져오는 동안 보여줄 폴백.
 function RouteFallback() {
@@ -248,6 +250,8 @@ function AppContent() {
             <Route path="qa" element={<AccountManagementPage kind="qa" />} />
             <Route path="security" element={<AccountManagementPage kind="security" />} />
             <Route path="ontology-graph" element={<OntologyGraphPage />} />
+            {/* Play analytics (docs/play-analytics.md) */}
+            <Route path="play/*" element={<PlayAnalyticsApp />} />
             {/* Business (회사 운영) */}
             <Route element={<BusinessLayout />}>
               <Route path="business/home" element={<BusinessHome />} />
