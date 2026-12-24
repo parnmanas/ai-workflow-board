@@ -4,7 +4,9 @@ import { SharedServicesModule } from '../../services/shared-services.module';
 import { PlayAdminService } from './play-admin.service';
 import { PlayAppsController } from './play-apps.controller';
 import { PlayIngestService } from './play-ingest.service';
+import { PlayInstallsController } from './play-installs.controller';
 import { PlayQueryService } from './play-query.service';
+import { PlayRetentionService } from './play-retention.service';
 import { PlayRollupService } from './play-rollup.service';
 
 /**
@@ -13,8 +15,8 @@ import { PlayRollupService } from './play-rollup.service';
  */
 @Module({
   imports: [SharedServicesModule],
-  controllers: [PlayAppsController],
-  providers: [AuthGuard, PlayIngestService, PlayRollupService, PlayQueryService, PlayAdminService],
+  controllers: [PlayAppsController, PlayInstallsController],
+  providers: [AuthGuard, PlayRetentionService, PlayIngestService, PlayRollupService, PlayQueryService, PlayAdminService],
   exports: [PlayIngestService, PlayRollupService, PlayQueryService, PlayAdminService],
 })
 export class PlayAnalyticsModule {}

@@ -183,7 +183,7 @@ export function applyPlayIngest(app: INestApplication): void {
     return service!;
   };
 
-  async function post(req: Request, res: Response): Promise<void> {
+  async function post(req: Request, res: Response, deleting: boolean): Promise<void> {
     const now = Date.now();
     const wait = ingest().allowAddress(addressKey(req), now);
     if (wait) return sendAndClose(req, res, 429, { ok: false, code: 'rate_limited', scope: 'address' }, { 'Retry-After': String(wait) });
@@ -209,7 +209,9 @@ export function applyPlayIngest(app: INestApplication): void {
     if (playJsonTooDeep(text, PLAY_LIMITS.jsonDepth)) return send(res, 400, { ok: false, code: 'bad_json' });
     let body: unknown;
     try { body = JSON.parse(text); } catch { return send(res, 400, { ok: false, code: 'bad_json' }); }
-    const reply = await ingest().ingest(body, { receivedAt: now, country: countryOf(req) });
+    const reply = deleting
+      ? await ingest().deleteFromSdk(body, now)
+      : await ingest().ingest(body, { receivedAt: now, country: countryOf(req) });
     send(res, reply.status, reply.body, reply.retryAfter ? { 'Retry-After': String(reply.retryAfter) } : {});
   }
 
@@ -232,11 +234,11 @@ export function applyPlayIngest(app: INestApplication): void {
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendAndClose(req, res, 405, { ok: false, code: 'method_not_allowed' }, { Allow: 'GET, HEAD, OPTIONS' });
       return send(res, 200, req.method === 'HEAD' ? undefined : { ok: true });
     }
-    if (route === '/ingest') {
+    if (route === '/ingest' || route === '/delete') {
       if (req.method !== 'POST') return sendAndClose(req, res, 405, { ok: false, code: 'method_not_allowed' }, { Allow: 'POST, OPTIONS' });
-      return void post(req, res).catch(error => {
-        // The message only — never the body, the key or the caller's address.
-        try { app.get(LogService, { strict: false }).error('PlayAnalytics', `ingest failed: ${String(error?.message || error).slice(0, 300)}`); } catch { /* logging must not fail the answer */ }
+      return void post(req, res, route === '/delete').catch(() => {
+        // Driver errors may include query arguments. Keep them out of this public path's logs.
+        try { app.get(LogService, { strict: false }).error('PlayAnalytics', `${route} failed`); } catch { /* logging must not fail the answer */ }
         send(res, 500, { ok: false, code: 'server_error' });
       });
     }

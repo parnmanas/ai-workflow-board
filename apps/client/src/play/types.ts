@@ -1,3 +1,5 @@
+import type { PlayRate } from './analysis.types';
+
 /** Play analytics REST shapes (docs/play-analytics.md "화면"). Lengths are milliseconds; days are players' local days. */
 
 export interface PlayAppRow {
@@ -14,13 +16,16 @@ export interface PlayAppRow {
   catalog_at: string | null;
   last_event_at: string | null;
   keys: { client: number; server: number };
+  retention?: { from: string; to: string; computed_at: string; d1: PlayRate; d7: PlayRate } | null;
   week: { from: string; to: string; sessions: number; active_installs: number; new_installs: number; active_ms_sum: number; all_sessions: number };
 }
 
 export interface PlayFilters { versions: string[]; channels: string[]; actors: string[]; os: string[]; internal: 'exclude' | 'include' | 'only' }
 export interface PlayFacet { value: string; sessions: number }
 export interface PlayFacets { versions: PlayFacet[]; channels: PlayFacet[]; actors: PlayFacet[]; os: PlayFacet[]; internal_sessions: number; sessions: number }
-export interface PlayAppInfo { id: string; app_key: string; name: string; project_id: string | null; enabled: boolean; last_event_at: string | null }
+export type PlayAppInfo = Omit<PlayAppRow, 'project_name' | 'keys' | 'retention' | 'week'> & {
+  daily_event_cap: number; store_country: boolean; churn_days: number; raw_retention_days: number; detail_retention_days: number;
+};
 
 export interface PlayDay { day: string; sessions: number; active_installs: number; new_installs: number; active_ms_sum: number }
 

@@ -8,6 +8,7 @@ import { PLAY_BIGINT } from './PlayApp';
 @Entity('play_installs')
 @Index('uq_play_install', ['app_id', 'install_id'], { unique: true })
 @Index('ix_play_install_first_day', ['app_id', 'first_local_day'])
+@Index('ix_play_install_last_seen', ['app_id', 'last_seen_at'])
 export class PlayInstall {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ type: 'varchar' }) account_id: string;
@@ -29,6 +30,8 @@ export class PlayInstall {
   @Column({ type: 'varchar', default: '' }) country: string;
   @Column({ type: 'varchar', default: '' }) actor_kind: string;
   @Column({ type: 'boolean', default: false }) internal: boolean;
+  /** An explicit owner decision applies to past and future sessions. null follows each session's SDK flag. */
+  @Column({ type: 'boolean', nullable: true }) internal_override: boolean | null;
   @Column({ type: 'integer', default: 0 }) sessions: number;
   @Column({ type: 'bigint', default: 0, transformer: PLAY_BIGINT }) active_ms_total: number;
   @CreateDateColumn() created_at: Date;

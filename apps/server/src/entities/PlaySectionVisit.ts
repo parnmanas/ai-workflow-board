@@ -34,6 +34,11 @@ export class PlaySectionVisit {
   @Column({ type: 'varchar', default: '' }) closed_by: string;
   @Column({ type: 'boolean', default: false }) synthetic: boolean;
   @Column({ type: 'integer', default: 0 }) fails: number;
+  @Column({ type: 'integer', nullable: true }) enter_act: number | null;
+  @Column({ type: 'integer', nullable: true }) gap_ms: number | null;
+  @Column({ type: 'varchar', nullable: true }) last_step: string | null;
+  /** Comma-separated cause ids (ids cannot contain commas). */
+  @Column({ type: 'text', nullable: true }) fail_causes: string | null;
   @CreateDateColumn() created_at: Date;
   @UpdateDateColumn() updated_at: Date;
 }

@@ -107,3 +107,75 @@
   .pa-sessions .pa-cell { min-width: 0; }
   .pa-row-open { min-height: 44px; }
 }
+
+/* A same-day stop and a missed return have different denominators. Keep both beside the rates. */
+.pa-project { container: wellness / inline-size; min-height: auto; }
+.pa-tabs { flex-wrap: wrap; }
+.pa-section-link { display: inline-flex; flex-direction: column; justify-content: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.pa-root .pa-section-link { color: var(--wl-accent-on-soft); font-weight: 600; }
+.pa-section-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pa-insights ol { list-style: none; padding: 0; }
+.pa-insights li { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr) auto; align-items: center; gap: 8px 16px; border-top: 1px solid var(--wl-border); padding: 8px 0; overflow-wrap: anywhere; }
+.pa-root .pa-detail h2 { font-size: 18px; overflow-wrap: anywhere; }
+.pa-metric-table { min-width: 0; table-layout: fixed; overflow-wrap: anywhere; }
+.pa-metric-table th:first-child { width: 21%; }
+.pa-metric-table tr:hover { background: var(--wl-surface-sunken); }
+.pa-metric-table th, .pa-rate { font-variant-numeric: tabular-nums; }
+.pa-metric-table .pa-section-link { min-width: 0; max-width: 100%; }
+.pa-rate { display: block; }
+.pa-rate strong { font-size: 14px; font-weight: 650; }
+.pa-rate[title] strong { cursor: help; }
+.pa-meter { display: block; width: 100%; height: 5px; border-radius: 4px; background: var(--wl-neutral-soft); margin: 5px 0; overflow: hidden; }
+.pa-meter > span { display: block; height: 100%; background: var(--wl-series); }
+.pa-small { font-size: 11px; }
+.pa-return { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--wl-surface); border: 1px solid var(--wl-border); border-radius: var(--wl-radius-lg); }
+.pa-return.with-curve { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.pa-return > div { grid-row: 1; min-width: 0; text-align: center; padding: 12px 4px; overflow-wrap: anywhere; }
+.pa-return > div + div { border-left: 1px solid var(--wl-border); }
+.pa-day { font-size: 13px; color: var(--wl-text-secondary); }
+.pa-return strong { font-size: 22px; }
+.pa-return svg { grid-column: 1 / -1; width: 100%; height: 110px; margin-bottom: 12px; }
+.pa-return line { stroke: var(--wl-series); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.pa-return .pa-grid-line { stroke: var(--wl-grid); }
+.pa-return circle { fill: var(--wl-series); }
+.pa-actions .wl-btn { white-space: normal; }
+.pa-root .wl-page-actions, .pa-root .wl-select-label, .pa-root .wl-select { max-width: 100%; min-width: 0; }
+.pa-root .wl-page-actions label, .pa-filters-pair label { flex-wrap: wrap; }
+.pa-timeline { display: grid; gap: 8px; font-size: 13px; }
+.pa-timeline figcaption { display: flex; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+.pa-lane { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); align-items: center; gap: 8px; }
+.pa-lane-track { position: relative; background: var(--wl-neutral-soft); height: 12px; border-radius: 4px; overflow: hidden; }
+.pa-lane-track > span { position: absolute; height: 100%; background: var(--wl-series); border-right: 1px solid var(--wl-surface); min-width: 2px; }
+
+@container wellness (max-width: 760px) {
+  .pa-tabs button { padding: 0 10px; }
+  .pa-insights li { grid-template-columns: minmax(0, 1fr) auto; }
+  .pa-insights li p { grid-area: 2 / 1 / 3 / -1; }
+  .pa-insights li .pa-sub { margin-left: 0; }
+  .pa-metric-table th:first-child { width: auto; }
+  .pa-metric-table tbody th[scope="row"] { display: flex; flex-direction: row; align-items: center; text-align: right; }
+  .pa-metric-table th::before { content: attr(data-label); color: var(--wl-text-muted); font-size: 12px; text-align: left; }
+  .pa-metric-table th::before, .pa-metric-table td::before { flex: 0 1 45%; }
+  .pa-metric-table .pa-section-link { text-align: right; }
+  .pa-metric-table td > span { min-width: 0; }
+  .pa-metric-table .pa-sub { display: block; margin: 0; }
+  .pa-metric-table .pa-rate { min-width: 88px; }
+  .pa-return > div { padding: 8px 2px; }
+  .pa-return strong { font-size: 16px; }
+  .pa-return .pa-sub, .pa-return .pa-small { font-size: 11px; }
+  .pa-return .pa-small { display: block; }
+  .pa-filters-pair label, .pa-filters-pair select { width: 100%; }
+}
+
+.pa-loss .pa-bars { padding: 0; border: 0; }
+@container wellness (max-width: 420px) {
+  .pa-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pa-tabs button { white-space: normal; padding: 4px; overflow-wrap: anywhere; }
+  .pa-loss .pa-bars-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.pa-app-retention { padding-top: 10px; border-top: 1px solid var(--wl-border); }
+.pa-app-retention dl { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
+.pa-app-retention dl > div { display: flex; gap: 8px; align-items: baseline; }
+.pa-app-retention dt { color: var(--wl-text-secondary); font-size: 12px; }
+.pa-app-retention .pa-rate strong { font-size: 18px; }

@@ -209,6 +209,24 @@ test('play analytics tools register apps, keys and catalogs only from the owner 
     ['sample-ue', true, { client: 1, server: 1 }, 0, 1], 'a dev session is outside the default view but is counted in all_sessions');
   assert.ok(listed[0].catalog_at && listed[0].last_event_at);
   assert.ok(!JSON.stringify(listed).includes(clientKey.value.slice(13)), 'the list never carries a key value');
+  const filters = { app_key: APP.app_key, channel: 'all', internal: 'include' };
+  const aggregate = async (name, extra = {}) => {
+    const result = await plain.callTool(name, { ...filters, ...extra });
+    assert.ok(!result.error && !result.isError, name + JSON.stringify(result));
+    for (const secret of [sid, body.install, body.install.slice(0, 8), clientKey.value]) assert.ok(!JSON.stringify(result).includes(secret));
+    return result;
+  };
+  assert.equal((await aggregate('get_play_overview')).totals.sessions, 1);
+  const rows = (await aggregate('get_play_sections', { lane: 'main' })).sections;
+  assert.equal(rows.find(r => r.section_id === 'chapter-1').visits, 1);
+  assert.equal((await aggregate('get_play_section', { section_id: 'chapter-1' })).section.median_active_ms, 8000);
+  assert.equal((await aggregate('get_play_retention')).retention[0].pending, 1);
+  assert.equal((await aggregate('get_play_sessions_summary')).totals.sessions, 1);
+  assert.equal((await aggregate('get_play_performance')).os[0].sessions, 1);
+  assert.equal((await aggregate('compare_play_versions', { version_a: '0.3.0', version_b: '0.4.0' })).versions[0].sessions, 1);
+  assert.deepEqual((await aggregate('get_play_insights')).insights, []);
+  assert.equal((await foreign.callTool('get_play_retention', filters)).cohorts.length, 0);
+  assert.equal((await plain.callTool('get_play_sections', { app_key: APP.app_key })).sections[0].visits, 0);
   const theirList = await foreign.callTool('list_play_apps', {});
   assert.deepEqual(theirList.map(row => [row.name, row.keys]), [['Their Game', { client: 0, server: 0 }]], 'another account sees only its own apps');
 });

@@ -227,4 +227,8 @@ export { PlaySession } from './PlaySession';
 export { PlaySectionVisit } from './PlaySectionVisit';
 export { PlayEvent } from './PlayEvent';
 export { PlayDailyStat } from './PlayDailyStat';
+export { PlaySectionDaily } from './PlaySectionDaily';
+export { PlayRetentionCohort } from './PlayRetentionCohort';
+export { PlaySectionChurn } from './PlaySectionChurn';
 export { PlayDirtyDay } from './PlayDirtyDay';
+export { PlayDeletion } from './PlayDeletion';

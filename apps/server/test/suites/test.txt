@@ -258,6 +258,7 @@ test/outreach-resolve-notifier.test.mjs
 test/personal-account-migration.test.mjs
 test/play-analytics-tools.test.mjs
 test/play-ingest-http.test.mjs
+test/play-privacy.test.mjs
 test/play-projection.test.mjs
 test/play-schema.test.mjs
 test/postgres-schema-search-path.test.mjs

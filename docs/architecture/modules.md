@@ -24,6 +24,7 @@ AppModule
 ├── ServeStaticModule           ← client SPA, cache-control headers
 ├── AuthModule                  /api/auth/*
 ├── AccountsModule              /api/accounts/*
+├── PlayAnalyticsModule         /api/play/apps/* and the dedicated /api/play/v1/* middleware
 ├── ProjectsModule              /api/projects/*, /api/accounts/:accountId/projects   (@Global — ProjectsService)
 ├── TicketsModule               /api/tickets/*, /api/accounts/:accountId/tickets
 ├── UsersModule                 /api/users/*
@@ -91,6 +92,14 @@ graph without explicit `imports`.
 app's lifetime; nothing injects them), and the timer-driven
 `DbRetentionService`, `MemoryWatchdogService`, `SqljsFlushService`,
 `OntologySqljsFlushService`.
+
+### `PlayAnalyticsModule`
+
+Imports `SharedServicesModule`. `PlayAppsController` reads account-scoped aggregates and session detail.
+`PlayInstallsController` checks the account owner for install management. `PlayIngestService` serves the
+dedicated middleware, `PlayRollupService` rebuilds aggregates, and `PlayRetentionService` expires detail.
+The screen and MCP share `PlayQueryService`. `PlayAdminService` manages collection settings, keys and
+catalogs. See [Play analytics](../play-analytics.md).
 
 ### `ProjectsModule`
 

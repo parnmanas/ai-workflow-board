@@ -1,4 +1,4 @@
-import { t } from '../i18n/core';
+import { getLocaleTag, t } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import React from 'react';
 import { Link } from 'react-router-dom';
@@ -7,6 +7,7 @@ import { relativeAge } from '../wellness/logic';
 import { PageHeader, StateView, Tag, useLoad } from '../wellness/ui';
 import { playApi } from './api';
 import { formatCount, formatLength } from './logic';
+import { Rate } from './metrics';
 import { PlayEmpty, PlayLoadError } from './parts';
 import type { PlayAppRow } from './types';
 
@@ -40,18 +41,19 @@ function GettingStarted() {
   </PlayEmpty>;
 }
 
-export default function AppsPage() {
+export default function AppsPage({ projectId, accountId }: { projectId?: string; accountId?: string }) {
   useLocale();
   const { availableAccounts } = useAuth();
   const apps = useLoad(() => playApi.apps(), []);
-  const rows = apps.data ?? [];
+  const date = new Intl.DateTimeFormat(getLocaleTag(), { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const rows = (apps.data ?? []).filter(app => !projectId || (app.project_id === projectId && app.account_id === accountId));
   // The owning account is named only when the list spans more than one.
   const manyAccounts = new Set(rows.map(app => app.account_id)).size > 1;
   const accountName = (id: string) => availableAccounts.find(account => account.id === id)?.name ?? '';
 
-  return <div className="wl-page" data-testid="play-apps">
-    <PageHeader title={t('Play analytics')}
-      description={t('How people play your games: sessions, play time and how sessions end. Counted per install — an anonymous random id — never per person.')} />
+  return <div className={projectId ? 'wl-stack' : 'wl-page'} data-testid="play-apps">
+    {!projectId && <PageHeader title={t('Play analytics')}
+      description={t('See where players stop and who comes back. Each install counts as one player.')} />}
     {apps.error && !apps.data ? <PlayLoadError error={apps.error} onRetry={apps.reload} />
       : !apps.data ? <StateView kind="loading" title={t('Loading play analytics…')} />
         : rows.length === 0 ? <GettingStarted />
@@ -80,6 +82,13 @@ export default function AppsPage() {
                     <div><dt>{t('Play time')}</dt><dd>{app.week.sessions ? formatLength(app.week.active_ms_sum) : '—'}</dd></div>
                   </dl>
                 </div>
+                {app.retention && <div className="pa-app-figures pa-app-retention" data-testid="play-list-retention">
+                  <p className="pa-app-caption" id={`play-return-${app.id}`}>{t('New players · 30 days through {date}', { date: date.format(new Date(app.retention.to)) })}</p>
+                  <dl aria-labelledby={`play-return-${app.id}`}>
+                    <div><dt>D1</dt><dd><Rate value={app.retention.d1} /></dd></div>
+                    <div><dt>D7</dt><dd><Rate value={app.retention.d7} /></dd></div>
+                  </dl>
+                </div>}
                 <div className="pa-app-foot">
                   {others > 0 && <p className="wl-footnote">
                     {app.week.sessions === 0

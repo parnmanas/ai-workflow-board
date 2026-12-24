@@ -5,8 +5,9 @@ import { ui } from './helpers/i18n.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { setupDom, mount, click, React, act } from './helpers/jsdom.mjs';
+import { setupDom, mount, click, typeInto, React, act } from './helpers/jsdom.mjs';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { setLocale } from '../src/i18n/core.ts';
 import { api } from '../src/api.ts';
 import { AuthProvider } from '../src/contexts/AuthContext.tsx';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
@@ -51,7 +52,7 @@ const appRow = (patch = {}) => ({
   week: { from: dayBefore(6), to: TODAY, sessions: 9, active_installs: 6, new_installs: 4, active_ms_sum: 130 * MIN, all_sessions: 13 },
   ...patch,
 });
-const appInfo = (patch = {}) => ({ id: 'app-1', app_key: 'sample-ue', name: 'Sample Quest', project_id: 'p1', enabled: true, last_event_at: new Date(Date.now() - 5 * MIN).toISOString(), ...patch });
+const appInfo = (patch = {}) => ({ ...appRow(), raw_retention_days: 90, detail_retention_days: 396, churn_days: 14, id: 'app-1', app_key: 'sample-ue', name: 'Sample Quest', project_id: 'p1', enabled: true, last_event_at: new Date(Date.now() - 5 * MIN).toISOString(), ...patch });
 const facets = (patch = {}) => ({
   versions: [{ value: '0.4.1', sessions: 8 }, { value: '0.4.0', sessions: 5 }], channels: [{ value: 'playtest', sessions: 9 }, { value: 'dev', sessions: 4 }],
   actors: [{ value: 'human', sessions: 11 }, { value: 'agent', sessions: 2 }], os: [{ value: 'windows', sessions: 10 }, { value: 'linux', sessions: 3 }],
@@ -98,6 +99,39 @@ const detail = (patch = {}) => ({
   ],
 });
 
+const ratio = (count, n) => ({ count, n, rate: n ? count / n : null, small: n < 30, low: null, high: null });
+const frequency = { edges_ms: [MIN], buckets: [5, 9] };
+const frameData = name => ({
+  name, sessions: 6, installs: 5, median_active_ms: MIN, hitches: 8, median_fps: 45,
+  low_fps: ratio(2, 3), abnormal: ratio(0, 6), d1: ratio(2, 4),
+});
+const sampleSection = (patch = {}) => ({
+  section_id: 'stage-1', titles: { en: 'Cliffs', ko: '절벽' }, lane: 'main', sort_order: 1, expect_seconds: 240,
+  source: 'catalog', visits: 14, installs: 9, revisits: 5, active_ms_sum: 40 * MIN,
+  median_active_ms: 4 * MIN, p90_active_ms: 6 * MIN, length: frequency,
+  reach: ratio(9, 11), completion: ratio(4, 10), outcomes: [{ name: 'completed', count: 4 }],
+  fails: 3, fail_causes: [{ name: 'collision', count: 3 }], stuck: ratio(2, 14), stuck_threshold_ms: 12 * MIN,
+  lost_steps: [{ name: 'cross', count: 1 }], lost_causes: [{ name: 'collision', count: 1 }],
+  last_steps: [{ name: 'cross', count: 2 }, { name: 'shortcut', count: 1 }], first_reaches: 8, stopped: ratio(5, 8), churn: ratio(1, 3),
+  pending: 2, returned_1d: 1, returned_7d: 2, abnormal_stops: 1,
+  end_reasons: [{ name: 'abnormal', count: 1 }], low_fps: ratio(1, 5), reached_d1: ratio(2, 3), missed_d1: ratio(0, 1),
+  first_15m: ratio(3, 4), versions: [{ version: '0.4.1', visits: 12, completion: ratio(3, 8), median_active_ms: 2 * MIN }],
+  ...patch,
+});
+function analysis(patch = {}) {
+  const retention = [1, 3, 7, 14, 30].map(day => ({
+    day, ...(day === 1 ? ratio(2, 4) : ratio(0, 0)), pending: day === 1 ? 0 : 4, rolling: day === 1 ? ratio(3, 4) : ratio(0, 0),
+  }));
+  return {
+    from: dayBefore(29), to: TODAY, as_of: TODAY, churn_days: 14, installs: 11, new_installs: 4,
+    catalog_size: 1, dropped: 3, partial: false, event_sessions: 9,
+    sections: [sampleSection()], retention, cohorts: [{ day: dayBefore(3), installs: 4, points: retention }],
+    insights: [], early_exit: ratio(1, 4), first_steps: [{ name: 'cross', count: 1 }], gaps: frequency,
+    performance: { os: [frameData('linux')], screen: [], gpu: [], fps: [frameData('normal')] },
+    versions: ['0.4.1', '0.4.0', '0.3.9'].map(frameData), ...patch,
+  };
+}
+
 async function render(t, { entry = '/play', stubs = {}, accounts = [{ id: 'account-1', name: 'Pat personal', owner_user_id: 'u1' }] } = {}) {
   const dom = setupDom();
   globalThis.localStorage = dom.window.localStorage;
@@ -110,6 +144,7 @@ async function render(t, { entry = '/play', stubs = {}, accounts = [{ id: 'accou
   api.getMe = async () => ({ id: 'u1', name: 'Pat', status: 'active', resolved_permissions: [], accounts });
   for (const [name, fn] of Object.entries({
     apps: async () => [appRow()],
+    analysis: async () => analysis(),
     overview: async () => overview(),
     sessions: async () => sessions(),
     session: async () => detail(),
@@ -446,4 +481,131 @@ test('the stylesheet stays inside the page: scoped names, shared tokens, a stack
   assert.match(css, /@container wellness \(max-width: \d+px\)/, 'the layout follows the page container, so an open sidebar counts');
   assert.match(css, /attr\(data-label\)/, 'the sessions table stacks with its column names on narrow screens');
   assert.match(css, /\.pa-row-open[^}]*min-height: 44px/, 'the row opener is a full-size touch target');
+});
+
+test('a first-day stop, a resolved non-return and a pending decision stay separate through section details', async t => {
+  const view = await render(t, { entry: '/play/app-1?tab=sections&range=7&who=agents&os=linux' });
+  assert.deepEqual(view.last('analysis')[2], selectionQuery(selectionOf(new URLSearchParams('range=7&who=agents&os=linux'))));
+  const funnel = view.container.querySelector('[data-testid="play-funnel"]');
+  shows(funnel, '5 / 8');
+  shows(funnel, '1 / 3');
+  shows(funnel, ui('{n} pending', { n: '2' }));
+  shows(funnel, ui('Small sample'));
+  await press(button(funnel, 'Cliffs'));
+  const detail = view.container.querySelector('[data-testid="play-section-detail"]');
+  shows(detail, 'collision');
+  shows(detail, 'cross');
+  const lost = detail.querySelector('[data-testid="play-lost"]');
+  shows(lost, ui('Before a {days}-day absence', { days: 14 }));
+  hides(lost, 'shortcut', 'a returning player only contributes to the all-stops list');
+  shows(lost.querySelector('[data-testid="play-lost-causes"]'), 'collision');
+  assert.equal(lost.querySelector('[data-testid="play-lost-steps"] .pa-bar-value').textContent, '1');
+  shows(lost, ui('Small sample'));
+  shows(detail, ui('Target of {time}', { time: ui('{m} min', { m: 4 }) }));
+  await press(button(detail, ui('All sections')));
+  assert.equal(view.calls.filter(call => call[0] === 'analysis').length, 1, 'detail and back use the same snapshot');
+  assert.equal(view.container.querySelector('[data-testid="play-filter-who"]').value, 'agents');
+});
+
+test('unresolved cohorts show a dash, exact and rolling return are distinct, and language changes keep the cohort', async t => {
+  const view = await render(t, { entry: '/play/app-1?tab=retention' });
+  const d1 = () => view.container.querySelector('[data-testid="play-retention-d1"] strong').textContent;
+  assert.equal(d1(), '50%');
+  const d7 = view.container.querySelector('[data-testid="play-retention-d7"]');
+  assert.equal(d7.querySelector('strong').textContent, '—');
+  shows(d7, ui('{n} pending', { n: '4' }));
+  shows(view.container.querySelector('[data-testid="play-d1-gaps"]'), '2 / 3');
+  shows(view.container.querySelector('[data-testid="play-d1-gaps"]'), '0 / 1');
+  await press(button(view.container, ui('That day or later')));
+  assert.equal(d1(), '75%');
+  shows(view.container.querySelector('[data-testid="play-cohorts"]'), '3 / 4');
+  try {
+    await act(async () => { await setLocale('ko', false); });
+    shows(view.container, '절벽');
+    assert.equal(d1(), '75%');
+    assert.equal(view.calls.filter(call => call[0] === 'analysis').length, 1);
+  } finally { await act(async () => { await setLocale('en', false); }); }
+});
+
+test('findings use the rule and the localized numbers, never the raw MCP message', async t => {
+  const insights = [{ rule: 'churn', section: 'stage-1', n: 40, params: { value: 0.75, baseline: 0.30 }, text: 'message for agent' }];
+  const view = await render(t, { entry: '/play/app-1', stubs: { analysis: async () => analysis({ insights }) } });
+  const list = view.container.querySelector('[data-testid="play-insights"]');
+  shows(list, '75%');
+  shows(list, ui('Sample of {n}', { n: '40' }));
+  hides(list, 'message for agent');
+  await press(button(list, 'Cliffs'));
+  shows(view.container, 'collision');
+});
+
+test('performance and comparison views preserve their filters and allow selecting two distinct versions', async t => {
+  const view = await render(t, { entry: '/play/app-1?tab=performance&who=team' });
+  shows(view.container.querySelector('[data-testid="play-os"]'), 'linux');
+  await press(view.container.querySelector('#play-tab-versions'));
+  const pair = [...view.container.querySelectorAll('[data-testid="play-versions"] select')];
+  assert.equal(pair[0].options[1].disabled, true);
+  await choose(pair[1], '2');
+  const headers = view.container.querySelector('[data-testid="play-version-sections"] thead');
+  shows(headers, '0.3.9');
+  hides(headers, '0.4.0');
+  assert.equal(view.last('analysis')[2].internal, 'only');
+});
+
+test('only an owner can submit the complete install id and deletion takes a second confirmation', async t => {
+  const other = await render(t, { entry: '/play/app-1?tab=settings', accounts: [{ id: 'account-1', owner_user_id: 'u2' }] });
+  shows(other.container, ui('Only the account owner can manage this game.'));
+  assert.equal(Boolean(other.container.querySelector('.pa-actions input')), false);
+  other.unmount();
+  const owner = await render(t, { entry: '/play/app-1?tab=settings', stubs: { deleteInstall: async () => ({ ok: true }) } });
+  const input = owner.container.querySelector('.pa-actions input');
+  const remove = () => button(owner.container, ui('Delete play records'));
+  typeInto(input, '1234');
+  assert.ok(remove().disabled);
+  const uuid = '00ddda65-5347-4f8b-bf26-fa97c4d1cbb4';
+  typeInto(input, uuid);
+  await press(remove());
+  assert.equal(owner.last('deleteInstall'), undefined);
+  await press(button(owner.container, ui('Cancel')));
+  assert.equal(owner.last('deleteInstall'), undefined);
+  await press(remove());
+  await press(button(owner.container, ui('Confirm · {action}', { action: ui('Delete play records') })));
+  assert.deepEqual(owner.last('deleteInstall'), ['deleteInstall', 'app-1', uuid]);
+  shows(owner.container, ui('Install updated.'));
+  assert.equal(input.value, '');
+});
+
+test('a quick version change while switching tabs keeps both choices', async t => {
+  const view = await render(t, { entry: '/play/app-1?tab=settings' });
+  const tab = view.container.querySelector('#play-tab-retention');
+  const version = view.container.querySelector('[data-testid="play-filter-version"]');
+  act(() => {
+    tab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    version.value = '0.4.0';
+    version.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  await settle();
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
+  assert.equal(view.last('analysis')[2].version, '0.4.0');
+});
+
+test('the main path can be sorted by non-returns and D30 prompts for a mature cohort', async t => {
+  const sections = [sampleSection(), sampleSection({ section_id: 'stage-2', titles: { en: 'Mine' }, churn: ratio(2, 4) })];
+  const view = await render(t, { entry: '/play/app-1?tab=sections', stubs: { analysis: async () => analysis({ sections }) } });
+  const firstSectionId = () => view.container.querySelector('[data-testid="play-funnel"] tbody tr').dataset.section;
+  assert.equal(String(firstSectionId()), 'stage-1');
+  await press(button(view.container, ui('Most non-returns')));
+  assert.equal(String(firstSectionId()), 'stage-2');
+  await press(view.container.querySelector('#play-tab-retention'));
+  await press(button(view.container, ui('Show 90 days')));
+  assert.equal(view.last('analysis')[2].from, rangeDays(90).from);
+});
+
+test('game cards separate the nightly return rates from weekly traffic, leaving missing summaries out', async t => {
+  const retention = { from: dayBefore(29), to: TODAY, computed_at: new Date().toISOString(), d1: ratio(2, 4), d7: ratio(0, 0) };
+  const view = await render(t, { stubs: { apps: async () => [appRow({ retention }), appRow({ id: 'app-2', app_key: 'sample-test' })] } });
+  const cards = view.container.querySelectorAll('[data-testid="play-list-retention"]');
+  assert.equal(cards.length, 1);
+  shows(cards[0], '30 days');
+  shows(cards[0], ui('Small sample'));
+  assert.deepEqual([...cards[0].querySelectorAll('strong')].map(element => element.textContent), ['50%', '—']);
 });

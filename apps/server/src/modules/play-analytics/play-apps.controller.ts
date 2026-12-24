@@ -29,6 +29,11 @@ export class PlayAppsController {
   @Get() @Header('Cache-Control', 'no-store')
   list(@Req() req: any) { return this.answer(() => this.query.listApps(this.accounts(req))); }
 
+  @Get(':appId/analysis') @Header('Cache-Control', 'no-store')
+  analysis(@Param('appId') appId: string, @Query() query: PlayRangeQuery, @Req() req: any) {
+    return this.answer(async () => this.query.analysis(await this.query.requireApp(this.accounts(req), appId), query));
+  }
+
   @Get(':appId/overview') @Header('Cache-Control', 'no-store')
   overview(@Param('appId') appId: string, @Query() query: PlayRangeQuery, @Req() req: any) {
     return this.answer(async () => this.query.overview(await this.query.requireApp(this.accounts(req), appId), query));

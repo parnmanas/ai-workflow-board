@@ -5,6 +5,27 @@ import { Sheet, StateView, Tag, useLoad } from '../wellness/ui';
 import { playApi } from './api';
 import { actorLabel, channelLabel, endHint, endLabel, formatCount, formatLength, formatOffset, formatStart, formatUtcOffset, laneLabel, outcomeLabel } from './logic';
 import { PlayLoadError } from './parts';
+import type { PlayVisit } from './types';
+
+function Timeline({ visits, duration }: { visits: PlayVisit[]; duration: number }) {
+  useLocale();
+  const span = Math.max(1, duration, ...visits.map(visit => visit.exit_ms ?? visit.enter_ms + visit.dur_ms));
+  return <figure className="pa-timeline" data-testid="play-timeline">
+    <figcaption>{t('Elapsed time by lane')} <span className="wl-num">{formatOffset(0)} – {formatOffset(span)}</span></figcaption>
+    {['main', 'side', 'place'].map(lane => {
+      const items = visits.filter(visit => visit.lane === lane);
+      if (!items.length) return null;
+      return <div key={lane} className="pa-lane">
+        <span>{laneLabel(lane)}</span>
+        <div className="pa-lane-track" aria-hidden="true">{items.map(visit => {
+          const end = visit.exit_ms ?? Math.max(duration, visit.enter_ms + visit.dur_ms);
+          return <span key={visit.visit} title={`${visit.section_id} · ${formatOffset(visit.enter_ms)} – ${formatOffset(end)}`}
+            style={{ left: `${100 * visit.enter_ms / span}%`, width: `${100 * (end - visit.enter_ms) / span}%` }} />;
+        })}</div>
+      </div>;
+    })}
+  </figure>;
+}
 
 /** One session: what it was, how long each kind of time was, and the sections it passed through, in order. */
 export default function SessionSheet({ appId, sessionId, onClose }: { appId: string; sessionId: string; onClose(): void }) {
@@ -46,23 +67,26 @@ export default function SessionSheet({ appId, sessionId, onClose }: { appId: str
           <section className="wl-section" aria-labelledby="play-visits-title">
             <h2 id="play-visits-title">{t('Sections passed through')}</h2>
             {visits.length === 0 ? <p className="wl-muted">{t('This session reported no sections.')}</p>
-              : <div className="pa-table-wrap">
-                <table className="wl-table pa-visits" data-testid="play-visits-table">
-                  <thead><tr>
-                    <th scope="col">{t('Section (game)')}</th><th scope="col" className="is-num">{t('Entered at')}</th><th scope="col" className="is-num">{t('Played')}</th>
-                    <th scope="col">{t('Outcome')}</th><th scope="col" className="is-num">{t('Fails')}</th>
-                  </tr></thead>
-                  <tbody>
-                    {visits.map(visit => <tr key={visit.visit}>
-                      <th scope="row"><span className="wl-mono">{visit.section_id}</span><span className="pa-sub">{laneLabel(visit.lane)}</span></th>
-                      <td className="is-num">{formatOffset(visit.enter_ms)}</td>
-                      <td className="is-num">{formatLength(visit.active_ms)}</td>
-                      <td>{outcomeLabel(visit.outcome)}</td>
-                      <td className="is-num">{formatCount(visit.fails)}</td>
-                    </tr>)}
-                  </tbody>
-                </table>
-              </div>}
+              : <>
+                <Timeline visits={visits} duration={session.dur_ms} />
+                <div className="pa-table-wrap">
+                  <table className="wl-table pa-visits" data-testid="play-visits-table">
+                    <thead><tr>
+                      <th scope="col">{t('Section (game)')}</th><th scope="col" className="is-num">{t('Entered at')}</th><th scope="col" className="is-num">{t('Played')}</th>
+                      <th scope="col">{t('Outcome')}</th><th scope="col" className="is-num">{t('Fails')}</th>
+                    </tr></thead>
+                    <tbody>
+                      {visits.map(visit => <tr key={visit.visit}>
+                        <th scope="row"><span className="wl-mono">{visit.section_id}</span><span className="pa-sub">{laneLabel(visit.lane)}</span></th>
+                        <td className="is-num">{formatOffset(visit.enter_ms)}</td>
+                        <td className="is-num">{formatLength(visit.active_ms)}</td>
+                        <td>{outcomeLabel(visit.outcome)}</td>
+                        <td className="is-num">{formatCount(visit.fails)}</td>
+                      </tr>)}
+                    </tbody>
+                  </table>
+                </div>
+              </>}
           </section>
         </div>}
   </Sheet>;

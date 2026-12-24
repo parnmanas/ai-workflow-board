@@ -361,6 +361,14 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   list_wellness_sources: 'read',
   // Play analytics (docs/play-analytics.md) — which games collect play data; never a Ticket.
   list_play_apps: 'read',
+  get_play_overview: 'read',
+  get_play_sections: 'read',
+  get_play_section: 'read',
+  get_play_retention: 'read',
+  get_play_sessions_summary: 'read',
+  get_play_performance: 'read',
+  compare_play_versions: 'read',
+  get_play_insights: 'read',
   // Reports (docs/reports.md) — topics and the reports an agent writes; never a Ticket.
   list_report_topics: 'read',
   get_report_topic: 'read',

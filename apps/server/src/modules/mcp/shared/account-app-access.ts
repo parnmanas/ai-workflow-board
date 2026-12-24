@@ -45,6 +45,7 @@ const domainPermissions: Record<string, Permission> = {
 
 function permissionFor(domain: string, name: string): Permission | null | undefined {
   if (name === 'whoami' || domain === 'knowledge') return null;
+  if (domain === 'play-analytics') return /^(list_play_apps|get_play_.*|compare_play_versions)$/.test(name) ? null : undefined;
   if (domain === 'project') return name === 'save_project' ? P.MANAGE_RESOURCES : null;
   if (domain === 'chat') return /^(get|list|search)_/.test(name) ? P.CHAT_VIEW : P.CHAT_SEND;
   if (domain === 'business' || domain.startsWith('business-')) return P.MANAGE_BUSINESS;

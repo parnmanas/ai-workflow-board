@@ -166,7 +166,7 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   // Play analytics(docs/play-analytics.md) — 평문 varchar 참조뿐(실FK 없음). 앱이 부모이고 키 · 구간 · 설치 · 세션 ·
   // 방문 · 원본 이벤트 · 집계가 app_id 로 붙는다. 다시 집계할 날짜 표시도 함께 옮겨야 이관 직후 집계가 빠지지 않는다.
   'PlayApp', 'PlayIngestKey', 'PlaySection', 'PlayInstall', 'PlaySession', 'PlaySectionVisit', 'PlayEvent',
-  'PlayDailyStat', 'PlayDirtyDay',
+  'PlayDailyStat', 'PlaySectionDaily', 'PlayRetentionCohort', 'PlaySectionChurn', 'PlayDirtyDay', 'PlayDeletion',
 
   // 완전 다형적(polymorphic)/미강제 — 어디에 있어도 안전, 맨 뒤에 배치
   'ActivityLog',

@@ -95,6 +95,8 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     // Skip SSE/streaming endpoints (headers already sent — interceptor tap causes crash)
     // Vault routes carry logins, one-time codes and proposed keys in both directions.
     if (/^\/api\/(?:site-access(?:\/|$)|agent-manager\/(?:agent-env\/?$|vault(?:\/|$)))/i.test(req.path)) return next.handle();
+    // The owner submits a full installation id here. No copy may remain in HTTP logs after deletion.
+    if (/^\/api\/play\/apps\/[^/]+\/installs(?:\/|$)/i.test(req.path)) return next.handle();
     // Folder names, filenames and file bytes in authenticated session transfers are private.
     if (SESSION_WORKSPACE_FILES_ROUTE.test(req.path) || SESSION_REPORT_MEDIA_ROUTE.test(req.path)) return next.handle();
     if (req.path.startsWith('/api/events')) return next.handle();

@@ -384,6 +384,30 @@ test('play analytics: public ingest route, projection and rollup against hand-co
     assert.deepEqual([before.totals.end_reasons.open, before.totals.end_reasons.unknown, before.totals.abnormal_sessions], [2, undefined, 2], 'until a day has passed, a session without an end is simply open');
     assert.equal(await closeStale(game, entries), 1);
 
+    const response = await api(`/${game.id}/analysis?${range}`);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const report = response.body;
+    const [d1] = report.retention;
+    assert.deepEqual([report.installs, report.new_installs, d1.count, d1.n, d1.pending], [6, 6, 2, 5, 1]);
+    assert.deepEqual(report.insights, []);
+    const chapter = report.sections.find(s => s.section_id === 'ch01');
+    assert.deepEqual([chapter.visits, chapter.median_active_ms, chapter.completion.count, chapter.stopped.count, chapter.pending], [2, 362500, 1, 1, 1]);
+    assert.equal(chapter.churn.rate, null);
+    assert.deepEqual(chapter.fail_causes, [{ name: 'hull_lost', count: 2 }]);
+    assert.deepEqual([chapter.reached_d1.count, chapter.reached_d1.n, chapter.missed_d1.count, chapter.missed_d1.n], [1, 2, 1, 3]);
+    const narrow = (await api(`/${game.id}/analysis?from=${day(0)}&to=${day(0)}&version=1.0.0`)).body;
+    assert.deepEqual([narrow.retention[0].count, narrow.retention[0].n], [1, 2], 'A came back past the end of the selected range');
+    const stop = narrow.sections.find(s => s.section_id === 'ch02');
+    assert.deepEqual([stop.returned_1d, stop.churn.n, stop.churn.rate, stop.pending], [1, 0, null, 1],
+      'show an early return immediately but wait for the full window to calculate churn');
+    const stored = await ds.getRepository('PlayApp').findOneBy({ id: game.id });
+    await rollup.refreshAnalysis(stored, now);
+    for (const name of ['PlaySectionDaily', 'PlaySectionChurn', 'PlayRetentionCohort']) {
+      const record = await ds.getRepository(name).findOneBy({ app_id: game.id, local_day: day(0) });
+      assert.ok(record.cells.length > 0);
+      assert.ok(!JSON.stringify(record.cells).includes(entries[0].body.install));
+      if (name === 'PlayRetentionCohort') assert.equal(record.cells[0].points[0].rate, 0.5);
+    }
     const want = WEEK.expected.default_view;
     const shown = await overviewOf(game);
     assert.deepEqual(shown.filters, { versions: [], channels: ['release', 'playtest'], actors: ['human'], os: [], internal: 'exclude' });
@@ -599,6 +623,7 @@ test('play analytics: public ingest route, projection and rollup against hand-co
     const list = (await api('')).body;
     const row = list.find(item => item.id === game.id);
     assert.deepEqual([row.app_key, row.name, row.enabled, row.consent_mode, row.privacy_contact, row.keys], ['sample-ue', 'Sample sample-ue', true, 'ask', '', { client: 1, server: 0 }]);
+    assert.deepEqual([row.retention.d1.count, row.retention.d1.n, row.retention.d7.rate], [2, 5, null]);
     assert.ok(row.last_event_at, 'the list says when an event last arrived');
     // "The last week" starts six days ago, so day 0 of the scenario (seven days ago: A1 A2 B1) has dropped out.
     assert.deepEqual([row.week.from, row.week.sessions, row.week.all_sessions, row.week.active_installs], [day(1), 12 - 3, 16 - 3, 6]);
@@ -608,7 +633,7 @@ test('play analytics: public ingest route, projection and rollup against hand-co
 
     // Someone who cannot access the account sees no app, and an app id they learned is "not found", not "forbidden".
     assert.deepEqual((await api('', stranger)).body, []);
-    for (const url of [`/${game.id}/overview`, `/${game.id}/sessions`, `/${game.id}/sessions/${entries[0].sid}`]) {
+    for (const url of [`/${game.id}/analysis`, `/${game.id}/overview`, `/${game.id}/sessions`, `/${game.id}/sessions/${entries[0].sid}`]) {
       const refused = await api(url, stranger);
       assert.deepEqual([refused.status, refused.body], [404, { error: 'Play app not found' }], url);
     }

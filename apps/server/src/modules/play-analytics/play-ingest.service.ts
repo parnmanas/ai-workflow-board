@@ -9,10 +9,11 @@ import { PlayInstall } from '../../entities/PlayInstall';
 import { PlaySection } from '../../entities/PlaySection';
 import { PlaySectionVisit } from '../../entities/PlaySectionVisit';
 import { PlaySession } from '../../entities/PlaySession';
-import { resolvePlayKey } from './play-keys';
+import { applyInstallAction, playInstallDeleted, type PlayInstallAction } from './play-install-actions';
+import { hashPlayKey, resolvePlayKey } from './play-keys';
 import { mergeHeartbeat, projectSession, type HeartbeatState, type ProjectionEvent, type VisitProjection } from './play-projection';
 import { PlayRateLimiter } from './play-rate-limit';
-import { checkPlayBatch, PLAY_LIMITS, type PlayEvent, type PlayRejection } from './play-schema';
+import { checkPlayBatch, PLAY_APP_KEY_RE, PLAY_KEY_RE, PLAY_LIMITS, PLAY_UUID_RE, type PlayEvent, type PlayRejection } from './play-schema';
 
 export const PLAY_INGEST_RATES = { perIp: 120, perKey: 1200, perInstall: 30 } as const;
 /**
@@ -81,6 +82,56 @@ export class PlayIngestService {
     return this.addressLimiter.hit(addressKey, PLAY_INGEST_RATES.perIp, now);
   }
 
+  /** SDKs can still delete their records while collection is paused or the day's event budget is exhausted. */
+  async deleteFromSdk(body: unknown, now: number): Promise<PlayIngestReply> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'bad_body');
+    const { v, app: appKey, key: value, install, secret } = body as Record<string, unknown>;
+    if (typeof value !== 'string' || !PLAY_KEY_RE.test(value)) return refuse(401, 'bad_key');
+    if ((v !== undefined && v !== 1) || typeof appKey !== 'string' || !PLAY_APP_KEY_RE.test(appKey)
+      || typeof install !== 'string' || !PLAY_UUID_RE.test(install)
+      || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{32,256}$/.test(secret)) return refuse(400, 'bad_body');
+    const { key, app } = await resolvePlayKey(this.dataSource, value, now);
+    if (!key || !app || key.revoked_at || key.kind !== 'client' || app.app_key !== appKey) return refuse(401, 'bad_key');
+    const blocked = this.checkLimits(app.id, key.id, install, now);
+    if (blocked) return blocked;
+    if (this.inFlight >= PLAY_INGEST_LOAD.inFlight) return refuse(503, 'busy', {}, PLAY_INGEST_LOAD.busyRetryS);
+    this.inFlight += 1;
+    try {
+      const erased = await this.changeInstall(app, install, { kind: 'delete-sdk', secret });
+      if (erased === 'awaiting_start') return refuse(503, 'busy', {}, 30);
+      return erased ? { status: 200, body: { ok: true } } : refuse(404, 'not_found');
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
+
+  private checkLimits(appId: string, keyId: string, install: string, now: number): PlayIngestReply | null {
+    const keyWait = this.keyLimiter.hit(keyId, PLAY_INGEST_RATES.perKey, now);
+    if (keyWait) return refuse(429, 'rate_limited', { scope: 'key' }, keyWait);
+    const installWait = this.installLimiter.hit(hashPlayKey(`${appId}:${install}`), PLAY_INGEST_RATES.perInstall, now);
+    return installWait ? refuse(429, 'rate_limited', { scope: 'install' }, installWait) : null;
+  }
+
+  /** Ownership or the client key has been checked. SDK actions must also prove the install secret inside the lock. */
+  async changeInstall(app: PlayApp, install: string, action: PlayInstallAction): Promise<boolean | 'awaiting_start'> {
+    const base = { account_id: app.account_id, app_id: app.id };
+    const at = iso(Date.now());
+    const days = await this.withInstall(app.id, install, async manager => {
+      const changed = await applyInstallAction(manager, app, install, action, at);
+      if (Array.isArray(changed)) await this.markDirty(manager, base, changed, at);
+      return changed;
+    });
+    if (!days) return false;
+    if (days === 'awaiting_start') return days;
+    if (action.kind !== 'internal') {
+      for (const id of this.earlyBeats.keys()) if (id.startsWith(`${app.id}:${install}:`)) this.earlyBeats.delete(id);
+    }
+    await this.markDirty(this.dataSource.manager, base, days, at);
+    const { flushSqljs } = await import('../../db');
+    await flushSqljs(this.dataSource);
+    return true;
+  }
+
   async ingest(body: unknown, context: PlayIngestContext): Promise<PlayIngestReply> {
     const now = context.receivedAt;
     const checked = checkPlayBatch(body, now);
@@ -96,10 +147,8 @@ export class PlayIngestService {
     // other size limits: the sender halves the batch and sends again.
     if (new Set(checked.events.map(event => event.sid)).size > PLAY_LIMITS.sessionsPerBatch) return refuse(413, 'too_many_sessions');
 
-    const keyWait = this.keyLimiter.hit(key.id, PLAY_INGEST_RATES.perKey, now);
-    if (keyWait) return refuse(429, 'rate_limited', { scope: 'key' }, keyWait);
-    const installWait = this.installLimiter.hit(`${app.id}:${envelope.install}`, PLAY_INGEST_RATES.perInstall, now);
-    if (installWait) return refuse(429, 'rate_limited', { scope: 'install' }, installWait);
+    const blocked = this.checkLimits(app.id, key.id, envelope.install, now);
+    if (blocked) return blocked;
     // Counted per key, so a key that leaks from a development build cannot use up the day of the others.
     const today = iso(now).slice(0, 10);
     if (this.countToday(key.id, today) >= app.daily_event_cap) {
@@ -129,16 +178,14 @@ export class PlayIngestService {
       try {
         // Batches of one install go one after the other before any of them takes a database connection;
         // then at most a few transactions run at a time, whatever arrives.
-        const outcome = await this.inOrder(`${app.id}:${envelope.install}`, () => this.limited(() => this.dataSource.transaction(async manager => {
-          if (this.dataSource.options.type === 'postgres') {
-            await manager.query(`SET LOCAL statement_timeout = ${PLAY_INGEST_LOAD.statementMs}`);
-            await manager.query(`SET LOCAL lock_timeout = ${PLAY_INGEST_LOAD.lockMs}`);
-            // Another server process may post for the same install at once; rebuilding a session from "all its
-            // events" needs them one after the other. sql.js already runs transactions one at a time (db.ts).
-            await manager.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`play_install:${app.id}:${envelope.install}`]);
-          }
+        const outcome = await this.withInstall(app.id, envelope.install, async manager => {
+          if (await playInstallDeleted(manager, app.id, envelope.install, now)) return null;
           return this.store(manager, app, key, envelope, candidates, context, rejected);
-        })));
+        });
+        if (!outcome) {
+          // A Node game server shares its queue between players. 410 would shut it down for everyone.
+          return key.kind === 'server' ? refuse(400, 'deleted') : refuse(410, 'deleted', { config: { ...SDK_CONFIG, enabled: false } });
+        }
         ({ stored, heartbeats, duplicate, days } = outcome);
         // Marked inside the transaction too. This second mark covers a rollup that took the mark and read the
         // day's sessions while this batch was still uncommitted.
@@ -160,6 +207,18 @@ export class PlayIngestService {
         server_time: iso(now), config: SDK_CONFIG,
       },
     };
+  }
+
+  /** All writers, including server-side closure, queue on the same install. No stale projection may undo deletion. */
+  private withInstall<T>(appId: string, installId: string, work: (manager: EntityManager) => Promise<T>): Promise<T> {
+    return this.inOrder(`${appId}:${installId}`, () => this.limited(() => this.dataSource.transaction(async manager => {
+      if (this.dataSource.options.type === 'postgres') {
+        await manager.query(`SET LOCAL statement_timeout = ${PLAY_INGEST_LOAD.statementMs}`);
+        await manager.query(`SET LOCAL lock_timeout = ${PLAY_INGEST_LOAD.lockMs}`);
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`play_install:${appId}:${installId}`]);
+      }
+      return work(manager);
+    })));
   }
 
   /** Runs `work` after the previous work of the same lane has finished, whatever its outcome. */
@@ -214,6 +273,7 @@ export class PlayIngestService {
 
     const bySession = new Map<string, PlayEvent[]>();
     for (const event of fresh) bySession.set(event.sid, [...(bySession.get(event.sid) ?? []), event]);
+    const install = await manager.findOneBy(PlayInstall, { app_id: app.id, install_id: envelope.install });
     const alias = await this.aliasOf(manager, app.id, context.receivedAt);
     const dirtyDays = new Set<string>();
     let stored = 0;
@@ -235,6 +295,11 @@ export class PlayIngestService {
         where: { app_id: app.id, session_id: sessionId },
         select: ['event_id', 'source', 'seq', 'type', 'event_time', 'ms', 'act', 'data'],
       });
+      // A late event for a session whose raw history has expired cannot rebuild the retained projection.
+      if (session && existing.length < session.events) {
+        for (const event of incoming) rejected.push({ i: event.i, code: 'time_out_of_range' });
+        continue;
+      }
       const events: ProjectionEvent[] = existing.map(row => ({ ...row, data: row.data as Record<string, any> | null }));
       let heartbeat: HeartbeatState | null = session && session.hb_seq >= 0 ? {
         seq: session.hb_seq, ms: session.hb_ms, act: session.hb_act, idle_ms: session.hb_idle_ms, bg_ms: session.hb_bg_ms,
@@ -304,6 +369,7 @@ export class PlayIngestService {
       const row = session ?? manager.create(PlaySession, { ...base, session_id: sessionId, install_id: envelope.install });
       if (session?.local_day && session.local_day !== projected.session.local_day) dirtyDays.add(session.local_day);
       Object.assign(row, projected.session, {
+        internal: install?.internal_override ?? projected.session.internal,
         last_seen_at: receivedAt,
         ...(envelope.source === 'client' ? { sdk: envelope.sdk } : {}),
         hb_seq: heartbeat?.seq ?? -1, hb_ms: heartbeat?.ms ?? 0, hb_act: heartbeat?.act ?? 0,
@@ -317,7 +383,7 @@ export class PlayIngestService {
     }
 
     if (touchedInstall) {
-      for (const day of await this.saveInstall(manager, app, envelope.install, context)) dirtyDays.add(day);
+      for (const day of await this.saveInstall(manager, app, envelope.install, context, install)) dirtyDays.add(day);
     }
     await this.markDirty(manager, base, dirtyDays, receivedAt);
     return { stored, heartbeats, duplicate, days: [...dirtyDays] };
@@ -325,7 +391,11 @@ export class PlayIngestService {
 
   /** Rebuilds one stored session from its events — used when the server closes a session nobody ended. */
   async rebuildSession(sessionRowId: string, now: number): Promise<void> {
-    const marked = await this.dataSource.transaction(async manager => {
+    const target = await this.dataSource.getRepository(PlaySession).findOne({
+      where: { id: sessionRowId }, select: ['app_id', 'install_id'],
+    });
+    if (!target) return;
+    const marked = await this.withInstall(target.app_id, target.install_id, async manager => {
       const session = await manager.findOne(PlaySession, { where: { id: sessionRowId } });
       if (!session) return null;
       const base = { account_id: session.account_id, app_id: session.app_id };
@@ -333,6 +403,7 @@ export class PlayIngestService {
         where: { app_id: session.app_id, session_id: session.session_id },
         select: ['event_id', 'source', 'seq', 'type', 'event_time', 'ms', 'act', 'data'],
       });
+      if (existing.length < session.events) return null;
       const heartbeat: HeartbeatState | null = session.hb_seq >= 0 ? {
         seq: session.hb_seq, ms: session.hb_ms, act: session.hb_act, idle_ms: session.hb_idle_ms, bg_ms: session.hb_bg_ms,
         pause_ms: session.hb_pause_ms, state: session.hb_state, main: session.hb_main, place: session.hb_place, event_time: session.hb_event_time,
@@ -343,7 +414,8 @@ export class PlayIngestService {
       });
       if (!projected) return null;
       const days = new Set<string>([session.local_day, projected.session.local_day]);
-      Object.assign(session, projected.session);
+      // An owner override has already been applied to this session and may not be reset by the SDK field.
+      Object.assign(session, projected.session, { internal: session.internal });
       await manager.save(session);
       await this.saveVisits(manager, base, session.session_id, session.install_id, projected.visits);
       await this.markDirty(manager, base, days, iso(now));
@@ -373,7 +445,7 @@ export class PlayIngestService {
   }
 
   /** The install row follows its sessions. Returns the days whose new-install count changed, for the rollup. */
-  private async saveInstall(manager: EntityManager, app: PlayApp, installId: string, context: PlayIngestContext): Promise<string[]> {
+  private async saveInstall(manager: EntityManager, app: PlayApp, installId: string, context: PlayIngestContext, previous: PlayInstall | null): Promise<string[]> {
     // Totals in the database and two single rows — never the whole history of an install in memory.
     const repo = manager.getRepository(PlaySession);
     const where = { app_id: app.id, install_id: installId };
@@ -387,8 +459,7 @@ export class PlayIngestService {
     const latest = await repo.findOne({
       where: { ...where, has_start: true }, select: ['os', 'arch', 'device', 'gpu_vendor', 'actor_kind', 'internal'], order: { started_at: 'DESC', session_id: 'DESC' },
     });
-    const install = await manager.findOne(PlayInstall, { where: { app_id: app.id, install_id: installId } })
-      ?? manager.create(PlayInstall, { account_id: app.account_id, app_id: app.id, install_id: installId });
+    const install = previous ?? manager.create(PlayInstall, { account_id: app.account_id, app_id: app.id, install_id: installId });
     const before = install.first_local_day;
     // The first day follows the install's first session — including a correction of that same session, whose
     // start time is only a guess until its start record arrives. Otherwise it only ever moves earlier: an older

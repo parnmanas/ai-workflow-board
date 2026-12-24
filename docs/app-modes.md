@@ -48,7 +48,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/qa` | QA 시나리오·일정 | 개발 소유(배포 확인 포함) | QA 권한 | 변경 없음 |
 | `/security` | 보안 점검 프로필·일정 | 개발 소유, **“프로젝트 보안 점검”** | 기존 | 변경 없음. 설정의 “보안(비밀·접근)”과 이름·아이콘을 구분 |
 | `/ontology-graph` | Ontology Graph | 개발 소유, “코드 온톨로지” | 기존 | 변경 없음 |
-| `/play`, `/play/*` (`/play/:appId?tab=overview\|sessions&range=&who=&version=&os=`) | (신규) 플레이 분석: 게임 목록 · 게임별 개요 · 세션([play-analytics.md](play-analytics.md)) | 개발 소유 | 로그인. 게임이 속한 계정을 열 수 있는 사용자만(서버가 요청마다 확인) | 신규 |
+| `/play`, `/play/*` (`/play/:appId?tab=sections&section=&range=&who=&version=&os=`) | 플레이 분석 · 게임 목록 · 개요 · 구간 · 리텐션 · 세션 · 성능 · 버전 비교 · 설정([play-analytics.md](play-analytics.md)) | 개발 소유 | 로그인. 게임이 속한 계정을 열 수 있는 사용자만(서버가 요청마다 확인) | 신규 |
 | `/business/home` (`?company=`) | 회사 운영 홈 | 선택한 회사의 답장 검토·기한·업무 | business/marketing 권한 | 신규 |
 | `/business` (`?company=`) | 회사 정보와 진행 중인 설립 | 회사 운영 소유 | `business.manage` | 변경 없음 |
 | `/business/operations` (`?company=&stage=&task=`) | 업무 목록과 영역별 상세·수정 요청 | 회사 운영 소유 | `business.manage` | 변경 없음 |

@@ -47,6 +47,7 @@ export interface ProjectionInput {
 }
 
 export interface SessionProjection {
+  gap_ms: number; early_steps: string[]; hitches: number | null;
   launch_id: string; n: number; has_start: boolean;
   started_at: string; ended_at: string | null; local_day: string; tz_min: number;
   end_reason: string; end_synthetic: boolean;
@@ -60,6 +61,7 @@ export interface SessionProjection {
 }
 
 export interface VisitProjection {
+  enter_act: number; gap_ms: number; last_step: string | null; fail_causes: string;
   visit: string; section_id: string; lane: string; via: string; source: string; local_day: string;
   entered_at: string; exited_at: string | null; enter_ms: number; exit_ms: number | null;
   active_ms: number; dur_ms: number; outcome: string; closed_by: string; synthetic: boolean; fails: number;
@@ -117,6 +119,20 @@ export function projectSession(input: ProjectionInput): { session: SessionProjec
   const perfSeconds = perf.reduce((sum, event) => sum + Number(event.data!.win_s || 0), 0);
   const lowFps = perf.map(event => event.data!.fps_p05).filter((value): value is number => typeof value === 'number');
 
+  // The active clock skips pauses and idle time. Repeated failures, perf samples and
+  // heartbeats do not constitute progress. Include the quiet tail up to the last activity.
+  const changes = events.filter(e => ['progress', 'section_enter', 'section_exit'].includes(e.type));
+  const gap = (start: number, length: number, points: ProjectionEvent[]) => {
+    let last = start;
+    let longest = 0;
+    for (const e of points) {
+      const next = Math.min(start + length, Math.max(last, e.act));
+      longest = Math.max(longest, next - last);
+      last = next;
+    }
+    return Math.max(longest, start + length - last);
+  };
+
   // ── visits ──
   const byVisit = new Map<string, { enters: ProjectionEvent[]; exits: ProjectionEvent[] }>();
   for (const event of events) {
@@ -151,13 +167,20 @@ export function projectSession(input: ProjectionInput): { session: SessionProjec
       visitDur = Math.max(0, (closed ? Math.max(enterMs, durMs) : seenMs) - enterMs);
       outcome = closed ? 'interrupted' : ''; closedBy = closed ? 'server' : '';
     }
+    const inside = (e: ProjectionEvent) => e.ms >= enterMs && (exitMs === null || e.ms <= exitMs);
+    const sameSection = (e: ProjectionEvent) => e.data?.sec && alias(text(e.data.sec)) === sectionId;
+    const progress = changes.filter(e => inside(e) && (e.type !== 'progress' || !e.data?.sec || sameSection(e)));
+    const causes = fails.filter(e => inside(e) && sameSection(e)).map(e => text(e.data?.cause));
+    const lastStep = progress.filter(e => e.type === 'progress').at(-1);
     visits.push({
+      enter_act: enterAct, gap_ms: gap(enterAct, visitActive, progress), last_step: text(lastStep?.data?.step) || null,
+      fail_causes: causes.join(','),
       visit, section_id: sectionId, lane: text(first.data?.lane), via: text(enter?.data?.via), source: first.source,
       local_day: dayOf(startedAt + enterMs, tzMin),
       entered_at: iso(startedAt + enterMs), exited_at: exitMs === null ? null : iso(startedAt + exitMs),
       enter_ms: enterMs, exit_ms: exitMs, active_ms: visitActive, dur_ms: visitDur, outcome, closed_by: closedBy,
       synthetic: exit?.data?.synthetic === true,
-      fails: fails.filter(fail => fail.data?.sec && alias(text(fail.data.sec)) === sectionId && fail.ms >= enterMs && (exitMs === null || fail.ms <= exitMs)).length,
+      fails: causes.length,
     });
   }
   visits.sort((a, b) => a.enter_ms - b.enter_ms || (a.visit < b.visit ? -1 : a.visit > b.visit ? 1 : 0));
@@ -165,18 +188,21 @@ export function projectSession(input: ProjectionInput): { session: SessionProjec
   // the latest few are followed; older ones are closed where they began and never change again.
   const unexited = visits.filter(visit => !byVisit.get(visit.visit)!.exits.length);
   for (const visit of unexited.slice(0, Math.max(0, unexited.length - PLAY_OPEN_VISITS))) {
-    Object.assign(visit, { exited_at: visit.entered_at, exit_ms: visit.enter_ms, active_ms: 0, dur_ms: 0, outcome: 'interrupted', closed_by: 'server' });
+    Object.assign(visit, { exited_at: visit.entered_at, exit_ms: visit.enter_ms, active_ms: 0, gap_ms: 0, dur_ms: 0, outcome: 'interrupted', closed_by: 'server' });
   }
 
   // The deepest section still open when the session ended: the one entered last among those the end closed.
   const openAtEnd = (lane: string): string | null => {
-    const open = visits.filter(visit => visit.lane === lane && (visit.outcome === 'interrupted' || visit.outcome === ''));
+    const open = visits.filter(visit => visit.lane === lane && ((visit.outcome === 'interrupted' && visit.exit_ms === durMs) || visit.outcome === ''));
     if (open.length > 0) return open[open.length - 1].section_id;
     const beat = lane === 'main' ? heartbeat?.main : heartbeat?.place;
     return !end && beat ? alias(beat) : null;
   };
 
   const session: SessionProjection = {
+    gap_ms: gap(0, activeMs, events.filter(e => ['progress', 'mark', 'fail', 'section_enter', 'section_exit'].includes(e.type))),
+    early_steps: [...new Set(changes.filter(e => e.type === 'progress' && e.act <= 900_000).map(e => text(e.data?.step)))].filter(Boolean),
+    hitches: perf.some(e => e.data?.hitch != null) ? perf.reduce((sum, e) => sum + Number(e.data?.hitch || 0), 0) : null,
     launch_id: text(s.launch), n: typeof s.n === 'number' ? s.n : 0, has_start: !!start,
     started_at: iso(startedAt), ended_at: closed ? iso(startedAt + durMs) : null, local_day: dayOf(startedAt, tzMin), tz_min: tzMin,
     end_reason: end ? text(end.data?.reason) : closedByServer ? 'unknown' : '', end_synthetic: end?.data?.synthetic === true,

@@ -21,7 +21,7 @@ export interface BarRow { key: string; label: string; count: number; /** Marked 
  * Parts of one whole as rows: a name, a bar and one figure, bars on one baseline. Bars are scaled to the
  * largest row; every row's share is in its label for assistive tech and in its hover title.
  */
-export function BarList({ title, summary, rows, unit, testId }: { title: string; summary?: React.ReactNode; rows: BarRow[]; unit: (count: number) => string; testId: string }) {
+export function BarList({ title, summary, rows, unit, testId, denominator }: { denominator?: number | null; title: string; summary?: React.ReactNode; rows: BarRow[]; unit: (count: number) => string; testId: string }) {
   useLocale();
   const total = rows.reduce((sum, row) => sum + row.count, 0);
   const max = Math.max(1, ...rows.map(row => row.count));
@@ -32,8 +32,8 @@ export function BarList({ title, summary, rows, unit, testId }: { title: string;
     </figcaption>
     {total === 0 ? <p className="wl-muted">{t('Nothing to show in this view.')}</p> : <ol className="pa-bar-list">
       {rows.map(row => {
-        const share = formatPercent(row.count / total);
-        const reading = `${row.label}: ${unit(row.count)}, ${share}`;
+        const share = denominator === null ? null : formatPercent(row.count / (denominator ?? total));
+        const reading = `${row.label}: ${unit(row.count)}${share ? `, ${share}` : ''}`;
         return <li key={row.key} className="pa-bar-row" title={row.hint ? `${reading}. ${row.hint}` : reading} aria-label={row.flag ? `${reading} (${row.flag})` : reading}>
           <span className="pa-bar-name" aria-hidden="true">
             {row.label}

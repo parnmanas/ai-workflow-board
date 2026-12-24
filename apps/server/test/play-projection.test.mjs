@@ -240,3 +240,71 @@ test('the rate limiter counts per minute window and stays bounded under a flood 
   for (let n = 0; n < 5_000; n += 1) limiter.hit(`flood-${n}`, 5, 61_001);
   assert.ok(limiter.size <= 100, `the map stays bounded (${limiter.size})`);
 });
+
+test('pace uses active time, resets on progress, and avoids attributing an old interruption to a later exit', () => {
+  const input = [
+    event('session_start', 0, 0, START_DATA),
+    event('section_enter', 0, 0, { sec: 'a', visit: '1', lane: 'main' }),
+    event('fail', 100_000, 100_000, { sec: 'a', cause: 'drop' }),
+    event('progress', 300_000, 110_000, { sec: 'a', step: 'turn' }),
+    event('section_exit', 700_000, 500_000, { sec: 'a', visit: '1', lane: 'main', vact: 500_000, vdur: 700_000, outcome: 'interrupted' }),
+    event('section_enter', 700_000, 500_000, { sec: 'b', visit: '2', lane: 'main' }),
+    event('section_exit', 710_000, 510_000, { sec: 'b', visit: '2', lane: 'main', vact: 10_000, vdur: 10_000, outcome: 'completed' }),
+    event('session_end', 800_000, 520_000, { dur_ms: 800_000, reason: 'menu_quit' }),
+  ];
+  const { visits, session } = project(input);
+  assert.deepEqual([visits[0].gap_ms, visits[0].last_step, visits[0].fail_causes], [390_000, 'turn', 'drop']);
+  assert.deepEqual([session.gap_ms, session.early_steps, session.end_main], [390_000, ['turn'], null]);
+});
+
+test('retention and section stops count installs, exclude pending, and keep old first visits out of a new period', async () => {
+  const { analyzePlay, rate } = await import('../dist/modules/play-analytics/play-analysis.logic.js');
+  const period = { from: '2026-03-10', to: '2026-03-25', now: Date.parse('2026-03-26T12:00:00Z'), churnDays: 14 };
+  const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map((id, i) => ({
+    ...project(fullSession()).session, session_id: id, install_id: id, local_day: i === 3 ? '2026-03-25' : '2026-03-10',
+    started_at: i === 3 ? '2026-03-25T09:00:00Z' : at(0), ended_at: i === 3 ? '2026-03-25T09:01:40Z' : at(100_000),
+  }));
+  const rows = [a, b, c, d, e];
+  const future = (session_id, time) => ({ session_id, started_at: time, local_day: time.slice(0, 10) });
+  const history = {
+    catalog: [], canonical: id => id, firstSessions: new Set(['a', 'b', 'c', 'd']),
+    earliest: new Map([['e', new Map([['ch02', '2026-03-04T03:00:00Z']])]]),
+    visits: new Map(rows.map(s => [s.session_id, project(fullSession()).visits.map(v => ({ ...v, local_day: s.local_day, entered_at: s.started_at, last_step: s.session_id + '_step', fail_causes: 'jump,jump' }))])),
+    following: new Map([
+      ['a', [future('a2', '2026-03-10T11:00:00Z'), future('a3', '2026-03-11T11:00:00Z')]],
+      ['b', [future('b2', '2026-03-25T10:00:00Z')]],
+      ['c', [future('c2', '2026-03-12T01:00:00Z')]],
+    ]),
+  };
+  const r = analyzePlay(rows, history, period);
+  const s = r.sections.find(row => row.section_id === 'ch02');
+  assert.deepEqual([s.installs, s.first_reaches, s.stopped.count, s.returned_1d, s.returned_7d], [5, 4, 4, 1, 2]);
+  assert.deepEqual([s.churn.n, s.churn.count, s.pending], [3, 1, 1], 'day 15 is too late, yesterday is undecided');
+  assert.deepEqual(s.lost_steps, [{ name: 'b_step', count: 1 }]);
+  assert.deepEqual(s.lost_causes, [{ name: 'jump', count: 1 }], 'repeat failures of the same kind count once per lost install');
+  history.following.set('d', [future('d2', '2026-03-25T11:00:00Z')]);
+  const recent = analyzePlay(rows, history, period).sections.find(row => row.section_id === 'ch02');
+  assert.deepEqual([recent.returned_1d, recent.churn.n, recent.churn.count, recent.pending], [2, 3, 1, 1],
+    'fast returns in an incomplete window cannot reduce measured churn');
+  const [d1, d3, , , d30] = r.retention;
+  assert.deepEqual([d1.n, d1.count, d1.pending, d1.rolling.count, d3.count], [3, 1, 1, 3, 0]);
+  assert.deepEqual([d30.n, d30.rate, d30.low, d30.high, d30.pending], [0, null, null, null, 4]);
+  assert.deepEqual(r.insights, []);
+  assert.equal(rate(0, 30).low, 0);
+  assert.equal(rate(30, 30).high, 1);
+  assert.ok(Math.abs(rate(5, 10).low - 0.23659) < 0.0001);
+});
+
+test('main-path churn and first-session D1 splits require enough observations in both groups', async () => {
+  const { rate } = await import('../dist/modules/play-analytics/play-analysis.logic.js');
+  const { playInsights } = await import('../dist/modules/play-analytics/play-insights.logic.js');
+  const row = { installs: 120, visits: 130, lane: 'main', churn: rate(4, 40), stopped: rate(40, 120), stuck: rate(0, 130),
+    low_fps: rate(0, 0), abnormal_stops: 0, reached_d1: rate(0, 0), missed_d1: rate(0, 0), fails: 0, versions: [] };
+  const wall = { ...row, section_id: 'wall', churn: rate(30, 40), reached_d1: rate(50, 60), missed_d1: rate(8, 60) };
+  const data = { early_exit: rate(0, 120), churn_days: 14, sections: [{ ...row, section_id: 'easy' }, wall, { ...row, section_id: 'exit' }] };
+  const insights = () => playInsights(data, []).map(i => [i.section, i.rule]).sort();
+  assert.deepEqual(insights(), [['wall', 'churn'], ['wall', 'd1']]);
+  wall.missed_d1 = rate(1, 29);
+  wall.churn = rate(29, 29);
+  assert.deepEqual(insights(), []);
+});

@@ -63,6 +63,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message = 'Site access request failed';
       stack = '';
       url = '/api/site-access';
+    } else if (/^\/api\/play\/apps\/[^/]+\/installs(?:[/?]|$)/i.test(originalUrl)) {
+      // A parser or database failure could otherwise repeat the install id being removed.
+      message = 'Play install request failed';
+      stack = '';
+      url = '/api/play/apps/installs';
     } else if (/^\/api\/agent-manager\/vault(?:[/?]|$)/i.test(originalUrl) && !(exception instanceof HttpException)) {
       // Host keys send proposed one-time code keys here. The controller's own refusals are fixed
       // words and stay; a parser or DB error may quote what was submitted, so it does not.

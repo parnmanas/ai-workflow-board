@@ -39,7 +39,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Marketing](marketing.md) | Campaigns, consent, approvals for external sends, and spending limits. |
 | [Inventory](inventory.md) | Account-owned parts and equipment: stock ledger, project reservations and loans, permissions, REST/MCP, and Sheets/XLSX export. |
 | [Health](wellness.md) | Records gathered from health and fitness apps (Garmin, Health Connect, Apple Health, files): owner-only access, encrypted keys, merge rules, read-only MCP with per-connection agent access, and the Strava policy. Plan: [wellness-plan.md](wellness-plan.md). |
-| [Play analytics](play-analytics.md) | How people play an account's games: the public ingest route and its dedicated hostname, event format v1, ingest keys, owner-only app registration over MCP, session/visit projection, daily rollups, metric definitions, the `/play` screens, and the fake-session and reference-calculator checks. |
+| [Play analytics](play-analytics.md) | How people play an account's games: the public ingest route and its dedicated hostname, event format v1, ingest keys, owner-only app registration over MCP, section drop-off, return cohorts, the `/play` screens, aggregate tools and [record deletion](play-analytics-privacy.md). |
 | [Reports](reports.md) | Assistant › Reports: per-user report topics on a schedule written by an agent, stored in the DB, shared per topic (view/edit), with notifications, REST and MCP. |
 | [Catalog scopes](catalog-scopes.md) | Global/Account definitions, shadowing, scope changes, and credential visibility. |
 | [Entity references](entity-references.md) | Canonical `#[type:id|name]` references in comments/chat and MCP results. |

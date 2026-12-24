@@ -79,6 +79,10 @@ export class PlaySession {
   @Column({ type: 'varchar', nullable: true }) hb_main: string | null;
   @Column({ type: 'varchar', nullable: true }) hb_place: string | null;
   @Column({ type: 'varchar', nullable: true }) hb_event_time: string | null;
+  /** Active gaps exclude idle time. Null means the session predates pace measurement. */
+  @Column({ type: 'integer', nullable: true }) gap_ms: number | null;
+  @Column({ type: 'simple-json', nullable: true }) early_steps: string[] | null;
+  @Column({ type: 'integer', nullable: true }) hitches: number | null;
   @CreateDateColumn() created_at: Date;
   @UpdateDateColumn() updated_at: Date;
 }

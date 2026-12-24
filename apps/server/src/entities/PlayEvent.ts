@@ -7,6 +7,7 @@ import { Column, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 @Entity('play_events')
 @Index('uq_play_event', ['app_id', 'event_id'], { unique: true })
 @Index('ix_play_event_session', ['app_id', 'session_id', 'ms'])
+@Index('ix_play_event_install', ['app_id', 'install_id', 'type', 'event_time'])
 @Index('ix_play_event_received', ['app_id', 'received_at'])
 export class PlayEvent {
   @PrimaryGeneratedColumn('uuid') id: string;

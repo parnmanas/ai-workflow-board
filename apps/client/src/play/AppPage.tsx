@@ -1,7 +1,7 @@
 import { t } from '../i18n/core';
 import { useLocale } from '../i18n/react';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChartCard, ChartTable, TrendChart, type SeriesPoint } from '../wellness/charts';
 import { relativeAge } from '../wellness/logic';
 import { PageHeader, StateView, Tag, useLoad } from '../wellness/ui';
@@ -13,57 +13,108 @@ import {
 import { BarList, PlayEmpty, PlayLoadError, Tiles, type Tile } from './parts';
 import SessionSheet from './SessionSheet';
 import type { PlayFacets, PlayOverview, PlaySessionRow, PlaySessions } from './types';
+import { FirstMinutes, Insights, Sections } from './Sections';
+import { Retention, RetentionSummary } from './Retention';
+import { Performance, Versions } from './Performance';
+import Settings from './Settings';
 
-type Tab = 'overview' | 'sessions';
-const TABS: Tab[] = ['overview', 'sessions'];
-const tabLabel = (tab: Tab) => (tab === 'overview' ? t('Overview') : t('Sessions'));
+const TABS = ['overview', 'sections', 'retention', 'sessions', 'performance', 'versions', 'settings'] as const;
+type Tab = typeof TABS[number];
+const tabLabel = (tab: Tab) => ({
+  overview: t('Overview'), sections: t('Sections (game)'), retention: t('Retention (play)'), sessions: t('Sessions'),
+  performance: t('Performance'), versions: t('Versions'), settings: t('Settings'),
+})[tab];
+
+function SiblingApps({ appId, projectId }: { appId: string; projectId: string }) {
+  useLocale();
+  const navigate = useNavigate();
+  const apps = useLoad(playApi.apps, []);
+  const siblings = apps.data?.filter(app => app.project_id === projectId) ?? [];
+  if (siblings.length < 2) return null;
+  return <label className="wl-select-label">{t('Game')}
+    <select className="wl-input wl-select" value={appId} onChange={event => navigate(`/play/${event.target.value}`)}>
+      {siblings.map(app => <option key={app.id} value={app.id}>{app.name} · {app.app_key}</option>)}
+    </select>
+  </label>;
+}
 
 /** One game: a filter row that scopes everything under it, then the chosen tab. */
 export default function AppPage() {
   useLocale();
   const { appId = '' } = useParams();
+  return <Game key={appId} appId={appId} />;
+}
+
+function Game({ appId }: { appId: string }) {
+  useLocale();
   const [params, setParams] = useSearchParams();
-  const tab: Tab = params.get('tab') === 'sessions' ? 'sessions' : 'overview';
+  const tab = TABS.find(item => params.get('tab') === item) ?? 'overview';
   const selection = selectionOf(params);
   const today = new Date().toISOString().slice(0, 10);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const request = useMemo(() => selectionQuery(selection), [selection.range, selection.view, selection.version, selection.os, today]);
   const key = JSON.stringify(request);
-  const overview = useLoad<PlayOverview | null>(() => tab === 'overview' ? playApi.overview(appId, request) : Promise.resolve(null), [appId, tab, key]);
-  const sessions = useLoad<PlaySessions | null>(() => tab === 'sessions' ? playApi.sessions(appId, request) : Promise.resolve(null), [appId, tab, key]);
-  const current = tab === 'overview' ? overview : sessions;
+  const isSessions = tab === 'sessions';
+  const overview = useLoad<PlayOverview | null>(() => !isSessions ? playApi.overview(appId, request) : Promise.resolve(null), [appId, isSessions, key]);
+  const sessions = useLoad<PlaySessions | null>(() => isSessions ? playApi.sessions(appId, request) : Promise.resolve(null), [appId, isSessions, key]);
+  const analysis = useLoad(() => playApi.analysis(appId, request), [appId, key]);
+  const report = (analysis.loading && tab !== 'settings') || analysis.error ? null : analysis.data;
+  const current = isSessions ? sessions : overview;
   const data = current.data;
   // The header keeps the name it last learned while a tab or a filter reloads.
-  const [known, setKnown] = useState<{ name: string; appKey: string; lastEventAt: string | null; facets: PlayFacets } | null>(null);
+  const [known, setKnown] = useState<{ name: string; appKey: string; projectId: string | null; lastEventAt: string | null; facets: PlayFacets } | null>(null);
   useEffect(() => {
-    if (data) setKnown({ name: data.app.name, appKey: data.app.app_key, lastEventAt: data.app.last_event_at, facets: data.facets });
+    if (data) setKnown({ name: data.app.name, appKey: data.app.app_key, projectId: data.app.project_id, lastEventAt: data.app.last_event_at, facets: data.facets });
   }, [data]);
 
-  const update = (changes: Record<string, string>) => setParams(previous => {
-    const next = new URLSearchParams(previous);
+  // Router transitions may still be rendering the previous tab when the next control changes.
+  const latest = useRef(params);
+  useLayoutEffect(() => { latest.current = params; }, [params]);
+  const update = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(latest.current);
     for (const [name, value] of Object.entries(changes)) { if (value) next.set(name, value); else next.delete(name); }
-    return next;
-  }, { replace: true });
+    latest.current = next;
+    setParams(next, { replace: true });
+  };
+  const open = (section: string) => {
+    update({ tab: 'sections', section });
+    document.getElementById('play-tab-panel')?.scrollIntoView?.({ block: 'start' });
+  };
   const back = <Link className="wl-back" to="/play"><span aria-hidden="true">←</span>{t('All games')}</Link>;
 
   return <div className="wl-page" data-testid="play-app">
-    <PageHeader back={back} title={known?.name ?? t('Play analytics')}
+    <PageHeader back={back} actions={known?.projectId && <SiblingApps appId={appId} projectId={known.projectId} />} title={known?.name ?? t('Play analytics')}
       description={known && <>
         <span className="wl-mono">{known.appKey}</span>
         {' · '}{known.lastEventAt ? t('last received {age}', { age: relativeAge(known.lastEventAt) }) : t('nothing received yet')}
       </>} />
     <div className="pa-tabs" role="tablist" aria-label={t('Play analytics views')}>
       {TABS.map(item => <button key={item} type="button" role="tab" id={`play-tab-${item}`} aria-selected={tab === item} aria-controls="play-tab-panel"
-        className={tab === item ? 'is-selected' : ''} onClick={() => update({ tab: item === 'overview' ? '' : item })}>{tabLabel(item)}</button>)}
+        className={tab === item ? 'is-selected' : ''} onClick={() => update({ tab: item === 'overview' ? '' : item, section: '' })}>{tabLabel(item)}</button>)}
     </div>
     <Filters selection={selection} facets={known?.facets ?? null} update={update} />
     <div id="play-tab-panel" role="tabpanel" aria-labelledby={`play-tab-${tab}`} className="pa-panel">
-      {current.error && !data ? <PlayLoadError error={current.error} onRetry={current.reload} back={<Link className="wl-btn" to="/play">{t('All games')}</Link>} />
-        : !data ? <StateView kind="loading" title={t('Loading play analytics…')} />
-          : data.totals.sessions === 0 ? <NoSessions selection={selection} facets={data.facets} received={!!data.app.last_event_at} update={update} />
-            : <div className={`wl-stack${current.loading ? ' is-refreshing' : ''}`} aria-busy={current.loading || undefined}>
+      {current.error ? <PlayLoadError error={current.error} onRetry={current.reload} back={<Link className="wl-btn" to="/play">{t('All games')}</Link>} />
+        : !data || (current.loading && tab !== 'settings') ? <StateView kind="loading" title={t('Loading play analytics…')} />
+          : data.totals.sessions === 0 && tab !== 'settings' ? <NoSessions selection={selection} facets={data.facets} received={!!data.app.last_event_at} update={update} />
+            : <div className="wl-stack" key={key} aria-busy={analysis.loading || undefined}>
+              {analysis.error ? <PlayLoadError error={analysis.error} onRetry={analysis.reload} />
+                : !report && <StateView kind="loading" title={t('Loading play analytics…')} />}
+              {report?.partial && <p className="wl-note" role="status">{t('Only part of the data could be analyzed. Narrow the period or filters to see the full picture.')}</p>}
+              {tab === 'overview' && report && <>
+                <Insights data={report} open={open} showAll={() => open('')} />
+                <section className="wl-section">
+                  <h2>{t('Return after first play')}</h2>
+                  <RetentionSummary data={report} />
+                </section>
+              </>}
               {tab === 'overview' && overview.data && <OverviewTab data={overview.data} />}
-              {tab === 'sessions' && sessions.data && <SessionsTab key={key} appId={appId} data={sessions.data} request={request} />}
+              {tab === 'sections' && report && <Sections data={report} sectionId={params.get('section')} open={open} />}
+              {tab === 'retention' && report && <Retention data={report} open={open} expand={selection.range < 90 ? () => update({ range: '90' }) : undefined} />}
+              {tab === 'sessions' && sessions.data && <SessionsTab appId={appId} data={sessions.data} request={request} first={report && <FirstMinutes data={report} />} />}
+              {tab === 'performance' && report && <Performance data={report} open={open} />}
+              {tab === 'versions' && report && <Versions data={report} open={open} clear={selection.version ? () => update({ version: '' }) : undefined} />}
+              {tab === 'settings' && report && <Settings app={data.app} data={report} changed={() => { current.reload(); analysis.reload(); }} />}
             </div>}
     </div>
   </div>;
@@ -183,7 +234,7 @@ function Definitions() {
   </ul>;
 }
 
-function SessionsTab({ appId, data, request }: { appId: string; data: PlaySessions; request: Record<string, string | undefined> }) {
+function SessionsTab({ appId, data, request, first }: { first: React.ReactNode; appId: string; data: PlaySessions; request: Record<string, string | undefined> }) {
   useLocale();
   const { totals } = data;
   const [rows, setRows] = useState<PlaySessionRow[]>(data.list);
@@ -226,6 +277,7 @@ function SessionsTab({ appId, data, request }: { appId: string; data: PlaySessio
           { key: 'few', label: t('3 to 5 sessions'), count: data.per_install.three_to_five }, { key: 'many', label: t('6 or more sessions'), count: data.per_install.six_or_more },
         ]} />
     </div>
+    {first}
     <section className="wl-section" aria-labelledby="play-latest-title">
       <div className="wl-section-head">
         <h2 id="play-latest-title">{t('Latest sessions')}</h2>

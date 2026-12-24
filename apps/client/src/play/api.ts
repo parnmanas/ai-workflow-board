@@ -1,5 +1,6 @@
 import { apiErrorMessage, type ApiError } from '../api';
 import { getApiBase } from '../serverConfig';
+import type { PlayAnalysis } from './analysis.types';
 import type { PlayAppRow, PlayOverview, PlaySessionDetail, PlaySessions } from './types';
 
 /**
@@ -16,8 +17,11 @@ function headers(): Record<string, string> {
   return result;
 }
 
-async function call<T>(path: string): Promise<T> {
-  const res = await fetch(`${getApiBase()}/play/apps${path}`, { cache: 'no-store', headers: headers() });
+async function call<T>(path: string, payload?: object): Promise<T> {
+  const res = await fetch(`${getApiBase()}/play/apps${path}`, {
+    cache: 'no-store', headers: { ...headers(), ...(payload && { 'Content-Type': 'application/json' }) },
+    ...(payload && { method: 'POST', body: JSON.stringify(payload) }),
+  });
   if (res.ok) return res.json() as Promise<T>;
   if (res.status === 401) {
     try { localStorage.removeItem('auth_token'); } catch { /* ignore */ }
@@ -39,7 +43,10 @@ function query(params: PlayQuery): string {
 const id = encodeURIComponent;
 
 export const playApi = {
+  deleteInstall: (appId: string, install: string) => call<{ ok: true }>(`/${id(appId)}/installs/delete`, { install }),
+  markInternal: (appId: string, install: string, internal: boolean) => call<{ ok: true }>(`/${id(appId)}/installs/internal`, { install, internal }),
   apps: () => call<PlayAppRow[]>(''),
+  analysis: (appId: string, params: PlayQuery) => call<PlayAnalysis>(`/${id(appId)}/analysis${query(params)}`),
   overview: (appId: string, params: PlayQuery) => call<PlayOverview>(`/${id(appId)}/overview${query(params)}`),
   sessions: (appId: string, params: PlayQuery) => call<PlaySessions>(`/${id(appId)}/sessions${query(params)}`),
   session: (appId: string, sessionId: string) => call<PlaySessionDetail>(`/${id(appId)}/sessions/${id(sessionId)}`),

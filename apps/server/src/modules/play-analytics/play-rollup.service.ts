@@ -1,6 +1,9 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, MoreThan } from 'typeorm';
+import { flushSqljs } from '../../db';
+import { PlayApp } from '../../entities/PlayApp';
+import { archivePlayDay } from './play-analysis.archive';
 import { PlayDailyStat } from '../../entities/PlayDailyStat';
 import { PlayDirtyDay } from '../../entities/PlayDirtyDay';
 import { PlayInstall } from '../../entities/PlayInstall';
@@ -8,7 +11,7 @@ import { PlaySession } from '../../entities/PlaySession';
 import { LogService } from '../../services/log.service';
 import { PlayIngestService } from './play-ingest.service';
 import { PLAY_SESSION_CLOSE_AFTER_MS } from './play-projection';
-import { createDayRollup } from './play-rollup.logic';
+import { addDays, createDayRollup } from './play-rollup.logic';
 
 const TICK_MS = 5 * 60_000;
 const DAYS_PER_PASS = 400;
@@ -89,6 +92,23 @@ export class PlayRollupService implements OnModuleInit, OnModuleDestroy {
     });
     for (const mark of marks) await this.rebuildDay(mark);
     return marks.length;
+  }
+
+  /** Re-evaluate pending outcomes and late offline returns. 45 days of late arrivals plus D30 and timezone slack. */
+  async refreshAnalysis(app: PlayApp, now = Date.now()): Promise<void> {
+    const since = addDays(new Date(now).toISOString().slice(0, 10), -80);
+    const days = await this.dataSource.getRepository(PlayDailyStat).createQueryBuilder('d')
+      .select('d.local_day', 'day').distinct(true).where('d.app_id = :id AND d.local_day >= :since', { id: app.id, since })
+      .orderBy('d.local_day').getRawMany<{ day: string }>();
+    for (const { day } of days) {
+      await this.dataSource.transaction(async manager => {
+        if (this.dataSource.options.type === 'postgres') {
+          await manager.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`play_day:${app.id}:${day}`]);
+        }
+        await archivePlayDay(manager, app, day, now);
+      });
+    }
+    if (days.length) await flushSqljs(this.dataSource);
   }
 
   private async rebuildDay(mark: PlayDirtyDay): Promise<void> {

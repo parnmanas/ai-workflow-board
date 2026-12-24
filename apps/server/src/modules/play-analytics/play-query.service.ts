@@ -4,6 +4,7 @@ import { Between, DataSource, In, SelectQueryBuilder } from 'typeorm';
 import { PlayApp } from '../../entities/PlayApp';
 import { PlayDailyStat } from '../../entities/PlayDailyStat';
 import { PlayIngestKey } from '../../entities/PlayIngestKey';
+import { PlayRetentionCohort } from '../../entities/PlayRetentionCohort';
 import { PlaySectionVisit } from '../../entities/PlaySectionVisit';
 import { PlaySession } from '../../entities/PlaySession';
 import { Project } from '../../entities/Project';
@@ -12,6 +13,9 @@ import {
   addDays, daysBetween, isLocalDay, matchesFilters, median, percentile, PLAY_DEFAULT_FILTERS, PLAY_LENGTH_EDGES_MS, sumCells,
   type PlayFilters,
 } from './play-rollup.logic';
+import type { PlayRetentionPoint } from './play-analysis.types';
+import { analyzePlay, rate } from './play-analysis.logic';
+import { readHistory, readSessions } from './play-analysis.data';
 import { PlayRollupService } from './play-rollup.service';
 import { PLAY_ACTOR_KINDS, PLAY_CHANNELS } from './play-schema';
 
@@ -114,6 +118,29 @@ export class PlayQueryService {
     };
   }
 
+  /** Listing many games must not scan visits. Only display cohorts from the last nightly snapshot. */
+  private async recentRetention(appId: string, today: string) {
+    const from = addDays(today, -29);
+    const rows = await this.dataSource.getRepository(PlayRetentionCohort).find({
+      where: { app_id: appId, local_day: Between(from, today) }, order: { computed_at: 'DESC' },
+    });
+    const totals = new Map<number, { count: number; n: number }>();
+    for (const row of rows) {
+      for (const cell of row.cells) {
+        if (!matchesFilters(cell as Pick<PlaySession, 'channel' | 'actor_kind' | 'internal' | 'version' | 'os'>, PLAY_DEFAULT_FILTERS)) continue;
+        for (const point of cell.points as PlayRetentionPoint[]) {
+          const total = totals.get(point.day) ?? { count: 0, n: 0 };
+          total.count += point.count;
+          total.n += point.n;
+          totals.set(point.day, total);
+        }
+      }
+    }
+    if (!totals.get(1)?.n) return null;
+    const summary = (day: number) => rate(totals.get(day)?.count ?? 0, totals.get(day)?.n ?? 0);
+    return { from, to: today, computed_at: rows[0].computed_at, d1: summary(1), d7: summary(7) };
+  }
+
   async listApps(accountIds: readonly string[], today = new Date().toISOString().slice(0, 10)) {
     if (accountIds.length === 0) return [];
     const apps = await this.dataSource.getRepository(PlayApp).find({ where: { account_id: In([...accountIds]) }, order: { name: 'ASC', app_key: 'ASC' } });
@@ -132,6 +159,7 @@ export class PlayQueryService {
       const active = keys.filter(key => key.app_id === app.id && !key.revoked_at);
       return {
         ...playAppView(app),
+        retention: await this.recentRetention(app.id, today),
         project_name: app.project_id ? projectName.get(app.project_id) ?? null : null,
         keys: { client: active.filter(key => key.kind === 'client').length, server: active.filter(key => key.kind === 'server').length },
         week: {
@@ -140,6 +168,13 @@ export class PlayQueryService {
         },
       };
     }));
+  }
+
+  async analysis(app: PlayApp, query: PlayRangeQuery, now = Date.now()) {
+    const { from, to, filters } = this.parseRange(query, new Date(now).toISOString().slice(0, 10));
+    const rows = await readSessions(this.sessionsIn(app, from, to, filters));
+    const history = await readHistory(this.dataSource.manager, app.id, rows, filters, now);
+    return analyzePlay(rows, history, { from, to, now, churnDays: app.churn_days });
   }
 
   async overview(app: PlayApp, query: PlayRangeQuery) {

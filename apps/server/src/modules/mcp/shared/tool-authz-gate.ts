@@ -412,6 +412,14 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   // Play analytics(docs/play-analytics.md "MCP 도구") — 읽기는 핸들러가 키의 계정과 그 Host 의 소유를 확인한다(런북 (d)).
   // 등록 셋은 save_skill 과 같은 경계다: 핸들러가 매번 resolveSessionCaller(= requireFullScopeCaller) 와 네이티브 세션을 확인한다.
   list_play_apps: 'caller',
+  get_play_overview: 'caller',
+  get_play_sections: 'caller',
+  get_play_section: 'caller',
+  get_play_retention: 'caller',
+  get_play_sessions_summary: 'caller',
+  get_play_performance: 'caller',
+  compare_play_versions: 'caller',
+  get_play_insights: 'caller',
   save_play_app: 'full',
   create_play_ingest_key: 'full',
   revoke_play_ingest_key: 'full',
