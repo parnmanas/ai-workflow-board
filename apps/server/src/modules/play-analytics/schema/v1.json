@@ -1,0 +1,260 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "play-analytics/wire/v1",
+  "title": "Play analytics wire format v1 — one ingest batch",
+  "description": "Body of POST /api/play/v1/ingest. The checker the server runs is play-schema.ts; this file states the same structural rules for SDK authors, and v1.vectors.json holds batches both must agree on. Rules a JSON Schema cannot express are listed under x-rules. Unknown properties are ignored and never stored; the response lists them under warnings.",
+  "type": "object",
+  "required": ["v", "key", "app", "batch", "sent_at", "install", "source", "sdk", "events"],
+  "properties": {
+    "v": { "const": 1 },
+    "key": { "$ref": "#/$defs/key" },
+    "app": { "$ref": "#/$defs/id", "description": "App key the ingest key belongs to." },
+    "batch": { "$ref": "#/$defs/uuid", "description": "Random per send attempt group; a retried batch keeps its id." },
+    "sent_at": { "$ref": "#/$defs/timestamp", "description": "Sender wall clock at the moment of sending. Only its difference to each event's t is used." },
+    "install": { "$ref": "#/$defs/uuid", "description": "Random install id. One batch carries one install." },
+    "source": { "enum": ["client", "server"], "description": "client: the game itself (pa_c_ key). server: a game server reporting facts only it knows (pa_s_ key)." },
+    "sdk": { "type": "string", "pattern": "^[a-z0-9]{1,16}/[0-9A-Za-z.+_-]{1,32}$", "description": "SDK name and version, e.g. ue/1.0.0." },
+    "events": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "$ref": "#/$defs/event" } }
+  },
+  "$defs": {
+    "key": { "type": "string", "pattern": "^pa_[cs]_[A-Za-z0-9_-]{32,64}$" },
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "Lowercase, hyphenated." },
+    "timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$", "description": "UTC, exactly three fraction digits, must be a real calendar instant." },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+    "section": {
+      "description": "A section id, or one of the SDK built-ins (place lane only).",
+      "anyOf": [{ "$ref": "#/$defs/id" }, { "enum": ["@boot", "@menu", "@none"] }]
+    },
+    "lane": { "enum": ["main", "side", "place"] },
+    "visit": { "type": "string", "pattern": "^[a-z0-9]{1,16}$", "description": "Unique within one session across both sources (client 1, 2, …; game server s1, s2, …)." },
+    "ms": { "type": "integer", "minimum": 0, "maximum": 2592000000 },
+    "printable": { "type": "string", "pattern": "^[\\x20-\\x7E]{0,128}$", "description": "Printable ASCII. Replace anything else before sending." },
+    "size": { "type": "string", "pattern": "^[0-9]{1,5}x[0-9]{1,5}$" },
+    "end_reason": { "enum": ["menu_quit", "window_close", "engine_exit", "page_hide", "timeout", "crash", "abnormal"] },
+    "attrs": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+      "additionalProperties": {
+        "anyOf": [
+          { "type": "number" },
+          { "type": "boolean" },
+          { "type": "string", "pattern": "^[A-Za-z0-9_.:+-]{0,64}$" }
+        ]
+      },
+      "description": "Numbers, booleans and short tokens only, so player-typed text cannot ride along."
+    },
+    "common": {
+      "type": "object",
+      "required": ["id", "sid", "seq", "type", "t", "ms", "act"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid", "description": "Random per event. The server stores an event id once per app." },
+        "sid": { "$ref": "#/$defs/uuid" },
+        "seq": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "Counter from 0 per (sid, source)." },
+        "type": { "enum": ["session_start", "session_end", "heartbeat", "section_enter", "section_exit", "progress", "fail", "mark", "perf"] },
+        "t": { "$ref": "#/$defs/timestamp", "description": "Sender wall clock when the event happened." },
+        "ms": { "$ref": "#/$defs/ms", "description": "Monotonic milliseconds since the session started (the client's session clock, also for game-server events)." },
+        "act": { "$ref": "#/$defs/ms", "description": "Active play milliseconds of the session so far. Never decreases within a session." }
+      }
+    },
+    "event": {
+      "allOf": [
+        { "$ref": "#/$defs/common" },
+        {
+          "oneOf": [
+            { "$ref": "#/$defs/session_start" },
+            { "$ref": "#/$defs/session_end" },
+            { "$ref": "#/$defs/heartbeat" },
+            { "$ref": "#/$defs/section_enter" },
+            { "$ref": "#/$defs/section_exit" },
+            { "$ref": "#/$defs/progress" },
+            { "$ref": "#/$defs/fail" },
+            { "$ref": "#/$defs/mark" },
+            { "$ref": "#/$defs/perf" }
+          ]
+        }
+      ]
+    },
+    "session_start": {
+      "type": "object",
+      "required": ["type", "launch", "n", "build", "actor", "internal", "platform", "consent", "secret_hash"],
+      "properties": {
+        "type": { "const": "session_start" },
+        "launch": { "$ref": "#/$defs/uuid", "description": "One per process start. A session reopened after a timeout keeps it." },
+        "n": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "Which session of this install, from 1." },
+        "build": {
+          "type": "object",
+          "required": ["version", "channel"],
+          "properties": {
+            "version": { "type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$" },
+            "commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+            "number": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+            "channel": { "enum": ["dev", "playtest", "release"] },
+            "config": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,24}$" },
+            "engine": { "type": "string", "pattern": "^[A-Za-z0-9_.+-]{1,32}$" }
+          }
+        },
+        "actor": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["human", "agent", "bot"] },
+            "via": { "enum": ["arg", "env", "flag", "unattended", "awb_session", "default"] }
+          }
+        },
+        "internal": { "type": "boolean" },
+        "platform": {
+          "type": "object",
+          "required": ["client", "os"],
+          "properties": {
+            "client": { "type": "string", "pattern": "^[a-z0-9]{1,16}$", "description": "ue, web, node." },
+            "os": { "type": "string", "pattern": "^[a-z0-9_]{1,24}$", "description": "windows, linux, macos, android, ios, other." },
+            "os_ver": { "$ref": "#/$defs/printable" },
+            "arch": { "type": "string", "pattern": "^[a-z0-9_]{1,16}$" },
+            "device": { "type": "string", "pattern": "^[a-z0-9_]{1,24}$" },
+            "cpu_cores": { "type": "integer", "minimum": 1, "maximum": 1024 },
+            "ram_gb": { "type": "number", "minimum": 0, "maximum": 4096 },
+            "gpu": { "$ref": "#/$defs/printable" },
+            "gpu_vendor": { "type": "string", "pattern": "^[a-z0-9_]{1,24}$" },
+            "screen": { "$ref": "#/$defs/size" },
+            "browser": { "$ref": "#/$defs/printable" }
+          }
+        },
+        "locale": { "type": "string", "pattern": "^[A-Za-z]{2,3}([_-][A-Za-z0-9]{1,8}){0,3}$" },
+        "tz_min": { "type": "integer", "minimum": -720, "maximum": 840, "description": "Local time = UTC + tz_min. Korea is 540." },
+        "tags": { "type": "array", "maxItems": 4, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,31}$" } },
+        "consent": { "enum": ["granted", "notice", "dev"], "description": "granted: asked and accepted. notice: shown a notice, left on. dev: dev channel, not asked." },
+        "secret_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of the install's deletion secret (UTF-8), lowercase hex." },
+        "prev": {
+          "type": "object",
+          "required": ["sid", "end"],
+          "properties": { "sid": { "$ref": "#/$defs/uuid" }, "end": { "$ref": "#/$defs/end_reason" } },
+          "description": "The install's previous session and how it ended. Absent on the first session."
+        },
+        "dropped": { "type": "integer", "minimum": 0, "maximum": 10000000, "description": "Events the spool discarded since the last session_start." }
+      }
+    },
+    "session_end": {
+      "type": "object",
+      "required": ["type", "reason", "dur_ms", "idle_ms", "bg_ms", "pause_ms"],
+      "properties": {
+        "type": { "const": "session_end" },
+        "reason": { "$ref": "#/$defs/end_reason" },
+        "synthetic": { "type": "boolean", "description": "true when built on the next launch from the journal." },
+        "dur_ms": { "$ref": "#/$defs/ms" },
+        "idle_ms": { "$ref": "#/$defs/ms" },
+        "bg_ms": { "$ref": "#/$defs/ms" },
+        "pause_ms": { "$ref": "#/$defs/ms" }
+      }
+    },
+    "heartbeat": {
+      "type": "object",
+      "required": ["type", "state"],
+      "properties": {
+        "type": { "const": "heartbeat" },
+        "state": { "enum": ["active", "idle", "background", "paused"] },
+        "main": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }], "description": "Deepest open main section." },
+        "place": { "anyOf": [{ "$ref": "#/$defs/section" }, { "type": "null" }], "description": "Deepest open place section." },
+        "side": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/id" } },
+        "idle_ms": { "$ref": "#/$defs/ms" },
+        "bg_ms": { "$ref": "#/$defs/ms" },
+        "pause_ms": { "$ref": "#/$defs/ms" }
+      }
+    },
+    "section_enter": {
+      "type": "object",
+      "required": ["type", "sec", "lane", "visit", "via"],
+      "properties": {
+        "type": { "const": "section_enter" },
+        "sec": { "$ref": "#/$defs/section" },
+        "lane": { "$ref": "#/$defs/lane" },
+        "visit": { "$ref": "#/$defs/visit" },
+        "via": { "enum": ["start", "resume", "retry", "travel", "auto"] },
+        "attrs": { "$ref": "#/$defs/attrs" }
+      }
+    },
+    "section_exit": {
+      "type": "object",
+      "required": ["type", "sec", "lane", "visit", "outcome", "vact", "vdur"],
+      "properties": {
+        "type": { "const": "section_exit" },
+        "sec": { "$ref": "#/$defs/section" },
+        "lane": { "$ref": "#/$defs/lane", "description": "Repeated from the enter so an exit that arrives alone can still be placed." },
+        "visit": { "$ref": "#/$defs/visit" },
+        "outcome": { "enum": ["completed", "failed", "abandoned", "left", "interrupted"] },
+        "vact": { "$ref": "#/$defs/ms", "description": "Active milliseconds of this visit." },
+        "vdur": { "$ref": "#/$defs/ms", "description": "Wall milliseconds of this visit." },
+        "synthetic": { "type": "boolean" },
+        "attrs": { "$ref": "#/$defs/attrs" }
+      }
+    },
+    "progress": {
+      "type": "object",
+      "required": ["type", "step"],
+      "properties": {
+        "type": { "const": "progress" },
+        "step": { "$ref": "#/$defs/id" },
+        "sec": { "$ref": "#/$defs/section" },
+        "attrs": { "$ref": "#/$defs/attrs" }
+      }
+    },
+    "fail": {
+      "type": "object",
+      "required": ["type", "cause"],
+      "properties": {
+        "type": { "const": "fail" },
+        "cause": { "$ref": "#/$defs/id" },
+        "sec": { "$ref": "#/$defs/section" },
+        "attrs": { "$ref": "#/$defs/attrs" }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "required": ["type", "name"],
+      "properties": {
+        "type": { "const": "mark" },
+        "name": { "$ref": "#/$defs/id" },
+        "value": { "type": "number" },
+        "sec": { "$ref": "#/$defs/section" }
+      }
+    },
+    "perf": {
+      "type": "object",
+      "required": ["type", "win_s", "fps_avg"],
+      "properties": {
+        "type": { "const": "perf" },
+        "sec": { "$ref": "#/$defs/section" },
+        "win_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "fps_avg": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "fps_p05": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "ft_p95_ms": { "type": "number", "minimum": 0, "maximum": 60000 },
+        "hitch": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "Frames longer than 100 ms in the window." },
+        "mem_mb": { "type": "number", "minimum": 0, "maximum": 1048576 },
+        "quality": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,24}$" },
+        "res": { "$ref": "#/$defs/size" }
+      }
+    }
+  },
+  "x-limits": {
+    "body_bytes": 262144,
+    "body_bytes_inflated": 1048576,
+    "events_per_batch": 200,
+    "stored_events_per_session": 2000,
+    "clock_tolerance_ms": 2000,
+    "accept_window": { "past_days": 45, "future_minutes": 10 }
+  },
+  "x-rules": [
+    "A batch that breaks an envelope rule is refused whole with 400 {code: bad_json | bad_batch, field}. More than 200 events or a body over the byte limits is 413.",
+    "Each event is judged alone. A refused event is reported as {i, code, field} with i = its index in events; the others are still stored.",
+    "Event codes: not_object, unknown_type, missing_field, bad_field, inconsistent_time, time_out_of_range, type_not_allowed, channel_not_allowed, session_event_cap.",
+    "source=server may not send session_start, session_end or heartbeat (type_not_allowed). Sessions are opened and closed by the client only.",
+    "@boot, @menu and @none are valid only on the place lane: section_enter/section_exit with another lane, and heartbeat.main, refuse them (bad_field).",
+    "consent=dev is valid only when build.channel=dev (bad_field: consent).",
+    "act <= ms + 2000 (inconsistent_time: act).",
+    "session_end: |act + idle_ms + bg_ms + pause_ms - dur_ms| <= 2000 (inconsistent_time: dur_ms).",
+    "section_exit: vact <= vdur + 2000 (inconsistent_time: vact).",
+    "Server event time = received_at - (sent_at - t). If t is after sent_at by up to 10 minutes the event takes received_at; beyond that, or older than 45 days, it is refused (time_out_of_range).",
+    "Durations come from ms, act, vact and vdur only. t is never subtracted from another t.",
+    "Numbers must be finite. An integer field given as 1.5 is bad_field."
+  ]
+}
