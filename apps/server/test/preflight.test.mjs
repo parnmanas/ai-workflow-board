@@ -26,6 +26,7 @@ import {
   ownTestFiles,
   clientGuardFiles,
   nodeVersionNote,
+  remoteRefEnv,
   workspacesWithChangedDeps,
   lockHolderAlive,
   evaluatePush,
@@ -507,4 +508,20 @@ test('a host on another Node major than CI is told so, and how to run on CI\'s v
   assert.match(note, new RegExp(`CI runs Node ${ciMajors[0]}\\.`));
   assert.match(note, new RegExp(`put a Node ${ciMajors[0]} first in PATH`));
   assert.equal(nodeVersionNote('jobs: {}', '24.0.0'), null, 'a workflow that names no version gives nothing to compare');
+});
+
+test('the browser test that fetches this repository is pointed at a commit the remote already has', () => {
+  // Before a push HEAD is not on the remote; the test would ask for it and be refused.
+  const checks = planChecks(['apps/server/src/app.module.ts'], { caps: { browser: true, postgres: false } });
+  const browser = checks.find((check) => check.id === 'server-browser');
+  assert.ok(browser, 'a server source change runs the browser test against the real server');
+  assert.deepEqual(browser.steps.map((one) => Boolean(one.remoteRef)), [false, true], 'only the test step needs the remote ref, not the build');
+
+  assert.deepEqual(remoteRefEnv({ A: '1' }, 'abc123'), { A: '1', GITHUB_REF_NAME: 'abc123' });
+  const inCi = { GITHUB_REF_NAME: 'main' };
+  assert.equal(remoteRefEnv(inCi, 'abc123'), inCi, 'CI names the ref itself');
+  const inPr = { GITHUB_HEAD_REF: 'feature' };
+  assert.equal(remoteRefEnv(inPr, 'abc123'), inPr);
+  const plain = { A: '1' };
+  assert.equal(remoteRefEnv(plain, ''), plain, 'no known pushed commit: leave the test to its own default');
 });

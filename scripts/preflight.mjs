@@ -367,7 +367,7 @@ export function planChecks(changed, {
       id: 'server-browser', title: 'browser test against the real server (ontology graph)', tier: 'full', areas: ['client', 'server'], heavy: true,
       deps: viaDeps('client') || viaDeps('server'),
       unavailable: noBrowser,
-      steps: [step('npm', ['run', 'build', '-w', 'server']), step('npm', ['run', 'test:e2e:ontology', '-w', 'client'])],
+      steps: [step('npm', ['run', 'build', '-w', 'server']), step('npm', ['run', 'test:e2e:ontology', '-w', 'client'], '.', { remoteRef: true })],
     });
   }
 
@@ -727,6 +727,19 @@ async function withHeavyLock(dir, label, fn) {
   }
 }
 
+/**
+ * The ontology browser test builds its graph from this repository as the remote
+ * serves it, at GITHUB_HEAD_REF or GITHUB_REF_NAME, else at HEAD. Before a push
+ * HEAD is not on the remote and the fetch is refused ("not our ref"), so the
+ * check could not pass at the one time it is needed. Such a step is given the
+ * newest commit of this branch that the remote does have. CI sets the two
+ * variables itself and is left alone.
+ */
+export function remoteRefEnv(env, pushedCommit) {
+  if (!pushedCommit || env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME) return env;
+  return { ...env, GITHUB_REF_NAME: pushedCommit };
+}
+
 async function runCheck(check, { env, dir, quiet }) {
   const logDir = join(dir, 'logs');
   mkdirSync(logDir, { recursive: true });
@@ -735,7 +748,8 @@ async function runCheck(check, { env, dir, quiet }) {
   const started = Date.now();
   try {
     for (const one of check.steps) {
-      const stepEnv = one.postgres ? env.withPostgres : env.base;
+      const plainEnv = one.postgres ? env.withPostgres : env.base;
+      const stepEnv = one.remoteRef ? remoteRefEnv(plainEnv, env.pushedCommit) : plainEnv;
       const result = await runStep(one, { env: stepEnv, logFd, quiet });
       if (result.code !== 0) {
         return { check, passed: false, ms: Date.now() - started, logFile, failed: one, code: result.code, failures: extractFailures(result.tail), tail: result.tail };
@@ -783,7 +797,12 @@ async function runPlan(checks, { changed, blobs, quiet, record = true }) {
     throw new Error(`only ${free} MB free where temporary files go (${os.tmpdir()}) — the suites would fail for lack of space, not because of the change`);
   }
   const base = checkEnv(process.env, { tmp, managerHome: join(tmp, 'agent-manager-home') });
-  const env = { base, withPostgres: checkEnv(process.env, { tmp, managerHome: join(tmp, 'agent-manager-home'), postgres: postgresEnv(process.env.PREFLIGHT_PG_URL) }) };
+  const pushed = git(['merge-base', 'origin/main', 'HEAD']);
+  const env = {
+    base,
+    withPostgres: checkEnv(process.env, { tmp, managerHome: join(tmp, 'agent-manager-home'), postgres: postgresEnv(process.env.PREFLIGHT_PG_URL) }),
+    pushedCommit: pushed.ok ? pushed.out : '',
+  };
   const results = [];
   try {
     for (const check of checks) {

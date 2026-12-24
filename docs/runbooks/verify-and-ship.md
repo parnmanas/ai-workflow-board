@@ -43,6 +43,7 @@ Windows 축(`manager-other-os`), 스크래치 PostgreSQL 이 없을 때의 `serv
 
 - PostgreSQL: 테스트가 덮어써도 되는 DB 의 주소를 `PREFLIGHT_PG_URL` 로 준다(예: `postgres://user:pass@db.example.test:5432/awb_scratch`). 운영 DB 를 주지 않는다.
 - 브라우저: `npx playwright install chromium`.
+- `server-browser` 의 Ontology Graph 테스트는 이 저장소를 GitHub 에서 받아 그래프를 만든다. push 전의 HEAD 는 GitHub 에 없으므로, preflight 가 이 브랜치에서 **원격에 이미 있는 가장 최신 커밋**을 `GITHUB_REF_NAME` 으로 넘긴다(CI 는 스스로 정한다). 그래서 이 검사는 네트워크가 필요하다.
 
 **Node 버전도 조건이다.** CI 는 `ci.yml` 의 `node-version`(지금은 22)으로 돈다. 이 호스트의 Node 가 다르면 preflight 가 계획과 결과에 그 사실을 적는다. 여기서 통과해도 CI 의 Node 에서만 깨지는 일이 있었다(브라우저 잡에서 두 번, 둘 다 모듈 로딩). 의존성이나 모듈 로딩을 건드렸다면 CI 버전의 Node 를 `PATH` 맨 앞에 두고 한 번 더 돌린다.
 
