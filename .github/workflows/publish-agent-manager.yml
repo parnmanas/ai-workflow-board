@@ -18,16 +18,26 @@
 #   Publisher registration or an expired token can both surface as PUT 404.
 #
 # 트리거 (loop 방지 — reviewer guard #4):
-#   - push to `main` 이되 **agent-manager 산출물/publish 기계**를 건드린 push 로만
-#     한정(paths 필터). version diff 가 아니라 '소스 변경'이 트리거다. 계산된 버전은
+#   - push to `main` — **모든** push. 새 버전을 낼지는 이 push 가 무엇을 건드렸는가가
+#     아니라 "마지막으로 발행한 커밋(레지스트리 latest 의 gitHead) 이후 발행물 입력이
+#     바뀌었는가" 로 정한다(compute-publish-version.mjs 의 PUBLISH_INPUT_PATHS).
+#     예전의 `paths:` 필터는 CI 가 실패해 발행이 막힌 변경을 놓쳤다 — 그 변경은 뒤따르는
+#     수정 커밋이 같은 경로를 다시 건드릴 때까지 발행되지 않는다. 계산된 버전은
 #     **main 에 되커밋하지 않고** 태그/tarball 에만 담으므로 봇 push→재트리거 루프가
 #     구조적으로 없다. (웹앱 배포도 이 워크플로가 건드리지 않는다 — 그건 배포 호스트가
-#     origin/main 을 detached 로 체크아웃하는 별도 경로다. 2026-09 이전엔
-#     production.private 미러가 그 자리였다.)
+#     origin/main 을 detached 로 체크아웃하는 별도 경로다.)
 #   - workflow_dispatch — 수동 재시도(부분 실패 복구/재실행). 멱등.
 #   수동 릴리스 태그 트리거(`awb-agent-manager-v*`)는 제거했다 — 버전의 단일
-#   출처는 '레지스트리 + patch' 하나뿐이다(봇이 미는 마커 태그는 recursion guard +
-#   이 paths 필터로 재트리거되지 않는다).
+#   출처는 '레지스트리 + patch' 하나뿐이다(봇이 미는 마커 태그는 recursion guard 로
+#   재트리거되지 않는다).
+#
+# CI 게이트: 발행할 것이 있으면, 빌드 전에 **바로 이 커밋**의 CI(ci.yml)가 성공할
+#   때까지 기다린다(scripts/ci-revision-gate.mjs). 이 워크플로와 CI 는 같은 push 에서
+#   동시에 시작하므로, 기다리지 않으면 CI 가 거부한 트리가 먼저 npm 에 올라간다
+#   (2026-12-24: CI 가 실패한 커밋에서 발행이 성공했다). CI 가 실패하면 발행하지
+#   않고 그 사실을 요약에 남긴다 — 실패의 원인은 CI 쪽 알림이 이미 전한다. 그 변경은
+#   CI 가 통과한 다음 커밋의 run 이 발행한다. 판정을 못 내리면(시간 초과 · 조회 실패)
+#   발행하지 않고 실패로 끝난다.
 #
 # 멱등성 & 부분 실패 복구 (reviewer guard #3): compute 단계가 순서대로
 #   ① HEAD 태그 → ② E404 seed → ③ latest.gitHead==HEAD provenance 복구 → ④ latest+patch
@@ -45,23 +55,17 @@ on:
   push:
     branches:
       - main
-    paths:
-      # tarball 에 실리는 산출물(dist 는 src/tsconfig 로 빌드됨) + publish 기계.
-      # test/README/그 외 scripts 만 바뀐 push 는 트리거하지 않는다(배포물 무변).
-      - 'apps/agent-manager/src/**'
-      - 'apps/agent-manager/package.json'
-      - 'apps/agent-manager/tsconfig.json'
-      - 'apps/agent-manager/scripts/compute-publish-version.mjs'
-      - '.github/workflows/publish-agent-manager.yml'
   workflow_dispatch:
 
 # "Record release tag" 단계가 GITHUB_TOKEN 으로 경량 태그를 push 한다.
 # id-token:write 는 두 가지에 쓰인다: Trusted Publishing 의 토큰 교환(인증 자체)과
 # npm provenance(--provenance) — npm CLI 가 이 OIDC 토큰으로 Sigstore 에 "이 tarball 은
 # 이 repo/워크플로/커밋에서 빌드됐다"는 서명된 증명을 남긴다. 없으면 publish 자체가 실패한다.
+# actions:read 는 CI 게이트가 이 커밋의 CI run 을 읽는 데 쓴다.
 permissions:
   contents: write
   id-token: write
+  actions: read
 
 # 같은 레지스트리 최신값을 읽은 두 run 이 동일 patch 를 밀지 않도록 직렬화.
 # cancel-in-progress:false — 진행 중 run 을 죽이지 않는다(선형 main 에서 뒤 run 이
@@ -105,11 +109,31 @@ jobs:
         id: plan
         run: node apps/agent-manager/scripts/compute-publish-version.mjs
 
+      # 발행할 것이 있을 때만, 이 커밋의 CI 가 끝나기를 기다린다. 판정은 이 커밋의
+      # ci.yml run 하나로만 내린다 — 이웃 커밋의 초록, 정기 감사 run 은 근거가 아니다.
+      # 종료 코드: 0 성공 · 1 실패 · 3 run 없음 → 발행을 건너뛴다(아래 요약에 남는다).
+      # 2 시간 초과 · 4 판정 불가 → 잡을 실패시킨다(발행하지 않았고, 왜인지도 모른다).
+      - name: Require a successful CI run for this exact commit
+        id: gate
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node scripts/ci-revision-gate.mjs wait --sha "$GITHUB_SHA" --timeout 60
+          code=$?
+          set -e
+          case "$code" in
+            0) ;;
+            1|3) echo "::warning::awb-agent-manager was NOT published: CI did not pass for $GITHUB_SHA. A later commit with a passing CI run publishes this change." ;;
+            *) echo "::error::awb-agent-manager was NOT published: the CI verdict for $GITHUB_SHA could not be determined (exit $code)."; exit 1 ;;
+          esac
+
       # npm ci 는 **stamp 전에** 돈다: ci 는 package.json ↔ package-lock.json 버전
       # 동기화를 강제하는데, lockfile 은 seed(1.6.28)를 기록하고 있으므로 먼저
       # 계산 버전을 적으면 sync 에러가 난다. 원본(seed) 상태에서 ci → 그 다음 stamp.
       - name: Install dependencies
-        if: steps.plan.outputs.action == 'publish'
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         run: npm ci
 
       # 계산된 버전을 package.json 에 기록 → build 가 dist/package.json 으로 복사
@@ -119,7 +143,7 @@ jobs:
       # 트리에만; loop 방지). publish 가 트리거하는 prepublishOnly(=build)도 이 stamp
       # 된 package.json 을 그대로 복사한다.
       - name: Stamp computed version into package.json
-        if: steps.plan.outputs.action == 'publish'
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         env:
           V: ${{ steps.plan.outputs.version }}
         run: |
@@ -127,13 +151,13 @@ jobs:
           echo "package.json version → $(node -p "require('./apps/agent-manager/package.json').version")"
 
       - name: Build agent-manager
-        if: steps.plan.outputs.action == 'publish'
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         run: npm run build -w awb-agent-manager
 
       # tarball 검증 (publish 전): dist/package.json.version == 계산 버전 이고
       # dist/main.js 가 있는지. files:["dist"] 라 tarball == dist + package.json.
       - name: Verify build artifact
-        if: steps.plan.outputs.action == 'publish'
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         env:
           V: ${{ steps.plan.outputs.version }}
         run: |
@@ -158,7 +182,7 @@ jobs:
       # (예전 `npm view … 2>/dev/null || true` 는 E401/네트워크 오류도 '미존재'로
       #  오인해 publish 를 진행할 수 있었다 — 이 step 이 그 fail-open 구멍을 닫는다.)
       - name: Guard — version still unpublished
-        if: steps.plan.outputs.action == 'publish'
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         env:
           V: ${{ steps.plan.outputs.version }}
         run: node apps/agent-manager/scripts/compute-publish-version.mjs probe-exists "$V"
@@ -173,7 +197,8 @@ jobs:
       # 전제조건(모두 충족 확인함): repo public, package.json.repository 가 실제
       # 저장소를 가리킴, GitHub Actions 에서 publish, permissions.id-token=write.
       - name: Publish to npm
-        if: steps.plan.outputs.action == 'publish'
+        id: publish
+        if: steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success'
         run: npm publish -w awb-agent-manager --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -184,7 +209,7 @@ jobs:
       # push 실패는 치명적이지 않다 — npm 엔 이미 올라갔고, 다음 run 이 gitHead
       # provenance 로 복구한다(그래서 warning 으로만 남긴다).
       - name: Record release tag
-        if: steps.plan.outputs.action == 'publish' || steps.plan.outputs.action == 'recover-tag'
+        if: (steps.plan.outputs.action == 'publish' && steps.gate.outputs.verdict == 'success') || steps.plan.outputs.action == 'recover-tag'
         env:
           V: ${{ steps.plan.outputs.version }}
         run: |
@@ -204,14 +229,31 @@ jobs:
           fi
 
       - name: Summary
+        if: ${{ !cancelled() }}
         env:
           V: ${{ steps.plan.outputs.version }}
           ACTION: ${{ steps.plan.outputs.action }}
           REASON: ${{ steps.plan.outputs.reason }}
+          VERDICT: ${{ steps.gate.outputs.verdict }}
+          FAILED_JOBS: ${{ steps.gate.outputs.failed_jobs }}
+          PUBLISHED: ${{ steps.publish.outcome }}
         run: |
-          echo "version=$V action=$ACTION reason=$REASON" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$V action=$ACTION reason=$REASON ci=${VERDICT:-not-checked}" >> "$GITHUB_STEP_SUMMARY"
           case "$ACTION" in
-            publish)     echo "Published awb-agent-manager@$V and recorded tag." >> "$GITHUB_STEP_SUMMARY" ;;
+            publish)
+              if [ "$PUBLISHED" = "success" ]; then
+                echo "Published awb-agent-manager@$V from $GITHUB_SHA (CI passed for this commit) and recorded tag." >> "$GITHUB_STEP_SUMMARY"
+              elif [ "$VERDICT" = "failure" ] || [ "$VERDICT" = "missing" ]; then
+                echo "NOT published. CI did not pass for $GITHUB_SHA (${FAILED_JOBS:-no run}). @$V was not created; the change is published by the next commit whose CI passes." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "NOT published. @$V was not created — see the failed step above." >> "$GITHUB_STEP_SUMMARY"
+              fi ;;
             recover-tag) echo "@$V already on npm (this commit's artifact) — recovered the missing release tag only." >> "$GITHUB_STEP_SUMMARY" ;;
-            noop)        echo "@$V already on npm and tagged — nothing to do." >> "$GITHUB_STEP_SUMMARY" ;;
+            noop)
+              case "$REASON" in
+                unchanged)  echo "Nothing to publish: no published input changed since the commit that released @$V." >> "$GITHUB_STEP_SUMMARY" ;;
+                superseded) echo "Nothing to publish: @$V was released from a newer commit than $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY" ;;
+                *)          echo "@$V already on npm and tagged — nothing to do." >> "$GITHUB_STEP_SUMMARY" ;;
+              esac ;;
+            *) echo "No publish decision was reached — see the failed step above." >> "$GITHUB_STEP_SUMMARY" ;;
           esac

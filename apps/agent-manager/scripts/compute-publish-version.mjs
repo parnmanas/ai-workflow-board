@@ -34,6 +34,14 @@
  *   경로면 최신값을 다시 읽어 재계산(직렬화된 concurrency 하에선 사실상 도달 불가),
  *   그 외 경로면 anomaly 로 fail-closed 한다.
  *
+ * 발행할 것이 있는가 (decideArtifactChange): 이 워크플로는 main 의 모든 push 에서
+ *   돈다. 그래서 버전을 새로 계산하기 전에 "레지스트리 최신 버전을 낸 커밋(gitHead)
+ *   이후로 발행물 입력(PUBLISH_INPUT_PATHS)이 바뀌었는가" 를 먼저 본다. 바뀌지
+ *   않았으면 noop(reason=unchanged), HEAD 가 그 커밋보다 오래됐으면
+ *   noop(reason=superseded) 이다. 예전에는 워크플로의 `paths:` 필터가 이 일을
+ *   했는데, 그 필터는 "이 push 가 건드렸는가" 만 본다 — CI 가 실패해 발행이 막힌
+ *   변경은 다음 push 가 그 경로를 다시 건드릴 때까지 영영 발행되지 않았다.
+ *
  * 출력: GITHUB_OUTPUT 에 version / action / reason 을 적고, 사람이 읽을 로그는
  *   stdout 에 남긴다. action ∈ { publish, recover-tag, noop }.
  *
@@ -49,6 +57,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PACKAGE_NAME = 'awb-agent-manager';
 export const TAG_PREFIX = 'awb-agent-manager-v';
+/**
+ * 발행물(tarball)과 발행 절차를 바꾸는 경로. 레지스트리 최신 버전의 gitHead 와 HEAD
+ * 사이에 이 경로가 하나도 안 바뀌었으면 새 버전을 낼 이유가 없다.
+ * dist 는 src·tsconfig 로 빌드되고, test·README 만 바뀐 커밋은 발행물이 같다.
+ */
+export const PUBLISH_INPUT_PATHS = [
+  'apps/agent-manager/src',
+  'apps/agent-manager/package.json',
+  'apps/agent-manager/tsconfig.json',
+  'apps/agent-manager/scripts/compute-publish-version.mjs',
+  '.github/workflows/publish-agent-manager.yml',
+];
 /** bump 경로에서 계산값이 이미 선점됐을 때 재계산하는 최대 횟수 (동시성 방어).
  *  concurrency group 이 run 을 직렬화하므로 정상 경로에선 0 회지만, 방어적으로 둔다. */
 const MAX_BUMP_ATTEMPTS = 8;
@@ -216,6 +236,24 @@ export function decideVersion({ tagVersionOnHead, latest, latestGitHead, headSha
   return { version: bumpPatch(floor), reason: 'bump' };
 }
 
+/**
+ * 레지스트리 최신 버전을 낸 커밋과 HEAD 의 관계로 "새로 발행할 것이 있는가" 를
+ * 정한다 (순수).
+ *
+ *   - 그 커밋을 이 저장소에서 찾을 수 없다          → publish (비교할 근거가 없다)
+ *   - HEAD 가 그 커밋의 조상이다 (HEAD 가 더 오래됨) → superseded
+ *     늦게 끝난 옛 run 이 최신 발행 위에 옛 코드를 새 버전으로 덮지 않게 한다.
+ *   - 그 커밋이 HEAD 의 조상이 아니다 (이력이 갈림)  → publish
+ *   - 발행물 입력이 바뀌었다                        → publish
+ *   - 그 밖 (HEAD 가 더 새롭고 입력이 그대로)        → unchanged
+ */
+export function decideArtifactChange({ known, headIsAncestorOfPublished, publishedIsAncestorOfHead, inputsChanged }) {
+  if (!known) return 'publish';
+  if (headIsAncestorOfPublished) return 'superseded';
+  if (!publishedIsAncestorOfHead) return 'publish';
+  return inputsChanged ? 'publish' : 'unchanged';
+}
+
 // ─── 임퓨어 CLI (npm/git 호출) ────────────────────────────────────────────
 
 function runCapture(cmd, args) {
@@ -266,6 +304,28 @@ function latestReleasedVersion() {
     .map((tag) => tag.trim().slice(TAG_PREFIX.length))
     .filter((v) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v));
   return versions.sort(compareVersions).pop() || null;
+}
+
+/**
+ * 레지스트리 최신 버전의 gitHead 와 HEAD 의 관계를 git 으로 읽는다.
+ * gitHead 는 레지스트리에서 온 값이라 40자 sha 꼴일 때만 git 에 넘긴다.
+ */
+function relationToPublished(publishedSha, headSha) {
+  if (!/^[0-9a-f]{40}$/.test(String(publishedSha)) || !/^[0-9a-f]{40}$/.test(String(headSha))) {
+    return { known: false };
+  }
+  if (runCapture('git', ['cat-file', '-e', `${publishedSha}^{commit}`]).status !== 0) return { known: false };
+  const isAncestor = (a, b) => runCapture('git', ['merge-base', '--is-ancestor', a, b]).status === 0;
+  const headIsAncestorOfPublished = isAncestor(headSha, publishedSha);
+  const publishedIsAncestorOfHead = isAncestor(publishedSha, headSha);
+  // 저장소 루트 기준 경로다 — 워크플로가 어느 디렉터리에서 부르든 같게 읽는다.
+  const top = runCapture('git', ['rev-parse', '--show-toplevel']);
+  if (top.status !== 0) throw new Error('git 저장소 루트를 찾지 못함 (fail-closed)');
+  const diff = runCapture('git', ['-C', top.stdout.trim(), 'diff', '--quiet', publishedSha, headSha, '--', ...PUBLISH_INPUT_PATHS]);
+  if (diff.status !== 0 && diff.status !== 1) {
+    throw new Error(`발행물 입력 비교 실패 (fail-closed): ${(diff.stderr || '').trim().slice(0, 240)}`);
+  }
+  return { known: true, headIsAncestorOfPublished, publishedIsAncestorOfHead, inputsChanged: diff.status === 1 };
 }
 
 /** 이 스크립트 옆 package.json 의 version (seed floor). */
@@ -355,6 +415,21 @@ export function main() {
       // gitHead 없음/에러는 provenance 복구를 못 할 뿐 치명적이지 않다 → null 로 두고
       // 정상 bump 로 진행 (태그가 없으면 어차피 새 버전을 내는 게 맞다).
       latestGitHead = gh.kind === 'found' ? gh.value : null;
+    }
+
+    // 새로 발행할 것이 있는가. 태그가 HEAD 에 있거나 latest 가 곧 HEAD 면 아래의
+    // 멱등 복구 경로가 판정하므로 여기서는 건드리지 않는다.
+    if (!tagOnHead && latest.kind === 'found' && latestGitHead && latestGitHead !== headSha) {
+      const change = decideArtifactChange(relationToPublished(latestGitHead, headSha));
+      if (change !== 'publish') {
+        emitOutputs({ version: latest.value, action: 'noop', reason: change, head: headSha });
+        console.log(
+          `✅ [compute-publish-version] 발행하지 않음 (${change}) — latest ${latest.value} 는 ` +
+            `${latestGitHead.slice(0, 12)} 에서 발행됐고, HEAD ${headSha.slice(0, 12)} ` +
+            (change === 'superseded' ? '는 그보다 오래된 커밋이다.' : '까지 발행물 입력이 바뀌지 않았다.'),
+        );
+        return 0;
+      }
     }
 
     const { version, reason } = decideVersion({

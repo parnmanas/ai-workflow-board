@@ -14,8 +14,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { parseVersion, compareVersions, bumpPatch, classifyNpmView, classifyPublishGuard, decideVersion } =
-  await import('../scripts/compute-publish-version.mjs');
+const {
+  parseVersion, compareVersions, bumpPatch, classifyNpmView, classifyPublishGuard, decideVersion,
+  decideArtifactChange, PUBLISH_INPUT_PATHS,
+} = await import('../scripts/compute-publish-version.mjs');
 
 // ─── semver ───────────────────────────────────────────────────────────────
 
@@ -294,4 +296,46 @@ test('decideVersion: released tag prevents reusing a version hidden by stale reg
   assert.deepEqual(decideVersion({ ...input, latestGitHead: 'new' }), { version: '1.6.316', reason: 'provenance' });
   assert.throws(() => decideVersion({ ...input, latest: { kind: 'error', detail: 'network' } }), /fail-closed/);
   assert.throws(() => decideVersion({ ...input, latest: { kind: 'not_found' } }), /fail-closed/);
+});
+
+// ─── 발행할 것이 있는가 ───────────────────────────────────────────────────
+//
+// 워크플로가 main 의 모든 push 에서 돌기 때문에, 새 버전을 낼지는 "이 push 가 무엇을
+// 건드렸는가" 가 아니라 "마지막으로 발행한 커밋 이후 발행물 입력이 바뀌었는가" 로 정한다.
+
+test('decideArtifactChange: 마지막 발행 이후 입력이 그대로면 발행하지 않는다', () => {
+  const newer = { known: true, headIsAncestorOfPublished: false, publishedIsAncestorOfHead: true };
+  assert.equal(decideArtifactChange({ ...newer, inputsChanged: false }), 'unchanged');
+  assert.equal(decideArtifactChange({ ...newer, inputsChanged: true }), 'publish');
+});
+
+test('decideArtifactChange: 늦게 끝난 옛 커밋의 run 은 최신 발행을 옛 코드로 덮지 않는다', () => {
+  // HEAD 가 이미 발행된 커밋의 조상이면, 입력이 "달라 보여도" 그것은 과거 쪽 차이다.
+  assert.equal(
+    decideArtifactChange({ known: true, headIsAncestorOfPublished: true, publishedIsAncestorOfHead: false, inputsChanged: true }),
+    'superseded',
+  );
+});
+
+test('decideArtifactChange: 비교할 근거가 없으면 예전처럼 발행 쪽으로 간다', () => {
+  // 발행 커밋을 이 저장소에서 못 찾음(gitHead 없음 · 형식 틀림 · 다른 이력).
+  assert.equal(decideArtifactChange({ known: false }), 'publish');
+  // 이력이 갈려 어느 쪽도 조상이 아님.
+  assert.equal(
+    decideArtifactChange({ known: true, headIsAncestorOfPublished: false, publishedIsAncestorOfHead: false, inputsChanged: false }),
+    'publish',
+  );
+});
+
+test('PUBLISH_INPUT_PATHS: 발행물을 만드는 경로와 발행 절차 자신을 담는다', () => {
+  for (const required of [
+    'apps/agent-manager/src',
+    'apps/agent-manager/package.json',
+    'apps/agent-manager/tsconfig.json',
+    '.github/workflows/publish-agent-manager.yml',
+  ]) {
+    assert.ok(PUBLISH_INPUT_PATHS.includes(required), `${required} 가 발행 입력에서 빠졌다`);
+  }
+  // 테스트만 바뀐 커밋이 새 버전을 내지 않도록, 테스트 디렉터리는 입력이 아니다.
+  assert.ok(!PUBLISH_INPUT_PATHS.some((p) => p.startsWith('apps/agent-manager/test')));
 });

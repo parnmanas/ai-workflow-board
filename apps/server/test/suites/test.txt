@@ -84,6 +84,7 @@ test/chat-workdir-root.test.mjs
 test/ci-branch-coverage-guard.test.mjs
 test/ci-health-monitor-presence.test.mjs
 test/ci-health-monitor.test.mjs
+test/ci-revision-gate.test.mjs
 test/ci-wait-resume-presence.test.mjs
 test/ci-wait-resume.test.mjs
 test/ci-workflow.test.mjs
@@ -106,6 +107,7 @@ test/credentials-scope.test.mjs
 test/cron-coverage-guard.test.mjs
 test/cross-account-holder-name.test.mjs
 test/deploy-branch-audit-guard.test.mjs
+test/deploy-newest-green.test.mjs
 test/drop-workspace-claude-backend-profiles-migration.test.mjs
 test/environment-config-repo-only.test.mjs
 test/event-registry-chat-runtime-profile-wire.test.mjs
