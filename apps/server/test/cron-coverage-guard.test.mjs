@@ -23,7 +23,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CALLED_WORKFLOW,
   CRON_ONLY_JOBS,
+  SCHEDULED_WORKFLOW,
+  calledWorkflows,
+  declaresTrigger,
   jobConditions,
   scheduleCrons,
   skipsSchedule,
@@ -32,13 +36,17 @@ import { deployBranches } from '../../../scripts/audit-ci-branch-coverage.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const CI_YML = path.join(REPO_ROOT, '.github/workflows/ci.yml');
+const SCHEDULED_YML = path.join(REPO_ROOT, '.github/workflows', SCHEDULED_WORKFLOW);
 const readCi = () => fs.readFileSync(CI_YML, 'utf8');
+const readScheduled = () => fs.readFileSync(SCHEDULED_YML, 'utf8');
 
-test('실제 ci.yml 에 schedule cron 이 살아 있다', () => {
-  const crons = scheduleCrons(readCi());
+// cron 은 ci.yml 이 아니라 정기 감사 워크플로에 산다(2026-12-24). ci.yml 에 있으면
+// 기존 의존성의 advisory 가 "CI 실패" 로 그 시각의 최신 커밋에 붙어 알림으로 나간다.
+test('정기 감사 워크플로에 schedule cron 이 살아 있다', () => {
+  const crons = scheduleCrons(readScheduled());
   assert.ok(
     crons.length > 0,
-    'ci.yml 에서 cron 을 읽지 못했다 — 정기 재감사가 사라졌거나 파서가 깨졌다',
+    `${SCHEDULED_WORKFLOW} 에서 cron 을 읽지 못했다 — 정기 재감사가 사라졌거나 파서가 깨졌다`,
   );
   for (const c of crons) {
     assert.match(c, /^\S+ \S+ \S+ \S+ \S+$/, `cron 식 형태가 아니다: ${JSON.stringify(c)}`);
@@ -46,12 +54,38 @@ test('실제 ci.yml 에 schedule cron 이 살아 있다', () => {
 });
 
 test('schedule 트리거를 지우면 파서가 그 부재를 드러낸다 (가드가 FAIL 할 수 있어야 한다)', () => {
-  const stripped = readCi().replace(/^\s{2}schedule:\n\s{4}- cron:.*\n/m, '');
+  const stripped = readScheduled().replace(/^\s{2}schedule:\n(?:\s*#.*\n)*\s{4}- cron:.*\n/m, '');
+  assert.notEqual(stripped, readScheduled(), 'schedule 블록을 지우지 못했다 — 이 테스트가 공허하다');
   assert.deepEqual(
     scheduleCrons(stripped),
     [],
     '제거했는데도 파서가 cron 을 보고한다 — 가드가 절대 FAIL 하지 않는다',
   );
+});
+
+test('정기 감사 워크플로는 ci.yml 을 부르고, ci.yml 은 그 호출을 받는다', () => {
+  assert.deepEqual(calledWorkflows(readScheduled()), [CALLED_WORKFLOW]);
+  assert.equal(declaresTrigger(readCi(), 'workflow_call'), true, 'ci.yml 에 workflow_call 이 없다 — 호출이 실패한다');
+  // 호출이 끊기면 파서가 그것을 드러낸다.
+  assert.deepEqual(calledWorkflows(readScheduled().replace(/^\s{4}uses:.*\n/m, '')), []);
+  assert.equal(declaresTrigger(readCi().replace(/^\s{2}workflow_call:\s*\n/m, ''), 'workflow_call'), false);
+});
+
+test('ci.yml 자신에는 schedule 이 없다 — 정기 감사는 "CI" 라는 이름으로 돌지 않는다', () => {
+  assert.equal(declaresTrigger(readCi(), 'schedule'), false);
+  assert.deepEqual(scheduleCrons(readCi()), []);
+  // 되돌리면(= cron 을 ci.yml 에 다시 넣으면) 파서가 그것을 읽어낸다.
+  const reverted = readCi().replace(/^(\s{2})workflow_call:\s*\n/m, "$1workflow_call:\n$1schedule:\n$1  - cron: '17 4 * * *'\n");
+  assert.equal(declaresTrigger(reverted, 'schedule'), true);
+  assert.deepEqual(scheduleCrons(reverted), ['17 4 * * *']);
+});
+
+test('declaresTrigger 는 on: 블록 안의 키만 본다', () => {
+  const yaml = ['name: X', 'on:', '  push:', '    branches: [main]', '  workflow_call:', 'jobs:', '  schedule:', '    runs-on: x'].join('\n');
+  assert.equal(declaresTrigger(yaml, 'workflow_call'), true);
+  assert.equal(declaresTrigger(yaml, 'push'), true);
+  assert.equal(declaresTrigger(yaml, 'schedule'), false, 'jobs 아래의 같은 이름을 트리거로 읽었다');
+  assert.equal(declaresTrigger('name: X\njobs:\n', 'push'), false);
 });
 
 test('실제 ci.yml 의 잡을 전부 읽어내고, dependency-audit 외에는 schedule 을 스킵한다', () => {

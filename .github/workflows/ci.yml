@@ -35,8 +35,8 @@ on:
       # 그 브랜치가 되살아나 push 되는 날 감사 없이 나가지 않게 하려는 안전망이다.
       #
       # 무거운 잡까지 그 브랜치에서 돌릴 이유는 없다: 같은 커밋이 이미 main 에서 전체
-      # 매트릭스를 통과했고, 배포가 CI 와 병렬로 돌아 게이트 역할을 하지도 못한다.
-      # 그래서 아래 잡들의 `github.ref != 'refs/heads/production.private'` 조건도 같은
+      # 매트릭스를 통과했다(main 의 배포·발행은 그 커밋의 CI 성공을 기다린다 —
+      # scripts/ci-revision-gate.mjs). 그래서 아래 잡들의 `github.ref != 'refs/heads/production.private'` 조건도 같은
       # 안전망으로 남는다 — `npm ci` 조차 하지 않아 수 초에 끝나는 dependency-audit 만
       # 남기면 배포된 트리에 대한 사후 신호로는 충분하다.
       - production.private
@@ -47,24 +47,33 @@ on:
   # advisory 가 새로 나왔는가" 다. 그 둘은 독립적이다: 의존성을 한 줄도 안 건드려도
   # 어제까지 깨끗하던 버전에 오늘 CVE 가 붙는다. 이벤트 구동만 있으면 의존성을
   # 건드리는 다음 push 까지 — 실제로 몇 주가 걸린다 — 그 취약점을 아무도 보지 않고,
-  # 그 사이 배포는 계속 나간다. 지금까지 이 공백은 사람/에이전트가 생각날 때 돌리는
-  # 수동 감사로만 메워졌다(그게 이 항목을 발견한 감사다).
+  # 그 사이 배포는 계속 나간다.
   #
-  # 매일 04:17 UTC(13:17 KST) 에 dependency-audit 만 돌려 그 공백을 닫는다. 무거운
-  # 잡들은 `github.event_name != 'schedule'` 로 스킵된다 — 같은 커밋이 이미 push 에서
-  # 전체 매트릭스를 통과했으므로 매일 다시 태울 이유가 없다(scripts/audit-cron-
-  # coverage.mjs 가 이 두 가지를 가드한다).
+  # 그 공백은 매일 도는 정기 감사가 닫는다. cron 은 **이 파일에 없다** —
+  # scheduled-security-audit.yml 이 cron 을 갖고 이 워크플로를 `workflow_call` 로
+  # 부른다(2026-12-24). 예전에는 여기에 `schedule:` 이 있어서, 기존 의존성에 새로
+  # 공개된 advisory 가 "CI 실패" 라는 이름으로, 그 시각 main 의 최신 커밋에 붙어
+  # 알림으로 나갔다. 받는 쪽은 그 커밋이 CI 를 깨뜨린 것과 구분할 수 없었다. 호출하는
+  # 워크플로가 따로 있으면 그 run 은 그 워크플로의 이름으로 기록되고 알림도 그 이름으로
+  # 나간다.
+  #
+  # 불려 온 워크플로의 `github` 컨텍스트는 호출한 쪽의 것이다. 즉 정기 감사에서
+  # `github.event_name` 은 'schedule' 이다 — 무거운 잡들은 아래의
+  # `github.event_name != 'schedule'` 로 그대로 스킵되고(같은 커밋이 이미 push 에서
+  # 전체 매트릭스를 통과했다), dependency-audit 만 돈다. scripts/audit-cron-coverage.mjs
+  # 가 이 구조(cron 은 호출 워크플로에, 여기는 workflow_call, 무거운 잡은 스킵)를
+  # 가드한다.
   #
   # push · PR 의 취약점 감사는 그 변경이 lockfile 에 들인 버전만 실패시킨다 — 기존 버전에
   # 새로 공개된 advisory 가 무관한 커밋을 red 로 만들던 것을 멈추려고(2026-10-22 ~ 11-02
-  # 에만 네 번). 그래서 그런 advisory 를 **실패로** 잡는 곳은 이 cron 하나다.
+  # 에만 네 번). 그래서 그런 advisory 를 **실패로** 잡는 곳은 정기 감사 하나다. push 에서
+  # 경고로 지나간 advisory 는 해결된 것이 아니다.
   #
   # 주의: GitHub 의 schedule 트리거는 **기본 브랜치에서만** 돈다. 즉 cron 은 main 의
   # lockfile 만 본다 — 배포 브랜치 production.private 는 push 때만 감사된다. 그래서
   # dependency-audit 에 schedule 전용 스텝을 하나 더 뒀다(아래 "배포 브랜치 lockfile
   # 재감사"): cron 이 배포 브랜치 lockfile 도 같이 훑는다.
-  schedule:
-    - cron: '17 4 * * *'
+  workflow_call:
 
   # use_pr=false 보드에선 feature 브랜치를 push 해도 PR 이 생기지 않아 pull_request
   # 트리거가 걸리지 않는다 — CI(windows 축 포함)가 main 랜딩 전엔 한 번도 돌지 않는

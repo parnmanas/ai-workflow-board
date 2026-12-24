@@ -91,7 +91,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -809,6 +809,51 @@ function loadBaseLock(baseArg) {
   return lock;
 }
 
+/**
+ * run 요약(GITHUB_STEP_SUMMARY)에 남길 한 덩어리 — 무엇이 이 변경 탓이고 무엇이 아닌지.
+ *
+ * 알림과 사후 분석이 두 가지를 섞지 않게 하려는 것이다:
+ *   - 이 변경이 들인 취약 버전        → 그 커밋의 회귀. push · PR 을 실패시킨다.
+ *   - 기존 의존성의 미해결 advisory   → 커밋 회귀가 아니다. push 에서는 경고로 지나가지만
+ *     **해결된 것이 아니고**, 정기 감사가 고쳐질 때까지 매일 실패로 잡는다.
+ * 기준이 없는 run(정기 감사 · 로컬)은 변경을 보지 않으므로 전부 뒤쪽이다.
+ *
+ * 첫 줄은 기계가 읽는 한 줄이다(`audit-result: …`). 순수 함수 — 쓰기는 main 이 한다.
+ */
+export function auditSummary({ blocking, preexisting, introduced, level }) {
+  const hasBase = Boolean(introduced);
+  const row = (f) => `- \`${f.name}@${f.installedVersions.join(', ')}\` [${f.severity}] ${f.title}${f.url ? ` — ${f.url}` : ''}`;
+  const introducedCount = hasBase ? blocking.length : 0;
+  const existing = hasBase ? preexisting : blocking;
+  const lines = [
+    `audit-result: mode=${hasBase ? 'change' : 'full'} level=${level} introduced=${introducedCount} existing_unresolved=${existing.length}`,
+    '',
+    '### 의존성 취약점 감사',
+  ];
+  if (hasBase) {
+    lines.push(
+      introducedCount > 0
+        ? `**이 변경이 들인 취약 버전 ${introducedCount}건** — 이 run 을 실패시킨다.`
+        : '이 변경이 들인 취약 버전: 0건.',
+    );
+    lines.push(...blocking.map(row));
+  }
+  if (existing.length > 0) {
+    lines.push(
+      '',
+      hasBase
+        ? `**기존 의존성의 미해결 advisory ${existing.length}건** — 이 변경이 들인 버전이 아니라 이 run 은 실패시키지 않는다. ` +
+          '통과했다고 해결된 것이 아니다: 정기 보안 감사가 고쳐질 때까지 실패로 잡는다.'
+        : `**기존 의존성의 advisory ${existing.length}건 — 커밋 회귀가 아니다.** 이 감사는 변경을 보지 않고 lockfile 전체를 판정한다. ` +
+          'main 에 이미 있던 버전에 advisory 가 공개돼 있고 아직 고쳐지지 않았다. 해당 의존성을 올리면 닫힌다.',
+    );
+    lines.push(...existing.map(row));
+  } else if (!hasBase) {
+    lines.push('', `기존 의존성의 ${level} 이상 advisory: 0건.`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** findings 하나마다 annotation 한 줄 — 로그를 열지 않아도 run 요약에 보인다. */
 function annotate(kind, title, findings) {
   for (const f of findings) {
@@ -862,6 +907,14 @@ async function main() {
   const scope = `패키지 ${packageCount}개 / 버전 ${versionCount}개, 출처 ${source}`;
   const fix = `\`npm audit fix\` 는 금지 — 루트 overrides 를 날린다. 해당 의존성을 직접 올릴 것.`;
 
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    try {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, auditSummary({ blocking, preexisting, introduced, level: opts.level }));
+    } catch (e) {
+      console.log(`run 요약을 쓰지 못했다(판정에는 영향 없음): ${e.message}`);
+    }
+  }
+
   if (preexisting.length > 0) {
     annotate('warning', '기존 의존성의 advisory — 정기 감사가 실패로 잡는다', preexisting);
     console.log(
@@ -872,11 +925,12 @@ async function main() {
   }
 
   if (blocking.length > 0) {
-    annotate('error', introduced ? '이 변경이 들인 취약 버전' : '취약한 의존성', blocking);
+    annotate('error', introduced ? '이 변경이 들인 취약 버전' : '기존 의존성의 advisory (커밋 회귀 아님)', blocking);
     const head = introduced
       ? `이 변경이 들인 버전에 ${opts.level} 이상 취약점 ${blocking.length}건 ` +
         `(들인 버전 ${introduced.versionCount}개 / 전체 ${scope})`
-      : `${opts.level} 이상 취약점 ${blocking.length}건 (${scope})`;
+      : `${opts.level} 이상 취약점 ${blocking.length}건 (${scope}) — 기준 없이 lockfile 전체를 판정한 결과다. ` +
+        '최근 커밋이 만든 실패가 아니라, 이미 있던 버전에 advisory 가 공개돼 있고 아직 고쳐지지 않았다는 뜻이다';
     console.error(`${head}:\n` + formatFindings(blocking) + `\n${fix}`);
     process.exit(1);
   }

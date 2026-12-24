@@ -34,8 +34,8 @@
  * 다시 생겼을 때 커버리지 공백이 조용히 재발하는 걸 막기 위해서다.
  *
  * 주의 — 무거운 테스트 잡까지 배포 브랜치에서 돌릴 필요는 없다. 같은 커밋이 이미
- * main 에서 전체 매트릭스를 통과했고, deploy.yml 이 동일 push 에 병렬로 돌아 CI 가
- * 배포를 막지도 못한다. 그래서 ci.yml 의 무거운 잡들은
+ * main 에서 전체 매트릭스를 통과했다(main 의 배포·발행은 그 커밋의 CI 성공을
+ * 기다린다 — scripts/ci-revision-gate.mjs). 그래서 ci.yml 의 무거운 잡들은
  * `if: github.ref != 'refs/heads/production.private'` 로 스킵되고, `npm ci` 조차 하지
  * 않는 dependency-audit 만 남는다. 이 가드가 보는 것은 "트리거에 있는가" 이지
  * "모든 잡이 도는가" 가 아니다.

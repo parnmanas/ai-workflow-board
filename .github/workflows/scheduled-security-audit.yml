@@ -1,0 +1,44 @@
+# Scheduled security audit — existing dependencies, not a commit regression.
+#
+# 매일 한 번, main 의 lockfile 전체와 발행 트리를 advisory 에 대조한다. 이 run 이
+# 실패한다는 것은 **이미 main 에 있던 의존성 버전**에 advisory 가 공개돼 있고 아직
+# 고쳐지지 않았다는 뜻이다. 그 시각 main 의 최신 커밋이 무언가를 깨뜨렸다는 뜻이
+# 아니다 — 그 커밋은 자기 push 의 CI 로 따로 판정받는다.
+#
+# 그래서 이 감사는 CI 와 **다른 워크플로**다(2026-12-24). 같은 워크플로에 cron 이
+# 있던 동안에는 이 실패가 "CI 실패" 라는 이름으로, 최신 커밋의 sha 를 달고 알림으로
+# 나갔고, 받는 쪽은 커밋이 CI 를 깨뜨린 것과 구분할 수 없었다. 감사 스텝 자체는
+# ci.yml 의 dependency-audit 잡 하나에만 있다 — 여기서는 그 워크플로를 부르기만
+# 한다. 불려 온 쪽의 `github.event_name` 은 'schedule' 이라 무거운 잡은 전부
+# 스킵되고, 감사는 기준 없이 lockfile 전체를 실패 대상으로 판정한다.
+#
+# 이 워크플로의 실패는 배포·발행을 막지 않는다. 배포와 발행은 그 커밋의 push CI
+# 성공만 본다(scripts/ci-revision-gate.mjs — schedule run 은 근거로 세지 않는다).
+# 고치는 방법은 advisory 가 걸린 의존성을 올리는 것이고, 그 수정 커밋이 push CI 를
+# 통과한 뒤 다음 정기 감사가 초록으로 돌아온다.
+#
+# 수동 실행(workflow_dispatch)은 두지 않는다: 불려 온 ci.yml 이 그 이벤트를 보통의
+# 수동 CI 로 읽어 전체 매트릭스를 돌리고, 감사는 기준 대비 판정으로 바뀐다. 전체
+# 판정을 바로 보려면 로컬에서 돌린다:
+#   node scripts/audit-lockfile-advisories.mjs --audit-level=moderate
+#
+# cron 과 호출 관계는 scripts/audit-cron-coverage.mjs 가 가드한다.
+
+name: Scheduled security audit (existing dependencies)
+
+on:
+  schedule:
+    # 매일 04:17 UTC(13:17 KST). GitHub 의 schedule 은 늦게 돌 수 있다.
+    - cron: '17 4 * * *'
+
+# 불려 온 워크플로의 잡은 여기서 허용한 범위를 넘을 수 없다. dependency-audit 은
+# contents:read 와, 마지막 배포 sha 를 실행 이력에서 읽는 actions:read 를 쓴다.
+# 쓰기 스코프는 없다.
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audit:
+    name: existing dependency advisories
+    uses: ./.github/workflows/ci.yml

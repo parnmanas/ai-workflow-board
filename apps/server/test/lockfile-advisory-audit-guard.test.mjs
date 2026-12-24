@@ -49,6 +49,7 @@ import {
   githubReportFor,
   atOrAboveLevel,
   auditLockfile,
+  auditSummary,
   bulkPayload,
   collectFindings,
   fetchAdvisories,
@@ -840,6 +841,49 @@ test('--base 는 github-event 나 git ref 를 받고, 비었거나 옵션처럼 
   assert.equal(parseArgs(['--base=origin/main']).base, 'origin/main');
   assert.throws(() => parseArgs(['--base=']), /--base 값이 올바르지 않다/);
   assert.throws(() => parseArgs(['--base=--upload-pack=x']), /--base 값이 올바르지 않다/);
+});
+
+// 알림과 분석이 "이 커밋의 회귀" 와 "기존 의존성의 advisory" 를 섞지 않도록, run 요약이
+// 둘을 따로 세고 첫 줄에 기계가 읽는 결과를 남긴다.
+const summaryFinding = (name, version, severity = 'high') => ({
+  name, severity, title: `${name} problem`, url: `https://example.test/${name}`, installedVersions: [version], vulnerableVersions: '<9',
+});
+
+test('auditSummary — push 에서 경고로 지나간 기존 advisory 는 "해결된 것이 아니다" 로 남는다', () => {
+  const text = auditSummary({
+    blocking: [],
+    preexisting: [summaryFinding('old-dep', '3.2.2'), summaryFinding('old-dep', '3.2.2', 'moderate')],
+    introduced: { versionCount: 0, findings: [] },
+    level: 'moderate',
+  });
+  assert.match(text.split('\n')[0], /^audit-result: mode=change level=moderate introduced=0 existing_unresolved=2$/);
+  assert.match(text, /이 변경이 들인 취약 버전: 0건/);
+  assert.match(text, /기존 의존성의 미해결 advisory 2건/);
+  assert.match(text, /해결된 것이 아니다/);
+  assert.match(text, /`old-dep@3\.2\.2` \[high\]/);
+});
+
+test('auditSummary — 이 변경이 들인 취약 버전은 기존 것과 따로 센다', () => {
+  const text = auditSummary({
+    blocking: [summaryFinding('new-dep', '1.0.0')],
+    preexisting: [summaryFinding('old-dep', '3.2.2')],
+    introduced: { versionCount: 1, findings: [summaryFinding('new-dep', '1.0.0')] },
+    level: 'moderate',
+  });
+  assert.match(text.split('\n')[0], /introduced=1 existing_unresolved=1$/);
+  assert.ok(text.indexOf('new-dep') < text.indexOf('기존 의존성의 미해결 advisory'), '들인 것이 기존 것 목록에 섞였다');
+  assert.ok(text.indexOf('old-dep') > text.indexOf('기존 의존성의 미해결 advisory'));
+});
+
+test('auditSummary — 기준 없는 run(정기 감사)의 실패는 커밋 회귀가 아니라고 적는다', () => {
+  const text = auditSummary({ blocking: [summaryFinding('old-dep', '3.2.2')], preexisting: [], introduced: null, level: 'moderate' });
+  assert.match(text.split('\n')[0], /^audit-result: mode=full level=moderate introduced=0 existing_unresolved=1$/);
+  assert.match(text, /커밋 회귀가 아니다/);
+  assert.doesNotMatch(text, /이 변경이 들인/);
+
+  const clean = auditSummary({ blocking: [], preexisting: [], introduced: null, level: 'moderate' });
+  assert.match(clean.split('\n')[0], /existing_unresolved=0$/);
+  assert.match(clean, /0건/);
 });
 
 test('workflowCommand 는 Actions 안에서만 찍고 메시지·제목을 이스케이프한다', () => {
