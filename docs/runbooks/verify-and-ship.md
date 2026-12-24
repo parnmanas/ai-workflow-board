@@ -31,6 +31,7 @@
 | `apps/server/` 소스 | `server-guards` · `server-tests`(전체) · `server-browser` · `server-postgres` |
 | `apps/agent-manager/` 소스 | `manager-tests`(전체) · `manager-other-os` |
 | 워크플로 · `scripts/` · `package*.json` 등 | `repo-guards` · `release-scripts` · `server-guards`, 의존성 파일이면 `advisories` |
+| `package-lock.json` 에서 **설치되는 패키지 버전** | 그 패키지를 (몇 단계를 거치든) 설치하는 워크스페이스의 전체 스위트와 브라우저 검사. 서버만 쓰는 패키지를 올렸다면 서버 쪽만 돈다. |
 | 어느 워크스페이스의 **테스트 파일만** | 그 파일들만(전체 스위트 대신) |
 | 다른 영역 | 각 워크스페이스에서 **바뀐 영역을 읽는 테스트 파일** — 예: 클라이언트 로케일을 읽는 서버 가드, `scripts/` 를 읽는 서버 테스트, 바뀐 문서를 읽는 테스트 |
 
@@ -42,6 +43,12 @@ Windows 축(`manager-other-os`), 스크래치 PostgreSQL 이 없을 때의 `serv
 
 - PostgreSQL: 테스트가 덮어써도 되는 DB 의 주소를 `PREFLIGHT_PG_URL` 로 준다(예: `postgres://user:pass@db.example.test:5432/awb_scratch`). 운영 DB 를 주지 않는다.
 - 브라우저: `npx playwright install chromium`.
+
+**Node 버전도 조건이다.** CI 는 `ci.yml` 의 `node-version`(지금은 22)으로 돈다. 이 호스트의 Node 가 다르면 preflight 가 계획과 결과에 그 사실을 적는다. 여기서 통과해도 CI 의 Node 에서만 깨지는 일이 있었다(브라우저 잡에서 두 번, 둘 다 모듈 로딩). 의존성이나 모듈 로딩을 건드렸다면 CI 버전의 Node 를 `PATH` 맨 앞에 두고 한 번 더 돌린다.
+
+```bash
+PATH=/opt/node-22/bin:$PATH npm run preflight   # 경로는 예시
+```
 
 ### 실행 환경
 

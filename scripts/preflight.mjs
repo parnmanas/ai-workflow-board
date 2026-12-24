@@ -116,6 +116,65 @@ const WORKSPACES = {
 
 const step = (cmd, args, cwd = '.', extra = {}) => ({ cmd, args, cwd, ...extra });
 
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+
+/** Lockfile paths of everything a workspace installs, found the way Node resolves it. */
+function installedClosure(packages, dir) {
+  const seen = new Set();
+  const queue = [dir];
+  const resolve = (from, name) => {
+    let base = from;
+    for (;;) {
+      const candidate = `${base ? `${base}/` : ''}node_modules/${name}`;
+      if (packages[candidate]) return packages[candidate].link ? packages[candidate].resolved : candidate;
+      if (!base) return null;
+      const at = base.lastIndexOf('node_modules/');
+      base = at === -1 ? '' : base.slice(0, at).replace(/\/$/, '');
+    }
+  };
+  while (queue.length) {
+    const from = queue.pop();
+    const entry = packages[from];
+    if (!entry) continue;
+    for (const field of DEP_FIELDS) {
+      for (const name of Object.keys(entry[field] || {})) {
+        const found = resolve(from, name);
+        if (found && !seen.has(found)) {
+          seen.add(found);
+          queue.push(found);
+        }
+      }
+    }
+  }
+  return seen;
+}
+
+/**
+ * Workspaces whose installed dependency tree differs between two lockfiles
+ * (pure). A bumped or added package can break any workspace that installs it,
+ * however deep, without one line of that workspace changing — so those
+ * workspaces run their whole suite. A lockfile that cannot be read counts as
+ * "everything changed".
+ */
+export function workspacesWithChangedDeps(before, after) {
+  const everything = Object.keys(WORKSPACES);
+  const a = before?.packages;
+  const b = after?.packages;
+  if (!a || !b) return everything;
+  const changed = new Set();
+  for (const path of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!path.includes('node_modules/')) continue;
+    const x = a[path];
+    const y = b[path];
+    if (!x || !y || x.version !== y.version || x.resolved !== y.resolved || x.integrity !== y.integrity) changed.add(path);
+  }
+  if (changed.size === 0) return [];
+  return everything.filter((workspace) => {
+    const { dir } = WORKSPACES[workspace];
+    return [...installedClosure(a, dir), ...installedClosure(b, dir)].some((path) => changed.has(path));
+  });
+}
+
 /**
  * The client's static guards: the `*-guard.test.mjs` files its `pretest` runs
  * (test registration, jsdom nodes in asserts, …). They scan files and finish in
@@ -211,12 +270,15 @@ export function crossTestFiles(workspace, changed, { root = ROOT, read = (file) 
  * files through `cross`).
  *
  * `caps`: { browser, postgres, platform }.
- * Returns checks: { id, title, tier, areas, steps?, unavailable?, variant?, files? }.
+ * `depsChanged`: workspaces whose installed dependencies changed
+ *   (workspacesWithChangedDeps) — planned as if their source had changed.
+ * Returns checks: { id, title, tier, areas, steps?, unavailable?, variant?, files?, deps? }.
  *   tier 'guard' — seconds, run on every push by the hook
  *   tier 'full'  — a suite; needs a recorded pass for the pushed contents
  *   variant 'cross' — not the whole suite: only `files`, the tests this change
  *     can affect (its own changed test files, and tests that read the changed
  *     files of other areas)
+ *   deps — the recorded pass also depends on the dependency files
  * `unavailable` (a reason) means: cannot run on this machine, CI judges it.
  */
 export function planChecks(changed, {
@@ -224,13 +286,18 @@ export function planChecks(changed, {
   cross = (workspace) => crossTestFiles(workspace, changed),
   ownTests = (workspace) => ownTestFiles(workspace, changed),
   guardFiles = () => clientGuardFiles(),
+  depsChanged = [],
 } = {}) {
   if (all) {
     cross = () => [];
     ownTests = () => null;
   }
   const areas = all ? Object.keys(AREAS) : areasOfAll(changed);
-  const has = (area) => areas.includes(area);
+  // A workspace whose installed dependencies changed is treated like one whose
+  // source changed: whole suite, and its recorded pass depends on the lockfile.
+  const depAreas = depsChanged.map((workspace) => WORKSPACES[workspace].area);
+  const has = (area) => areas.includes(area) || depAreas.includes(area);
+  const viaDeps = (workspace) => depsChanged.includes(workspace);
   const checks = [];
   const add = (check) => checks.push(check);
   const otherOs = caps.platform === 'win32' ? 'Linux' : 'Windows';
@@ -257,11 +324,12 @@ export function planChecks(changed, {
   // Per workspace: the whole suite when its source changed; when only its test
   // files changed, or only other areas did, the test files that can be affected.
   const subset = (workspace) => {
-    const own = has(WORKSPACES[workspace].area) ? ownTests(workspace) : [];
+    if (viaDeps(workspace)) return null;
+    const own = areas.includes(WORKSPACES[workspace].area) ? ownTests(workspace) : [];
     if (own === null) return null;
     return [...new Set([...own, ...cross(workspace)])].sort();
   };
-  const sourceChanged = (workspace) => has(WORKSPACES[workspace].area) && ownTests(workspace) === null;
+  const sourceChanged = (workspace) => viaDeps(workspace) || (areas.includes(WORKSPACES[workspace].area) && ownTests(workspace) === null);
 
   // client
   if (has('client')) {
@@ -276,7 +344,7 @@ export function planChecks(changed, {
   }
   const clientFiles = subset('client');
   if (clientFiles === null) {
-    add({ id: 'client-tests', title: 'client unit + interaction tests', tier: 'full', areas: ['client'], steps: [step('npm', ['test', '-w', 'client'])] });
+    add({ id: 'client-tests', title: 'client unit + interaction tests', tier: 'full', areas: ['client'], deps: viaDeps('client'), steps: [step('npm', ['test', '-w', 'client'])] });
   } else if (clientFiles.length) {
     add({
       id: 'client-tests', title: `client tests this change can affect (${clientFiles.length})`, tier: 'full', variant: 'cross', files: clientFiles, areas,
@@ -284,10 +352,10 @@ export function planChecks(changed, {
     });
   }
   const noBrowser = caps.browser ? '' : 'no Playwright Chromium on this machine (npx playwright install chromium)';
-  const browserInput = all || changed.some((path) => BROWSER_INPUT.test(path));
+  const browserInput = all || viaDeps('client') || changed.some((path) => BROWSER_INPUT.test(path));
   if (browserInput) {
     add({
-      id: 'client-browser', title: 'browser tests of the work pages', tier: 'full', areas: ['client'], heavy: true,
+      id: 'client-browser', title: 'browser tests of the work pages', tier: 'full', areas: ['client'], heavy: true, deps: viaDeps('client'),
       unavailable: noBrowser,
       steps: [step('npm', ['run', 'test:e2e:responsive', '-w', 'client'])],
     });
@@ -297,6 +365,7 @@ export function planChecks(changed, {
   if (browserInput || sourceChanged('server')) {
     add({
       id: 'server-browser', title: 'browser test against the real server (ontology graph)', tier: 'full', areas: ['client', 'server'], heavy: true,
+      deps: viaDeps('client') || viaDeps('server'),
       unavailable: noBrowser,
       steps: [step('npm', ['run', 'build', '-w', 'server']), step('npm', ['run', 'test:e2e:ontology', '-w', 'client'])],
     });
@@ -306,7 +375,7 @@ export function planChecks(changed, {
   const managerFiles = subset('manager');
   if (managerFiles === null) {
     add({
-      id: 'manager-tests', title: 'agent-manager tests', tier: 'full', areas: ['manager'], heavy: true,
+      id: 'manager-tests', title: 'agent-manager tests', tier: 'full', areas: ['manager'], heavy: true, deps: viaDeps('manager'),
       steps: [
         step('npm', ['run', 'build'], 'apps/agent-manager'),
         step('node', ['--test', '--test-force-exit', 'test/*.test.mjs'], 'apps/agent-manager'),
@@ -337,7 +406,7 @@ export function planChecks(changed, {
   }
   const serverFiles = subset('server');
   if (serverFiles === null) {
-    add({ id: 'server-tests', title: 'server full test suite (sqlite)', tier: 'full', areas: ['server'], heavy: true, steps: [step('npm', ['test'], 'apps/server')] });
+    add({ id: 'server-tests', title: 'server full test suite (sqlite)', tier: 'full', areas: ['server'], heavy: true, deps: viaDeps('server'), steps: [step('npm', ['test'], 'apps/server')] });
   } else if (serverFiles.length) {
     add({
       id: 'server-tests', title: `server tests this change can affect (${serverFiles.length})`, tier: 'full', variant: 'cross', files: serverFiles, heavy: true, areas,
@@ -346,7 +415,7 @@ export function planChecks(changed, {
   }
   if (has('server')) {
     add({
-      id: 'server-postgres', title: 'server contract flows on PostgreSQL', tier: 'full', areas: ['server'], heavy: true,
+      id: 'server-postgres', title: 'server contract flows on PostgreSQL', tier: 'full', areas: ['server'], heavy: true, deps: viaDeps('server'),
       unavailable: caps.postgres ? '' : 'no scratch PostgreSQL (set PREFLIGHT_PG_URL to a database the tests may overwrite)',
       steps: [step('npm', ['run', 'build', '-w', 'server']), step('npm', ['run', 'test:qa:pg'], 'apps/server', { postgres: true })],
     });
@@ -358,7 +427,7 @@ export function planChecks(changed, {
 
 /** Changed paths a check's result depends on. */
 export function relevantPaths(check, changed) {
-  return changed.filter((path) => areasOf(path).some((area) => check.areas.includes(area)));
+  return changed.filter((path) => areasOf(path).some((area) => check.areas.includes(area)) || (check.deps && DEPENDENCY_FILE.test(path)));
 }
 
 /**
@@ -473,6 +542,21 @@ function commitBlobs(sha, paths, root = ROOT) {
     if (match) out[match[2]] = match[1];
   }
   return out;
+}
+
+const LOCKFILE = 'package-lock.json';
+
+/** Which workspaces a lockfile change reaches; `[]` when the lockfile is not among the changed paths. */
+function dependencyReach(paths, loadBefore, loadAfter) {
+  if (!paths.includes(LOCKFILE)) return [];
+  const parse = (load) => {
+    try {
+      return JSON.parse(load());
+    } catch {
+      return null;
+    }
+  };
+  return workspacesWithChangedDeps(parse(loadBefore), parse(loadAfter));
 }
 
 function readStamps(root = ROOT) {
@@ -725,6 +809,27 @@ async function runPlan(checks, { changed, blobs, quiet, record = true }) {
   return results;
 }
 
+/**
+ * CI's Node major, and what to say when this host runs another one. A check
+ * that passes here can still fail there: twice the browser job broke on Node 22
+ * only, on module loading that Node 24 handles. Null when they match.
+ */
+export function nodeVersionNote(workflow, hostVersion = process.versions.node) {
+  const majors = [...new Set([...workflow.matchAll(/^\s*node-version:\s*['"]?(\d+)/gm)].map((match) => match[1]))];
+  const host = hostVersion.split('.')[0];
+  if (!majors.length || majors.includes(host)) return null;
+  return `Node: these checks run on v${hostVersion} here; CI runs Node ${majors.join(' and ')}. `
+    + `To run them on CI's version, put a Node ${majors[0]} first in PATH and run preflight again.`;
+}
+
+function ciNodeNote() {
+  try {
+    return nodeVersionNote(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 function summarize(results) {
   const failed = results.filter((r) => r.passed === false);
   const passed = results.filter((r) => r.passed === true);
@@ -737,13 +842,16 @@ function summarize(results) {
     console.log('\n  The "CI only" checks did not run here. After the push, wait for the verdict on that exact commit:');
     console.log('    npm run preflight -- ci');
   }
+  const nodeNote = passed.length ? ciNodeNote() : null;
+  if (nodeNote) console.log(`\n  ${nodeNote}`);
   if (failed.length) console.log(`\n  ${failed.length} check(s) failed. Nothing above is a pass until they are fixed and this is run again.`);
   else if (passed.length) console.log('\n  Everything that can run here passed. CI on the pushed commit is still the verdict that deploys and publishes wait for.');
   return failed.length === 0 ? 0 : 1;
 }
 
-function describePlan(checks, changed, areas, uncommitted) {
+function describePlan(checks, changed, areas, uncommitted, depsChanged = []) {
   console.log(`changed files: ${changed.length}  (areas: ${areas.join(', ') || 'none'})`);
+  if (depsChanged.length) console.log(`installed dependencies changed for: ${depsChanged.join(', ')} — their whole suites run`);
   for (const path of changed.slice(0, 12)) console.log(`  ${path}`);
   if (changed.length > 12) console.log(`  … ${changed.length - 12} more`);
   if (uncommitted.length) {
@@ -756,19 +864,26 @@ function describePlan(checks, changed, areas, uncommitted) {
     console.log(`  ${check.id.padEnd(18)} ${check.title}  [${where}]`);
   }
   if (!checks.length) console.log('  (nothing to run)');
+  const nodeNote = checks.some((check) => !check.unavailable) ? ciNodeNote() : null;
+  if (nodeNote) console.log(`\n${nodeNote}`);
 }
 
 // ─── modes ───────────────────────────────────────────────────────────────
 
 async function modeRun(options) {
   const caps = detectCapabilities();
-  const { paths, uncommitted } = options.all ? { paths: [], uncommitted: [] } : workingChanges({ committedOnly: options.committed });
-  let checks = planChecks(paths, { caps, all: options.all });
+  const { base, paths, uncommitted } = options.all ? { base: '', paths: [], uncommitted: [] } : workingChanges({ committedOnly: options.committed });
+  const depsChanged = dependencyReach(
+    paths,
+    () => git(['show', `${base}:${LOCKFILE}`]).out,
+    () => (options.committed ? git(['show', `HEAD:${LOCKFILE}`]).out : readFileSync(join(ROOT, LOCKFILE), 'utf8')),
+  );
+  let checks = planChecks(paths, { caps, all: options.all, depsChanged });
   if (options.only) checks = checks.filter((check) => options.only.includes(check.id));
   if (options.skip) checks = checks.filter((check) => !options.skip.includes(check.id));
   // The full client suite runs its guards first; do not run them twice.
   if (checks.some((check) => check.id === 'client-tests' && check.variant !== 'cross')) checks = checks.filter((check) => check.id !== 'client-guards');
-  describePlan(checks, paths, options.all ? Object.keys(AREAS) : areasOfAll(paths), uncommitted);
+  describePlan(checks, paths, options.all ? Object.keys(AREAS) : areasOfAll(paths), uncommitted, depsChanged);
   if (options.list) return 0;
   if (!checks.length) {
     console.log('\nNothing changed against origin/main, so there is nothing to check.');
@@ -803,8 +918,14 @@ async function modeHook(stdinText) {
     // of exactly what is checked out is the normal case.
     const listed = git(['ls-tree', '-r', '--name-only', push.localSha, '--', ...Object.values(WORKSPACES).map((workspace) => `${workspace.dir}/test`)]);
     const inPush = new Set(listed.out.split('\n'));
+    const depsChanged = dependencyReach(
+      changed,
+      () => git(['show', `${base}:${LOCKFILE}`]).out,
+      () => git(['show', `${push.localSha}:${LOCKFILE}`]).out,
+    );
     const checks = planChecks(changed, {
       caps,
+      depsChanged,
       cross: (workspace) => crossTestFiles(workspace, changed, { only: (file) => inPush.has(file) }),
       ownTests: (workspace) => ownTestFiles(workspace, changed, { exists: (file) => inPush.has(file) }),
     });

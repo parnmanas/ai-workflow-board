@@ -25,6 +25,8 @@ import {
   crossTestFiles,
   ownTestFiles,
   clientGuardFiles,
+  nodeVersionNote,
+  workspacesWithChangedDeps,
   lockHolderAlive,
   evaluatePush,
   extractFailures,
@@ -182,6 +184,74 @@ test('a change to test files only runs those files and the readers of other area
   assert.ok(!ids(checks).includes('server-browser'), 'a test file cannot change what the server build serves');
   assert.ok(ids(checks).includes('server-guards'), 'registration is still checked');
   assert.ok(ids(checks).includes('server-postgres'), 'a changed flow test may behave differently on PostgreSQL');
+});
+
+// ─── dependency changes ──────────────────────────────────────────────────
+
+const lock = (extra = {}) => ({
+  packages: {
+    '': { devDependencies: { turbo: '^2' }, workspaces: ['apps/*'] },
+    'apps/server': { dependencies: { mailer: '^1' }, devDependencies: { shared: '^1' } },
+    'apps/client': { dependencies: { ui: '^1', shared: '^1' } },
+    'apps/agent-manager': { dependencies: { cli: '^1' } },
+    'node_modules/turbo': { version: '2.0.0', integrity: 'sha-turbo' },
+    'node_modules/mailer': { version: '1.0.0', integrity: 'sha-mailer', dependencies: { parser: '^1' } },
+    'node_modules/parser': { version: '1.0.0', integrity: 'sha-parser', dependencies: { deep: '^3' } },
+    'node_modules/deep': { version: '3.2.2', integrity: 'sha-deep3' },
+    'node_modules/ui': { version: '1.0.0', integrity: 'sha-ui', dependencies: { deep: '^9' } },
+    'node_modules/ui/node_modules/deep': { version: '9.0.0', integrity: 'sha-deep9' },
+    'node_modules/shared': { version: '1.0.0', integrity: 'sha-shared' },
+    'node_modules/cli': { version: '1.0.0', integrity: 'sha-cli' },
+    ...extra,
+  },
+});
+
+test('a dependency bump reaches exactly the workspaces that install it, however deep', () => {
+  const before = lock();
+  // three levels below the server; the client has its own nested copy of another major
+  assert.deepEqual(workspacesWithChangedDeps(before, lock({ 'node_modules/deep': { version: '4.1.2', integrity: 'sha-deep4' } })), ['server']);
+  assert.deepEqual(workspacesWithChangedDeps(before, lock({ 'node_modules/ui/node_modules/deep': { version: '9.0.1', integrity: 'sha-deep901' } })), ['client']);
+  assert.deepEqual(workspacesWithChangedDeps(before, lock({ 'node_modules/shared': { version: '1.0.1', integrity: 'sha-shared101' } })), ['client', 'server']);
+  assert.deepEqual(workspacesWithChangedDeps(before, lock({ 'node_modules/turbo': { version: '2.0.1', integrity: 'sha-turbo201' } })), [], 'a root-only tool reaches no workspace suite');
+  assert.deepEqual(workspacesWithChangedDeps(before, before), []);
+
+  // a package that appears nested under the one that was bumped
+  const added = lock({
+    'node_modules/deep': { version: '4.1.2', integrity: 'sha-deep4', dependencies: { handler: '^6' } },
+    'node_modules/deep/node_modules/handler': { version: '6.0.1', integrity: 'sha-handler6' },
+  });
+  assert.deepEqual(workspacesWithChangedDeps(before, added), ['server']);
+  // and one that disappears
+  const removed = lock();
+  delete removed.packages['node_modules/cli'];
+  assert.deepEqual(workspacesWithChangedDeps(before, removed), ['manager']);
+  // same version, different tarball: still a change
+  assert.deepEqual(workspacesWithChangedDeps(before, lock({ 'node_modules/cli': { version: '1.0.0', integrity: 'sha-other' } })), ['manager']);
+  // a lockfile that cannot be read proves nothing
+  assert.deepEqual(workspacesWithChangedDeps(null, before), ['client', 'manager', 'server']);
+  assert.deepEqual(workspacesWithChangedDeps(before, {}), ['client', 'manager', 'server']);
+});
+
+test('a workspace whose dependencies changed runs its whole suite, and that pass is tied to the lockfile', () => {
+  const changed = ['package.json', 'package-lock.json'];
+  const untouched = planChecks(changed, { caps: CAPS, cross: noCross });
+  assert.ok(!ids(untouched).includes('server-tests'), 'without the reach, only the readers of the lockfile would run');
+
+  const checks = planChecks(changed, { caps: CAPS, cross: () => ['test/reader.test.mjs'], depsChanged: ['server'] });
+  const server = checks.find((check) => check.id === 'server-tests');
+  assert.equal(server.variant, undefined, 'the whole suite, not a subset');
+  assert.deepEqual(server.steps.map((step) => [step.cmd, ...step.args].join(' ')), ['npm test']);
+  assert.ok(ids(checks).includes('server-browser'));
+  assert.ok(ids(checks).includes('server-postgres'));
+  assert.equal(checks.find((check) => check.id === 'client-tests').variant, 'cross', 'the client only runs what reads the changed files');
+  assert.ok(!ids(checks).includes('client-browser'));
+  assert.deepEqual(relevantPaths(server, changed), changed, 'a later lockfile edit must invalidate the recorded pass');
+  assert.deepEqual(relevantPaths({ id: 'server-tests', areas: ['server'] }, changed), [], 'a plain source-change pass does not depend on it');
+
+  const client = planChecks(changed, { caps: CAPS, cross: noCross, depsChanged: ['client'] });
+  assert.deepEqual(ids(client).filter((id) => id.startsWith('client') || id === 'server-browser'), ['client-guards', 'client-tests', 'client-browser', 'server-browser']);
+  const manager = planChecks(changed, { caps: CAPS, cross: noCross, depsChanged: ['manager'] });
+  assert.ok(ids(manager).includes('manager-tests') && ids(manager).includes('manager-other-os'));
 });
 
 test('clientGuardFiles reads the guard files out of the client pretest; none means run all of pretest', (t) => {
@@ -426,4 +496,15 @@ test('.githooks/pre-push exists, is executable, runs the hook mode and keeps a p
   assert.match(text, /scripts\/preflight\.mjs" --hook/);
   assert.match(text, /hooks\/pre-push/);
   if (process.platform !== 'win32') assert.ok((fs.statSync(file).mode & 0o111) !== 0, '.githooks/pre-push lost its executable bit');
+});
+
+test('a host on another Node major than CI is told so, and how to run on CI\'s version', () => {
+  const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const ciMajors = [...new Set([...workflow.matchAll(/^\s*node-version:\s*['"]?(\d+)/gm)].map((match) => match[1]))];
+  assert.equal(ciMajors.length, 1, `ci.yml jobs run on Node ${ciMajors.join(', ')} — the note names one version to switch to`);
+  assert.equal(nodeVersionNote(workflow, `${ciMajors[0]}.9.1`), null);
+  const note = nodeVersionNote(workflow, `${Number(ciMajors[0]) + 2}.14.1`);
+  assert.match(note, new RegExp(`CI runs Node ${ciMajors[0]}\\.`));
+  assert.match(note, new RegExp(`put a Node ${ciMajors[0]} first in PATH`));
+  assert.equal(nodeVersionNote('jobs: {}', '24.0.0'), null, 'a workflow that names no version gives nothing to compare');
 });
