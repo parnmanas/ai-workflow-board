@@ -21,8 +21,16 @@
 > **구조적으로** 사라졌다 — 예전의 `check-version-bump.mjs` preflight/CI 잡은 그래서 제거됐다.
 
 > **npm publish 는 자동이고, 릴리스 태그·버전을 손으로 밀지 마라.** 변경이 `main`
-> 에 랜딩하는 게 릴리스 트리거다(트리거는 version diff 가 아니라 agent-manager
-> 산출물/publish 기계 변경 — `paths` 필터). 계산된 버전은 main 에 **되커밋하지
+> 에 랜딩하고 **그 커밋의 CI 가 통과하는 것**이 릴리스 트리거다. 워크플로는 main 의
+> 모든 push 에서 시작해, 마지막 발행 커밋 이후 발행 입력(agent-manager 산출물/publish
+> 기계 — `compute-publish-version.mjs` 의 `PUBLISH_INPUT_PATHS`)이 바뀌었는지 본다.
+> 안 바뀌었으면 아무것도 하지 않는다. 바뀌었으면 `scripts/ci-revision-gate.mjs` 로 그
+> 커밋의 CI 를 기다리고, 성공했을 때만 빌드·발행한다. CI 가 실패하면 발행하지 않고
+> 요약에 "NOT published" 로 적는다 — 그 변경은 CI 가 통과하는 다음 커밋이 발행한다
+> (`paths` 필터를 없앤 이유다: 고친 커밋이 매니저 파일을 건드리지 않아도 발행이 따라온다).
+> 그래서 **push 만으로 발행됐다고 보고하지 않는다** — 워크플로 요약이나
+> `npm view awb-agent-manager version` 으로 확인한다. [검증과 출하](verify-and-ship.md).
+> 계산된 버전은 main 에 **되커밋하지
 > 않고** 태그/tarball 에만 담으므로 봇 push→재트리거 루프가 없다. 두 전제는
 > Parn/infra 쪽: npm 인증이 구성돼 있어야 하고, 변경이 실제로 `main` 에 닿아야 한다
 > (bc306b8d 의 1.0.0-stuck 은 트리거 자체가 없던 경우). 인증은 npmjs.com 패키지 설정의

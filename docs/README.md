@@ -86,6 +86,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Runtime plugin guide](agent-runtime-plugin-guide.md) | Adapter/plugin boundaries and CLI module registration. |
 | [Runtime inventory](architecture/agent-runtime-inventory.md) | Runtime-refactor baseline and preserved execution paths; source counts are dated measurements. |
 | [Account migration](runbooks/account-ownership-migration.md) | Pre-sync preparation, upgrade, preservation, and backup-based rollback. |
+| [Verify and ship](runbooks/verify-and-ship.md) | The pre-push preflight, the per-commit CI verdict, and how deploys and publishes wait for it; scheduled security audit vs. commit failures. |
 | [Manager release](runbooks/agent-manager-release.md) | Coordinated wire changes and automatically computed npm releases. |
 | [CLI wiring](runbooks/cli-module-wiring.md) | Adding a CLI without duplicating runtime knowledge. |
 | [MCP wiring](runbooks/mcp-tool-wiring.md) | Registration, authorization, ownership, and tool classification. |

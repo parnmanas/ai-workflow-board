@@ -399,6 +399,7 @@ database/              Local SQLite files (generated at runtime)
 | `npm run build` | Build client, server, and manager through Turbo. |
 | `npm start` | Start the already-built server; does not build automatically. |
 | `npm run mcp` / `npm run mcp:http` | Standalone MCP over stdio / HTTP. |
+| `npm run preflight` | Before a push: run the CI guards and tests the change can reach; `npm run preflight -- ci` waits for the pushed commit's CI verdict. See [verify and ship](docs/runbooks/verify-and-ship.md). |
 | `npm test -w server` | Build and run registered server test suites. |
 | `npm test -w client` | Run client logic and DOM interaction tests. |
 | `npm run test:e2e:responsive -w client` | Check work pages, dialogs, session input, and viewport changes in Chromium. |

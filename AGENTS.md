@@ -15,6 +15,10 @@ AWB의 기본 작업 화면은 Runtime Host의 네이티브 CLI 세션이다. �
 
 저장소 루트에서 `npm run build`로 전체를 빌드한다. 테스트는 변경한 워크스페이스에 맞춰 `npm test -w server`, `npm test -w client`, `npm test -w awb-agent-manager`로 실행한다. 설치·개발 서버·브라우저 테스트 명령은 [개발 가이드](README.md#development)에 있다.
 
+변경을 끝내기 전에 `npm run preflight`를 실행한다. 바뀐 파일을 보고 CI와 같은 가드·테스트를 고르며, 다른 워크스페이스에서 그 파일을 읽는 테스트도 함께 돌린다. 여기서 돌릴 수 없는 검사(Windows, PostgreSQL, 브라우저)는 이름을 적어 알려 주고 통과로 치지 않는다. pre-push 훅이 가드를 다시 실행하고 push 내용에 대한 통과 기록을 확인한다.
+
+push 뒤에는 `npm run preflight -- ci`로 그 커밋의 CI 판정을 확인한다. 운영 배포와 npm·Android 발행은 **그 커밋의 CI가 성공한 뒤에만** 진행된다. push나 CI 통과만으로 배포됐다고 보고하지 않고 배포 기록으로 확인한다. [검증과 출하](docs/runbooks/verify-and-ship.md)
+
 ## 변경할 때 확인할 계약
 
 - **호스트 실행과 통신** — CLI 수명주기·하위 프로세스·지속 세션은 `apps/agent-manager/`가 담당한다. 서버와 매니저가 주고받는 SSE·RPC·하트비트 필드는 양쪽을 같은 변경으로 반영한다. 매니저 소스 변경은 루트 빌드 후 커밋·푸시한다. 패키지 버전은 `main` 반영 시 CI가 계산한다. [매니저 릴리스](docs/runbooks/agent-manager-release.md) · [새 CLI 연결](docs/runbooks/cli-module-wiring.md)

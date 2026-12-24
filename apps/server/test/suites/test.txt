@@ -260,6 +260,7 @@ test/play-ingest-http.test.mjs
 test/play-projection.test.mjs
 test/play-schema.test.mjs
 test/postgres-schema-search-path.test.mjs
+test/preflight.test.mjs
 test/project-check-rules.test.mjs
 test/project-check.test.mjs
 test/project-completion-default.test.mjs

@@ -1,0 +1,22 @@
+#!/bin/sh
+# pre-push — runs the fast guards and requires a recorded pass of every suite
+# this push needs (scripts/preflight.mjs --hook). Enabled by
+# `git config core.hooksPath .githooks`, which `npm install` sets up
+# (scripts/install-git-hooks.mjs).
+#
+# `git push --no-verify` skips this hook. It does not skip CI, and nothing is
+# deployed or published from a commit whose CI did not pass.
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+input="$(cat)"
+
+if [ -f "$root/scripts/preflight.mjs" ] && command -v node >/dev/null 2>&1; then
+  printf '%s\n' "$input" | node "$root/scripts/preflight.mjs" --hook || exit 1
+fi
+
+# A hook that lived in .git/hooks before core.hooksPath pointed here keeps running.
+legacy="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/pre-push"
+if [ -x "$legacy" ]; then
+  printf '%s\n' "$input" | "$legacy" "$@" || exit $?
+fi
+exit 0
