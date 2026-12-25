@@ -814,22 +814,33 @@ public class MainActivity extends Activity {
     if (Servers.list(this).isEmpty()) addHint(R.string.server_empty);
     addListButton(R.string.add_server, this::showAddServer);
     addSection(serverList, getString(R.string.web_pages));
-    for (WebPage page : WebPages.list(this)) {
-      View row = LayoutInflater.from(chrome()).inflate(R.layout.item_server, serverList, false);
+    List<WebPage> pages = WebPages.list(this);
+    LinearLayout pageRows = new LinearLayout(chrome());
+    pageRows.setOrientation(LinearLayout.VERTICAL);
+    serverList.addView(pageRows);
+    WebPageReorder reorder = new WebPageReorder(panel, pageRows, this::renderNavigation);
+    for (WebPage page : pages) {
+      View row = LayoutInflater.from(chrome()).inflate(R.layout.item_server, pageRows, false);
       boolean current = page.id.equals(selectedPageId);
       row.setBackgroundResource(current ? R.drawable.server_row_active_bg : R.drawable.server_row_bg);
       ((TextView) row.findViewById(R.id.server_name)).setText(page.label());
       ((TextView) row.findViewById(R.id.server_url)).setText(page.url);
       row.findViewById(R.id.server_status).setVisibility(View.GONE);
-      row.findViewById(R.id.server_dot).setBackgroundTintList(ColorStateList.valueOf(chrome().getColor(R.color.accent_light)));
+      if (pages.size() > 1) {
+        row.setPaddingRelative(dp(2), row.getPaddingTop(), row.getPaddingEnd(), row.getPaddingBottom());
+        row.findViewById(R.id.server_dot).setVisibility(View.GONE);
+        reorder.bind(row, page);
+      } else {
+        row.findViewById(R.id.server_dot).setBackgroundTintList(ColorStateList.valueOf(chrome().getColor(R.color.accent_light)));
+      }
       row.findViewById(R.id.server_badge).setVisibility(current ? View.VISIBLE : View.GONE);
       row.findViewById(R.id.server_more).setContentDescription(getString(R.string.page_manage) + ": " + page.label());
       row.findViewById(R.id.server_more).setOnClickListener(v -> showPageActions(page.id));
       row.setOnClickListener(v -> openWebPage(page));
       row.setOnLongClickListener(v -> { showPageActions(page.id); return true; });
-      serverList.addView(row);
+      pageRows.addView(row);
     }
-    if (WebPages.list(this).isEmpty()) addHint(R.string.page_empty);
+    if (pages.isEmpty()) addHint(R.string.page_empty);
     addListButton(R.string.add_web_page, () -> showPageEditor(null));
     renderNavigation();
   }

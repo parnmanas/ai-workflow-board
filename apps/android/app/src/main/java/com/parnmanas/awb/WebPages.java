@@ -54,6 +54,13 @@ public final class WebPages {
     return saved;
   }
 
+  static synchronized boolean move(Context context, String id, int destination) {
+    List<WebPage> pages = list(context);
+    if (!WebPage.move(pages, id, destination)) return false;
+    prefs(context).edit().putString("pages", WebPage.encode(pages)).apply();
+    return true;
+  }
+
   public static synchronized void remove(Context context, String id) {
     List<WebPage> pages = list(context);
     pages.removeIf(page -> page.id.equals(id));

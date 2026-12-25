@@ -15,6 +15,15 @@
     android:paddingEnd="4dp"
     android:paddingBottom="12dp">
 
+    <ImageButton
+        android:id="@+id/page_drag"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/page_reorder"
+        android:src="@drawable/ic_drag_handle"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/server_dot"
         android:layout_width="10dp"

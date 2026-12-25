@@ -83,6 +83,18 @@ public final class WebPage {
     return pages;
   }
 
+  /** The destination is the final position, including when moving down the list. */
+  static boolean move(List<WebPage> pages, String id, int destination) {
+    if (destination < 0 || destination >= pages.size()) return false;
+    for (int i = 0; i < pages.size(); i++) {
+      if (!pages.get(i).id.equals(id)) continue;
+      if (i == destination) return false;
+      pages.add(destination, pages.remove(i));
+      return true;
+    }
+    return false;
+  }
+
   static String encode(List<WebPage> pages) {
     JSONArray entries = new JSONArray();
     for (WebPage page : pages) {

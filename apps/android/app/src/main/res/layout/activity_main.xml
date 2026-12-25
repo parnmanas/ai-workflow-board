@@ -130,11 +130,11 @@
         android:fillViewport="true"
         android:visibility="gone">
 
+        <!-- Center short content inside the filled viewport. A tall child must start at scrollY=0. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center_horizontal"
+            android:gravity="center"
             android:orientation="vertical"
             android:padding="20dp">
 

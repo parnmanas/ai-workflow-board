@@ -227,6 +227,41 @@ async function expectSelection(title) {
     node['resource-id'] === `${app}:id/navigation_title` && node.text === title), `selected ${title}`);
 }
 
+async function checkLongPageList() {
+  await byId('navigation_button');
+  const initial = await nodes();
+  assert.ok(initial.some(n => n['resource-id'] === `${app}:id/panel_title`), 'long list starts at the top');
+  const [l, t, r, b] = initial.find(n => n['resource-id'] === `${app}:id/panel`).bounds.match(/\d+/g).map(Number);
+  const x = String((l + r) >> 1);
+  const top = String(Math.round(t + (b - t) * 0.2));
+  const bottom = String(Math.round(t + (b - t) * 0.8));
+  async function scrollTo(text, from, to) {
+    return until(async () => {
+      await adb('shell', 'input', 'swipe', x, from, x, to, '280');
+      const tree = await nodes();
+      return tree.some(n => n.text === text) && tree;
+    }, `scroll to ${text}`, 45_000);
+  }
+  const end = await scrollTo('+ 웹 페이지 추가', bottom, top);
+  function grip(tree, name) {
+    const node = tree.find(n => n['content-desc'] === `웹 페이지 순서 변경: ${name}`);
+    assert.ok(node, `drag handle for ${name}`);
+    const [x1, y1, x2, y2] = node.bounds.match(/\d+/g).map(Number);
+    return [String((x1 + x2) >> 1), String((y1 + y2) >> 1)];
+  }
+  await adb('shell', 'input', 'swipe', ...grip(end, 'Page-20'), ...grip(end, 'Page-19'), '400');
+  await expectSelection('Server-B');
+  const start = await scrollTo('서버 · 웹 페이지', top, bottom);
+  assert.ok(start.some(n => n.text === 'Server-A'), 'the first server is reachable again');
+  await adb('shell', 'am', 'force-stop', app);
+  await adb('shell', 'am', 'start', '-n', `${app}/.MainActivity`);
+  await expectSelection('Server-B');
+  await byId('navigation_button');
+  const restored = await scrollTo('+ 웹 페이지 추가', bottom, top);
+  assert.ok(Number(grip(restored, 'Page-20')[1]) < Number(grip(restored, 'Page-19')[1]));
+  console.log('PASS long list scrolls both ways, dragging changes only the page order and survives restart');
+}
+
 // English API 36 system photo picker on an empty, disposable emulator.
 // Its multiple mode returns ClipData even if only one photo was selected.
 async function attachments(server) {
@@ -433,8 +468,11 @@ async function run() {
   // Version 2.2.0+15 could persist a Chrome bookmark as the active destination.
   await adb('shell', 'am', 'force-stop', app);
   const legacy = { id: 'legacy-browser', name: 'Legacy', url: first.url + '/legacy-shortcut', useBrowser: true };
+  const pages = Array.from({ length: 20 }, (_, i) => ({
+    id: `page-${i + 1}`, name: `Page-${i + 1}`, url: `${first.url}/page/${i + 1}`, useBrowser: false,
+  }));
   const seed = exec(adbPath, ['-s', serial, 'shell', '-T', 'run-as', app, 'tee', 'shared_prefs/awb_web_pages.xml']);
-  seed.child.stdin.end(`<map><string name="pages">${JSON.stringify([legacy])}</string><string name="selected">${legacy.id}</string></map>`);
+  seed.child.stdin.end(`<map><string name="pages">${JSON.stringify([legacy, ...pages])}</string><string name="selected">${legacy.id}</string></map>`);
   await seed;
   await adb('shell', 'am', 'start', '-n', `${app}/.MainActivity`);
   await expectSelection('Server-B');
@@ -445,6 +483,7 @@ async function run() {
   await closeBrowserTab();
   await expectSelection('Server-B');
   console.log('PASS upgrade restores the active server and keeps its old Chrome bookmark available');
+  await checkLongPageList();
 }
 
 try {

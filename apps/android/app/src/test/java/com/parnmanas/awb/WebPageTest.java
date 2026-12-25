@@ -75,4 +75,33 @@ public class WebPageTest {
     assertTrue(restored.get(1).useBrowser);
     assertFalse(WebPage.decode(WebPage.encode(restored)).get(0).useBrowser);
   }
+
+  @Test public void movesToFinalIndexAndKeepsTheRestInOrderAcrossReloads() {
+    WebPage first = new WebPage("a", "https://example.com/d?org=2#/home", "Home", false);
+    WebPage second = new WebPage("b", "https://example.com/b", "B");
+    WebPage third = new WebPage("c", "https://example.com/c", "C");
+    List<WebPage> pages = WebPage.decode(WebPage.encode(Arrays.asList(first, second, third)));
+    assertTrue(WebPage.move(pages, "a", 2));
+    pages = WebPage.decode(WebPage.encode(pages));
+    assertEquals("b", pages.get(0).id);
+    assertEquals("c", pages.get(1).id);
+    assertEquals("a", pages.get(2).id);
+    assertEquals(first.name, pages.get(2).name);
+    assertEquals(first.url, pages.get(2).url);
+    assertFalse(pages.get(2).useBrowser);
+    assertTrue(WebPage.move(pages, "a", 0));
+    assertEquals("a", pages.get(0).id);
+    assertEquals("b", pages.get(1).id);
+    assertEquals("c", pages.get(2).id);
+  }
+
+  @Test public void ignoresMissingOrUnchangedMoves() {
+    List<WebPage> pages = WebPage.decode("[{\"id\":\"one\",\"url\":\"https://example.com/\"}]");
+    assertFalse(WebPage.move(pages, "one", -1));
+    assertFalse(WebPage.move(pages, "one", 1));
+    assertFalse(WebPage.move(pages, "deleted", 0));
+    assertFalse(WebPage.move(pages, "one", 0));
+    assertEquals(1, pages.size());
+    assertEquals("one", pages.get(0).id);
+  }
 }

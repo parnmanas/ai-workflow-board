@@ -33,6 +33,9 @@
     <string name="open_browser">브라우저에서 열기</string>
     <string name="page_home">등록한 URL로 이동</string>
     <string name="page_manage">웹 페이지 관리</string>
+    <string name="page_reorder">웹 페이지 순서 변경</string>
+    <string name="page_move_up">위로 이동</string>
+    <string name="page_move_down">아래로 이동</string>
     <string name="page_offline">웹 페이지를 열 수 없습니다</string>
     <string name="refresh">새로고침</string>
     <string name="page_empty">대시보드 등 자주 쓰는 URL을 추가하세요.</string>
