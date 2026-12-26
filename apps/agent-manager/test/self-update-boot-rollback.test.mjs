@@ -1938,7 +1938,8 @@ test('새 설치는 앞선 버전의 중단 기록을 물려받지 않는다', (
 });
 
 test('main.ts: 확인을 건 부팅은 정지 신호를 기록하고, 타이머는 남은 시간만 기다린다', () => {
-  const src = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  // Windows 체크아웃은 줄 끝이 CRLF 다 — 블록 경계를 \n 으로 찾으므로 먼저 맞춘다.
+  const src = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const block = /if \(bootVerification\.armed\) \{([\s\S]*?)\n  \}\n/.exec(src);
   assert.ok(block, 'main.ts 의 부팅 확인 블록을 찾지 못했다');
   assert.match(block[1], /watchArmedBootStops\(log\)/, 'systemctl restart/stop 의 SIGTERM 을 기록해야 한다');
