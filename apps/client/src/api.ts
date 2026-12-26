@@ -2238,7 +2238,8 @@ export const api = {
     request<unknown>(`/accounts/${encodeURIComponent(accountId)}/memory/proposals/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ approve, note }) }),
   syncAwbMemory: (accountId: string, hostId?: string) =>
     request<{ results: AwbMemorySyncResult[]; hosts: AwbMemoryHostStatus[] }>(`/accounts/${encodeURIComponent(accountId)}/memory/sync`, { method: 'POST', body: JSON.stringify(hostId ? { host_id: hostId } : {}) }),
-  setAwbMemoryCopying: (accountId: string, copying: AwbMemoryCopying) =>
+  /** Values left out keep their current setting. */
+  setAwbMemoryCopying: (accountId: string, copying: Partial<AwbMemoryCopying>) =>
     request<AwbMemoryCopying>(`/accounts/${encodeURIComponent(accountId)}/memory/copying`, { method: 'PUT', body: JSON.stringify(copying) }),
   /** Newest first. Without an entry id: the account's recent changes, deleted entries included. */
   listAwbMemoryVersions: (accountId: string, opts: { entryId?: string; limit?: number } = {}) => {

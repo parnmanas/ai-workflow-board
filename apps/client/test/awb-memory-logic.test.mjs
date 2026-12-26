@@ -81,10 +81,12 @@ test('the MEMORY.md size warns before Claude stops reading, by lines or by bytes
 });
 
 test('a switched-off or partial copy is announced; a full one is not', () => {
-  assert.equal(copyingNotice({ mode: 'all', project_ids: [] }, names), null);
-  assert.match(copyingNotice({ mode: 'off', project_ids: [] }, names), /neither read nor changed/);
-  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'] }, names), /AWB only/);
-  assert.match(copyingNotice({ mode: 'projects', project_ids: ['gone'] }, names), /a removed project only/);
+  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [] }, names), null);
+  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [...names.hosts.keys()].slice(0, 1) }, names), `Copying is paused on ${[...names.hosts.values()][0]}.`);
+  assert.match(copyingNotice({ mode: 'off', project_ids: [], other_folders: [], paused_hosts: [] }, names), /neither read nor changed/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [], paused_hosts: [] }, names), /AWB only/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/home/u/ops' }], paused_hosts: [] }, names), /AWB, ops \(Rolf\) only/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['gone'], other_folders: [], paused_hosts: [] }, names), /a removed project only/);
 });
 
 test('an entry says why it was filed where it is', () => {
@@ -115,6 +117,7 @@ test('host state says what happens next', () => {
   assert.equal(hostState(host({ online: false, status: 'synced' })).text, 'Offline — catches up when it reconnects');
   assert.deepEqual(hostState(host({ support: 'unsupported' })), { text: 'Update its agent-manager to sync memory', tone: 'warning' });
   assert.deepEqual(hostState(host({ status: 'off' })), { text: 'Copying is off', tone: 'neutral' });
+  assert.deepEqual(hostState(host({ status: 'paused' })), { text: 'Copying is paused', tone: 'neutral' });
   assert.deepEqual(hostState(host({ status: 'unsupported', support: 'unsupported' })).tone, 'warning');
   assert.deepEqual(hostsNeedingUpdate([host({}), host({ name: 'Ralf', support: 'unsupported' }), host({ name: 'Mac', online: false, support: 'offline', status: 'unsupported' })]), ['Ralf'], 'an offline host\'s version is not known');
   assert.deepEqual(hostState(host({ status: 'error', error: 'The Runtime Host did not respond in time.' })), { text: 'The Runtime Host did not respond in time.', tone: 'danger' });
@@ -146,16 +149,17 @@ test('review items name both sides, and only discarding choices are marked dange
 test('a response with missing or malformed fields still gives the page something to draw', () => {
   for (const raw of [[], null, 'oops', {}, { hosts: null, entries: 'x', limits: [] }]) {
     const o = normalizeOverview(raw);
-    assert.deepEqual([o.entries, o.hosts, o.folders, o.copying, o.review], [[], [], [], { mode: 'off', project_ids: [] }, { issues: 0, proposals: 0 }], JSON.stringify(raw));
+    assert.deepEqual([o.entries, o.hosts, o.folders, o.copying, o.review], [[], [], [], { mode: 'off', project_ids: [], other_folders: [], paused_hosts: [] }, { issues: 0, proposals: 0 }], JSON.stringify(raw));
     assert.equal(o.limits.index_lines, 200);
     assert.equal(o.limits.index_bytes, 25000);
   }
   // 칸이 빠진 호스트 상태 — 상태를 저장한 서버가 옛 것이었다.
-  const o = normalizeOverview({ hosts: [{ host_id: 'h1', name: 'Rolf', online: true, support: 'unsupported' }, { name: 'no id' }], entries: [{ id: 'e', name: 'x' }, { id: 1 }], copying: { mode: 'projects', project_ids: ['p1', 2] } });
+  const o = normalizeOverview({ hosts: [{ host_id: 'h1', name: 'Rolf', online: true, support: 'unsupported' }, { name: 'no id' }], entries: [{ id: 'e', name: 'x' }, { id: 1 }], copying: { mode: 'projects', project_ids: ['p1', 2], other_folders: [{ host_id: 'h1', path: '/ops' }, { path: '/x' }] }, other_folders: [{ host_id: 'h1', path: '/home/u/ops', label: '' }, null] });
   assert.deepEqual(o.hosts.map((h) => [h.name, h.folders, h.other_dirs, h.status]), [['Rolf', [], [], 'pending']]);
   assert.deepEqual(hostState(o.hosts[0]).tone, 'warning');
   assert.deepEqual([o.entries.length, o.entries[0].scope, o.entries[0].description, o.entries[0].hook], [1, 'shared', '', '']);
-  assert.deepEqual(o.copying, { mode: 'projects', project_ids: ['p1'] });
+  assert.deepEqual(o.copying, { mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/ops' }], paused_hosts: [] });
+  assert.deepEqual(o.other_folders, [{ host_id: 'h1', path: '/home/u/ops', label: 'ops' }]);
   assert.equal(indexLevel(o.hosts[0].folders[0] ?? { index_lines: 0 }, o.limits), 'ok');
   assert.deepEqual(normalizeReview([]), { issues: [], proposals: [] });
   assert.deepEqual(normalizeReview({ issues: [{ id: 'i', kind: 'secret' }, { kind: 'x' }] }).issues.map((i) => [i.id, i.status, i.host_side]), [['i', 'open', null]]);

@@ -8,7 +8,7 @@ import { RuntimeHost } from '../../../entities/RuntimeHost';
 import { Ticket } from '../../../entities/Ticket';
 import { resolveSessionCaller, type SessionCaller } from '../../agent-sessions/session-caller';
 import { applicableMemory } from '../../memory/memory-index';
-import { MemoryError, summarize, type MemoryService, type MemoryVersionSummary } from '../../memory/memory.service';
+import { MemoryError, sameFolder, summarize, type MemoryService, type MemoryVersionSummary } from '../../memory/memory.service';
 import type { MemorySyncService } from '../../memory/memory-sync.service';
 import { resolveCallerIdentityRow } from '../shared/authz';
 import { err, ok } from '../shared/helpers';
@@ -309,12 +309,16 @@ export function registerMemoryTools(server: McpServer, ctx: ToolContext): void {
     `Show how AWB memory stands — which folders copying is on for, and per Runtime Host the last sync, the folders that receive memory with their MEMORY.md size (Claude reads only the first 200 lines or 25 KB), files AWB did not take because they hold a secret — plus the items waiting for a decision and pending proposals. ${OWNER_RULE}`,
     {},
     async (_args, extra) => owner(extra, async (who, memory, sync) => {
-      const [hosts, issues, proposals, folders, labels, setting] = await Promise.all([
+      const [hosts, issues, proposals, folders, labels, setting, others] = await Promise.all([
         sync.status(who.accountId), memory.listIssues(who.accountId), memory.listProposals(who.accountId, 'pending'), memory.listFolders(who.accountId), names(who.accountId),
-        memory.syncSetting(who.accountId),
+        memory.syncSetting(who.accountId), sync.otherFolders(who.accountId),
       ]);
       return {
-        copying: { mode: setting.mode, projects: setting.project_ids.map((id) => labels.projects.get(id) || id) },
+        copying: {
+          mode: setting.mode, projects: setting.project_ids.map((id) => labels.projects.get(id) || id),
+          other_folders: others.map((f) => ({ host: labels.hosts.get(f.host_id) || f.host_id, path: f.path, label: f.label, on: setting.mode === 'all' || setting.other_folders.some((g) => sameFolder(f, g)) })),
+          paused_hosts: setting.paused_hosts.map((id) => labels.hosts.get(id) || id),
+        },
         hosts,
         registered_folders: folders.map((f) => ({ id: f.id, host: labels.hosts.get(f.host_id) || f.host_id, path: f.path, label: f.label })),
         issues: issues.map((i) => ({
@@ -357,9 +361,21 @@ export function registerMemoryTools(server: McpServer, ctx: ToolContext): void {
 
   server.tool(
     'set_memory_sync',
-    `Turn the automatic copying between AWB memory and the hosts' CLI memory on or off. projects = only the folders of the given projects; all = every project folder, operator folder and registered folder; off = nothing is read from or written to any host (files already there stay). ${OWNER_RULE}`,
-    { mode: z.enum(['off', 'projects', 'all']), project_ids: z.array(z.string()).max(200).optional().describe('With mode=projects: project ids (list_projects).') },
-    async ({ mode, project_ids }, extra) => owner(extra, async (who, memory) => ({ copying: await memory.setSyncSetting(who.accountId, { mode, project_ids }) })),
+    `Turn the automatic copying between AWB memory and the hosts' CLI memory on or off. projects = only the folders of the given projects; all = every project folder, operator folder and registered folder; off = nothing is read from or written to any host (files already there stay). Arguments you omit keep their current value. ${OWNER_RULE}`,
+    {
+      mode: z.enum(['off', 'projects', 'all']).optional(),
+      project_ids: z.array(z.string()).max(200).optional().describe('With mode=projects: project ids (list_projects).'),
+      other_folders: z.array(z.object({ host_id: z.string().min(1), path: z.string().min(1).max(1024) })).max(200).optional()
+        .describe('With mode=projects: the operator folders and registered folders to include (listed by get_memory_status). host_id takes an id or a name. [] = none.'),
+      paused_hosts: z.array(z.string()).max(200).optional().describe('Runtime Host ids or names to leave alone whatever the mode — neither read nor changed. [] resumes all.'),
+    },
+    async ({ mode, project_ids, other_folders, paused_hosts }, extra) => owner(extra, async (who, memory) => ({
+      copying: await memory.setSyncSetting(who.accountId, {
+        mode, project_ids,
+        other_folders: other_folders && await Promise.all(other_folders.map(async (f) => ({ host_id: await host(who.accountId, f.host_id), path: f.path }))),
+        paused_hosts: paused_hosts && await Promise.all(paused_hosts.map((id) => host(who.accountId, id))),
+      }),
+    })),
   );
 
   server.tool(

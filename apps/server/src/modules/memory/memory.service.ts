@@ -76,11 +76,25 @@ export interface MemorySaveContext {
   action?: 'restored';
 }
 
+/** 호스트 하나의 폴더 하나. */
+export interface MemoryFolderRef {
+  host_id: string;
+  path: string;
+}
+
+export function sameFolder(a: MemoryFolderRef, b: MemoryFolderRef): boolean {
+  return a.host_id === b.host_id && folderKey(a.path) === folderKey(b.path);
+}
+
 /** 자동 복사를 어디까지 하는가. off 가 처음 값이다 — 호스트의 파일을 바꾸는 일이라 계정마다 켠다. */
 export interface MemorySyncSetting {
   mode: 'off' | 'projects' | 'all';
   /** mode 가 projects 일 때 — 이 프로젝트의 폴더만 복사하고 받아들인다. */
   project_ids: string[];
+  /** mode 가 projects 일 때 — 함께 맞추는, 프로젝트가 아닌 폴더(operator 작업 폴더, 소유자가 더한 폴더). */
+  other_folders: MemoryFolderRef[];
+  /** 어느 mode 에서든 읽지도 쓰지도 않는 호스트. */
+  paused_hosts: string[];
 }
 
 /** 기록에 있는 글과 옛 이름 — 호스트 파일이 이미 AWB 가 가진 글인지 판정한다. */
@@ -170,23 +184,35 @@ export class MemoryService {
     try {
       const value = JSON.parse(row?.value || '{}');
       const mode = value.mode === 'all' || value.mode === 'projects' ? value.mode : 'off';
-      return { mode, project_ids: Array.isArray(value.project_ids) ? value.project_ids.filter((id: unknown) => typeof id === 'string') : [] };
+      const ids = (list: unknown): string[] => (Array.isArray(list) ? list.filter((id) => typeof id === 'string') : []);
+      return { mode, project_ids: ids(value.project_ids), other_folders: Array.isArray(value.other_folders) ? value.other_folders : [], paused_hosts: ids(value.paused_hosts) };
     } catch {
-      return { mode: 'off', project_ids: [] };
+      return { mode: 'off', project_ids: [], other_folders: [], paused_hosts: [] };
     }
   }
 
-  async setSyncSetting(accountId: string, input: { mode?: unknown; project_ids?: unknown }): Promise<MemorySyncSetting> {
-    const mode = str(input.mode).toLowerCase();
+  /** 주지 않은 값은 지금 것을 둔다 — 호스트 하나를 멈추려고 프로젝트 목록을 다시 보낼 필요가 없다. */
+  async setSyncSetting(accountId: string, input: { mode?: unknown; project_ids?: unknown; other_folders?: unknown; paused_hosts?: unknown }): Promise<MemorySyncSetting> {
+    const current = await this.syncSetting(accountId);
+    const mode = input.mode === undefined ? current.mode : str(input.mode).toLowerCase();
     if (mode !== 'off' && mode !== 'projects' && mode !== 'all') throw new MemoryError(400, 'mode_invalid', 'mode must be off, projects or all.');
-    const wanted = Array.isArray(input.project_ids) ? Array.from(new Set(input.project_ids.map(str).filter(Boolean))) : [];
-    let ids: string[] = [];
+    const chosen = (value: unknown, now: string[]): string[] => (Array.isArray(value) ? Array.from(new Set(value.map(str).filter(Boolean))) : now);
+    const setting: MemorySyncSetting = { mode, project_ids: [], other_folders: [], paused_hosts: [] };
     if (mode === 'projects') {
-      if (!wanted.length) throw new MemoryError(400, 'project_required', 'Choose at least one project.');
-      ids = (await this.projects.find({ where: { id: In(wanted), account_id: accountId }, select: ['id'] })).map((p) => p.id);
-      if (ids.length !== wanted.length) throw new MemoryError(404, 'project_not_found', 'One of those projects is not in this account.');
+      const wanted = chosen(input.project_ids, current.project_ids);
+      const folders = Array.isArray(input.other_folders)
+        ? input.other_folders.map((f: any): MemoryFolderRef => ({ host_id: str(f?.host_id), path: str(f?.path).replace(/[\\/]+$/, '') }))
+        : current.other_folders;
+      if (folders.some((f) => !absolutePath(f.path) || f.path.length > FOLDER_PATH_MAX)) throw new MemoryError(400, 'folder_invalid', 'Give each folder as an absolute path on its host.');
+      setting.other_folders = folders.filter((f, i) => folders.findIndex((g) => sameFolder(f, g)) === i);
+      if (!wanted.length && !setting.other_folders.length) throw new MemoryError(400, 'project_required', 'Choose at least one project.');
+      setting.project_ids = wanted.length ? (await this.projects.find({ where: { id: In(wanted), account_id: accountId }, select: ['id'] })).map((p) => p.id) : [];
+      // 지금 설정에 남은 지워진 프로젝트는 조용히 빠진다. 이번에 고른 것이면 틀린 것이다.
+      if (Array.isArray(input.project_ids) && setting.project_ids.length !== wanted.length) throw new MemoryError(404, 'project_not_found', 'One of those projects is not in this account.');
     }
-    const setting: MemorySyncSetting = { mode, project_ids: ids };
+    const paused = chosen(input.paused_hosts, current.paused_hosts);
+    setting.paused_hosts = paused.length ? (await this.hosts.find({ where: { id: In(paused), account_id: accountId }, select: ['id'] })).map((h) => h.id) : [];
+    if (Array.isArray(input.paused_hosts) && setting.paused_hosts.length !== paused.length) throw new MemoryError(404, 'host_not_found', 'One of those Runtime Hosts is not in this account.');
     await this.dataSource.getRepository('SystemSetting').save({ key: syncSettingKey(accountId), value: JSON.stringify(setting), description: 'AWB memory: which folders receive copies' });
     this.listener?.entriesChanged(accountId);
     return setting;

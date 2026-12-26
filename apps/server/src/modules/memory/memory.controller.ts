@@ -58,15 +58,18 @@ export class MemoryController {
   @Get()
   overview(@Param('accountId') accountId: string, @Res() res: Response) {
     return this.respond(res, async () => {
-      const [setting, entries, folders, hosts, review] = await Promise.all([
+      const [setting, entries, folders, hosts, review, others] = await Promise.all([
         this.memory.syncSetting(accountId),
         this.memory.list(accountId),
         this.memory.listFolders(accountId),
         this.sync.status(accountId),
         this.memory.reviewCount(accountId),
+        this.sync.otherFolders(accountId),
       ]);
       return {
         copying: setting,
+        /** 프로젝트가 아니어도 고를 수 있는 폴더. */
+        other_folders: others,
         entries: entries.map(summarize),
         folders,
         hosts,
@@ -131,7 +134,7 @@ export class MemoryController {
     });
   }
 
-  /** 자동 복사 — `{ mode: 'off' | 'projects' | 'all', project_ids? }` */
+  /** 자동 복사 — `{ mode?: 'off' | 'projects' | 'all', project_ids?, other_folders?, paused_hosts? }`. 뺀 값은 그대로 둔다. */
   @Put('copying')
   copying(@Param('accountId') accountId: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
     return this.respond(res, async () => {

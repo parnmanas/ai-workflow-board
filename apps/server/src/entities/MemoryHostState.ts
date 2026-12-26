@@ -46,6 +46,8 @@ export interface MemoryKnownFile {
   type: string;
   body_digest: string;
   modified: string;
+  /** 서버의 검사에 걸린 비밀값의 종류 — 있으면 위의 값은 모두 비어 있고, 그 파일이 바뀔 때까지 내용을 받지 않는다. */
+  secrets?: string[];
 }
 
 /**
@@ -60,7 +62,7 @@ export class MemoryHostState {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ type: 'varchar' }) account_id: string;
   @Column({ type: 'varchar' }) host_id: string;
-  /** off(이 계정은 자동 복사를 켜지 않았다) | synced | pending(바꿀 것이 남았다) | error | unsupported(매니저가 inventory 를 모른다). */
+  /** off(이 계정은 자동 복사를 켜지 않았다) | paused(이 호스트만 멈췄다) | synced | pending(바꿀 것이 남았다) | error | unsupported(매니저가 inventory 를 모른다). */
   @Column({ type: 'varchar', default: 'pending' }) status: string;
   @Column({ type: 'text', default: '' }) error: string;
   @Column({ type: Date, nullable: true, default: null }) synced_at: Date | null;

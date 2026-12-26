@@ -29,10 +29,17 @@ export const DEFAULT_MEMORY_LIMITS: AwbMemoryLimits = {
   description: 300, hook: 500, body_bytes: 64 * 1024, index_lines: 200, index_warn_lines: 170, index_bytes: 25_000, index_warn_bytes: 23_000, types: [],
 };
 
+const folderRefs = (raw: unknown) => list<Record<string, any>>(raw).filter((f) => f && typeof f.host_id === 'string' && typeof f.path === 'string')
+  .map((f) => ({ host_id: f.host_id as string, path: f.path as string }));
+
+/** 호스트 하나의 폴더 하나를 가리키는 키. */
+export const folderRefKey = (f: { host_id: string; path: string }): string => `${f.host_id}|${f.path}`;
+
 export function normalizeCopying(raw: unknown): AwbMemoryCopying {
   const v = record(raw);
   const mode = v.mode === 'all' || v.mode === 'projects' ? v.mode : 'off';
-  return { mode, project_ids: list<unknown>(v.project_ids).filter((id): id is string => typeof id === 'string') };
+  const ids = (value: unknown) => list<unknown>(value).filter((id): id is string => typeof id === 'string');
+  return { mode, project_ids: ids(v.project_ids), other_folders: folderRefs(v.other_folders), paused_hosts: ids(v.paused_hosts) };
 }
 
 function normalizeHost(raw: unknown): AwbMemoryHostStatus | null {
@@ -76,6 +83,8 @@ export function normalizeOverview(raw: unknown): AwbMemoryOverview {
   const review = record(o.review);
   return {
     copying: normalizeCopying(o.copying),
+    other_folders: list<Record<string, any>>(o.other_folders).filter((f) => f && typeof f.host_id === 'string' && typeof f.path === 'string')
+      .map((f) => ({ host_id: f.host_id, path: f.path, label: typeof f.label === 'string' && f.label ? f.label : folderTail(f.path) })),
     entries: list<unknown>(o.entries).map((e) => normalizeEntry<AwbMemoryEntry>(e)).filter((e): e is AwbMemoryEntry => !!e),
     folders: list<Record<string, any>>(o.folders).filter((f) => f && typeof f.id === 'string' && typeof f.path === 'string')
       .map((f) => ({ id: f.id, host_id: typeof f.host_id === 'string' ? f.host_id : '', path: f.path, label: typeof f.label === 'string' ? f.label : '' })),
@@ -195,12 +204,21 @@ export function indexSizeText(size: IndexSize, limits: IndexLimits): string {
   return size.index_bytes ? `${lines} · ${kb(size.index_bytes)} / ${kb(limits.index_bytes)} KB` : lines;
 }
 
+/** 복사하는 폴더 — 고른 프로젝트의 이름과, 고른 다른 폴더(호스트와 함께). */
+export function copyingFolders(copying: AwbMemoryCopying, names: MemoryNames): string {
+  const chosen = copying.project_ids.map((id) => names.projects.get(id) || translate('a removed project'));
+  const others = copying.other_folders.map((f) => `${folderTail(f.path)} (${names.hosts.get(f.host_id) || translate('a removed host')})`);
+  return Array.from(new Set([...chosen, ...others])).join(', ');
+}
+
 /** 자동 복사가 어디까지 켜졌는지 — 모두 켜져 있으면 알릴 것이 없다. */
 export function copyingNotice(copying: AwbMemoryCopying, names: MemoryNames): string | null {
-  if (copying.mode === 'all') return null;
+  const paused = copying.paused_hosts.map((id) => names.hosts.get(id)).filter(Boolean).join(', ');
+  const paused_text = paused ? translate('Copying is paused on {0}.', { 0: paused }) : '';
+  if (copying.mode === 'all') return paused_text || null;
   if (copying.mode === 'off') return translate('Copying to hosts is off. Agents AWB starts read these entries, but the CLI memory on your hosts is neither read nor changed.');
-  const chosen = copying.project_ids.map((id) => names.projects.get(id)).filter(Boolean).join(', ');
-  return translate('Copying to hosts is on for {0} only. Other folders are neither read nor changed.', { 0: chosen || translate('a removed project') });
+  const text = translate('Copying to hosts is on for {0} only. Other folders are neither read nor changed.', { 0: copyingFolders(copying, names) });
+  return paused_text ? `${text} ${paused_text}` : text;
 }
 
 /** 업데이트해야 메모리를 주고받을 수 있는 호스트 — 붙어 있는 것만 안다. */
@@ -215,6 +233,7 @@ export function hostState(host: AwbMemoryHostStatus): { text: string; tone: Tone
   if (!host.online) return { text: translate('Offline — catches up when it reconnects'), tone: 'neutral' };
   if (host.support === 'unsupported' || host.status === 'unsupported') return { text: translate('Update its agent-manager to sync memory'), tone: 'warning' };
   if (host.status === 'off') return { text: translate('Copying is off'), tone: 'neutral' };
+  if (host.status === 'paused') return { text: translate('Copying is paused'), tone: 'neutral' };
   if (host.status === 'error') return { text: host.error || translate('The last sync failed'), tone: 'danger' };
   if (host.status === 'synced') return { text: translate('In sync'), tone: 'success' };
   return { text: host.attempted_at ? translate('Syncing — changes are still being applied') : translate('Waiting for the first sync'), tone: 'neutral' };

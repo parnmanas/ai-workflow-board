@@ -43,7 +43,7 @@ import {
   withOriginNote,
 } from './memory-format';
 import { secretKinds } from './memory-secrets';
-import { MemoryActor, MemoryError, MemoryLedger, MemorySaveContext, MemoryService } from './memory.service';
+import { MemoryActor, MemoryError, MemoryFolderRef, MemoryLedger, MemorySaveContext, MemoryService, sameFolder } from './memory.service';
 
 /** 호스트 RPC 에 싣는 요청자 — 사람이 아니라 서버의 동기화다. */
 const SYNC_ACTOR = 'system:memory-sync';
@@ -176,7 +176,7 @@ function baseName(path: string): string {
  *   E 가 있는데 F 가 없음        → 쓴 적 없으면 쓴다 / 썼던 것이면 호스트가 지운 것 — 사람이 고른다(deleted_on_host)
  *   E 가 없고 F 만 있음          → 썼던 것이거나 기록에 있는 글이면 지운다(그 뒤 고쳤으면 사람이 고른다)
  *                                  / 아니면 범위를 정해 새 항목으로 받아들이고 관리 파일로 바꾼다
- * 비밀값이 든 파일은 매니저가 내용을 보내지 않는다 — 위치만 알린다(secret).
+ * 비밀값이 든 파일은 매니저가 내용을 보내지 않는다 — 위치만 알린다(secret). 매니저가 놓친 것은 받자마자 여기서 버린다.
  *
  * 계정마다 켜야 돈다(`MemorySyncSetting`). `inventory` 를 모르는 매니저의 호스트에는 아무것도 보내지 않는다.
  */
@@ -294,7 +294,7 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       for (const host of connected) {
         const state = byHost.get(host.host_id);
         const last = state?.attempted_at ? new Date(state.attempted_at).getTime() : 0;
-        const wait = state && ['synced', 'unsupported', 'off'].includes(state.status) ? POLL_MS : RETRY_MS;
+        const wait = state && ['synced', 'unsupported', 'off', 'paused'].includes(state.status) ? POLL_MS : RETRY_MS;
         if (!state || now - last >= wait) this.mark(host.account_id, host.host_id);
       }
     } catch (err: any) {
@@ -324,31 +324,42 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
         if (names.has(row.project_id)) add(row.path, row.project_id, names.get(row.project_id)!);
       }
     }
-    for (const op of await readOperators(this.dataSource).catch(() => [])) {
-      if (op.manager_id === hostId && op.account_id === accountId && op.cwd) add(op.cwd, null, `Operator · ${op.name}`);
-    }
-    for (const folder of await this.memoryFolders.find({ where: { host_id: hostId, account_id: accountId }, order: { created_at: 'ASC' } })) {
-      add(folder.path, null, folder.label || baseName(folder.path));
-    }
+    for (const folder of await this.otherFolders(accountId)) if (folder.host_id === hostId) add(folder.path, null, folder.label);
     return Array.from(out.values());
+  }
+
+  /** 프로젝트가 아니어도 메모리를 받을 수 있는 폴더 — operator 작업 폴더와 소유자가 더한 폴더. */
+  async otherFolders(accountId: string): Promise<Array<MemoryFolderRef & { label: string }>> {
+    const [operators, added] = await Promise.all([
+      readOperators(this.dataSource).catch(() => []),
+      this.memoryFolders.find({ where: { account_id: accountId }, order: { created_at: 'ASC' } }),
+    ]);
+    const all = [
+      ...operators.filter((op) => op.account_id === accountId && op.manager_id && op.cwd).map((op) => ({ host_id: op.manager_id, path: op.cwd, label: `Operator · ${op.name}` })),
+      ...added.map((f) => ({ host_id: f.host_id, path: f.path, label: f.label || baseName(f.path) })),
+    ];
+    return all.filter((f, i) => all.findIndex((g) => sameFolder(f, g)) === i);
   }
 
   // ─── 상태(화면) ──────────────────────────────────────────────────────────
 
   async status(accountId: string): Promise<MemoryHostStatus[]> {
-    const off = (await this.memory.syncSetting(accountId)).mode === 'off';
+    const setting = await this.memory.syncSetting(accountId);
+    const off = setting.mode === 'off';
     const hosts = await this.hosts.find({ where: { account_id: accountId, is_active: 1 }, order: { name: 'ASC' } });
     if (!hosts.length) return [];
     const states = new Map((await this.states.find({ where: { host_id: In(hosts.map((h) => h.id)) } })).map((s) => [s.host_id, s]));
     return hosts.map((host) => {
       const state = states.get(host.id);
       const support = this.cliMemory.syncSupport(host.id);
+      const paused = setting.paused_hosts.includes(host.id);
+      const last = state?.status === 'off' || state?.status === 'paused' ? 'pending' : state?.status || 'pending';
       return {
         host_id: host.id,
         name: host.name || host.hostname,
         online: support !== 'offline',
         support,
-        status: support === 'unsupported' ? 'unsupported' : off ? 'off' : state?.status === 'off' ? 'pending' : state?.status || 'pending',
+        status: support === 'unsupported' ? 'unsupported' : off ? 'off' : paused ? 'paused' : last,
         error: state?.error || '',
         synced_at: state?.synced_at ?? null,
         attempted_at: state?.attempted_at ?? null,
@@ -400,10 +411,11 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       return { ...result, status: 'unsupported' };
     }
     const setting = await this.memory.syncSetting(accountId);
-    const targets = (await this.targets(accountId, hostId))
-      .filter((t) => setting.mode === 'all' || (setting.mode === 'projects' && !!t.project_id && setting.project_ids.includes(t.project_id)));
+    const paused = setting.paused_hosts.includes(hostId);
+    const targets = paused ? [] : (await this.targets(accountId, hostId))
+      .filter((t) => setting.mode === 'all' || (setting.mode === 'projects' && (t.project_id ? setting.project_ids.includes(t.project_id) : setting.other_folders.some((f) => sameFolder(f, { host_id: hostId, path: t.folder })))));
     if (!targets.length) {
-      const status = setting.mode === 'off' ? 'off' : 'synced';
+      const status = setting.mode === 'off' ? 'off' : paused ? 'paused' : 'synced';
       await this.saveState(state, { status, error: '', folders: [], fingerprint: '', inputs: '' });
       return { ...result, status };
     }
@@ -582,13 +594,19 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
     const files = new Map<string, HostFile>();
     for (const file of folder.files || []) {
       if (file.name === MEMORY_INDEX_FILE) {
-        run.index = file;
+        const kinds = typeof file.content === 'string' ? secretKinds(file.content) : [];
+        run.index = kinds.length ? { ...file, content: null, secrets: kinds } : file;
         continue;
       }
       const name = file.name.replace(/\.md$/i, '');
       let facts: MemoryKnownFile | null = null;
       let body: string | null = null;
-      if (typeof file.content === 'string' && file.hash) {
+      // 매니저가 놓친 비밀값(검사 규칙이 더 오래된 매니저) — 이 뒤로 내용을 들고 가지 않는다. 사람이 정할 것에도 남기지 않는다.
+      const kinds = typeof file.content === 'string' ? secretKinds(file.content) : [];
+      if (kinds.length && file.hash) {
+        facts = { hash: file.hash, entry_id: '', base: '', scope: '', project: '', description: '', type: '', body_digest: '', modified: '', secrets: kinds };
+        plan.files[file.path] = facts;
+      } else if (typeof file.content === 'string' && file.hash) {
         const parsed = parseMemoryFile(file.content, file.name);
         body = parsed.body;
         facts = {
@@ -597,9 +615,10 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
         };
       } else if (file.unchanged && file.hash && (state.files || {})[file.path]?.hash === file.hash) {
         facts = state.files[file.path];
+        if (facts.secrets?.length) plan.files[file.path] = facts;
       }
       files.set(name, {
-        name, file: file.name, path: file.path, hash: file.hash, mtime: file.mtime, secrets: file.secrets || [], unreadable: !!file.unreadable, facts, body,
+        name, file: file.name, path: file.path, hash: file.hash, mtime: file.mtime, secrets: file.secrets?.length ? file.secrets : facts?.secrets ?? kinds, unreadable: !!file.unreadable, facts, body,
         untouched: !!file.hash && previous[name]?.hash === file.hash,
       });
     }

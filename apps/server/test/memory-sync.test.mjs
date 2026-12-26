@@ -45,6 +45,8 @@ class FakeHost {
     this.files = new Map();
     this.times = new Map();
     this.log = [];
+    /** 비밀값 검사 규칙이 더 오래된 매니저 — 놓치고 내용을 그대로 보낸다. */
+    this.blind = false;
   }
   dir(folder) { return `${this.home}${this.sep}${folder.replace(/[^a-zA-Z0-9]/g, '-')}${this.sep}memory`; }
   file(folder, name) { return `${this.dir(folder)}${this.sep}${name}`; }
@@ -72,7 +74,7 @@ class FakeHost {
           files: this.names(folder).map((name) => {
             const p = this.file(folder, name);
             const text = this.files.get(p);
-            const secrets = secretKinds(text);
+            const secrets = this.blind ? [] : secretKinds(text);
             const unchanged = known[p] === hash(text);
             return { name, path: p, hash: hash(text), size: Buffer.byteLength(text), mtime: this.times.get(p) ?? null, content: secrets.length || unchanged ? null : text, unchanged, secrets, unreadable: false };
           }),
@@ -201,11 +203,29 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal((await api('PUT', '/copying', { mode: 'projects', project_ids: [] })).status, 400);
   const other = await createProject(app, getDataSourceToken, account.id, { name: 'elsewhere', hostFolders: [{ hostId: rolf.id, path: '/repo/elsewhere' }] });
   await ds.getRepository('Project').update(other.id, { name: 'elsewhere' });
-  assert.deepEqual((await api('PUT', '/copying', { mode: 'projects', project_ids: [other.id] })).body, { mode: 'projects', project_ids: [other.id] });
+  assert.deepEqual((await api('PUT', '/copying', { mode: 'projects', project_ids: [other.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [] });
+  // 멈춘 호스트는 mode 와 상관없이 읽지도 쓰지도 않는다. 주지 않은 값은 그대로다.
+  assert.equal((await api('PUT', '/copying', { paused_hosts: ['nobody'] })).status, 404);
+  assert.deepEqual((await api('PUT', '/copying', { paused_hosts: [rolf.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [rolf.id] });
+  assert.equal((await run(rolf)).status, 'paused');
+  assert.equal((await api('GET', '')).body.hosts.find((h) => h.host_id === rolf.id).status, 'paused');
+  assert.deepEqual(rolf.log, []);
+  assert.deepEqual((await api('PUT', '/copying', { paused_hosts: [] })).body.paused_hosts, []);
   await run(rolf);
   assert.deepEqual(rolf.names('/repo/elsewhere'), ['MEMORY.md', 'reply-in-korean.md', 'rolf-gpu.md'], 'only the chosen project');
   assert.deepEqual(rolf.names(AWB), ['MEMORY.md', 'old-note.md'], 'a project that is not chosen is left alone');
   assert.ok(rolf.log.every((r) => r.op !== 'inventory' || !r.project_dirs.includes(AWB)), 'and not even read');
+  // 프로젝트가 아닌 폴더는 따로 켠다.
+  const misc = (await api('POST', '/folders', { host_id: rolf.id, path: '/home/u/misc', label: 'misc' })).body;
+  await run(rolf);
+  assert.deepEqual(rolf.names('/home/u/misc'), []);
+  assert.deepEqual((await api('GET', '')).body.other_folders, [{ host_id: rolf.id, path: '/home/u/misc', label: 'misc' }]);
+  assert.equal((await api('PUT', '/copying', { other_folders: [{ host_id: rolf.id, path: 'misc' }] })).status, 400);
+  assert.deepEqual((await api('PUT', '/copying', { other_folders: [{ host_id: rolf.id, path: '/home/u/misc/' }] })).body.other_folders, [{ host_id: rolf.id, path: '/home/u/misc' }]);
+  await run(rolf);
+  assert.deepEqual(rolf.names('/home/u/misc'), ['MEMORY.md', 'reply-in-korean.md', 'rolf-gpu.md']);
+  assert.deepEqual(rolf.names(AWB), ['MEMORY.md', 'old-note.md']);
+  assert.ok((await api('DELETE', `/folders/${misc.id}`)).status < 300);
   assert.equal((await api('PUT', '/copying', { mode: 'all' })).body.mode, 'all');
 
   // ── 1. 복사 — CLI 가 이미 쓰던 색인이 있는 호스트 ──
@@ -273,6 +293,30 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal(secretIssue.path, rolf.file(AWB, 'db-login.md'));
   assert.equal(secretIssue.detail, 'password');
   assert.equal(secretIssue.host_side, null);
+
+  // 매니저가 놓치고 보낸 비밀값은 받자마자 버린다 — 새 파일이든, 사본에 덧붙인 것이든, 색인이든.
+  rolf.blind = true;
+  const quirkCopy = rolf.read(AWB, 'ci-quirk.md');
+  const otherIndex = rolf.read('/repo/elsewhere', 'MEMORY.md');
+  rolf.write(AWB, 'db-login.md', `${secretBytes}one more line\n`);
+  rolf.write(AWB, 'ci-quirk.md', `${quirkCopy}\nThe ${SECRET}\n`);
+  rolf.write('/repo/elsewhere', 'MEMORY.md', `${otherIndex}- the ${SECRET}\n`);
+  const missed = await run(rolf);
+  assert.deepEqual([missed.status, missed.ingested, missed.deleted], ['synced', 0, 0], JSON.stringify(missed));
+  assert.equal(rolf.read(AWB, 'ci-quirk.md'), `${quirkCopy}\nThe ${SECRET}\n`, 'the file stays as the CLI left it');
+  assert.equal((await entryByName('ci-quirk')).body, 'CI runs Node 22.');
+  assert.deepEqual((await api('GET', '/review')).body.issues.map((i) => [i.kind, i.name, i.detail, i.host_side]).sort(),
+    [['secret', 'MEMORY', 'password', null], ['secret', 'ci-quirk', 'password', null], ['secret', 'db-login', 'password', null]]);
+  await run(rolf);
+  assert.equal(rolf.log.findLast((r) => r.known).known[rolf.file(AWB, 'db-login.md')], hash(rolf.read(AWB, 'db-login.md')), 'its text is not asked for again');
+  const after = (await Promise.all(['MemoryEntry', 'MemoryIssue', 'MemoryVersion', 'MemoryHostState'].map((e) => ds.getRepository(e).find()))).map((rows) => JSON.stringify(rows)).join('');
+  assert.ok(!after.includes('hunter2'), 'the secret value is nowhere in the database');
+  rolf.blind = false;
+  rolf.write(AWB, 'db-login.md', secretBytes);
+  rolf.write(AWB, 'ci-quirk.md', quirkCopy);
+  rolf.write('/repo/elsewhere', 'MEMORY.md', otherIndex);
+  await run(rolf);
+  assert.deepEqual((await api('GET', '/review')).body.issues.map((i) => i.name), ['db-login']);
   // 다른 호스트로 퍼진다 — 프로젝트 범위만.
   await run(ralf);
   assert.ok(ralf.names(AWB_WIN).includes('ci-quirk.md'));
@@ -482,7 +526,9 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal(history.versions[0].note, 'merged');
   assert.equal((await native.callTool('restore_memory_version', { version_id: history.versions[1].version_id })).restored.id, saved.entry.id);
   assert.equal((await native.callTool('delete_memory', { id: saved.entry.id, replaced_by: gpu.id })).deleted.name, 'ship-ready');
-  assert.deepEqual((await native.callTool('set_memory_sync', { mode: 'all' })).copying, { mode: 'all', project_ids: [] });
+  assert.deepEqual((await native.callTool('set_memory_sync', { mode: 'all', paused_hosts: [ralfRow.name] })).copying, { mode: 'all', project_ids: [], other_folders: [], paused_hosts: [ralf.id] });
+  assert.deepEqual((await native.callTool('get_memory_status', {})).copying, { mode: 'all', projects: [], other_folders: [{ host: rolfRow.name, path: OPS, label: 'Operator', on: true }], paused_hosts: [ralfRow.name] });
+  assert.deepEqual((await native.callTool('set_memory_sync', { paused_hosts: [] })).copying.paused_hosts, []);
   const synced = await native.callTool('sync_memory', { host_id: rolfRow.name });
   assert.equal(synced.results[0].status, 'synced', JSON.stringify(synced));
   assert.ok(rolf.names(AWB).includes('retry-rule.md'));

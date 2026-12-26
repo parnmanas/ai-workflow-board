@@ -3795,10 +3795,19 @@ export interface AwbMemoryVersion {
   body?: string;
 }
 
+export interface AwbMemoryFolderRef {
+  host_id: string;
+  path: string;
+}
+
 /** Which host folders receive copies: none, the folders of chosen projects, or every folder. */
 export interface AwbMemoryCopying {
   mode: 'off' | 'projects' | 'all';
   project_ids: string[];
+  /** With mode `projects`: the operator folders and added work folders to include. */
+  other_folders: AwbMemoryFolderRef[];
+  /** Hosts left alone whatever the mode. */
+  paused_hosts: string[];
 }
 
 export interface AwbMemoryLimits {
@@ -3814,6 +3823,8 @@ export interface AwbMemoryLimits {
 
 export interface AwbMemoryOverview {
   copying: AwbMemoryCopying;
+  /** Folders that are not project folders but can receive memory: operator folders and added work folders. */
+  other_folders: Array<AwbMemoryFolderRef & { label: string }>;
   entries: AwbMemoryEntry[];
   folders: AwbMemoryFolder[];
   hosts: AwbMemoryHostStatus[];

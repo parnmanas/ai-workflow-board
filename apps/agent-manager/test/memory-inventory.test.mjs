@@ -136,6 +136,33 @@ test('the auto memory of a requested folder is writable through batch, guarded b
   assert.ok(history.versions.length >= 1, 'the deleted copy is kept as a backup on the host');
 });
 
+/** 실제 메모리에서 놓쳤던 모양들 — 값은 지어낸 것이다. `·` 는 저장소의 비밀값 검사가 이 파일을 값으로 보지 않게 끊은 자리. */
+const cut = (text) => text.replaceAll('·', '');
+const SECRET_SHAPES = [
+  ['test db user u, pass·word `demo_test`', 'password'],
+  ['pass·word `demo!123456`', 'password'],
+  ['PG·PASS·WORD=ab12cd34 psql', 'password'],
+  ['export DB_PASS·WORD="ab12cd34"', 'password'],
+  ['비밀·번호는 `orange7`', 'password'],
+  ['비밀·번호는 공용 `orange`', 'password'],
+  ['user `u1`; pass·word is the shared `lime`, no approval wait', 'password'],
+  ['비·번: orange77', 'password'],
+  ['**Pass·word:** orange77!', 'password'],
+  ['"pass·word": "orange77"', 'password'],
+  ['ssh·pass -p orange7 ssh u@h', 'password'],
+  ['postgres://demo_test:demo·_test@127.0.0.1:5999/x', 'url_credentials'],
+  ['AWB_TO·KEN=abcd1234efgh5678ijkl90', 'api_key'],
+  ['use awb·_0123456789abcdef0123456789abcdef01234567', 'awb_api_key'],
+  ['bot 123456789:A·Abcdefghijklmnopqrstuvwxyz0123456', 'telegram_bot_token'],
+];
+const NOT_SECRETS = [
+  'password `<your password>`', 'the password is in `~/.config/x`', 'password `DB_PASSWORD`', '비밀번호는 vault 에 있다', '비밀번호 `변경`',
+  'the password is stored in `Firebase.FCM`', 'password is the one in the `Credentials` page', '비밀번호는 볼트의 `AWB.FCM` 항목', '비밀번호는 공용 화면에서 `Credentials`',
+  'postgres://user:password@localhost/db', 'postgres://user:$PGPASSWORD@localhost/db', 'postgres://user:<pw>@localhost', 'token: see `Credentials`',
+  'https://github.com/a/b@v1.2.3', 'max_tokens: 12345678901234567890123', 'password field `#password`', 'sshpass -p "$PW" ssh', 'key awb_9aaa***9999',
+  'commit token 0954ada76a8c626073cae8518051cbd8760b4c49',
+];
+
 test('secret patterns: values are flagged by kind, and the server copy is identical', async () => {
   const token = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
   assert.deepEqual(secretKinds(`use ${token} to push`), ['github_token']);
@@ -149,7 +176,9 @@ test('secret patterns: values are flagged by kind, and the server copy is identi
     'secret: ********',
     'Authorization: Bearer $TOKEN',
     'sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    ...NOT_SECRETS,
   ]) assert.deepEqual(secretKinds(safe), [], safe);
+  for (const [text, kind] of SECRET_SHAPES) assert.deepEqual(secretKinds(cut(text)), [kind], text);
 
   const here = dirname(fileURLToPath(import.meta.url));
   const block = async (file) => {
