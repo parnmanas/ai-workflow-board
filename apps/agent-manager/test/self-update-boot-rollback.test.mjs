@@ -26,8 +26,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   _npmGlobalUpdaterSourceForTests,
+  _resetArmedBootForTests,
   _resetSelfUpdateInFlightForTests,
+  _runPlannedRestartHookForTests,
   hasPendingSelfUpdate,
+  markArmedBootInterrupted,
   markBootVerified,
   probeInstalledEntrypoint,
   resolveVerifiedRollbackSpec,
@@ -40,6 +43,11 @@ import {
 } from '../dist/lib/self-update.js';
 import {
   BOOT_VERIFY_TIMEOUT_MS,
+  MAX_INTERRUPTED_BOOTS,
+  REARM_MIN_WINDOW_MS,
+  bootVerifyWindowMs,
+  machineRebootedSince,
+  withInterruptedBoot,
   UPDATE_WINDOW_ENV,
   isWithinMaintenanceWindow,
   parseMaintenanceWindow,
@@ -55,6 +63,7 @@ import {
   readBootVerificationRecord,
   readUpdatePin,
   updatePinPath,
+  withAwaitingBoot,
   withInstallFailure,
   writeBootVerificationRecord,
 } from '../dist/lib/self-update-rollback.js';
@@ -1582,4 +1591,357 @@ test('runSelfUpdate: 복귀 대상이 검증되면 평소대로 설치·프로�
     calls.provenance.includes(RUNNING_VERSION),
     `복귀 대상 provenance 조회가 없다: ${JSON.stringify(calls.provenance)}`,
   );
+});
+
+// ═══ 확인 대기 중의 의도된 재시작은 부팅 실패가 아니다 ══════════════════════
+// Rolf 2026-12-26 (journalctl --user -u awb-agent-manager):
+//   10:20:30  update_manager — v1.6.391 이 v1.6.395 를 설치하고 재시작
+//   10:20:45  v1.6.395 부팅, "waiting for one successful heartbeat"
+//   10:20:47  첫 하트비트 전에 restart_manager → re-exec via systemd (exit 1)
+//   10:20:55  다음 부팅이 "2 boot(s), no successful heartbeat" 로 판정 → v1.6.391 로 되돌리고 v1.6.395 를 핀
+// 멀쩡한 빌드가 운영자의 재시작 한 번에 부팅 실패로 몰렸다. 아래 시험은 이 순서를 프로덕션
+// 함수와 실제 프로세스 종료(exit code 포함)로 그대로 되밟는다.
+
+/** 시그널로 끝나는 시험은 win32 에서 건너뛴다 — 거기서 self-SIGTERM 은 처리기 없이 프로세스를 끝낸다. */
+const SKIP_SIGNALS_ON_WIN32 = process.platform === 'win32' &&
+  'self-SIGTERM 은 win32 에서 TerminateProcess 라 처리기가 돌지 않는다 — 같은 판정은 순수 함수 시험이 덮는다';
+
+/**
+ * 매니저 한 번의 부팅을 자식 프로세스로 돌린다. runInChildProcess 와 달리 0 이 아닌 종료 코드를
+ * 실패로 보지 않는다 — systemd 재기동 경로는 exit 1 로 끝나는 것이 정상이다.
+ */
+function runManagerBootInChild(home, body, extraEnv = {}) {
+  const source = `
+    const selfUpdate = await import(${JSON.stringify(SELF_UPDATE_DIST)});
+    const rollback = await import(${JSON.stringify(ROLLBACK_DIST)});
+    const emit = (v) => process.stdout.write('<<RESULT>>' + JSON.stringify(v) + '<<END>>');
+    ${body}
+  `;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+    encoding: 'utf8',
+    env: { ...process.env, AWB_AGENT_MANAGER_HOME: home, ...extraEnv },
+    timeout: 30_000,
+  });
+  const results = [...String(r.stdout).matchAll(/<<RESULT>>([\s\S]*?)<<END>>/g)].map((m) => JSON.parse(m[1]));
+  return { status: r.status, signal: r.signal, results, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** 1.6.391 이 1.6.395 를 설치하고 재시작 직전에 남기는 기록(runSelfUpdate 의 POSIX 경로와 같다). */
+function writeInstalledAwaitingBoot(home) {
+  const now = Date.now();
+  writeBootVerificationRecord(
+    withAwaitingBoot(newInstallRecord({ previousVersion: OLDER_VERSION, targetVersion: RUNNING_VERSION, nowMs: now }), now),
+    home,
+  );
+}
+
+/**
+ * 새 빌드의 부팅 하나 — 부팅 확인을 걸고, 첫 하트비트 전에 restart_manager 를 받는다.
+ * main.ts 와 같이: SIGTERM 처리기는 재기동 예약이면 exit 1, 이벤트 루프는 살아 있다(SSE·하트비트 대신 interval).
+ */
+const BOOT_THEN_RESTART_MANAGER = `
+  const lines = [];
+  const log = (m) => lines.push(m);
+  let restart = null;
+  const verification = await selfUpdate.runBootVerification({ log });
+  process.on('SIGTERM', () => {
+    emit({ verification, restart, lines, record: rollback.readBootVerificationRecord() });
+    process.exit(selfUpdate.isSystemdReExecPending() ? 1 : 0);
+  });
+  setInterval(() => {}, 1000);
+  restart = await selfUpdate.restartManager({ log });
+`;
+
+test('재현(Rolf 2026-12-26): 확인 대기 중 restart_manager 로 내려간 부팅을 다음 부팅이 부팅 실패로 세지 않는다', { skip: SKIP_SIGNALS_ON_WIN32 }, (t) => {
+  const home = freshStateDir(t);
+  writeInstalledAwaitingBoot(home);
+
+  // 10:20:45 새 빌드 부팅 → 10:20:47 restart_manager → re-exec via systemd (exit 1).
+  const boot = runManagerBootInChild(home, BOOT_THEN_RESTART_MANAGER, { AWB_AGENT_MANAGER_SUPERVISOR: 'systemd' });
+  assert.equal(boot.results.length, 1, `부팅이 SIGTERM 처리기까지 가지 못했다: ${boot.stderr}`);
+  const [first] = boot.results;
+  assert.equal(first.verification.kind, 'arm', '새 빌드의 첫 부팅은 확인을 건다');
+  assert.equal(first.restart.willReExec, true, 'restart_manager 는 재기동을 예약한다');
+  assert.equal(boot.status, 1, 'systemd 재기동 경로는 exit 1 로 끝나야 Restart=on-failure 가 다시 띄운다');
+
+  // 10:20:55 다음 부팅 — 같은 빌드가 다시 뜬다. 여기서 되돌리면 안 된다.
+  const next = runInChildProcess(
+    home,
+    `
+    const lines = [];
+    const outcome = await selfUpdate.runBootVerification({ noReExec: true, log: (m) => lines.push(m) });
+    const pin = rollback.readUpdatePin();
+    const record = rollback.readBootVerificationRecord();
+    // 그리고 이 부팅의 첫 하트비트가 성공한다.
+    const verified = selfUpdate.markBootVerified({ log: (m) => lines.push(m) });
+    emit({ outcome, pin, record, verified, after: rollback.readBootVerificationRecord(), lines });
+  `,
+  );
+  assert.notEqual(
+    next.outcome.kind,
+    'rollback',
+    `의도된 재시작 한 번이 부팅 실패로 판정됐다: ${JSON.stringify(next.lines)}`,
+  );
+  assert.equal(next.outcome.armed, true, '다시 하트비트 1회 성공을 기다려야 한다');
+  assert.equal(next.pin, null, '멀쩡한 새 버전을 건너뛸 버전으로 고정하면 안 된다');
+  assert.equal(next.record.phase, 'awaiting_boot');
+  assert.equal(next.verified, true, '다시 건 확인은 첫 하트비트로 끝난다');
+  assert.equal(next.after, null, '확인이 끝나면 기록이 남지 않는다');
+});
+
+test('대조: 확인 대기 중 하트비트 없이 죽은 부팅은 지금처럼 다음 부팅에서 되돌린다', (t) => {
+  const home = freshStateDir(t);
+  writeInstalledAwaitingBoot(home);
+
+  // 새 빌드가 부팅해 확인을 걸고, 하트비트 전에 처리기 없이 죽는다(크래시).
+  const boot = runManagerBootInChild(
+    home,
+    `
+    const verification = await selfUpdate.runBootVerification({ log: () => {} });
+    emit({ verification });
+    process.exit(1);
+  `,
+  );
+  assert.equal(boot.results[0].verification.kind, 'arm');
+  assert.equal(boot.status, 1);
+
+  const next = runInChildProcess(
+    home,
+    `
+    const outcome = await selfUpdate.runBootVerification({ noReExec: true, log: () => {} });
+    emit({ outcome, pin: rollback.readUpdatePin() });
+  `,
+  );
+  assert.equal(next.outcome.kind, 'rollback', '설명되지 않은 종료는 부팅 실패다');
+  assert.equal(next.pin.version, OLDER_VERSION);
+  assert.equal(next.pin.badVersion, RUNNING_VERSION);
+});
+
+test('systemctl restart/stop: 확인 대기 중 SIGTERM 으로 끝난 부팅도 다음 부팅이 다시 확인한다', { skip: SKIP_SIGNALS_ON_WIN32 }, (t) => {
+  const home = freshStateDir(t);
+  writeInstalledAwaitingBoot(home);
+
+  // 매니저의 재시작 경로를 지나지 않는 정지 — 서비스 관리자가 보내는 SIGTERM.
+  const boot = runManagerBootInChild(
+    home,
+    `
+    const lines = [];
+    const log = (m) => lines.push(m);
+    const verification = await selfUpdate.runBootVerification({ log });
+    if (verification.armed) selfUpdate.watchArmedBootStops(log); // main.ts 와 같은 배선
+    process.once('SIGTERM', () => {
+      emit({ verification, lines, record: rollback.readBootVerificationRecord() });
+      process.exit(selfUpdate.isSystemdReExecPending() ? 1 : 0);
+    });
+    setInterval(() => {}, 1000);
+    setTimeout(() => process.kill(process.pid, 'SIGTERM'), 50);
+  `,
+  );
+  assert.equal(boot.results.length, 1, boot.stderr);
+  const [first] = boot.results;
+  assert.equal(first.verification.kind, 'arm');
+  assert.equal(boot.status, 0, '운영자 정지는 exit 0 — 재기동 예약이 아니다');
+  assert.equal(first.record.interruptedBoots, 1);
+  assert.equal(first.record.lastInterruption, 'SIGTERM');
+
+  const next = runInChildProcess(
+    home,
+    `
+    const outcome = await selfUpdate.runBootVerification({ noReExec: true, log: () => {} });
+    emit({ outcome, pin: rollback.readUpdatePin() });
+  `,
+  );
+  assert.equal(next.outcome.kind, 'rearm');
+  assert.equal(next.outcome.armed, true);
+  assert.equal(next.pin, null);
+});
+
+test('장비 재부팅: 기록 없이 끝난 부팅이라도 그 뒤 장비가 다시 부팅됐으면 실패로 세지 않는다 (boot id)', async (t) => {
+  const dir = freshStateDir(t);
+  t.after(() => _resetArmedBootForTests());
+  writeInstalledAwaitingBoot(dir);
+  const machine = (id) => ({ machineBoot: () => ({ id, bootedAtMs: Date.now() - 3_600_000 }) });
+
+  const first = await runBootVerification({ stateDir: dir, noReExec: true, log: () => {}, ports: machine('boot-A') });
+  assert.equal(first.kind, 'arm');
+  assert.equal(readBootVerificationRecord(dir).bootMachineId, 'boot-A');
+  // Windows 재부팅 — 처리기 없이 끝나 중단 기록이 없다.
+  _resetArmedBootForTests();
+
+  const lines = [];
+  const next = await runBootVerification({ stateDir: dir, noReExec: true, log: (m) => lines.push(m), ports: machine('boot-B') });
+  assert.equal(next.kind, 'rearm', JSON.stringify(lines));
+  assert.equal(readUpdatePin(dir), null);
+  const rec = readBootVerificationRecord(dir);
+  assert.equal(rec.interruptedBoots, 1);
+  assert.equal(rec.lastInterruption, 'machine reboot');
+  assert.equal(rec.unverifiedRunMs, 0, '재부팅 전 부팅이 얼마나 돌았는지는 모른다 — 시간 예산에 넣지 않는다');
+  assert.ok(lines.some((l) => /machine rebooted/.test(l)), JSON.stringify(lines));
+});
+
+test('대조: 같은 장비 부팅 안에서 기록 없이 끝난 부팅은 크래시다 (boot id 같음)', async (t) => {
+  const dir = freshStateDir(t);
+  t.after(() => _resetArmedBootForTests());
+  writeInstalledAwaitingBoot(dir);
+  const ports = { machineBoot: () => ({ id: 'boot-A', bootedAtMs: Date.now() - 3_600_000 }) };
+
+  assert.equal((await runBootVerification({ stateDir: dir, noReExec: true, log: () => {}, ports })).kind, 'arm');
+  _resetArmedBootForTests();
+  assert.equal((await runBootVerification({ stateDir: dir, noReExec: true, log: () => {}, ports })).kind, 'rollback');
+  assert.equal(readUpdatePin(dir).badVersion, RUNNING_VERSION);
+});
+
+test('machineRebootedSince: boot id 가 없으면 장비 부팅 시각이 그 부팅의 시작보다 뒤인지로 본다', () => {
+  const rec = {
+    ...newInstallRecord({ previousVersion: '1.0.0', targetVersion: '2.0.0', nowMs: 0 }),
+    phase: 'awaiting_boot',
+    bootAttempts: 1,
+    bootStartedAtMs: 1_000_000,
+    bootMachineId: null,
+  };
+  // Windows: 그 부팅 뒤에 장비가 다시 부팅됐다.
+  assert.equal(machineRebootedSince(rec, { id: null, bootedAtMs: 1_000_000 + 60_000 }), true);
+  // 같은 장비 부팅 — 장비 부팅이 프로세스 시작보다 앞이다.
+  assert.equal(machineRebootedSince(rec, { id: null, bootedAtMs: 1_000_000 - 30_000 }), false);
+  // uptime 반올림 정도의 오차로는 재부팅으로 보지 않는다.
+  assert.equal(machineRebootedSince(rec, { id: null, bootedAtMs: 1_000_000 + 1_000 }), false);
+  // 옛 매니저가 쓴 기록(시작 시각 없음)은 근거가 없다 — 지금처럼 실패 쪽으로.
+  assert.equal(machineRebootedSince({ ...rec, bootStartedAtMs: 0 }, { id: null, bootedAtMs: 9e12 }), false);
+  // boot id 가 양쪽에 있으면 그것만 본다.
+  assert.equal(machineRebootedSince({ ...rec, bootMachineId: 'a' }, { id: 'a', bootedAtMs: 9e12 }), false);
+  assert.equal(machineRebootedSince({ ...rec, bootMachineId: 'a' }, { id: 'b', bootedAtMs: 0 }), true);
+});
+
+test('재시작이 되풀이되면 상한에서 되돌린다 — 확인을 끝없이 피하지 못한다', async (t) => {
+  const dir = freshStateDir(t);
+  t.after(() => _resetArmedBootForTests());
+  writeInstalledAwaitingBoot(dir);
+  const lines = [];
+  const opts = { stateDir: dir, noReExec: true, log: (m) => lines.push(m) };
+
+  const kinds = [];
+  for (let boot = 1; boot <= MAX_INTERRUPTED_BOOTS + 1; boot++) {
+    const outcome = await runBootVerification(opts);
+    kinds.push(outcome.kind);
+    // 첫 하트비트 전에 restart_manager — reExecManager 가 맨 먼저 부르는 그 훅.
+    _runPlannedRestartHookForTests(opts.log);
+  }
+  assert.deepEqual(kinds, ['arm', ...Array(MAX_INTERRUPTED_BOOTS).fill('rearm')]);
+  assert.equal(readBootVerificationRecord(dir).interruptedBoots, MAX_INTERRUPTED_BOOTS + 1);
+
+  const last = await runBootVerification(opts);
+  assert.equal(last.kind, 'rollback', JSON.stringify(lines.slice(-3)));
+  assert.equal(readUpdatePin(dir).badVersion, RUNNING_VERSION);
+  assert.ok(lines.some((l) => /were restarted or stopped before any heartbeat succeeded/.test(l)), JSON.stringify(lines.slice(-3)));
+});
+
+test('재시작 뒤 다시 건 확인에서 크래시하면 되돌린다', () => {
+  const base = {
+    ...newInstallRecord({ previousVersion: '1.0.0', targetVersion: '2.0.0', nowMs: 0 }),
+    phase: 'awaiting_boot',
+  };
+  // 부팅 1 은 재시작으로 끝났고(기록 있음), 부팅 2 는 기록 없이 사라졌다.
+  const d = evaluateBootVerification({
+    record: { ...base, bootAttempts: 2, interruptedBoots: 1, lastInterruption: 'manager_restart' },
+    currentVersion: '2.0.0',
+  });
+  assert.equal(d.kind, 'rollback');
+  assert.match(d.summary, /3 boot\(s\), no successful heartbeat/);
+});
+
+test('하트비트 없이 돈 시간은 부팅을 넘어 누적된다 — 재시작이 10분 상한을 늘리지 못한다', async (t) => {
+  const base = {
+    ...newInstallRecord({ previousVersion: '1.0.0', targetVersion: '2.0.0', nowMs: 0 }),
+    phase: 'awaiting_boot',
+    bootAttempts: 2,
+    interruptedBoots: 2,
+    lastInterruption: 'manager_restart',
+  };
+  const at = (usedMs) => evaluateBootVerification({ record: { ...base, unverifiedRunMs: usedMs }, currentVersion: '2.0.0' });
+  assert.equal(at(3 * 60_000).kind, 'rearm');
+  assert.equal(at(BOOT_VERIFY_TIMEOUT_MS).kind, 'rollback', '예산을 다 쓴 빌드는 되돌린다');
+  assert.match(at(BOOT_VERIFY_TIMEOUT_MS).summary, /without a successful heartbeat/);
+
+  // 다음 부팅의 대기 시간은 남은 예산 — 다만 하트비트를 낼 최소 시간은 준다.
+  assert.equal(bootVerifyWindowMs({ ...base, unverifiedRunMs: 0 }), BOOT_VERIFY_TIMEOUT_MS);
+  assert.equal(bootVerifyWindowMs({ ...base, unverifiedRunMs: 3 * 60_000 }), BOOT_VERIFY_TIMEOUT_MS - 3 * 60_000);
+  assert.equal(bootVerifyWindowMs({ ...base, unverifiedRunMs: BOOT_VERIFY_TIMEOUT_MS - 10_000 }), REARM_MIN_WINDOW_MS);
+
+  // runBootVerification 이 main.ts 에 그 값을 넘긴다.
+  const dir = freshStateDir(t);
+  t.after(() => _resetArmedBootForTests());
+  writeBootVerificationRecord(
+    { ...base, previousVersion: OLDER_VERSION, targetVersion: RUNNING_VERSION, unverifiedRunMs: 4 * 60_000 },
+    dir,
+  );
+  const outcome = await runBootVerification({ stateDir: dir, noReExec: true, log: () => {} });
+  assert.equal(outcome.kind, 'rearm');
+  assert.equal(outcome.priorUnverifiedRunMs, 4 * 60_000);
+  assert.equal(outcome.verifyWindowMs, BOOT_VERIFY_TIMEOUT_MS - 4 * 60_000);
+});
+
+test('markArmedBootInterrupted: 이 프로세스가 건 그 부팅만 한 번 기록한다', async (t) => {
+  const dir = freshStateDir(t);
+  t.after(() => _resetArmedBootForTests());
+
+  // 확인을 걸지 않은 프로세스(평소 부팅)는 아무것도 쓰지 않는다.
+  _resetArmedBootForTests();
+  assert.equal(markArmedBootInterrupted('SIGTERM', () => {}), false);
+
+  // 재시작 경로(훅)와 SIGTERM 처리기를 모두 지나도 한 번만 센다.
+  writeInstalledAwaitingBoot(dir);
+  await runBootVerification({ stateDir: dir, noReExec: true, log: () => {} });
+  assert.equal(markArmedBootInterrupted('manager_restart', () => {}), true);
+  assert.equal(markArmedBootInterrupted('SIGTERM', () => {}), false);
+  assert.equal(readBootVerificationRecord(dir).interruptedBoots, 1);
+  assert.equal(readBootVerificationRecord(dir).lastInterruption, 'manager_restart');
+
+  // 분리 자식 재기동: 새 프로세스가 먼저 떠 다음 부팅을 걸었다 — 내려가는 옛 프로세스가 그 부팅을
+  // 중단으로 적으면 새 부팅의 크래시가 가려진다.
+  writeInstalledAwaitingBoot(dir);
+  await runBootVerification({ stateDir: dir, noReExec: true, log: () => {} });
+  const armed = readBootVerificationRecord(dir);
+  writeBootVerificationRecord({ ...armed, bootAttempts: armed.bootAttempts + 1 }, dir);
+  assert.equal(markArmedBootInterrupted('SIGTERM', () => {}), false);
+  assert.equal(readBootVerificationRecord(dir).interruptedBoots, 0);
+
+  // 하트비트가 성공한 뒤의 재시작은 기록할 것이 없다.
+  writeInstalledAwaitingBoot(dir);
+  await runBootVerification({ stateDir: dir, noReExec: true, log: () => {} });
+  assert.equal(markBootVerified({ stateDir: dir, log: () => {} }), true);
+  assert.equal(markArmedBootInterrupted('manager_restart', () => {}), false);
+  assert.equal(readBootVerificationRecord(dir), null);
+
+  // 확인 중에 새 버전을 설치했다 — 새 기록은 다음 프로세스의 것이다.
+  writeInstalledAwaitingBoot(dir);
+  await runBootVerification({ stateDir: dir, noReExec: true, log: () => {} });
+  writeBootVerificationRecord(
+    withAwaitingBoot(newInstallRecord({ previousVersion: RUNNING_VERSION, targetVersion: '99.0.0', nowMs: 1 }), 1),
+    dir,
+  );
+  assert.equal(markArmedBootInterrupted('self_update_restart', () => {}), false);
+  assert.equal(readBootVerificationRecord(dir).interruptedBoots, 0);
+});
+
+test('새 설치는 앞선 버전의 중단 기록을 물려받지 않는다', () => {
+  const interrupted = withInterruptedBoot(
+    withBootAttempt(withAwaitingBoot(newInstallRecord({ previousVersion: '1.0.0', targetVersion: '2.0.0', nowMs: 0 }), 0), 1),
+    2,
+    'manager_restart',
+    5_000,
+  );
+  assert.equal(interrupted.interruptedBoots, 1);
+  const again = withAwaitingBoot(interrupted, 3);
+  assert.equal(again.interruptedBoots, 0);
+  assert.equal(again.unverifiedRunMs, 0);
+  assert.equal(again.bootAttempts, 0);
+});
+
+test('main.ts: 확인을 건 부팅은 정지 신호를 기록하고, 타이머는 남은 시간만 기다린다', () => {
+  const src = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  const block = /if \(bootVerification\.armed\) \{([\s\S]*?)\n  \}\n/.exec(src);
+  assert.ok(block, 'main.ts 의 부팅 확인 블록을 찾지 못했다');
+  assert.match(block[1], /watchArmedBootStops\(log\)/, 'systemctl restart/stop 의 SIGTERM 을 기록해야 한다');
+  assert.match(block[1], /bootVerification\.verifyWindowMs/, '앞선 중단 부팅이 쓴 시간을 빼고 기다려야 한다');
+  assert.match(block[1], /priorUnverifiedRunMs/, '상한 판정은 부팅을 넘어 누적된 시간으로 한다');
 });

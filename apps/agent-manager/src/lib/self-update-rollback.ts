@@ -27,6 +27,19 @@
 // 죽는다"는 상황에서만 돌기 때문에, 파이프라인 전체를 태우는 통합 테스트로는
 // 분기를 재현할 수 없다. 상태 전이와 상한 판정을 여기 모아 직접 단위 테스트하고,
 // self-update.ts 는 배선만 한다.
+//
+// ── 의도된 중단은 부팅 실패가 아니다 ────────────────────────────────────────
+// "같은 빌드로 두 번째 부팅이 관측됐다 = 첫 부팅이 죽었다" 는 추론은 첫 부팅이 **스스로
+// 사라졌을 때만** 맞다. Rolf 2026-12-26: v1.6.395 가 부팅 1초 뒤 첫 하트비트 전에
+// restart_manager 를 받아 내려갔고, 다음 부팅이 그것을 부팅 실패로 세어 멀쩡한 빌드를
+// 되돌리고 핀했다. 그래서 확인 중인 부팅이 의도된 재시작(restart_manager·SIGUSR2·핸드백),
+// 정지 신호(SIGTERM·SIGINT — systemctl restart/stop, 장비 종료) 또는 장비 재부팅으로 끝나면
+// 그 사실을 기록에 남기고(withInterruptedBoot), 다음 부팅은 그런 부팅을 실패로 세지 않고
+// 확인을 다시 건다. 설명되지 않은 종료(크래시)는 지금처럼 곧바로 복귀다.
+//
+// 다시 거는 확인이 끝없이 미뤄지지 않게 두 상한을 둔다: 중단 횟수(MAX_INTERRUPTED_BOOTS)와,
+// 하트비트 없이 돈 시간의 부팅 간 누적(BOOT_VERIFY_TIMEOUT_MS). 재시작마다 10분을 새로 주면
+// "호스트가 offline 이라 재시작" 을 되풀이하는 동안 나쁜 빌드가 영원히 남는다.
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -76,6 +89,27 @@ export const INSTALL_RETRY_BACKOFFS_MS: readonly number[] = [5 * 60_000, 15 * 60
  */
 export const BOOT_VERIFY_TIMEOUT_MS = 10 * 60_000;
 
+/**
+ * 부팅 확인을 기다리는 동안 견디는 의도된 중단(재시작·정지 신호·장비 재부팅)의 횟수.
+ * 이보다 많이 중단되면 하트비트를 한 번도 내지 못한 빌드로 보고 되돌린다 — 확인이 재시작으로
+ * 끝없이 미뤄지지 않게 하는 상한이다. 멀쩡한 빌드는 부팅 몇 초 안에 하트비트를 낸다(Ragnar
+ * 2026-12-26: 3초).
+ */
+export const MAX_INTERRUPTED_BOOTS = 3;
+
+/**
+ * 다시 건 확인에 주는 최소 시간. 누적 예산(BOOT_VERIFY_TIMEOUT_MS)이 거의 다 쓰였어도 새 부팅이
+ * 하트비트를 낼 기회는 있어야 한다 — 첫 하트비트는 CLI 모델 열거가 끝난 뒤에 나가므로 수십 초가
+ * 걸릴 수 있다. 하트비트 4주기.
+ */
+export const REARM_MIN_WINDOW_MS = 2 * 60_000;
+
+/**
+ * 장비 부팅 시각 비교의 시계 오차 허용치. boot id 가 없는 플랫폼(Windows·macOS)에서 "확인 중이던
+ * 부팅이 시작된 뒤에 장비가 다시 부팅됐는가" 를 `now - uptime` 으로 판정할 때 쓴다.
+ */
+export const MACHINE_BOOT_CLOCK_SLACK_MS = 5_000;
+
 /** 복귀 설치 자체를 몇 번까지 다시 시도할지. 정책 G: 무한 재시도는 없다. */
 export const MAX_ROLLBACK_ATTEMPTS = 2;
 
@@ -113,6 +147,27 @@ export interface BootVerificationRecord {
   /** 자동 시도를 멈춘 사유. 운영자가 왜 멈췄는지 알 수 있어야 한다. */
   reason: string;
   updatedAtMs: number;
+  // ── 아래는 의도된 중단을 세는 필드다. 이 필드가 생기기 전의 매니저가 쓴 기록에는 없다
+  //    (읽을 때 0/null 로 채운다). ──
+  /** 하트비트 전에 의도된 중단으로 끝난 부팅 수. bootAttempts 보다 작으면 마지막 부팅은
+   *  아무 기록 없이 사라졌다 = 크래시다. */
+  interruptedBoots?: number;
+  /** 중단으로 끝난 부팅들이 하트비트 없이 돈 시간의 합(ms). 재시작이 확인 시간을 늘리지 못하게 한다. */
+  unverifiedRunMs?: number;
+  /** 지금 확인 중인 부팅이 확인을 건 시각(Unix ms). 0 = 모름(옛 기록). */
+  bootStartedAtMs?: number;
+  /** 그 부팅 때의 장비 부팅 식별자(Linux boot_id). 없는 플랫폼이면 null. */
+  bootMachineId?: string | null;
+  /** 마지막 중단의 원인(`manager_restart`, `SIGTERM`, `machine reboot` …) — 판정 문구용. */
+  lastInterruption?: string;
+}
+
+/** 이 장비의 현재 부팅 — 확인 중이던 부팅이 장비 재부팅으로 끝났는지 가리는 데 쓴다. */
+export interface MachineBoot {
+  /** Linux `/proc/sys/kernel/random/boot_id`. 다른 플랫폼은 null. */
+  id: string | null;
+  /** `now - uptime` 으로 계산한 장비 부팅 시각(Unix ms). 모르면 0. */
+  bootedAtMs: number;
 }
 
 /**
@@ -202,8 +257,22 @@ export function readBootVerificationRecord(
     rollbackAttempts: int(raw.rollbackAttempts),
     reason: typeof raw.reason === 'string' ? raw.reason : '',
     updatedAtMs: int(raw.updatedAtMs),
+    interruptedBoots: Math.max(0, int(raw.interruptedBoots)),
+    unverifiedRunMs: Math.max(0, int(raw.unverifiedRunMs)),
+    bootStartedAtMs: Math.max(0, int(raw.bootStartedAtMs)),
+    bootMachineId: typeof raw.bootMachineId === 'string' && raw.bootMachineId ? raw.bootMachineId : null,
+    lastInterruption: typeof raw.lastInterruption === 'string' ? raw.lastInterruption : '',
   };
 }
+
+/** 확인 중 시작된 부팅들이 남긴 중단 기록을 지운 값 — 새 설치·새 확인은 처음부터 센다. */
+const NO_INTERRUPTIONS = {
+  interruptedBoots: 0,
+  unverifiedRunMs: 0,
+  bootStartedAtMs: 0,
+  bootMachineId: null,
+  lastInterruption: '',
+} as const;
 
 export function writeBootVerificationRecord(
   record: BootVerificationRecord,
@@ -248,6 +317,7 @@ export function newInstallRecord(input: {
     rollbackAttempts: carry?.rollbackAttempts ?? 0,
     reason: '',
     updatedAtMs: input.nowMs,
+    ...NO_INTERRUPTIONS,
   };
 }
 
@@ -283,7 +353,7 @@ export function withAwaitingBoot(
   record: BootVerificationRecord,
   nowMs: number,
 ): BootVerificationRecord {
-  return { ...record, phase: 'awaiting_boot', bootAttempts: 0, updatedAtMs: nowMs };
+  return { ...record, phase: 'awaiting_boot', bootAttempts: 0, ...NO_INTERRUPTIONS, updatedAtMs: nowMs };
 }
 
 /**
@@ -299,13 +369,86 @@ export function withAwaitingBoot(
 export function withBootAttempt(
   record: BootVerificationRecord,
   nowMs: number,
+  /** 이 부팅 때의 장비 부팅 식별자(MachineBoot.id). 다음 부팅이 장비 재부팅을 가리는 데 쓴다. */
+  machineBootId: string | null = null,
 ): BootVerificationRecord {
   return {
     ...record,
     phase: 'awaiting_boot',
     bootAttempts: record.bootAttempts + 1,
+    interruptedBoots: record.interruptedBoots ?? 0,
+    unverifiedRunMs: record.unverifiedRunMs ?? 0,
+    bootStartedAtMs: nowMs,
+    bootMachineId: machineBootId,
+    lastInterruption: record.lastInterruption ?? '',
     updatedAtMs: nowMs,
   };
+}
+
+/**
+ * 확인 중이던 부팅이 하트비트 전에 **의도된 중단**으로 끝났다고 기록한다 — 재시작 명령, 정지
+ * 신호, 장비 재부팅. 다음 부팅은 이 부팅을 실패로 세지 않는다(evaluateBootVerification).
+ *
+ * `runMs` 는 이 부팅이 하트비트 없이 돈 시간이다. 누적돼 확인 예산(BOOT_VERIFY_TIMEOUT_MS)을
+ * 깎는다. 장비 재부팅처럼 길이를 모르면 0 을 넘긴다 — 그때는 횟수 상한이 남는다.
+ */
+export function withInterruptedBoot(
+  record: BootVerificationRecord,
+  nowMs: number,
+  cause: string,
+  runMs: number,
+): BootVerificationRecord {
+  return {
+    ...record,
+    interruptedBoots: (record.interruptedBoots ?? 0) + 1,
+    unverifiedRunMs: (record.unverifiedRunMs ?? 0) + Math.max(0, Math.trunc(Number(runMs) || 0)),
+    lastInterruption: cause,
+    updatedAtMs: nowMs,
+  };
+}
+
+/** 마지막 부팅이 아무 기록 없이 끝났는가(중단으로 세지 않은 부팅이 남았는가). */
+export function hasUnexplainedBoot(record: BootVerificationRecord): boolean {
+  return record.bootAttempts > (record.interruptedBoots ?? 0);
+}
+
+/**
+ * 확인 중이던 부팅이 시작된 뒤에 장비가 다시 부팅됐는가.
+ *
+ * Linux 는 boot id 가 달라졌는지로 정확히 안다. boot id 가 없는 플랫폼은 지금 장비의 부팅
+ * 시각(`now - uptime`)이 그 부팅이 확인을 건 시각보다 뒤인지로 본다 — 프로세스는 자기가 도는
+ * 장비 부팅보다 먼저 시작될 수 없다. 기록에 근거가 없으면(옛 매니저가 쓴 기록) false — 모르면
+ * 지금처럼 부팅 실패로 판정하는 쪽이 안전한 실패 방향이다.
+ *
+ * Windows 는 재부팅 때 처리기 없이 프로세스를 끝내므로, 이 관측이 재부팅을 크래시와 가리는 유일한
+ * 근거다. Linux·macOS 는 보통 서비스 관리자가 먼저 SIGTERM 을 보내 그쪽에서 기록된다.
+ */
+export function machineRebootedSince(record: BootVerificationRecord, machine: MachineBoot): boolean {
+  if (record.bootMachineId && machine.id) return record.bootMachineId !== machine.id;
+  const started = record.bootStartedAtMs ?? 0;
+  if (!(started > 0) || !(machine.bootedAtMs > 0)) return false;
+  return machine.bootedAtMs > started + MACHINE_BOOT_CLOCK_SLACK_MS;
+}
+
+/**
+ * 이번 부팅이 하트비트를 기다릴 시간 — 누적 예산에서 앞선 중단 부팅들이 쓴 만큼을 뺀다.
+ * 다시 건 확인에는 최소 REARM_MIN_WINDOW_MS 를 준다.
+ */
+export function bootVerifyWindowMs(
+  record: BootVerificationRecord,
+  timeoutMs: number = BOOT_VERIFY_TIMEOUT_MS,
+): number {
+  const used = record.unverifiedRunMs ?? 0;
+  if (used <= 0) return timeoutMs;
+  return Math.max(timeoutMs - used, Math.min(REARM_MIN_WINDOW_MS, timeoutMs));
+}
+
+function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return rest ? `${m}m${rest}s` : `${m}min`;
 }
 
 /** 복귀 설치를 개시했다고 표시한다. */
@@ -504,6 +647,8 @@ export type BootDecisionKind =
   | 'none'
   /** 새 빌드의 첫 부팅 — 하트비트 1회 성공을 기다린다. */
   | 'arm'
+  /** 앞선 부팅이 하트비트 전에 의도된 중단으로 끝났다 — 실패로 세지 않고 확인을 다시 건다. */
+  | 'rearm'
   /** 설치가 반영되지 않은 채 이전 빌드가 되살아났다 — 설치 실패로 센다. */
   | 'install_failed'
   /** 부팅 실패 확정 — 이전 버전으로 되돌린다. */
@@ -546,6 +691,52 @@ function armDecision(record: BootVerificationRecord): BootDecision {
   };
 }
 
+/**
+ * 새 빌드(targetVersion)로 부팅했을 때의 판정.
+ *
+ *   - 첫 부팅이면 확인을 건다.
+ *   - 앞선 부팅 중 하나라도 **기록 없이** 사라졌으면(크래시) 부팅 실패다 — 재시도 없음(정책 G).
+ *   - 앞선 부팅이 모두 의도된 중단으로 끝났으면 확인을 다시 건다. 단, 중단이 상한을 넘었거나
+ *     하트비트 없이 돈 누적 시간이 예산을 다 썼으면 부팅 실패다.
+ */
+function targetBootDecision(
+  record: BootVerificationRecord,
+  limits: { maxInterruptedBoots: number; timeoutMs: number },
+): BootDecision {
+  if (record.bootAttempts < 1) return armDecision(record);
+  if (hasUnexplainedBoot(record)) return bootFailureDecision(record);
+  const interrupted = record.interruptedBoots ?? 0;
+  const used = record.unverifiedRunMs ?? 0;
+  const target = record.targetVersion;
+  const previous = record.previousVersion;
+  if (interrupted > limits.maxInterruptedBoots) {
+    return {
+      kind: 'rollback',
+      rollbackToVersion: previous,
+      summary:
+        `boot verification failed for v${target}: ${interrupted} boot(s) were restarted or stopped before any ` +
+        `heartbeat succeeded (limit ${limits.maxInterruptedBoots}) — rolling back to v${previous} and pinning it`,
+    };
+  }
+  if (used >= limits.timeoutMs) {
+    return {
+      kind: 'rollback',
+      rollbackToVersion: previous,
+      summary:
+        `boot verification failed for v${target}: it ran ${formatDuration(used)} across ${record.bootAttempts} boot(s) ` +
+        `without a successful heartbeat — rolling back to v${previous} and pinning it`,
+    };
+  }
+  return {
+    kind: 'rearm',
+    rollbackToVersion: null,
+    summary:
+      `verifying boot of v${target} again — the previous boot ended by ${record.lastInterruption || 'a planned restart'} ` +
+      `before its first heartbeat, not by a crash (interruption ${interrupted} of ${limits.maxInterruptedBoots} allowed, ` +
+      `${formatDuration(bootVerifyWindowMs(record, limits.timeoutMs))} to send one; rollback target v${previous})`,
+  };
+}
+
 function staleDecision(record: BootVerificationRecord, currentVersion: string): BootDecision {
   return {
     kind: 'stale',
@@ -560,17 +751,24 @@ function staleDecision(record: BootVerificationRecord, currentVersion: string): 
  * 부팅 시점 판정 — 상태 파일과 "지금 실제로 돌고 있는 버전"만으로 결론을 낸다.
  *
  * 핵심 불변식: **부팅 실패에는 재시도가 없다.** 같은 targetVersion 으로 두 번째
- * 부팅이 관측되면(=첫 부팅이 하트비트 1회 성공에 도달하지 못하고 사라졌다는
- * 뜻) 그 자리에서 복귀로 간다. 여기에 재시도를 넣는 것은 곧 불량 버전을 다시
- * 설치하는 루프를 만드는 것과 같다(정책 G).
+ * 부팅이 관측됐는데 첫 부팅이 하트비트 1회 성공에 도달하지 못하고 **기록 없이**
+ * 사라졌다면 그 자리에서 복귀로 간다. 여기에 재시도를 넣는 것은 곧 불량 버전을 다시
+ * 설치하는 루프를 만드는 것과 같다(정책 G). 재시작 명령·정지 신호·장비 재부팅으로 끝난
+ * 부팅은 실패가 아니다 — 그 부팅이 남긴 기록(withInterruptedBoot)을 보고 확인을 다시 건다.
  */
 export function evaluateBootVerification(input: {
   record: BootVerificationRecord | null;
   currentVersion: string;
   maxRollbackAttempts?: number;
+  maxInterruptedBoots?: number;
+  timeoutMs?: number;
 }): BootDecision {
   const { record, currentVersion } = input;
   const maxRollbackAttempts = input.maxRollbackAttempts ?? MAX_ROLLBACK_ATTEMPTS;
+  const limits = {
+    maxInterruptedBoots: input.maxInterruptedBoots ?? MAX_INTERRUPTED_BOOTS,
+    timeoutMs: input.timeoutMs ?? BOOT_VERIFY_TIMEOUT_MS,
+  };
   if (!record) return { kind: 'none', rollbackToVersion: null, summary: null };
 
   const onTarget = currentVersion === record.targetVersion;
@@ -586,7 +784,7 @@ export function evaluateBootVerification(input: {
     case 'install_failed':
       // 실패를 이미 세었는데 정작 새 버전이 돌고 있다면 설치는 사실 반영된
       // 것이다 — 부팅 검증 대상으로 넘긴다.
-      if (onTarget) return record.bootAttempts >= 1 ? bootFailureDecision(record) : armDecision(record);
+      if (onTarget) return targetBootDecision(record, limits);
       // 이전 버전을 돌고 있다 = 예상대로다. 재시도 백오프는 설치 게이트가 본다.
       if (onPrevious) return { kind: 'none', rollbackToVersion: null, summary: null };
       return staleDecision(record, currentVersion);
@@ -594,7 +792,7 @@ export function evaluateBootVerification(input: {
     case 'installing':
       // 새 버전을 돌고 있다면 설치는 성공했고 awaiting_boot 로 표시하기 전에
       // 프로세스가 사라진 것이다 — 부팅 검증 대상으로 취급한다.
-      if (onTarget) return record.bootAttempts >= 1 ? bootFailureDecision(record) : armDecision(record);
+      if (onTarget) return targetBootDecision(record, limits);
       // 설치를 개시했는데 이전 버전이 되살아나 있다 = 설치가 반영되지 않았다.
       // Windows 헬퍼 경로에서 부모는 결과를 볼 수 없으므로, 이 관측이 곧
       // 설치 실패를 세는 유일한 지점이다.
@@ -610,7 +808,7 @@ export function evaluateBootVerification(input: {
       return staleDecision(record, currentVersion);
 
     case 'awaiting_boot':
-      if (onTarget) return record.bootAttempts >= 1 ? bootFailureDecision(record) : armDecision(record);
+      if (onTarget) return targetBootDecision(record, limits);
       // 설치는 성공으로 보고됐는데 정작 이전 버전이 돌고 있다(글로벌 prefix 가
       // 다른 곳으로 설치됐다거나 재기동이 예전 트리를 다시 띄운 경우). 되돌릴
       // 것은 없고, 같은 버전을 다시 집지 않도록 핀만 건다.

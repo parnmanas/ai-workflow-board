@@ -56,7 +56,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve, join, win32 as win32Path } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime as osUptime } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { log } from './logging.js';
 import { detectSupervisor } from './supervisor.js';
@@ -89,7 +89,11 @@ import {
 import {
   BOOT_VERIFY_TIMEOUT_MS,
   MAX_INSTALL_ATTEMPTS,
+  MAX_INTERRUPTED_BOOTS,
+  bootVerifyWindowMs,
   clearBootVerificationRecord,
+  hasUnexplainedBoot,
+  machineRebootedSince,
   clearRefutedUpdatePin,
   readEffectiveUpdatePin,
   evaluateBootProbe,
@@ -106,6 +110,7 @@ import {
   withAwaitingBoot,
   withBootAttempt,
   withInstallFailure,
+  withInterruptedBoot,
   withRollbackAttempt,
   withinMaintenanceWindowNow,
   writeBootVerificationRecord,
@@ -114,6 +119,7 @@ import {
   UPDATE_WINDOW_ENV,
   type BootDecisionKind,
   type BootVerificationRecord,
+  type MachineBoot,
   type UpdatePinRecord,
 } from './self-update-rollback.js';
 
@@ -545,6 +551,8 @@ export interface SelfUpdatePorts {
   probe?: (input: { expectVersion: string }) => Promise<EntrypointProbeResult>;
   /** 디스크 설치본 버전 리더 — 테스트에서 실행본과 다른 값을 주입한다. */
   installedVersion?: () => string;
+  /** 이 장비의 현재 부팅(boot id·부팅 시각) — 테스트에서 장비 재부팅을 주입한다. */
+  machineBoot?: () => MachineBoot;
 }
 
 interface RunResult {
@@ -1427,6 +1435,10 @@ export function _runPlannedRestartHookForTests(out: (msg: string) => void): void
 }
 
 function runPlannedRestartHook(out: (msg: string) => void): void {
+  // 부팅 확인을 기다리던 중이면 이 재시작이 의도된 것임을 먼저 남긴다 — 다음 부팅이 이 부팅을
+  // 크래시로 세어 멀쩡한 빌드를 되돌리지 않게(Rolf 2026-12-26). 분리 자식 재기동은 자식을
+  // 띄우기 전에 여기를 지나므로, 자식이 기록을 읽기 전에 쓰기가 끝난다.
+  markArmedBootInterrupted(_pendingRestartReason ?? 'manager_restart', out);
   if (!_plannedRestartHook) return;
   try {
     _plannedRestartHook(_pendingRestartReason ?? 'manager_restart');
@@ -2430,7 +2442,31 @@ function resolvePorts(opts: SelfUpdateOpts, out: (msg: string) => void): Require
     restart: p.restart ?? (() => reExecManager(out)),
     probe: p.probe ?? ((input) => probeInstalledEntrypoint(input)),
     installedVersion: p.installedVersion ?? (() => readInstalledVersion()),
+    machineBoot: p.machineBoot ?? (() => readMachineBoot()),
   };
+}
+
+/**
+ * 이 장비의 현재 부팅. Linux 는 커널의 boot id 로 정확히 가리고, 다른 플랫폼은 `now - uptime`
+ * 으로 구한 부팅 시각만 남긴다(machineRebootedSince 가 시계 오차를 감안해 비교한다).
+ */
+export function readMachineBoot(): MachineBoot {
+  let id: string | null = null;
+  if (process.platform === 'linux') {
+    try {
+      id = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
+    } catch {
+      id = null;
+    }
+  }
+  let bootedAtMs = 0;
+  try {
+    const up = osUptime();
+    if (Number.isFinite(up) && up > 0) bootedAtMs = Date.now() - up * 1000;
+  } catch {
+    bootedAtMs = 0;
+  }
+  return { id, bootedAtMs };
 }
 
 /**
@@ -2485,6 +2521,86 @@ export interface BootVerificationOutcome {
   /** 복귀 설치를 걸고 재기동을 예약했는가. */
   willReExec: boolean;
   summary: string | null;
+  /** armed 일 때: 이 부팅이 하트비트를 기다릴 시간(ms). 앞선 중단 부팅이 쓴 시간을 뺀 값이다. */
+  verifyWindowMs?: number;
+  /** armed 일 때: 앞선 중단 부팅들이 하트비트 없이 돈 시간의 합(ms). */
+  priorUnverifiedRunMs?: number;
+}
+
+/**
+ * 이 프로세스가 건 부팅 확인. 의도된 중단을 **이 부팅에 대해서만** 기록하기 위해 둔다 — 기록
+ * 파일만 보고 쓰면, 분리 자식 재기동에서 먼저 뜬 새 프로세스의 부팅을 내려가는 옛 프로세스가
+ * 중단으로 적어 크래시를 가릴 수 있다.
+ */
+interface ArmedBoot {
+  stateDir: string | undefined;
+  targetVersion: string;
+  attempt: number;
+  startedAtMs: number;
+  marked: boolean;
+}
+let _armedBoot: ArmedBoot | null = null;
+
+/** 테스트 전용: 앞선 시험이 건 확인을 잊는다(한 프로세스에서 여러 부팅을 흉내 낼 때). */
+export function _resetArmedBootForTests(): void {
+  _armedBoot = null;
+}
+
+/**
+ * 이 프로세스가 확인 중인 부팅이 하트비트 전에 **의도적으로** 끝난다고 기록한다 — 재시작 명령
+ * (restart_manager·SIGUSR2·서비스 핸드백, runPlannedRestartHook 경유)이나 정지 신호
+ * (SIGTERM·SIGINT — systemctl restart/stop, 장비 종료, watchArmedBootStops 경유). 다음 부팅은
+ * 이 부팅을 크래시로 세지 않고 확인을 다시 건다.
+ *
+ * 한 부팅에 한 번만 센다(재시작 경로는 훅과 SIGTERM 을 모두 지난다). 하트비트가 이미 성공했거나,
+ * 기록이 그새 새 설치·복귀로 바뀌었으면 아무것도 하지 않는다. 예외는 삼킨다 — 정지를 막지 않는다.
+ */
+export function markArmedBootInterrupted(cause: string, out: (msg: string) => void = log): boolean {
+  const armed = _armedBoot;
+  if (!armed || armed.marked) return false;
+  armed.marked = true;
+  try {
+    const record = readBootVerificationRecord(armed.stateDir);
+    if (
+      !record ||
+      record.phase !== 'awaiting_boot' ||
+      record.targetVersion !== armed.targetVersion ||
+      record.bootAttempts !== armed.attempt ||
+      !hasUnexplainedBoot(record)
+    ) {
+      return false;
+    }
+    const nowMs = Date.now();
+    const next = withInterruptedBoot(record, nowMs, cause, nowMs - armed.startedAtMs);
+    writeBootVerificationRecord(next, armed.stateDir);
+    out(
+      `Self-update: boot ${armed.attempt} of v${armed.targetVersion} is ending by ${cause} before its first ` +
+        `successful heartbeat — recorded, so the next boot verifies it again instead of rolling back ` +
+        `(interruption ${next.interruptedBoots} of ${MAX_INTERRUPTED_BOOTS} allowed, ` +
+        `${Math.round((next.unverifiedRunMs ?? 0) / 1000)}s of the ${Math.round(BOOT_VERIFY_TIMEOUT_MS / 60_000)}min window used)`,
+    );
+    return true;
+  } catch (err: any) {
+    out(`Self-update: could not record that this boot was interrupted on purpose: ${err?.message ?? err}`);
+    return false;
+  }
+}
+
+/**
+ * 확인 중인 부팅의 정지 신호를 기록한다 — main.ts 가 확인을 건 직후에 부른다. systemctl
+ * restart/stop 과 장비 종료는 서비스 관리자가 SIGTERM 을 보내는데, 그 정지는 매니저의 재시작
+ * 경로를 지나지 않는다. 신호의 기본 동작(종료)은 main.ts 의 shutdown 처리기가 맡는다.
+ *
+ * 처리기 없이 끝나는 종료(SIGKILL, 크래시, Windows 의 재부팅)는 여기 닿지 않는다. 장비 재부팅은
+ * 다음 부팅이 boot id·부팅 시각으로 따로 가린다(runBootVerification).
+ */
+export function watchArmedBootStops(out: (msg: string) => void = log): void {
+  if (!_armedBoot) return;
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      markArmedBootInterrupted(_pendingRestartReason ?? signal, out);
+    });
+  }
 }
 
 /**
@@ -2510,7 +2626,25 @@ export async function runBootVerification(
   };
   try {
     const current = readBundledVersion();
-    const record = readBootVerificationRecord(opts.stateDir);
+    let record = readBootVerificationRecord(opts.stateDir);
+    const machine = resolvePorts(opts, out).machineBoot();
+    // 확인 중이던 부팅이 기록 없이 끝났어도, 그 뒤에 장비가 다시 부팅됐다면 그것은 크래시가 아니라
+    // 장비 재부팅이다(Windows 는 재부팅 때 처리기 없이 끝낸다). 판정 전에 그 부팅을 중단으로 센다 —
+    // 얼마나 돌았는지는 모르므로 시간 예산에는 넣지 않고, 횟수 상한만 적용된다.
+    if (
+      record &&
+      record.phase === 'awaiting_boot' &&
+      record.targetVersion === current &&
+      hasUnexplainedBoot(record) &&
+      machineRebootedSince(record, machine)
+    ) {
+      record = withInterruptedBoot(record, Date.now(), 'machine reboot', 0);
+      writeBootVerificationRecord(record, opts.stateDir);
+      out(
+        `Self-update: the machine rebooted after boot ${record.bootAttempts} of v${current} started — ` +
+          `counting that boot as interrupted, not failed`,
+      );
+    }
     const decision = evaluateBootVerification({ record, currentVersion: current });
     if (decision.summary) out(`Self-update: ${decision.summary}`);
     const done = (kind: BootDecisionKind): BootVerificationOutcome => ({
@@ -2529,11 +2663,30 @@ export async function runBootVerification(
         return done('stale');
 
       case 'arm':
-        // 이 부팅을 세어 둔다. 새 빌드가 하트비트 1회 성공 전에 죽으면 다음
-        // 부팅이 bootAttempts>=1 을 보고 복귀로 간다 — 부팅 실패에 재시도가
-        // 없다는 정책 G 가 이 카운터 하나로 성립한다.
-        writeBootVerificationRecord(withBootAttempt(record!, Date.now()), opts.stateDir);
-        return { kind: 'arm', armed: true, willReExec: false, summary: decision.summary };
+      case 'rearm': {
+        // 이 부팅을 세어 둔다. 새 빌드가 하트비트 1회 성공 전에 기록 없이 죽으면 다음 부팅이
+        // "중단으로 세지 않은 부팅"(hasUnexplainedBoot)을 보고 복귀로 간다 — 부팅 실패에 재시도가
+        // 없다는 정책 G 가 이 카운터로 성립한다. 의도된 재시작·정지는 markArmedBootInterrupted 가
+        // 이 부팅을 중단으로 적어 둔다.
+        const nowMs = Date.now();
+        const armedRecord = withBootAttempt(record!, nowMs, machine.id);
+        writeBootVerificationRecord(armedRecord, opts.stateDir);
+        _armedBoot = {
+          stateDir: opts.stateDir,
+          targetVersion: armedRecord.targetVersion,
+          attempt: armedRecord.bootAttempts,
+          startedAtMs: nowMs,
+          marked: false,
+        };
+        return {
+          kind: decision.kind,
+          armed: true,
+          willReExec: false,
+          summary: decision.summary,
+          verifyWindowMs: bootVerifyWindowMs(armedRecord),
+          priorUnverifiedRunMs: armedRecord.unverifiedRunMs ?? 0,
+        };
+      }
 
       case 'install_failed': {
         const failed = withInstallFailure(
@@ -2827,7 +2980,13 @@ export function markBootVerified(opts: SelfUpdateOpts = {}): boolean {
   if (!record) return false;
   if (record.phase !== 'awaiting_boot' && record.phase !== 'installing') return false;
   clearBootVerificationRecord(opts.stateDir);
-  out(`Self-update: boot verification passed for v${record.targetVersion} (heartbeat succeeded)`);
+  // 확인이 끝났다 — 이후의 재시작·정지는 기록할 것이 없다.
+  _armedBoot = null;
+  const interrupted = record.interruptedBoots ?? 0;
+  out(
+    `Self-update: boot verification passed for v${record.targetVersion} (heartbeat succeeded` +
+      (interrupted > 0 ? ` on boot ${record.bootAttempts}, after ${interrupted} interrupted boot(s))` : ')'),
+  );
   return true;
 }
 
@@ -2916,10 +3075,12 @@ export async function runBootVerificationTimeout(
     return { kind: 'none', armed: probe === 'waiting', willReExec: false, summary: null };
   }
   const out = opts.log ?? log;
+  // elapsedMs 는 main.ts 가 앞선 중단 부팅의 시간까지 더해 넘긴다 — 재시작이 확인 시간을 늘리지 못한다.
   const summary =
     `boot verification timed out for v${record!.targetVersion} after ` +
-    `${Math.round(elapsedMs / 60_000)}min with no successful heartbeat — ` +
-    `rolling back to v${record!.previousVersion} and pinning it`;
+    `${Math.round(elapsedMs / 60_000)}min with no successful heartbeat` +
+    (record!.bootAttempts > 1 ? ` across ${record!.bootAttempts} boot(s)` : '') +
+    ` — rolling back to v${record!.previousVersion} and pinning it`;
   out(`Self-update: ${summary}`);
   return await runRollbackInstall(opts, out, record!, summary);
 }

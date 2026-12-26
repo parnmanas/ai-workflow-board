@@ -26,6 +26,7 @@ import {
   setPlannedRestartHook,
   setRunningVersion,
   UpdateChecker,
+  watchArmedBootStops,
 } from './lib/self-update.js';
 import { deliverRestartResume, readRestartResume, writeRestartResume, type InterruptedTicket } from './lib/restart-resume.js';
 import { effectivePlatform, insideAgentSession, restartHint } from './lib/supervisor.js';
@@ -585,8 +586,13 @@ async function runRuntime(
     return;
   }
   if (bootVerification.armed) {
-    // 하트비트 1회 성공이 오지 않으면 상한에서 복귀한다. unref 로 걸어 이
-    // 타이머 자체가 프로세스를 붙잡지 않게 한다.
+    // systemctl restart/stop·장비 종료의 SIGTERM 으로 끝나는 부팅은 크래시가 아니다 — 다음 부팅이
+    // 이 부팅을 실패로 세지 않도록 기록한다. 재시작 명령(restart_manager·SIGUSR2)은 재시작 경로가
+    // 같은 기록을 남긴다(self-update.ts runPlannedRestartHook).
+    watchArmedBootStops(log);
+    // 하트비트 1회 성공이 오지 않으면 상한에서 복귀한다. 앞선 부팅이 재시작으로 끝났으면 그 부팅이
+    // 쓴 시간을 뺀 만큼만 기다린다. unref 로 걸어 이 타이머 자체가 프로세스를 붙잡지 않게 한다.
+    const windowMs = bootVerification.verifyWindowMs ?? BOOT_VERIFY_TIMEOUT_MS;
     setTimeout(() => {
       // 페어링 전이면 InstanceHeartbeat 가 POST 자체를 하지 않는다 — 그 경우
       // 하트비트 부재는 빌드가 나쁘다는 증거가 아니므로 되돌리지 않는다.
@@ -594,14 +600,14 @@ async function runRuntime(
         .then((id) =>
           runBootVerificationTimeout({
             log,
-            elapsedMs: BOOT_VERIFY_TIMEOUT_MS,
+            elapsedMs: (bootVerification.priorUnverifiedRunMs ?? 0) + windowMs,
             heartbeatEnabled: Boolean(id),
           }),
         )
         .catch((err: any) =>
           log(`Self-update: boot verification timeout handler failed: ${err?.message ?? err}`),
         );
-    }, BOOT_VERIFY_TIMEOUT_MS).unref?.();
+    }, windowMs).unref?.();
   }
 
   const presenceHeartbeat: { _real: PresenceHeartbeat | null } = { _real: null };
