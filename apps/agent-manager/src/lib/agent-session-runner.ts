@@ -170,6 +170,8 @@ export interface AgentSessionRunnerOptions {
   requestTimeoutMs?: number;
   /** 턴이 이만큼 **진행 증거 없이** 지나면 취소한다(턴 길이 상한이 아니다 — `#checkTurnProgress`). */
   turnStallMs?: number;
+  /** 세션을 닫을 때, 취소한 턴이 끝나기를 기다리는 시간(`CLOSE_TURN_GRACE_MS`). */
+  closeTurnGraceMs?: number;
   /** 턴이 아무 이벤트도 못 내보낸 채 이만큼 지나면 트랜스크립트에 한 줄 알린다. */
   silenceWarnMs?: number;
   flushIntervalMs?: number;
@@ -304,8 +306,9 @@ interface LiveSession {
   availableModes: Array<{ id: string; name: string; description?: string }>;
   /** `sawUsage` — 이 턴에 어댑터가 사용량을 보고했는가(안 했으면 기록에서 메꾼다).
    *  `settled` — 어댑터가 `session/prompt` 에 답했다(남은 출력만 흘려보내는 중). 이때부터는 끼워 넣을 턴이 없다.
-   *  `stalled` — 진행 증거 없이 창이 지나 매니저가 취소했다(`#stopStalledTurn`). */
-  turn: { turnId: string; startedAt: number; sawUsage?: boolean; settled?: boolean; stalled?: boolean } | null;
+   *  `stalled` — 진행 증거 없이 창이 지나 매니저가 취소했다(`#stopStalledTurn`).
+   *  `ended` — 이 턴의 끝(finished 행)이 보낼 줄에 섰다. */
+  turn: { turnId: string; startedAt: number; ended: Promise<void>; sawUsage?: boolean; settled?: boolean; stalled?: boolean } | null;
   textBuffer: string;
   reasoningBuffer: string;
   flushTimer: NodeJS.Timeout | null;
@@ -401,6 +404,12 @@ const DEFAULT_TURN_STALL_MS = 6 * 60 * 60_000;
 const TURN_CHECK_EVERY_MS = 30 * 60_000;
 /** 멎은 턴에 `session/cancel` 을 보낸 뒤 어댑터의 답을 기다리는 시간. */
 const TURN_CANCEL_GRACE_MS = 60_000;
+/**
+ * 세션을 닫을 때 방금 취소한 턴이 끝나기를 기다리는 시간. `session/close` 의 답은 턴이 끝났다는 뜻이 아니다 — codex 는 턴을
+ * 끝낸 뒤에 답하지만, opencode 는 곧바로 답하고 턴은 그 뒤에 끝나며, hermes 는 그런 메서드가 없다고 곧바로 답한다. 매니저가
+ * 내려갈 때도 거치므로 짧아야 한다 — 25초가 지나면 강제로 끝난다(self-update.ts `shutdownForNpmGlobalUpdate`).
+ */
+const CLOSE_TURN_GRACE_MS = 5_000;
 
 function formatSpan(ms: number): string {
   if (ms >= 3_600_000) return `${Math.round((ms / 3_600_000) * 10) / 10}h`;
@@ -615,7 +624,7 @@ export class AgentSessionRunner {
   readonly #config: AwbConfig;
   /** 진행 중인 이미지 파일 쓰기 — 이벤트를 먼저 보내므로 읽기가 이걸 기다린다. */
   readonly #imageWrites = new Map<string, Promise<void>>();
-  readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
+  readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'closeTurnGraceMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
     & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes' | 'activeWorktreeSlugs'>;
   readonly #store: AgentSessionStore;
   readonly #cleanup: SessionCleanup;
@@ -625,6 +634,8 @@ export class AgentSessionRunner {
   readonly #opening = new Map<string, Promise<LiveSession>>();
   /** 프로세스가 먼저 죽어 #live 에서 빠진 세션 — stopAll 이 마지막 상태 전송까지 기다린다. */
   readonly #exited: LiveSession[] = [];
+  /** 매니저가 내려가는 중이면 그 이유 — `noteShutdown`. */
+  #shutdownReason: string | null = null;
 
   constructor(config: AwbConfig, options: AgentSessionRunnerOptions) {
     this.#config = config;
@@ -643,6 +654,7 @@ export class AgentSessionRunner {
       permissionTimeoutMs: options.permissionTimeoutMs ?? DEFAULT_PERMISSION_TIMEOUT_MS,
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       turnStallMs: options.turnStallMs ?? DEFAULT_TURN_STALL_MS,
+      closeTurnGraceMs: options.closeTurnGraceMs ?? CLOSE_TURN_GRACE_MS,
       silenceWarnMs: options.silenceWarnMs ?? SILENT_TURN_WARN_MS,
       flushIntervalMs: options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS,
       commandResolver: options.commandResolver,
@@ -1110,6 +1122,14 @@ export class AgentSessionRunner {
         ? `The Runtime Host's ${op} response was rejected as too large (HTTP 413) by the AWB server or a proxy in front of it.`
         : `The Runtime Host could not transfer its ${op} response. Please retry.`,
     }, op, 1_000);
+  }
+
+  /**
+   * 매니저가 내려가기 시작했다. 세션을 닫는 차례(`stopAll`)는 다른 정리 뒤에 오는데, systemd 는 종료 신호를 서비스의 모든
+   * 프로세스에 한꺼번에 보내므로 어댑터가 먼저 죽을 수 있다 — 이때부터 죽은 어댑터는 고장이 아니라 함께 내려간 것이다.
+   */
+  noteShutdown(reason: string): void {
+    this.#shutdownReason = reason;
   }
 
   async stopAll(reason = 'manager_shutdown'): Promise<void> {
@@ -2107,7 +2127,8 @@ export class AgentSessionRunner {
     const content = this.#promptContent(live, turnId, text, images, instruction);
     if (!content) return;
     const { blocks, validImages } = content;
-    live.turn = { turnId, startedAt: Date.now(), sawUsage: false };
+    let markEnded!: () => void;
+    live.turn = { turnId, startedAt: Date.now(), ended: new Promise((resolve) => { markEnded = resolve; }), sawUsage: false };
     this.#clearIdle(live);
     if (!live.title && live.allowPromptTitle) {
       const titleText = text.trim() || (validImages.length ? `${validImages.length} image(s)` : '');
@@ -2166,21 +2187,32 @@ export class AgentSessionRunner {
       this.#enqueue(live, events, { status: 'ready', last_error: null, reason: 'turn_finished' });
       await this.#store.touchAwbSession(live.cli, live.sessionId).catch(() => undefined);
     } catch (err: any) {
+      const stalled = live.turn?.turnId === turnId && live.turn.stalled;
+      // 세션을 닫거나(close · restart) 매니저가 내려가며 우리가 끊은 턴이다. 어댑터가 취소로 답하지 못했어도 실패가 아니다 —
+      // 오류로 알리면 끊긴 작업이 실패로 보고되고, 이어서 끝낸 결과가 맡긴 operator 에게 가지 않는다.
+      const cut = !stalled && (live.closing || (this.#shutdownReason !== null && live.exited));
       await live.nativeWatcher?.poll();
       await live.usageLimitsWatcher?.poll();
       this.#flushBuffers(live, turnId);
+      if (cut) {
+        log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] turn ${turnId.slice(0, 8)} cut by stopping the session (${err?.code ?? 'no answer to the cancel'})`);
+        this.#enqueue(live, [{ type: 'turn', payload: { phase: 'finished', stop_reason: 'cancelled' }, turn_id: turnId }],
+          { status: live.exited ? 'idle' : 'ready', last_error: null, reason: 'turn_finished' });
+        return;
+      }
       const native = err?.code === 'acp_remote_error'
         ? await this.#store.readTurnFailure(live.cli, live.sessionId, live.turn?.startedAt ?? Date.now()).catch(() => null)
         : null;
-      const message = live.turn?.turnId === turnId && live.turn.stalled
+      const message = stalled
         ? `The turn made no progress for ${formatSpan(this.#options.turnStallMs)} and ${live.cli} did not stop when cancelled — `
           + 'AWB stopped the agent process. The next prompt resumes the session.'
         : redactSecrets(describeSessionFailure(err instanceof Error ? err : { message: String(err) }, native));
       this.#enqueue(live, [
-        { type: 'error', payload: { message, code: live.turn?.stalled ? 'turn_stalled' : err?.code ?? undefined }, turn_id: turnId },
+        { type: 'error', payload: { message, code: stalled ? 'turn_stalled' : err?.code ?? undefined }, turn_id: turnId },
         { type: 'turn', payload: { phase: 'finished', stop_reason: 'error' }, turn_id: turnId },
       ], { status: live.exited ? 'idle' : 'error', last_error: message, reason: 'turn_failed' });
     } finally {
+      markEnded();
       this.#clearSilenceWatch(live);
       this.#clearTurnWatch(live);
       // Keep the next prompt queued until the final delivery drains. Status is
@@ -3107,15 +3139,20 @@ export class AgentSessionRunner {
     }
     this.#live.delete(key);
     void live.runtimeLease?.close().catch(() => undefined);
-    const detail = `Agent process exited (${signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`}).`;
-    log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] ${detail}`);
+    const exit = `Agent process exited (${signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`}).`;
+    log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] ${exit}`);
+    const shutdown = this.#shutdownReason;
+    const detail = shutdown ? `Agent process stopped (${shutdown}).` : exit;
     this.#flushBuffers(live, live.turn?.turnId);
     this.#cancelPendingPermissions(live);
     // 프로세스가 없으니 상태는 무조건 idle 이다 — 턴 중이었어도 마찬가지(#runPrompt 의 catch 가
     // 곧 error 행 + turn(finished) 을 덧붙이고 같은 idle 을 다시 보낸다). 예전엔 턴 중이면 상태를
     // 안 보냈고, 그 사이 매니저가 종료되면 서버에 busy/awaiting_permission 이 그대로 남았다.
-    this.#enqueue(live, [{ type: 'system', payload: { text: `${detail} The next prompt reopens the session.` } }],
-      { status: 'idle', reason: 'process_exit' });
+    const report = () => this.#enqueue(live, [{ type: 'system', payload: { text: `${detail} The next prompt reopens the session.` } }],
+      { status: 'idle', reason: shutdown ?? 'process_exit' });
+    // 매니저와 함께 내려간 것이면 `#closeLive` 처럼 턴의 끝을 먼저 알린다 — 서버는 뒤따르는 이유를 보고 사용자가 멈춘 턴과 구분한다.
+    if (shutdown && live.turn) void live.turn.ended.then(report);
+    else report();
     this.#exited.push(live);
     if (this.#exited.length > 50) this.#exited.splice(0, this.#exited.length - 50);
   }
@@ -3139,9 +3176,16 @@ export class AgentSessionRunner {
     this.#closeAsyncQuestions(live);
     this.#clearIdle(live);
     this.#cancelPendingPermissions(live);
-    if (live.turn) await live.client.cancel(live.acpSessionId).catch(() => undefined);
-    this.#flushBuffers(live, live.turn?.turnId);
+    const turn = live.turn;
+    if (turn) await live.client.cancel(live.acpSessionId).catch(() => undefined);
+    this.#flushBuffers(live, turn?.turnId);
     if (!live.exited) await live.client.closeSession(live.acpSessionId).catch(() => undefined);
+    // 닫기에 답했어도 턴은 아직 끝나지 않았을 수 있다(`CLOSE_TURN_GRACE_MS`). 멎은 턴은 이미 기다려 봤다.
+    if (turn && !turn.stalled && !live.exited) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([turn.ended, new Promise<void>((resolve) => { timer = setTimeout(resolve, this.#options.closeTurnGraceMs); })]);
+      clearTimeout(timer);
+    }
     if (this.#live.get(key) === live) this.#live.delete(key);
     const child = live.client.process;
     const pid = child?.pid;

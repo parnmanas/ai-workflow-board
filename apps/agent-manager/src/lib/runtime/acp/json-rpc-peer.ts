@@ -118,6 +118,9 @@ export class JsonRpcPeer {
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => this.#consumeStderr(chunk));
+    // 죽은 프로세스에 쓴 것은 예외가 아니라 스트림 'error' 로 돌아온다. 받지 않으면 매니저의 uncaughtException 이 된다 —
+    // 서비스를 멈출 때(어댑터가 먼저 죽는다) 그렇게 남았다(2026-12-24). 기다리던 요청은 곧이어 오는 'exit' 이 끝낸다.
+    child.stdin.on('error', () => undefined);
     child.once('error', (error) => {
       this.#fail(new AcpProtocolError('acp_process_exited', error.message, { cause: error }));
     });

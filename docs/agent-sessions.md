@@ -699,6 +699,21 @@ self-update·SIGTERM 으로 재시작하면(systemd 는 cgroup 전체에 신호�
   동안의 기록을 매니저에서 메꾸고 driver 를 되찾는다.
 - 사이드바·호스트 목록은 driver 전용 `agent_session_update` 로 행을 고치고, 매니저 인스턴스가 등록/제거되면 그 장비 목록을 다시 묻는다.
 
+### 세션을 닫을 때 도는 턴
+
+닫기 · 재시작 · 매니저 종료(업데이트)로 끊긴 턴은 실패가 아니라 **취소**다 — `turn{phase:'finished', stop_reason:'cancelled'}`,
+`last_error` 없음. 오류로 알리면 끊긴 작업이 실패로 보고되고, 이어서 끝낸 결과가 맡긴 operator 에게 가지 않는다
+([보낸 작업의 결과](voice-operator.md#보낸-작업의-결과--재시작해도-맡긴-operator-에게-돌아온다-2026-12-26)).
+
+- 매니저는 `session/cancel` 과 `session/close` 를 보내고, 그 턴이 끝나기를 최대 5초(`CLOSE_TURN_GRACE_MS`) 기다린 뒤 프로세스를
+  내린다. 닫기의 답은 턴이 끝났다는 뜻이 아니다: codex 는 턴을 끝낸 뒤에 답하지만, opencode 는 곧바로 답하고 턴은 그 뒤에
+  끝나며, hermes 는 `session/close` 를 모른다. 5초 안에 끝나지 않아도 취소로 알린다.
+- systemd 는 종료 신호를 서비스의 모든 프로세스에 보내므로 어댑터가 먼저 죽기도 한다. 매니저가 내려가기 시작한 뒤에
+  (`noteShutdown`) 죽은 어댑터의 턴도 취소다.
+- 어댑터가 스스로 죽은 턴(`acp_process_exited`)과 멎어서 멈춘 턴(`turn_stalled`)은 그대로 오류다.
+- 회귀: `agent-session-runner.test.mjs`(늦게 끝나는 턴 · 답하지 않는 어댑터 · 닫기와 재시작 · 먼저 죽은 어댑터),
+  `voice-operator-restart.test.mjs`(옛 매니저가 오류로 알린 끊김).
+
 ### 세션 잠금 (`already has an active writer`)
 
 codex 는 스레드마다 writer 잠금을 건다(`<CODEX_HOME>/thread-writer-locks/<thread-id>.lock`). 그 스레드가

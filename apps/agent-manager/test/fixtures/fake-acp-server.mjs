@@ -743,8 +743,17 @@ rl.on('line', (line) => {
       break;
     case 'session/cancel':
       if (heldPrompt) {
-        result(heldPrompt, { stopReason: 'cancelled' });
+        const held = heldPrompt;
         heldPrompt = null;
+        const delayMs = Number(process.env.FAKE_ACP_CANCEL_DELAY_MS) || 0;
+        // 멈추는 데 시간이 걸리는 에이전트 — 하던 말을 마치고 나서 프롬프트에 답한다.
+        if (delayMs) setTimeout(() => {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: message.params.sessionId, update: {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' — stopped cleanly' },
+          } } });
+          result(held, { stopReason: 'cancelled' });
+        }, delayMs);
+        else result(held, { stopReason: 'cancelled' });
       }
       send({
         jsonrpc: '2.0',

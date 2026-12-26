@@ -1069,6 +1069,81 @@ test('close while a permission is pending relays a system-cancelled decision and
   assert.equal(runner._snapshot().length, 0);
 });
 
+// ─── 세션을 닫느라 끊은 턴은 오류가 아니라 취소다 ─────────────────────────────────
+//
+// 닫아 달라는 요청에는 곧바로 답하고 취소한 턴은 잠시 뒤에 끝내는 어댑터가 있다 — Hermes 는 `session/close` 를 모른다고 답하고,
+// OpenCode 는 알겠다고 답한다(2026-12-26 두 어댑터로 실측). 예전에는 그 사이에 연결을 닫아 그 턴이 오류로 끝났다 — 매니저
+// 업데이트에 끊긴 작업이 실패로 보고되고, 이어서 끝낸 결과는 맡긴 operator 에게 가지 않았다.
+async function runningTurn(t, runnerOptions = {}, adapterEnv = {}) {
+  const h = await harness(t, runnerOptions, { FAKE_ACP_NO_CLOSE: '1', ...adapterEnv });
+  await h.runner.handle(request('open', { request_id: 'rpc-running', session_id: null, cwd: h.cwd }));
+  const sid = h.server.rpc('rpc-running').result.session_id;
+  const turn = h.runner.handle(request('prompt', { session_id: sid, turn_id: 't-running', text: 'HOLD_TURN_TEST long job' }));
+  await waitFor(() => h.server.events(sid).some((e) => (adapterEnv.FAKE_ACP_SILENT_PROMPT ? e.type === 'turn' : e.type === 'text')), 'a running turn');
+  return { ...h, sid, turn };
+}
+
+/** 그 턴은 취소로 끝났고, 오류는 어디에도 없으며, 프로세스가 내려간 이유가 서버에 닿았다. */
+function assertCutNotFailed(server, sid, gone) {
+  const events = server.events(sid);
+  assert.deepEqual(events.filter((e) => e.type === 'error').map((e) => e.payload), [], 'cutting a turn is not a failure');
+  const ends = events.filter((e) => e.type === 'turn' && e.payload.phase === 'finished');
+  assert.deepEqual(ends.map((e) => [e.turn_id, e.payload.stop_reason]), [['t-running', 'cancelled']]);
+  assert.equal(ends[0].state.last_error, null);
+  assert.equal(server.states(sid).some((s) => s.reason === 'turn_failed' || s.status === 'error'), false, 'the session never shows an error');
+  assert.ok(server.states(sid).some((s) => s.status === gone.status && s.reason === gone.reason), JSON.stringify(server.states(sid).map((s) => [s.status, s.reason])));
+}
+
+for (const [adapter, noClose] of [['has no session/close', '1'], ['answers session/close before the turn is over', '0']]) {
+  test(`a manager going down lets the cancelled turn end by itself when the adapter ${adapter}`, async (t) => {
+    const { server, runner, sid, turn } = await runningTurn(t, {}, { FAKE_ACP_NO_CLOSE: noClose, FAKE_ACP_CANCEL_DELAY_MS: '300' });
+    await runner.stopAll('self_update_restart');
+    await turn;
+    assertCutNotFailed(server, sid, { status: 'idle', reason: 'self_update_restart' });
+    assert.equal(server.states(sid).at(-1).status, 'idle');
+    const events = server.events(sid);
+    assert.match(events.filter((e) => e.type === 'text').map((e) => e.payload.text).join(''), /stopped cleanly/, 'what the agent said while stopping is kept');
+    const end = events.findIndex((e) => e.type === 'turn' && e.payload.phase === 'finished');
+    assert.ok(events.findIndex((e) => /Agent process stopped/.test(e.payload?.text ?? '')) > end, 'the turn ends before the process is reported gone');
+    assert.equal(runner._snapshot().length, 0);
+  });
+}
+
+test('an adapter that never answers the cancel is stopped after a moment, and the turn still ends as cancelled', async (t) => {
+  const { server, runner, sid, turn } = await runningTurn(t, { closeTurnGraceMs: 200 }, { FAKE_ACP_SILENT_PROMPT: '1' });
+  const started = Date.now();
+  await runner.stopAll('manager_shutdown');
+  await turn;
+  assert.ok(Date.now() - started < 5_000, 'the shutdown does not wait for it any longer');
+  assertCutNotFailed(server, sid, { status: 'idle', reason: 'manager_shutdown' });
+});
+
+for (const op of ['close', 'restart']) {
+  test(`${op} during a turn ends it as cancelled`, async (t) => {
+    const { server, runner, sid, turn } = await runningTurn(t, {}, { FAKE_ACP_CANCEL_DELAY_MS: '100' });
+    await runner.handle(request(op, { session_id: sid }));
+    await turn;
+    assertCutNotFailed(server, sid, { status: op === 'close' ? 'closed' : 'idle', reason: op === 'close' ? 'closed' : 'restart' });
+  });
+}
+
+test('an adapter that dies mid-turn is a failure, unless the whole service is being stopped', async (t) => {
+  // systemd 는 종료 신호를 서비스의 모든 프로세스에 한꺼번에 보낸다 — 매니저가 세션을 닫기 전에 어댑터가 먼저 죽는다.
+  const crashed = await runningTurn(t);
+  process.kill(crashed.runner._snapshot()[0].pid, 'SIGKILL');
+  await crashed.turn;
+  assert.equal(crashed.server.events(crashed.sid).find((e) => e.type === 'error')?.payload.code, 'acp_process_exited');
+  assert.equal(crashed.server.events(crashed.sid).filter((e) => e.type === 'turn').at(-1).payload.stop_reason, 'error');
+
+  const { server, runner, sid, turn } = await runningTurn(t);
+  runner.noteShutdown('manager_shutdown');
+  process.kill(runner._snapshot()[0].pid, 'SIGKILL');
+  await turn;
+  await runner.stopAll('manager_shutdown');
+  assertCutNotFailed(server, sid, { status: 'idle', reason: 'manager_shutdown' });
+  assert.equal(server.states(sid).at(-1).reason, 'manager_shutdown', 'the end of the turn is told first, then why it ended');
+});
+
 test('interruptedTurns lists a session cut off mid-decision, and nothing once the turn is over', async (t) => {
   // 매니저 재시작 직전에 저장할 것(restart-resume.ts) — 턴 중이거나 그 안에서 결정을 기다리는 세션만.
   const { cwd, server, runner } = await harness(t);

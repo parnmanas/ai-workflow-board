@@ -126,6 +126,19 @@ test('EOF rejects all pending requests and records process exit', async (t) => {
   );
 });
 
+test('writing to an adapter that has just died is no crash of the manager — the exit settles the request', async (t) => {
+  // 서비스를 멈추면 어댑터가 매니저보다 먼저 죽는다. 그때 보낸 session/cancel 은 EPIPE 로 돌아오는데, 예외가 아니라 stdin 의
+  // 'error' 로 온다 — 듣는 곳이 없으면 uncaughtException 이고, node:test 는 그것을 이 테스트의 실패로 센다.
+  const { client } = await createClient();
+  t.after(() => client.close());
+  await client.request('session/new', { cwd: '/tmp', mcpServers: [] });
+  process.kill(client.process.pid, 'SIGKILL');
+  for (const until = Date.now() + 200; Date.now() < until;); // 죽었지만 'exit' 은 아직 받지 못했다
+  await client.cancel('session-1');
+  await assert.rejects(client.request('test/hang'), (error) => error.code === 'acp_process_exited');
+  await assert.rejects(client.cancel('session-1'), (error) => error.code === 'acp_process_exited', 'cancelling a dead adapter rejects instead of throwing');
+});
+
 // 한 줄이 상한을 넘는 경우 (ticket: codex 세션이 "ACP stdout line exceeds the configured byte
 // limit" 뒤 SIGTERM 으로 죽던 사고). 큰 파일 읽기나 긴 명령 출력이 알림 한 줄로 오면 그 줄
 // 하나가 세션 전체를 죽였다. 개행이 곧 재동기화 지점이므로 그 줄만 버리면 스트림은 살아 있다.

@@ -359,9 +359,8 @@ export class AcpClient {
     return this.request(ACP_STEERING_METHOD, request, options);
   }
 
-  cancel(sessionId: string): Promise<void> {
+  async cancel(sessionId: string): Promise<void> {
     this.#peer.notify('session/cancel', { sessionId });
-    return Promise.resolve();
   }
 
   /** ACP `session/set_config_option` — 응답의 `configOptions` 가 전체 목록이다. */

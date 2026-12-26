@@ -1990,6 +1990,7 @@ async function runRuntime(
     // 는 세팅하지 않는다 — 그쪽은 'manager_shutdown' 으로 남는다).
     const stopReason = pendingRestartReason() ?? 'manager_shutdown';
     log(`agent-manager received ${signal} — terminating subagents (reason=${stopReason})`);
+    agentSessionRunner.noteShutdown(stopReason);
     presenceHeartbeat._real?.stop();
     instanceHeartbeat._real?.stop();
     if (cliLatestTimer) clearInterval(cliLatestTimer);

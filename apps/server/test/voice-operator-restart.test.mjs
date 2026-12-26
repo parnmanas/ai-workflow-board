@@ -16,7 +16,7 @@
 //      있는 동안 끝났거나 바쁜 operator 를 기다리던 결과는 다시 뜬 서버가 "결과 못 받음" 으로 알린다. 아직 돌거나 여는
 //      중인 턴과 사용자가 멈춘 턴은 알리지 않는다.
 //   6. 매니저 재시작에 끊긴 작업은 그 장비의 operator 가 잇고, 이어진 턴의 결과는 맡긴 operator 에게 돌아온다. 잇지
-//      않으면 맡긴 operator 가 안다.
+//      않으면 맡긴 operator 가 안다. 옛 매니저가 "오류" 로 알린 끊김(Hermes · OpenCode)도 같다.
 //
 // 실행: node --test --test-force-exit test/voice-operator-restart.test.mjs (dist 필요)
 
@@ -117,7 +117,7 @@ class FakeManager {
       method: 'POST', headers: this.headers,
       body: JSON.stringify({
         instance_id: `inst-${this.id}`, agent_id: this.id, host_id: this.id, mode: 'manager', hostname: this.name, plugin_version: 'test',
-        cli: 'claude', cli_adapters: ['claude', 'codex'], acp_session_clis: ['claude', 'codex'], pid: 4242, started_at: new Date().toISOString(),
+        cli: 'claude', cli_adapters: ['claude', 'codex', 'hermes'], acp_session_clis: ['claude', 'codex', 'hermes'], pid: 4242, started_at: new Date().toISOString(),
         agent_sessions: sessions,
       }),
     });
@@ -735,17 +735,17 @@ test('a task cut off by a manager restart is continued as the same task, and its
   await Promise.all([rolf.reportsRead(), ralf.reportsRead()]);
   ralf.readsReports.delete('op-3'); // 끊김 보고를 읽는 턴은 직접 돌린다
 
-  const assign = async (manager, sessionId, content) => {
-    await manager.relay('codex', sessionId, [], { status: 'ready', reason: 'state' }); // 세션은 열려 있다
-    const sent = await delegate(rolf, { manager_id: manager.id, cli: 'codex', session_id: sessionId }, content);
+  const assign = async (manager, sessionId, content, cli = 'codex') => {
+    await manager.relay(cli, sessionId, [], { status: 'ready', reason: 'state' }); // 세션은 열려 있다
+    const sent = await delegate(rolf, { manager_id: manager.id, cli, session_id: sessionId }, content);
     assert.equal(sent.status, 'submitted', JSON.stringify(sent));
-    await manager.start('codex', sessionId, sent.turn_id);
-    return { id: sent.delegation_id, turn: sent.turn_id, session: sessionId, content };
+    await manager.start(cli, sessionId, sent.turn_id);
+    return { id: sent.delegation_id, turn: sent.turn_id, cli, session: sessionId, content };
   };
   /** 매니저 업데이트 — 도는 턴을 `cancelled` 로 끝내고(사용자가 멈춘 것과 똑같이 보인다) 내려갔다가, 다시 붙어 끊긴 세션을 알린다. */
-  const update = async (manager, task) => {
-    await manager.relay('codex', task.session, [{ type: 'turn', payload: { phase: 'finished', stop_reason: 'cancelled' }, turn_id: task.turn }], { status: 'ready', reason: 'turn_finished' });
-    await manager.relay('codex', task.session, [], { status: 'idle', reason: 'self_update_restart' });
+  const update = async (manager, task, cut = (turnId) => manager.relay(task.cli, task.session, [{ type: 'turn', payload: { phase: 'finished', stop_reason: 'cancelled' }, turn_id: turnId }], { status: 'ready', reason: 'turn_finished' })) => {
+    await cut(task.turn);
+    await manager.relay(task.cli, task.session, [], { status: 'idle', reason: 'self_update_restart' });
     await manager.disconnect();
     await manager.heartbeat(server);
     await manager.connect(server);
@@ -754,7 +754,7 @@ test('a task cut off by a manager restart is continued as the same task, and its
       method: 'POST', headers: manager.headers,
       body: JSON.stringify({
         host_id: manager.id, version: 1, reason: 'self_update_restart', from_version: '1.7.1', to_version: '1.7.2', saved_at: new Date().toISOString(), tickets: [],
-        sessions: [{ cli: 'codex', session_id: task.session, cwd: '/srv/ops', title: '', state: 'turn', turn_started_at: new Date(Date.now() - MINUTE).toISOString() }],
+        sessions: [{ cli: task.cli, session_id: task.session, cwd: '/srv/ops', title: '', state: 'turn', turn_started_at: new Date(Date.now() - MINUTE).toISOString() }],
       }),
     });
     assert.equal(res.status, 200, res.text);
@@ -819,4 +819,32 @@ test('a task cut off by a manager restart is continued as the same task, and its
   assert.equal((await server.row(near.id)).result_due, true);
   await rolf.run('codex', 'sess-near', late.turn_id, '에셋을 옮겼어요.');
   await waitFor(() => toJarvis(near)[1]?.includes('에셋을 옮겼어요.'), 'its result');
+
+  // 6. 1.6.399 까지의 매니저는 취소한 턴이 끝나기 전에 연결을 닫아(Hermes · OpenCode) 오류로 알렸다. 그것도 끊긴 것이다 —
+  // 실패로 보고하지 않고, 이어진 턴의 결과가 Jarvis 에게 돌아온다.
+  const failed = (task, code, message) => (turnId) => ralf.relay(task.cli, task.session, [
+    { type: 'error', payload: { message, code }, turn_id: turnId },
+    { type: 'turn', payload: { phase: 'finished', stop_reason: 'error' }, turn_id: turnId },
+  ], { status: 'error', last_error: message, reason: 'turn_failed' });
+  const hermes = await assign(ralf, 'sess-hermes', '문서를 모아 줘', 'hermes');
+  await update(ralf, hermes, async (turnId) => {
+    await failed(hermes, 'acp_closed', 'ACP peer closed')(turnId);
+    const { status, last_error: error } = server.sessions.liveSnapshot(ralf.id, 'hermes', 'sess-hermes');
+    assert.deepEqual({ status, error }, { status: 'ready', error: null }, 'the screen shows no error either');
+  });
+  const third = await cutOff(ralf, 'op-3', 3);
+  await ralf.start('claude', 'op-3', third.turn_id);
+  await sweeps(Date.now());
+  assert.equal(toJarvis(hermes).length, 0, 'not reported as failed');
+  assert.equal((await server.row(hermes.id)).result_due, true);
+  const again = await ralf.mcp('op-3').callTool('resume_interrupted_session', { manager_id: ralf.id, cli: 'hermes', session_id: 'sess-hermes' });
+  assert.equal(again.resumed, true, JSON.stringify(again));
+  await ralf.finish('claude', 'op-3', third.turn_id, '이어서 하게 했어요.');
+  await ralf.run('hermes', 'sess-hermes', again.turn_id, '문서를 모았어요.');
+  await waitFor(() => toJarvis(hermes)[0]?.includes('문서를 모았어요.'), 'the result of the Hermes task');
+
+  // 어댑터가 스스로 죽은 것은 그대로 실패다.
+  const crashed = await assign(ralf, 'sess-hermes', '표를 만들어 줘', 'hermes');
+  await failed(crashed, 'acp_process_exited', 'ACP process exited (code=1, signal=null)')(crashed.turn);
+  await waitFor(() => toJarvis(crashed)[0]?.includes('ACP process exited'), 'the failure to reach Jarvis');
 });

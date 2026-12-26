@@ -457,6 +457,23 @@ function inferStatusFromBatch(events: AgentSessionEventRecord[], patch?: Manager
   return events.some((e) => TURN_ONLY_EVENT_TYPES.has(e.type)) ? 'busy' : 'idle';
 }
 
+/**
+ * 매니저가 세션을 닫느라 끊은 턴을 취소로 읽는다. 1.6.399 까지의 매니저는 취소한 턴이 끝나기 전에 연결을 닫아(Hermes ·
+ * OpenCode) 그 턴을 오류로 알렸다. 매니저를 업데이트하는 것도 옛 매니저이므로, 매니저만 고치면 호스트마다 한 번 더 겪는다.
+ * `acp_closed` 는 매니저가 스스로 연결을 닫았을 때만 나온다 — 어댑터가 죽은 것은 `acp_process_exited` 이고 그대로 오류다.
+ */
+function readClosedTurn(events: AgentSessionEventRecord[], patch?: ManagerStatePatch | null): { events: AgentSessionEventRecord[]; patch?: ManagerStatePatch | null } {
+  const closed = events.find((e) => e.type === 'error' && e.payload?.code === 'acp_closed' && !!e.turn_id);
+  const end = closed && events.find((e) => e.type === 'turn' && e.payload?.phase === 'finished' && e.turn_id === closed.turn_id);
+  if (!end) return { events, patch }; // 시작하지 못한 프롬프트(`prompt_failed`)에는 끝난 턴이 없다
+  return {
+    events: events.filter((e) => e !== closed).map((e) => (e === end ? { ...e, payload: { ...e.payload, stop_reason: 'cancelled' } } : e)),
+    patch: patch && {
+      ...patch, status: patch.status === 'error' ? 'ready' : patch.status, last_error: null, last_error_code: null, reason: 'turn_finished',
+    },
+  };
+}
+
 function normalizeCommands(input: unknown): AgentSessionCommand[] {
   if (!Array.isArray(input)) return [];
   const out: AgentSessionCommand[] = [];
@@ -2412,14 +2429,14 @@ export class AgentSessionsService implements OnModuleDestroy {
 
   // ─── 매니저 쓰기 ───────────────────────────────────────────────────────
 
-  relayEvents(managerId: string, cli: string, sessionId: string, itemsInput: unknown, patch?: ManagerStatePatch | null): { relayed: number; live: AgentSessionLiveSnapshot | null } {
+  relayEvents(managerId: string, cli: string, sessionId: string, itemsInput: unknown, reported?: ManagerStatePatch | null): { relayed: number; live: AgentSessionLiveSnapshot | null } {
     if (!Array.isArray(itemsInput)) throw new AgentSessionError(400, 'events_required');
     if (itemsInput.length > AGENT_SESSION_EVENT_BATCH_MAX) throw new AgentSessionError(413, 'events_batch_too_large');
     this.assertSessionId(sessionId);
     const key = liveKey(managerId, cli, sessionId);
-    const events = itemsInput
+    const { events, patch } = readClosedTurn(itemsInput
       .map((raw: any, i: number) => this.normalizeEvent(raw, i, true))
-      .filter((e): e is AgentSessionEventRecord => !!e);
+      .filter((e): e is AgentSessionEventRecord => !!e), reported);
     let state = this.live.get(key);
     if (!state) {
       // 매니저가 먼저 말을 거는 경우(서버 재시작 뒤) — driver 없이 상태만 둔다. 상태는 배치에서 읽는다:
