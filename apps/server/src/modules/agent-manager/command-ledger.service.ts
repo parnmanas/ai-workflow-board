@@ -11,7 +11,7 @@ import { MemoryMetricsRegistry } from '../../services/memory-metrics.registry';
  * pollute the audit log.
  *
  * The ledger is intentionally in-memory and short-lived. A command that
- * outlives `RECORD_TTL_MS` without an ack is forgotten — a late ack beyond
+ * outlives its TTL (10 minutes, longer for a manager update) without an ack is forgotten — a late ack beyond
  * that window is rejected as 410 Gone, which is the right behavior:
  * operators who care about a stale outcome should re-dispatch.
  */
@@ -53,12 +53,20 @@ export interface CommandOutcome {
   status: 'ok' | 'error';
   /** 매니저가 보고한 사람이 읽는 결과 문자열 (최대 2000자, 없으면 빈 문자열). */
   detail: string;
+  /** 매니저가 실은 기계용 결과 코드(예: `npm_slow`). 없거나 예전 매니저면 null. */
+  code: string | null;
   issued_at: string;
   acked_at: string;
   expires_at: number;
 }
 
 const RECORD_TTL_MS = 10 * 60 * 1000;
+/**
+ * ack 까지 오래 걸릴 수 있는 커맨드. 매니저 업데이트는 npm 이 늦는 장비에서 답을 기다리고(부를 때마다
+ * 최대 4분), 설치(최대 10분)와 같은 장비의 다른 설치를 기다린 뒤에야 ack 한다 — 10분에 잊으면 정작
+ * 실패한 이유가 410 으로 버려지고 화면은 아무것도 보여 주지 못한다.
+ */
+const LONG_COMMAND_TTL_MS: Readonly<Record<string, number>> = { update_manager: 45 * 60 * 1000 };
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
 @Injectable()
@@ -87,7 +95,7 @@ export class CommandLedgerService implements OnModuleDestroy {
   record(input: { command_id: string; instance_id: string; agent_id: string; command: string; issued_at: string; target_agent_id?: string }): void {
     this.records.set(input.command_id, {
       ...input,
-      expires_at: Date.now() + RECORD_TTL_MS,
+      expires_at: Date.now() + (LONG_COMMAND_TTL_MS[input.command] ?? RECORD_TTL_MS),
     });
   }
 
@@ -118,7 +126,7 @@ export class CommandLedgerService implements OnModuleDestroy {
    * 끼면 폴링 중인 클라이언트가 레코드도 결과도 없는 순간을 만나 "알 수 없음"
    * 으로 오판한다.
    */
-  recordOutcome(record: CommandRecord, status: 'ok' | 'error', detail: string): void {
+  recordOutcome(record: CommandRecord, status: 'ok' | 'error', detail: string, code: string | null = null): void {
     this.outcomes.set(record.command_id, {
       command_id: record.command_id,
       instance_id: record.instance_id,
@@ -126,6 +134,7 @@ export class CommandLedgerService implements OnModuleDestroy {
       command: record.command,
       status,
       detail,
+      code,
       issued_at: record.issued_at,
       acked_at: new Date().toISOString(),
       expires_at: Date.now() + RECORD_TTL_MS,

@@ -405,11 +405,13 @@ export async function postCommandAck(
   command_id: string,
   status: 'ok' | 'error',
   detail?: string,
+  /** 기계용 결과 코드(예: `npm_slow`). 예전 서버는 이 필드를 무시한다. */
+  code?: string,
 ): Promise<void> {
   if (!command_id) return;
-  const outcome = await postCommandAckRaw(config, command_id, status, detail);
+  const outcome = await postCommandAckRaw(config, command_id, status, detail, code);
   if (outcome === 'retryable') {
-    outboxSink?.enqueue('command_ack', { command_id, status, detail: detail ?? '' });
+    outboxSink?.enqueue('command_ack', { command_id, status, detail: detail ?? '', ...(code ? { code } : {}) });
   }
 }
 
@@ -420,6 +422,7 @@ export async function postCommandAckRaw(
   command_id: string,
   status: 'ok' | 'error',
   detail?: string,
+  code?: string,
 ): Promise<SendOutcome> {
   try {
     const url = `${trimSlash(config.url)}/api/agent-manager/command/ack`;
@@ -430,7 +433,7 @@ export async function postCommandAckRaw(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ command_id, status, detail: detail ?? '' }),
+      body: JSON.stringify({ command_id, status, detail: detail ?? '', ...(code ? { code } : {}) }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!resp.ok) {

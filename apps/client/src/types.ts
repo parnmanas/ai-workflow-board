@@ -2121,10 +2121,11 @@ export interface AgentManagerInstance {
   restart_required?: boolean;
   // How the manager was installed. npm is the only distribution channel, so
   // 'npm-global' is the sole auto-updatable mode (Update button works).
-  // Anything else renders "manual updates only": 'unknown' (npm unreachable),
+  // null: npm on the host has not answered yet (update_last_error says why).
+  // Anything else renders "manual updates only": 'unknown' (no npm there),
   // the retired 'git' mode still reported by managers that haven't updated
   // yet, or a manager too old to send the field at all.
-  install_mode?: 'npm-global' | 'unknown' | 'git';
+  install_mode?: 'npm-global' | 'unknown' | 'git' | null;
   // Active npm update channel: 'latest', a dist-tag, an exact version, or
   // 'off' when the operator pinned the build (badge reads "(pinned)").
   update_channel?: string | null;
@@ -2400,6 +2401,8 @@ export interface AgentManagerCommandOutcome {
   command?: string;
   /** 매니저가 ack 에 실어 보낸 결과 문자열. pending/unknown 이면 빈 문자열. */
   detail: string;
+  /** 매니저가 실은 기계용 결과 코드(예: `npm_slow`). 예전 매니저는 보내지 않는다. */
+  code?: string | null;
   issued_at?: string;
   acked_at: string | null;
 }

@@ -15,9 +15,11 @@
 //                    install-after-exit helper to dodge the self-overwrite
 //                    EBUSY/EPERM). The provenance gate is fail-closed — see
 //                    parseProvenanceView() below.
-//   - 'unknown'    — npm is unreachable (packaged/vendored copy, no npm on
-//                    PATH): auto-update impossible, the admin UI shows a
-//                    manual-upgrade hint.
+//   - 'unknown'    — there is no npm on this host's PATH (packaged/vendored
+//                    copy): auto-update impossible, the admin UI shows a
+//                    manual-upgrade hint. UpdateChecker looks again every tick.
+// Until npm has answered once the mode is not known yet and is reported as null.
+// A slow npm is never 'unknown' — npm-call.ts tells missing / slow / failed apart.
 //
 // Update channel (AWB_AGENT_MANAGER_UPDATE_CHANNEL, default 'latest'):
 //   - 'latest'      — track the published release line.
@@ -55,10 +57,19 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, resolve, join, win32 as win32Path } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { tmpdir, uptime as osUptime } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { log } from './logging.js';
+import {
+  callNpm,
+  npmFailureLine,
+  npmGlobalRoot,
+  runAsync,
+  type NpmProblem,
+  type NpmProblemKind,
+  type NpmRootResult,
+} from './npm-call.js';
 import { detectSupervisor } from './supervisor.js';
 import { AGENT_MANAGER_HOME } from './constants.js';
 import { WINDOWS_TASK_NAME } from './service-install.js';
@@ -126,14 +137,16 @@ import {
 // Our own npm package name — the registry spec npm-global mode reads/installs.
 const MANAGER_PACKAGE_NAME = 'awb-agent-manager';
 const DEFAULT_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-const NPM_VIEW_TIMEOUT_MS = 30_000;
+/** 주기 확인의 `npm view` 한도. 늦으면 다음 주기가 다시 부르므로 한 번만 기다린다(주기 5분보다 짧게). */
+const CHECK_VIEW_LIMITS_MS = [120_000];
 const BUILD_TIMEOUT_MS = 10 * 60_000;
 /** 복귀 재기동이 끝내 발화하지 않을 때 프로세스를 비정상 종료시키는 상한
  *  (감독자가 다시 띄우게 한다). scheduleRollbackRestart 참고. */
 const ROLLBACK_RESTART_BACKSTOP_MS = 60_000;
 
-/** 새 진입점 프로브의 상한. `--version` 은 즉시 끝나므로 넉넉하다. */
-const ENTRYPOINT_PROBE_TIMEOUT_MS = 60_000;
+/** 새 진입점 프로브의 한도. 바쁜 장비는 방금 깔린 파일을 처음 읽는 데 오래 걸린다 — 한 번 늦었다고
+ *  멀쩡한 빌드를 되돌리고 핀하지 않도록, 첫 한도를 넘기면 더 긴 한도로 한 번 더 띄워 본다. */
+const ENTRYPOINT_PROBE_LIMITS_MS = [60_000, 180_000];
 
 /** Env var selecting the update channel. See the file header for the values. */
 export const UPDATE_CHANNEL_ENV = 'AWB_AGENT_MANAGER_UPDATE_CHANNEL';
@@ -430,8 +443,9 @@ export interface UpdateStatus {
   update_available: boolean;
   /** How this manager was installed — the self-update strategy selector.
    *  'npm-global' checks the npm registry and can auto-update via `npm i -g`;
-   *  'unknown' can only be upgraded manually. */
-  install_mode: InstallMode;
+   *  'unknown' (no npm on this host) can only be upgraded manually; null until
+   *  npm has answered once — last_error then says what it is waiting for. */
+  install_mode: InstallMode | null;
   /** Active npm update channel: 'latest', a dist-tag, an exact version, or
    *  'off' when the operator pinned this build (see UPDATE_CHANNEL_ENV). */
   update_channel: string;
@@ -458,9 +472,29 @@ export interface UpdateStatus {
   update_failure_reason: string | null;
 }
 
+/**
+ * 기계용 결과 코드 — ack 의 `code` 로 실려 화면이 이유와 할 일을 그 언어로 보여 준다. 나머지 거절
+ * 사유는 코드 없이 summary 만 보낸다(화면은 그 문장을 그대로 보인다).
+ */
+export type SelfUpdateCode =
+  | 'npm_missing'
+  | 'npm_slow'
+  | 'npm_failed'
+  | 'in_flight'
+  | 'rolled_back'
+  | 'up_to_date'
+  | 'restarting';
+
+const NPM_PROBLEM_CODE: Record<NpmProblemKind, SelfUpdateCode> = {
+  missing: 'npm_missing',
+  slow: 'npm_slow',
+  failed: 'npm_failed',
+};
+
 export interface SelfUpdateResult {
   changed: boolean;
   summary: string;
+  code?: SelfUpdateCode;
   /** true 면 `changed:false` 가 "레지스트리에 실행 중 버전보다 새 것이 없다" 는 정상
    *  결과다 — 실패도, 대기도 아니다. update_manager ack 는 이것을 ok 로 보낸다. */
   upToDate?: boolean;
@@ -470,7 +504,7 @@ export interface SelfUpdateResult {
   willReExec?: boolean;
   /** true when `changed:false` means "an update IS needed but is backing off
    *  after earlier install failures — UpdateChecker will retry automatically",
-   *  as opposed to a genuine skip/refuse (channel off, npm unreachable,
+   *  as opposed to a genuine skip/refuse (channel off, npm missing or too slow,
    *  provenance refused, already up to date) or a real failure. Callers that
    *  otherwise treat `changed:false` as an error (e.g. the SSE update_manager
    *  ack) should NOT do so when this is true — the update is simply pending.
@@ -548,40 +582,21 @@ export interface SelfUpdatePorts {
   /** 재기동 예약 */
   restart?: () => void;
   /** 새로 설치된 진입점이 실제로 뜨는지 확인 */
-  probe?: (input: { expectVersion: string }) => Promise<EntrypointProbeResult>;
+  probe?: (input: { expectVersion: string; entrypoint?: string | null }) => Promise<EntrypointProbeResult>;
+  /** npm 의 전역 설치 폴더 — 답이 없으면 그 이유. */
+  npmRoot?: () => Promise<NpmRootResult>;
   /** 디스크 설치본 버전 리더 — 테스트에서 실행본과 다른 값을 주입한다. */
   installedVersion?: () => string;
   /** 이 장비의 현재 부팅(boot id·부팅 시각) — 테스트에서 장비 재부팅을 주입한다. */
   machineBoot?: () => MachineBoot;
 }
 
-interface RunResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-}
-
-/**
- * Absolute path of npm's GLOBAL `node_modules` (`npm root -g`), or null when
- * npm can't be reached. Best-effort + bounded: a slow/absent npm just yields a
- * null root → the caller falls back to install mode 'unknown', never throws.
- */
-function detectNpmGlobalRoot(): string | null {
-  // shell:true on Windows so `npm` resolves the `npm.cmd` shim via PATH.
-  const r = runSyncShell('npm', ['root', '-g'], 10_000);
-  if (!r.ok) return null;
-  const root = r.stdout.split('\n').map((s) => s.trim()).filter(Boolean).pop();
-  return root ? resolve(root) : null;
-}
-
 /**
  * Pure install-mode classifier — separated from the detectors so it can be
  * unit-tested without spawning `npm`. See InstallMode for the meaning of each
  * result.
- *   - npm reachable → 'npm-global' (the registry channel is usable)
- *   - otherwise     → 'unknown'    (manual upgrade only)
+ *   - npm answered → 'npm-global' (the registry channel is usable)
+ *   - no npm here  → 'unknown'    (manual upgrade only)
  *
  * Reachable npm is the whole test, deliberately — it is NOT narrowed to
  * "the running file sits under `npm root -g`". A locally-packed tarball
@@ -592,9 +607,15 @@ export function classifyInstallMode(npmGlobalRoot: string | null): InstallMode {
   return npmGlobalRoot ? 'npm-global' : 'unknown';
 }
 
-/** Classify how this manager was installed by probing `npm root -g`. */
-export function detectInstallMode(): InstallMode {
-  return classifyInstallMode(detectNpmGlobalRoot());
+/** null = npm 은 있는데 답하지 못했다(늦음·오류) — 아직 판정이 아니다. */
+function installModeOf(npm: NpmRootResult): InstallMode | null {
+  if (npm.problem && npm.problem.kind !== 'missing') return null;
+  return classifyInstallMode(npm.root);
+}
+
+/** npm 을 기다리는 동안의 안내를 자체 업데이트 로그 접두사로 남긴다. */
+function npmLog(out: (msg: string) => void): (msg: string) => void {
+  return (msg) => out(`Self-update: ${msg}`);
 }
 
 /**
@@ -684,99 +705,7 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Run a bounded command synchronously with `shell:true` on Windows so `npm`/`npm.cmd` resolves via
- * PATH (a bare `spawnSync('npm', …)` can't exec a `.cmd` shim without a shell).
- * Used for the bounded npm lookups (`npm root -g`) that feed install-mode
- * detection at construction time. Args here are fixed literals — no user input —
- * so shell quoting is a non-issue.
- */
-/**
- * Windows 에서 셸을 거칠지. `npm` 같은 맨 이름은 `npm.cmd` shim 을 PATH 에서 찾으려면 셸이 필요하지만,
- * 절대 경로(`process.execPath` 등)를 셸로 넘기면 cmd.exe 가 공백에서 끊는다 — PC.VX 의 node 는
- * `C:\Program Files\nodejs\node.exe` 라, 새 빌드 진입점 검사가 매번 "'C:\Program'은(는) … 배치 파일이
- * 아닙니다" 로 실패했고 "다른 매니저가 이미 깐 빌드로 재기동" 경로가 늘 막혔다(10-31).
- */
-export function useShellFor(cmd: string, platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'win32' && !win32Path.isAbsolute(cmd);
-}
-
-function runSyncShell(cmd: string, args: string[], timeoutMs: number): RunResult {
-  const r = spawnSync(cmd, args, {
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    shell: useShellFor(cmd),
-  });
-  return {
-    ok: r.status === 0 && !r.error,
-    stdout: r.stdout || '',
-    stderr: r.stderr || '',
-    exitCode: r.status,
-    signal: r.signal,
-  };
-}
-
-/**
- * Run a shell command asynchronously, capturing stdout / stderr with a
- * hard timeout. Used for the long-running self-update steps (npm install,
- * npm run build) where blocking the event loop would stall the heartbeat.
- */
-function runAsync(
-  cmd: string,
-  args: string[],
-  cwd: string,
-  timeoutMs: number,
-  onLine?: (line: string) => void,
-): Promise<RunResult> {
-  return new Promise((resolve) => {
-    // Windows requires shell:true to resolve npm.cmd / git.exe shims via
-    // PATH — but only for bare names (useShellFor): an absolute executable path
-    // goes straight to CreateProcess so its spaces survive.
-    const child = spawn(cmd, args, {
-      cwd,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      shell: useShellFor(cmd),
-      windowsHide: true,
-      env: process.env,
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* already gone */
-      }
-      resolve({ ok: false, stdout, stderr: stderr + `\n[timeout after ${timeoutMs}ms]`, exitCode: null, signal: 'SIGKILL' });
-    }, timeoutMs);
-    child.stdout?.on('data', (b) => {
-      const s = String(b);
-      stdout += s;
-      onLine?.(s.trimEnd());
-    });
-    child.stderr?.on('data', (b) => {
-      const s = String(b);
-      stderr += s;
-      onLine?.(s.trimEnd());
-    });
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ok: false, stdout, stderr: stderr + `\n[spawn error: ${err?.message ?? err}]`, exitCode: null, signal: null });
-    });
-    child.on('close', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ok: code === 0, stdout, stderr, exitCode: code, signal });
-    });
-  });
-}
+export { useShellFor } from './npm-call.js';
 
 /**
  * Periodically refresh the remote version cache so the heartbeat can
@@ -788,6 +717,11 @@ export class UpdateChecker {
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
   #intervalMs: number;
+  /** 도는 중인 확인. 바쁜 장비에서는 확인 한 번이 주기보다 길어질 수 있어 겹치지 않게 나눠 쓴다. */
+  #tickInFlight: Promise<void> | null = null;
+  #npmRoot: () => Promise<NpmRootResult>;
+  /** 직전에 로그로 남긴 npm 문제 — 같은 문제를 주기마다 다시 찍지 않는다. */
+  #loggedNpmProblem: string | null = null;
   #log: (msg: string) => void;
   /** ticket 9408b308 — 갱신 개시 정책과 유지보수 창. 생성 시점에 한 번 고정한다
    *  (채널과 같은 수명): 호스트 로컬 설정이라 프로세스 중간에 바뀔 일이 없고,
@@ -814,7 +748,7 @@ export class UpdateChecker {
   /** 개시 경로. 프로덕션에서는 runSelfUpdate 그대로. */
   #runUpdate: (opts: SelfUpdateOpts) => Promise<SelfUpdateResult>;
   /** 레지스트리 버전 조회. 프로덕션에서는 실제 `npm view`. */
-  #npmView: (channelSpec: string) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
+  #npmView: (channelSpec: string) => Promise<{ ok: boolean; stdout: string; stderr: string; problem?: NpmProblem | null }>;
   /** 대상 버전의 발행 provenance 판정. 프로덕션에서는 실제 레지스트리 조회. */
   #verifyProvenance: (channel: string) => Promise<ProvenanceVerdict>;
 
@@ -824,8 +758,11 @@ export class UpdateChecker {
       log?: (msg: string) => void;
       /** Test-only injection: drive #tick without the real detectors.
        *  Production callers pass none of these — everything below is
-       *  auto-detected. */
+       *  auto-detected. `installMode` is where the checker starts from;
+       *  'npm-global' skips asking npm for its folder. */
       installMode?: InstallMode;
+      /** npm 의 전역 설치 폴더를 묻는 함수. 생략하면 실제 `npm root -g`. */
+      npmRoot?: () => Promise<NpmRootResult>;
       updateChannel?: string;
       currentVersion?: string;
       /** 디스크 설치본 버전 리더(테스트 주입). 기본 readInstalledVersion. */
@@ -881,12 +818,10 @@ export class UpdateChecker {
       opts.verifyProvenance ?? ((channel) => verifyNpmGlobalProvenance(this.#log, channel));
     this.#npmView =
       opts.npmView ??
-      (async (spec) => {
-        // shell:true on Windows (npm.cmd). cwd is irrelevant for a registry read.
-        const r = await runAsync('npm', ['view', spec, 'version'], process.cwd(), NPM_VIEW_TIMEOUT_MS);
-        return { ok: r.ok, stdout: r.stdout, stderr: r.stderr };
-      });
-    const install_mode = opts.installMode ?? classifyInstallMode(detectNpmGlobalRoot());
+      ((spec) => callNpm(['view', spec, 'version'], { limitsMs: CHECK_VIEW_LIMITS_MS }));
+    this.#npmRoot = opts.npmRoot ?? (() => npmGlobalRoot({ log: npmLog(this.#log) }));
+    // npm 에게는 첫 tick 이 묻는다 — 여기서 동기로 기다리면 부팅과 이벤트 루프가 함께 멈춘다.
+    const install_mode = opts.installMode ?? null;
     // 채널은 설정 그대로 둔다 — 핀은 실패 버전 스킵에만 쓰고 채널을 동결하지
     // 않는다. 동결하던 시절에는 다음 정상 버전까지 막혀 호스트가 옛 버전에
     // 갇혔다(ralf 2026-10-03). 대신 tick 이 latest==badVersion 이면 available 을
@@ -898,11 +833,10 @@ export class UpdateChecker {
     const current_version = opts.currentVersion ?? getRunningVersion();
     this.#installedVersion = opts.installedVersion ?? readInstalledVersion;
     const installed_version = this.#installedVersion();
-    // last_error is reserved for actionable failures (registry unreachable,
-    // unparseable response, …). "npm not available" is signalled via
-    // install_mode='unknown' + a one-line log on start; the UI uses that to
-    // render a "manual updates only" badge instead of a misleading
-    // "check failed".
+    // last_error is reserved for actionable failures (npm too slow, registry
+    // unreachable, unparseable response, …). "no npm on this host" is signalled
+    // via install_mode='unknown' + a one-line log; the UI uses that to render a
+    // "manual updates only" badge instead of a misleading "check failed".
     this.#status = {
       current_version,
       installed_version,
@@ -981,10 +915,6 @@ export class UpdateChecker {
       }, this.#followIntervalMs);
       this.#followTimer.unref?.();
     }
-    if (this.#status.install_mode !== 'npm-global') {
-      this.#log('UpdateChecker: npm is not reachable — auto-update disabled (upgrade manually)');
-      return;
-    }
     if (isAutoUpdateDisabled(this.#status.update_channel)) {
       this.#log(
         `UpdateChecker: ${UPDATE_CHANNEL_ENV}=${UPDATE_CHANNEL_OFF} — auto-update disabled, ` +
@@ -997,7 +927,9 @@ export class UpdateChecker {
       this.#tick().catch(() => undefined);
       return;
     }
-    // Fire once immediately (best-effort), then every interval.
+    // Fire once immediately (best-effort), then every interval. The timer runs
+    // whether or not npm answers now: a slow boot used to end the checks for
+    // the whole life of the process.
     this.#tick().catch(() => undefined);
     this.#timer = setInterval(() => {
       this.#tick().catch(() => undefined);
@@ -1087,9 +1019,44 @@ export class UpdateChecker {
     return this.status();
   }
 
-  async #tick(): Promise<void> {
+  #tick(): Promise<void> {
+    this.#tickInFlight ??= this.#runTick().finally(() => {
+      this.#tickInFlight = null;
+    });
+    return this.#tickInFlight;
+  }
+
+  /**
+   * npm 이 답했는지 확인하고 설치 방식을 정한다. 한 번 답하면 다시 묻지 않는다. 없거나 늦으면 false 를
+   * 돌려주고, 다음 tick 이 다시 묻는다.
+   */
+  async #ensureNpm(): Promise<boolean> {
+    if (this.#status.install_mode === 'npm-global') return true;
+    const npm = await this.#npmRoot();
+    if (this.#stopped) return false;
+    this.#status = {
+      ...this.#status,
+      install_mode: installModeOf(npm),
+      last_error: npm.problem && npm.problem.kind !== 'missing' ? npm.problem.detail : null,
+    };
+    if (npm.problem) {
+      if (this.#loggedNpmProblem !== npm.problem.detail) {
+        this.#log(
+          `UpdateChecker: ${npm.problem.detail} (checking again every ${Math.round(this.#intervalMs / 1000)}s)`,
+        );
+      }
+      this.#loggedNpmProblem = npm.problem.detail;
+      return false;
+    }
+    if (this.#loggedNpmProblem) {
+      this.#log('UpdateChecker: npm answers now — update checks are running');
+      this.#loggedNpmProblem = null;
+    }
+    return true;
+  }
+
+  async #runTick(): Promise<void> {
     if (this.#stopped) return;
-    if (this.#status.install_mode !== 'npm-global') return;
     if (isAutoUpdateDisabled(this.#status.update_channel)) {
       // ticket 9408b308 리뷰 P2: 채널이 off 면 레지스트리 조회도 설치도 하지
       // 않는다(이 기능 도입 전과 동일). 다만 판정 **로그 한 줄**은 남긴다 —
@@ -1099,7 +1066,9 @@ export class UpdateChecker {
       await this.#applyUpdatePolicy();
       return;
     }
+    if (!(await this.#ensureNpm())) return;
     await this.#tickNpmGlobal();
+    if (this.#stopped) return;
     // ticket 9408b308: 갱신 개시 정책 판정. `manual`(기본)에서는 action='none'
     // 이라 아래 재시도 경로만 남고, 이 기능 도입 전과 동작이 같다.
     const startedByPolicy = await this.#applyUpdatePolicy();
@@ -1270,13 +1239,10 @@ export class UpdateChecker {
     try {
       const r = await this.#npmView(npmChannelSpec(this.#status.update_channel));
       if (!r.ok) {
-        const detail =
-          (r.stderr.trim() || r.stdout.trim() || 'unknown')
-            .split('\n')
-            .filter(Boolean)
-            .pop()
-            ?.slice(0, 240) || 'npm view failed';
-        this.#status = { ...this.#status, last_error: `npm view failed: ${detail}` };
+        this.#status = {
+          ...this.#status,
+          last_error: r.problem?.detail ?? `npm view failed: ${npmFailureLine(r)}`,
+        };
         return;
       }
       // `npm view <pkg> version` prints just the bare version (e.g. "1.6.18\n").
@@ -1354,7 +1320,7 @@ export async function runSelfUpdate(opts: SelfUpdateOpts = {}): Promise<SelfUpda
   if (selfUpdateInFlight) {
     const summary = 'self-update already in flight';
     out(`Self-update: ${summary}`);
-    return { changed: false, summary };
+    return { changed: false, summary, code: 'in_flight' };
   }
   selfUpdateInFlight = true;
   try {
@@ -1501,12 +1467,15 @@ async function runSelfUpdateLocked(
     channel = opts.pinnedTargetVersion;
     out(`Self-update: install pinned to the approved version v${opts.pinnedTargetVersion}`);
   }
-  if (classifyInstallMode(detectNpmGlobalRoot()) !== 'npm-global') {
-    const summary = 'self-update skipped: npm is not reachable (upgrade this build manually)';
+  // 설치 뒤의 진입점 검사가 쓸 폴더를 설치 전에 확보한다 — 설치하고 나서 물었다가 npm 이 늦으면
+  // 멀쩡한 새 빌드를 "뜨지 않는다" 로 보고 되돌리게 된다.
+  const npm = await resolvePorts(opts, out).npmRoot();
+  if (npm.problem) {
+    const summary = `self-update skipped: ${npm.problem.detail}`;
     out(`Self-update: ${summary}`);
-    return { changed: false, summary };
+    return { changed: false, summary, code: NPM_PROBLEM_CODE[npm.problem.kind] };
   }
-  return await runNpmGlobalSelfUpdate(opts, out, channel);
+  return await runNpmGlobalSelfUpdate(opts, out, channel, managerEntrypointUnder(npm.root));
 }
 
 /**
@@ -1613,9 +1582,12 @@ async function acquireLock(p) {
 // 내릴 수 있는 곳은 (교체 대상 패키지 밖에 있는) 이 헬퍼뿐이다.
 function entrypointStarts(entry, want) {
   if (!entry) return false;
-  const r = spawnSync(nodePath, [entry, '--version'], {
-    encoding: 'utf8', windowsHide: true, timeout: 60000,
-  });
+  const start = function (limit) {
+    return spawnSync(nodePath, [entry, '--version'], { encoding: 'utf8', windowsHide: true, timeout: limit });
+  };
+  // 바쁜 장비에서 한 번 늦었다고 멀쩡한 빌드를 되돌리지 않는다 — 늦었으면 더 길게 한 번 더 본다.
+  let r = start(60000);
+  if (r.error && r.error.code === 'ETIMEDOUT') r = start(180000);
   if (r.status !== 0 || r.error) return false;
   const reported = String(r.stdout || '').split('\\n').map(function (x) { return x.trim(); }).filter(Boolean).pop();
   return !want || reported === want;
@@ -1751,6 +1723,8 @@ export interface ProvenanceVerdict {
   version: string | null;
   /** 사람이 읽는 판정 사유 (거부 시 그대로 SelfUpdateResult.summary 에 실린다). */
   reason: string;
+  /** 증명이 나쁜 것이 아니라 npm 이 답하지 못해 읽지 못했으면 그 종류. */
+  npmProblem?: NpmProblemKind;
 }
 
 /**
@@ -1820,20 +1794,16 @@ async function verifyNpmGlobalProvenance(
   out: (msg: string) => void,
   channel: string,
 ): Promise<ProvenanceVerdict> {
-  const r = await runAsync(
-    'npm',
-    ['view', npmChannelSpec(channel), 'version', 'dist.attestations', '--json'],
-    tmpdir(),
-    NPM_VIEW_TIMEOUT_MS,
-  );
-  if (!r.ok) {
-    const detail =
-      (r.stderr.trim() || r.stdout.trim() || 'unknown')
-        .split('\n')
-        .filter(Boolean)
-        .pop()
-        ?.slice(0, 200) || 'npm view failed';
-    return { ok: false, version: null, reason: `could not read publish provenance: ${detail}` };
+  const r = await callNpm(['view', npmChannelSpec(channel), 'version', 'dist.attestations', '--json'], {
+    log: npmLog(out),
+  });
+  if (r.problem) {
+    return {
+      ok: false,
+      version: null,
+      reason: `could not read publish provenance: ${r.problem.detail}`,
+      npmProblem: r.problem.kind,
+    };
   }
   const verdict = parseProvenanceView(r.stdout);
   out(`Self-update: provenance check — ${verdict.reason}`);
@@ -1850,6 +1820,8 @@ async function runNpmGlobalSelfUpdate(
   opts: SelfUpdateOpts,
   out: (msg: string) => void,
   channel: string,
+  /** 전역 설치본의 진입점(`npm root -g` 아래). 설치 뒤 이 파일을 띄워 본다. */
+  entrypoint: string,
 ): Promise<SelfUpdateResult> {
   const current = getRunningVersion();
   const channelSpec = npmChannelSpec(channel);
@@ -1869,7 +1841,11 @@ async function runNpmGlobalSelfUpdate(
     if (!provenanceGateBypassed()) {
       const summary = `npm-global update refused: ${verdict.reason}`;
       out(`Self-update: ${summary}`);
-      return { changed: false, summary };
+      return {
+        changed: false,
+        summary,
+        ...(verdict.npmProblem ? { code: NPM_PROBLEM_CODE[verdict.npmProblem] } : {}),
+      };
     }
     out(`Self-update: ${PROVENANCE_BYPASS_ENV} set — proceeding despite unverified provenance`);
   }
@@ -1889,7 +1865,7 @@ async function runNpmGlobalSelfUpdate(
         ? ` — note: disk has v${installed}; use restart_manager / SIGUSR2 to load it`
         : '');
     out(`Self-update: ${summary}`);
-    return { changed: false, summary, upToDate: true };
+    return { changed: false, summary, upToDate: true, code: 'up_to_date' };
   }
 
   // 복귀 핀이 가리키는 실패 버전은 자동·수동(버전 지정이 없어 같은 경로) 막론하고
@@ -1977,7 +1953,7 @@ async function runNpmGlobalSelfUpdate(
   if (restartOnly) {
     // 재기동하기 전에 디스크의 빌드가 뜨는지 확인한다 — 손으로 설치한 빌드가 깨져
     // 있으면 systemd 의 Restart=on-failure 루프에 빠지기 전에 여기서 멈춘다.
-    const probe = await ports.probe({ expectVersion: installed });
+    const probe = await ports.probe({ expectVersion: installed, entrypoint });
     if (!probe.ok) {
       const summary =
         `npm-global update refused: installed build v${installed} on disk failed to start (${probe.detail}) — ` +
@@ -2022,7 +1998,7 @@ async function runNpmGlobalSelfUpdate(
     _lastReExecScheduled = true;
     _pendingRestartReason = 'self_update_restart';
     setTimeout(() => ports.restart(), 1500).unref?.();
-    return { changed: true, summary, willReExec: true };
+    return { changed: true, summary, willReExec: true, code: 'restarting' };
   }
 
   const targetVersion = verdict.version ?? '';
@@ -2068,19 +2044,27 @@ async function runNpmGlobalSelfUpdate(
   // 디스크에 불량 빌드가 남아 다음 재시작이 치명적이 된다. 정책 E 의 예외는
   // 명시적 opt-in 하나뿐이며, 그 경우 resolveVerifiedRollbackSpec 이 spec 을
   // 돌려주므로 이 게이트는 통과한다.
+  let rollbackVerdict: ProvenanceVerdict | null = null;
   const rollbackSpec = trackable
     ? await resolveVerifiedRollbackSpec({
         previousVersion: current,
-        verifyProvenance: ports.verifyProvenance,
+        verifyProvenance: async (version) => (rollbackVerdict = await ports.verifyProvenance(version)),
         out,
       })
     : '';
   if (trackable && !rollbackSpec) {
+    // 콜백 안에서 채운 값이라 타입 좁히기가 null 로 남는다.
+    const refused = rollbackVerdict as ProvenanceVerdict | null;
     const summary =
       `npm-global update refused: no verified rollback target for v${current} — ` +
-      `refusing to install a version that could not be rolled back`;
+      `refusing to install a version that could not be rolled back` +
+      (refused?.reason ? ` (${refused.reason})` : '');
     out(`Self-update: ${summary}`);
-    return { changed: false, summary };
+    return {
+      changed: false,
+      summary,
+      ...(refused?.npmProblem ? { code: NPM_PROBLEM_CODE[refused.npmProblem] } : {}),
+    };
   }
 
   // 설치 **전에** 현재 버전을 기록한다. 이 한 줄이 복귀 대상을 결정한다 —
@@ -2132,7 +2116,7 @@ async function runNpmGlobalSelfUpdate(
       // 어떤 검증에도 도달하지 못하므로, 아직 이전 빌드를 메모리에 들고 살아
       // 있는 지금이 그런 실패를 관측할 수 있는 유일한 지점이다.
       if (installRecord) {
-        const probe = await ports.probe({ expectVersion: targetVersion });
+        const probe = await ports.probe({ expectVersion: targetVersion, entrypoint });
         if (!probe.ok) {
           out(
             `Self-update: new build v${targetVersion} failed to start — ${probe.detail}; ` +
@@ -2144,10 +2128,19 @@ async function runNpmGlobalSelfUpdate(
             restartAfter: false,
             sharedLockHeld: true,
           });
+          if (!rolled.restoredInPlace) {
+            // 디스크에는 뜨지 않는 빌드가 남았다 — "되돌렸다" 고 알리면 다음 재시작에서야 드러난다.
+            const summary =
+              `npm-global update failed: v${targetVersion} does not start (${probe.detail}) and going back failed too ` +
+              `(${rolled.summary}) — v${current} runs until the next restart; before that, run on the host: ` +
+              `npm install -g ${MANAGER_PACKAGE_NAME}@${current}`;
+            out(`Self-update: ${summary}`);
+            return { changed: false, summary };
+          }
           const summary =
             `npm-global update rolled back: v${targetVersion} failed to start (${probe.detail})`;
           out(`Self-update: ${summary}`);
-          return { changed: rolled.kind === 'rollback', summary };
+          return { changed: true, summary, code: 'rolled_back' };
         }
         out(`Self-update: new build v${targetVersion} starts cleanly — ${probe.detail}`);
         // 프로브를 통과했다. 남은 판정은 "재기동 뒤 하트비트 1회 성공"이다.
@@ -2169,7 +2162,7 @@ async function runNpmGlobalSelfUpdate(
     _lastReExecScheduled = true;
     _pendingRestartReason = 'self_update_restart';
     setTimeout(() => ports.restart(), 1500).unref?.();
-    return { changed: true, summary, willReExec: true };
+    return { changed: true, summary, willReExec: true, code: 'restarting' };
   }
 
   // Windows cannot replace files in the running package tree. Keep the
@@ -2284,7 +2277,7 @@ async function runNpmGlobalSelfUpdate(
     }
   }, 1500).unref?.();
 
-  return { changed: true, summary, willReExec: true };
+  return { changed: true, summary, willReExec: true, code: 'restarting' };
 }
 
 /**
@@ -2313,12 +2306,12 @@ async function npmGlobalInstall(
     (line) => out(`  [npm-global] ${line}`),
   );
   if (installed.ok) return { ok: true, detail: '' };
-  const detail =
-    (installed.stderr.trim() || installed.stdout.trim())
-      .split('\n')
-      .filter(Boolean)
-      .pop() || `exit=${installed.exitCode}`;
-  return { ok: false, detail: detail.slice(0, 240) };
+  return {
+    ok: false,
+    detail: installed.timedOut
+      ? `npm install did not finish within ${Math.round(BUILD_TIMEOUT_MS / 60_000)} min`
+      : npmFailureLine(installed),
+  };
 }
 
 /** 다른 매니저의 설치를 기다리는 상한. npm 설치 상한(10분)에 프로브·되돌리기 여유를 더했다. */
@@ -2369,10 +2362,9 @@ async function lockSharedInstall(hostDir: string | null, out: (msg: string) => v
   }
 }
 
-/** 새로 설치된 전역 패키지의 진입점 경로. npm 이 안 잡히면 null. */
-function resolveInstalledEntrypoint(): string | null {
-  const root = detectNpmGlobalRoot();
-  return root ? join(root, MANAGER_PACKAGE_NAME, 'dist', 'main.js') : null;
+/** npm 전역 폴더 아래 이 패키지의 진입점. */
+function managerEntrypointUnder(npmRoot: string): string {
+  return join(npmRoot, MANAGER_PACKAGE_NAME, 'dist', 'main.js');
 }
 
 /**
@@ -2396,21 +2388,28 @@ function resolveInstalledEntrypoint(): string | null {
 export async function probeInstalledEntrypoint(input: {
   expectVersion: string;
   entrypoint?: string | null;
-  timeoutMs?: number;
+  /** 한 번 띄워 기다리는 한도들. 넘기면 다음 한도로 다시 띄운다. */
+  limitsMs?: readonly number[];
 }): Promise<EntrypointProbeResult> {
-  const entrypoint = input.entrypoint ?? resolveInstalledEntrypoint();
+  let entrypoint = input.entrypoint ?? null;
   if (!entrypoint) {
-    return { ok: false, reportedVersion: null, detail: 'could not resolve `npm root -g`' };
+    const npm = await npmGlobalRoot();
+    if (npm.problem) return { ok: false, reportedVersion: null, detail: npm.problem.detail };
+    entrypoint = managerEntrypointUnder(npm.root);
   }
   if (!existsSync(entrypoint)) {
     return { ok: false, reportedVersion: null, detail: `entrypoint missing: ${entrypoint}` };
   }
-  const r = await runAsync(
-    process.execPath,
-    [entrypoint, '--version'],
-    tmpdir(),
-    input.timeoutMs ?? ENTRYPOINT_PROBE_TIMEOUT_MS,
-  );
+  const limits = input.limitsMs?.length ? input.limitsMs : ENTRYPOINT_PROBE_LIMITS_MS;
+  let r = await runAsync(process.execPath, [entrypoint, '--version'], tmpdir(), limits[0]);
+  for (const limit of limits.slice(1)) {
+    if (!r.timedOut) break;
+    r = await runAsync(process.execPath, [entrypoint, '--version'], tmpdir(), limit);
+  }
+  if (r.timedOut) {
+    const waited = Math.round(limits.reduce((sum, ms) => sum + ms, 0) / 1000);
+    return { ok: false, reportedVersion: null, detail: `entrypoint did not start within ${waited}s` };
+  }
   if (!r.ok) {
     // npm 설치 로그와 달리 node 크래시는 **첫 줄 쪽**에 원인이 있고 뒤는 스택과
     // 러너 배너다. 운영자 로그에 "Node.js v22.x" 만 남으면 아무 쓸모가 없으므로
@@ -2441,6 +2440,7 @@ function resolvePorts(opts: SelfUpdateOpts, out: (msg: string) => void): Require
     verifyProvenance: p.verifyProvenance ?? ((channel) => verifyNpmGlobalProvenance(out, channel)),
     restart: p.restart ?? (() => reExecManager(out)),
     probe: p.probe ?? ((input) => probeInstalledEntrypoint(input)),
+    npmRoot: p.npmRoot ?? (() => npmGlobalRoot({ log: npmLog(out) })),
     installedVersion: p.installedVersion ?? (() => readInstalledVersion()),
     machineBoot: p.machineBoot ?? (() => readMachineBoot()),
   };
@@ -2521,6 +2521,8 @@ export interface BootVerificationOutcome {
   /** 복귀 설치를 걸고 재기동을 예약했는가. */
   willReExec: boolean;
   summary: string | null;
+  /** 재기동 없이 디스크를 이전 버전으로 되돌려 놓았다(재기동 전 프로브가 새 빌드를 거른 경우). */
+  restoredInPlace?: boolean;
   /** armed 일 때: 이 부팅이 하트비트를 기다릴 시간(ms). 앞선 중단 부팅이 쓴 시간을 뺀 값이다. */
   verifyWindowMs?: number;
   /** armed 일 때: 앞선 중단 부팅들이 하트비트 없이 돈 시간의 합(ms). */
@@ -2810,10 +2812,11 @@ async function runRollbackInstall(
   if (opts.noReExec) {
     return stop(`rollback to v${target}: install + restart skipped (noReExec)`);
   }
-  if (classifyInstallMode(detectNpmGlobalRoot()) !== 'npm-global') {
+  const npm = await ports.npmRoot();
+  if (npm.problem) {
     return stop(
-      `rollback to v${target} not possible: npm is not reachable — ` +
-        `channel stays pinned, upgrade/downgrade manually`,
+      `rollback to v${target} not possible: ${npm.problem.detail}. ` +
+        `v${record.targetVersion} stays pinned; to go back by hand run npm install -g ${MANAGER_PACKAGE_NAME}@${target}`,
     );
   }
 
@@ -2861,7 +2864,7 @@ async function runRollbackInstall(
       // 디스크와 메모리가 다시 같은 버전이다. 재기동할 이유가 없다.
       const msg = `rolled back to ${installSpec} in place — no restart needed (already running v${target})`;
       out(`Self-update: ${msg}`);
-      return { kind: 'rollback', armed: false, willReExec: false, summary: summary ?? msg };
+      return { kind: 'rollback', armed: false, willReExec: false, summary: summary ?? msg, restoredInPlace: true };
     }
     out(`Self-update: rolled back to ${installSpec}; restarting manager`);
     scheduleRollbackRestart(out, () => ports.restart(), !opts.ports?.restart);

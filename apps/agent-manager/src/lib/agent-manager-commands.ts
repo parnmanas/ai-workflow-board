@@ -330,6 +330,19 @@ export interface RefreshAvailableModelsResult {
   heartbeatPosted: boolean;
 }
 
+/** ack 에 기계용 코드를 함께 싣는 결과. 화면이 이 코드로 이유와 할 일을 그 언어로 보여 준다. */
+interface CommandResult {
+  detail: string;
+  code?: string;
+}
+
+/** 코드가 있는 실패. 일반 예외의 `code`(ENOENT 등)와 섞이지 않게 따로 둔다. */
+class CommandError extends Error {
+  constructor(message: string, readonly ackCode?: string) {
+    super(message);
+  }
+}
+
 export class AgentManagerCommandHandler {
   #config: AwbConfig;
   #deps: CommandHandlerDeps;
@@ -374,17 +387,24 @@ export class AgentManagerCommandHandler {
     }
 
     try {
-      const result = await this.#dispatch(command, payload);
-      await postCommandAck(this.#config, payload.command_id, 'ok', result);
-      log(`agent_manager_command ${command} id=${payload.command_id} → ${result}`);
+      const outcome = await this.#dispatch(command, payload);
+      const { detail, code }: CommandResult = typeof outcome === 'string' ? { detail: outcome } : outcome;
+      await postCommandAck(this.#config, payload.command_id, 'ok', detail, code);
+      log(`agent_manager_command ${command} id=${payload.command_id} → ${detail}`);
     } catch (err: any) {
       const detail = err?.message ?? String(err);
       log(`agent_manager_command ${command} id=${payload.command_id} FAILED: ${detail}`);
-      await postCommandAck(this.#config, payload.command_id, 'error', detail);
+      await postCommandAck(
+        this.#config,
+        payload.command_id,
+        'error',
+        detail,
+        err instanceof CommandError ? err.ackCode : undefined,
+      );
     }
   }
 
-  async #dispatch(command: CommandKind, payload: AgentManagerCommandPayload): Promise<string> {
+  async #dispatch(command: CommandKind, payload: AgentManagerCommandPayload): Promise<string | CommandResult> {
     switch (command) {
       case 'spawn_agent':
         return this.#spawnAgent(payload);
@@ -480,18 +500,20 @@ export class AgentManagerCommandHandler {
    * that so the REST ack carries 'error' rather than silently no-op'ing —
    * operators see the contention on the admin UI. `deferred:true` (install
    * failure backoff) is deliberately NOT thrown as an error — the update is
-   * pending, not refused or failed.
+   * pending, not refused or failed. A build that was installed, did not start
+   * and was rolled back IS an error: the operator asked for a version this host
+   * does not run.
    */
-  async #updateManager(): Promise<string> {
+  async #updateManager(): Promise<CommandResult> {
     // ticket 9408b308: 이 명령을 낼 수 있는 주체가 곧 정책 D 가 말하는 승인
     // 주체(account admin)다 — 새 권한 축을 만들지 않고 이 명령 자체를 승인으로
     // 기록한다. `scheduled` 호스트에서 이 설치가 지금 끝나지 못하더라도 다음 창의
     // tick 이 같은 버전을 다시 묻지 않고 이어서 개시한다.
     const result = await runSelfUpdate({ log, approvalSource: 'update_manager' });
-    if (!result.changed && !result.deferred && !result.upToDate) {
-      throw new Error(`update_manager: ${result.summary}`);
+    if (result.code === 'rolled_back' || (!result.changed && !result.deferred && !result.upToDate)) {
+      throw new CommandError(`update_manager: ${result.summary}`, result.code);
     }
-    return `update_manager ok: ${result.summary}`;
+    return { detail: `update_manager ok: ${result.summary}`, code: result.code };
   }
 
   /**

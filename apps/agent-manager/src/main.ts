@@ -616,11 +616,11 @@ async function runRuntime(
   };
   const instanceHeartbeat: { _real: InstanceHeartbeat | null } = { _real: null };
 
-  // Background remote-version checker. Runs `git fetch` + reads
-  // `apps/agent-manager/package.json` from origin/<branch> on a slow
-  // (5min) timer, caching the result so InstanceHeartbeat can attach
-  // `latest_version` / `update_available` to every payload without
-  // paying the network cost on each tick.
+  // Background remote-version checker. Reads the published version from npm on
+  // a slow (5min) timer, caching the result so InstanceHeartbeat can attach
+  // `latest_version` / `update_available` to every payload without paying the
+  // network cost on each tick. Asking npm never blocks the boot, and a host
+  // whose npm is slow now is asked again on the next tick.
   const updateChecker = new UpdateChecker({ log });
   updateChecker.start();
 
@@ -700,7 +700,7 @@ async function runRuntime(
     silent_exit_comment: async (p) =>
       (await postSilentExitSystemCommentRaw(config, p.ticket_id, p.body)).outcome,
     dispatch_ack: (p) => postDispatchAckRaw(config, p.body),
-    command_ack: (p) => postCommandAckRaw(config, p.command_id, p.status, p.detail),
+    command_ack: (p) => postCommandAckRaw(config, p.command_id, p.status, p.detail, p.code),
     cli_login_progress: (p) => postCliLoginProgressRaw(config, p.body),
   });
   messageOutbox.load();

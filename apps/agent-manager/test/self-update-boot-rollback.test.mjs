@@ -874,6 +874,21 @@ test('probeInstalledEntrypoint: 누락 모듈 import 를 잡는다', async (t) =
   assert.equal(r.ok, false);
 });
 
+test('probeInstalledEntrypoint: 한 번 늦으면 더 기다려 보고, 끝까지 늦어야 실패다', async (t) => {
+  const once = writeEntrypoint(t, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    const seen = new URL('./seen', import.meta.url);
+    if (!existsSync(seen)) { writeFileSync(seen, ''); await new Promise((r) => setTimeout(r, 30_000)); }
+    process.stdout.write('1.2.3\\n');
+  `);
+  const late = await probeInstalledEntrypoint({ expectVersion: '1.2.3', entrypoint: once, limitsMs: [5_000, 30_000] });
+  assert.equal(late.ok, true, late.detail);
+  const never = writeEntrypoint(t, `await new Promise((r) => setTimeout(r, 30_000));\n`);
+  const hung = await probeInstalledEntrypoint({ expectVersion: '1.2.3', entrypoint: never, limitsMs: [200, 200] });
+  assert.equal(hung.ok, false);
+  assert.match(hung.detail, /did not start within/);
+});
+
 test('probeInstalledEntrypoint: 구문 오류를 잡는다', async (t) => {
   const entry = writeEntrypoint(t, `const = ;\n`);
   const r = await probeInstalledEntrypoint({ expectVersion: '1.2.3', entrypoint: entry });
@@ -1153,7 +1168,7 @@ test('runSelfUpdate: 창 안에서는 백오프가 지난 재시도가 진행된
  * 재기동된 진입점은 `--force` 를 보고 로그를 남기므로, 되돌린 매니저가 실제로
  * 다시 떴는지를 간접 신호가 아니라 그 로그로 단언할 수 있다.
  */
-function runHelper(t, { installSpec, expectVersion, previousSpec, badVersion, shared = false }) {
+function runHelper(t, { installSpec, expectVersion, previousSpec, badVersion, shared = false, slowFirstStart = false }) {
   const base = mkdtempSync(join(tmpdir(), 'awb-helper-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
 
@@ -1189,6 +1204,14 @@ function runHelper(t, { installSpec, expectVersion, previousSpec, badVersion, sh
       "  appendFileSync(process.env.AWB_TEST_RELAUNCH_LOG, version + '\\n');",
       '  process.exit(0);',
       '}',
+      // 바쁜 장비: 첫 --version 은 한도를 넘기고 두 번째부터 바로 답한다.
+      ...(slowFirstStart
+        ? [
+            "const { existsSync, writeFileSync } = require('node:fs');",
+            "const seen = join(__dirname, 'started-once');",
+            "if (!existsSync(seen)) { writeFileSync(seen, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000); }",
+          ]
+        : []),
       'console.log(version);',
       '',
     ].join('\n'),
@@ -1239,7 +1262,9 @@ function runHelper(t, { installSpec, expectVersion, previousSpec, badVersion, sh
   writeFileSync(join(binDir, 'npm.cmd'), `@echo off\r\n${shim} %*\r\n`, 'utf8');
 
   const helperPath = join(base, 'updater.mjs');
-  writeFileSync(helperPath, _npmGlobalUpdaterSourceForTests(), 'utf8');
+  const source = _npmGlobalUpdaterSourceForTests();
+  if (slowFirstStart) assert.ok(source.includes('start(60000)'), '첫 한도를 줄일 자리가 소스에 있어야 한다');
+  writeFileSync(helperPath, slowFirstStart ? source.replace('start(60000)', 'start(5000)') : source, 'utf8');
 
   // managerPid=0 → managerAlive() 이 즉시 false 라 대기 없이 진행한다.
   const r = spawnSync(
@@ -1321,6 +1346,20 @@ test('헬퍼: 새 빌드가 뜨지 않으면 이전 버전을 다시 설치하�
   assert.match(r.pin.reason, /2\.0\.0/, '핀 사유에 어떤 빌드가 문제였는지 남아야 한다');
   // 복귀했다는 사실이 종료 코드로도 드러난다.
   assert.equal(r.status, 1);
+});
+
+test('헬퍼: 새 빌드가 처음에 늦게 떠도 되돌리지 않는다 — 늦은 것은 실패가 아니다', (t) => {
+  const r = runHelper(t, {
+    installSpec: 'awb-agent-manager@2.0.0',
+    expectVersion: '2.0.0',
+    previousSpec: 'awb-agent-manager@1.0.0',
+    badVersion: 'none',
+    slowFirstStart: true,
+  });
+  assert.deepEqual(r.installs, ['2.0.0'], '되돌리는 설치가 없어야 한다');
+  assert.equal(r.pin, null);
+  assert.deepEqual(r.relaunched, ['2.0.0']);
+  assert.equal(r.status, 0);
 });
 
 test('헬퍼: 핀은 실패한 버전(badVersion)을 담고 같은 설치본의 공유 상태에도 남는다', (t) => {

@@ -112,7 +112,7 @@ test('target already installed on disk (running is older) → no install, restar
   assert.equal(r.willReExec, true);
   assert.match(r.summary, /already installed on disk \(running v1\.6\.246\); restarting manager to load it/);
   assert.equal(live.calls.install.length, 0, 'the on-disk build is NOT reinstalled');
-  assert.deepEqual(live.calls.probe, [{ expectVersion: '1.6.247' }], 'the on-disk build is probed before restarting into it');
+  assert.deepEqual(live.calls.probe.map((p) => p.expectVersion), ['1.6.247'], 'the on-disk build is probed before restarting into it');
   assert.match(live.logs.join('\n'), /running v1\.6\.246, installed v1\.6\.247/);
   assert.match(live.logs.join('\n'), /boot verification armed for v1\.6\.247 \(rollback target v1\.6\.246/);
   await new Promise((resolve) => setTimeout(resolve, 1700));

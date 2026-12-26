@@ -19,7 +19,6 @@ import { execFileSync } from 'node:child_process';
 
 import {
   classifyInstallMode,
-  detectInstallMode,
   resolveUpdateChannel,
   isAutoUpdateDisabled,
   compareSemver,
@@ -39,8 +38,7 @@ import {
 
 // ─── install mode ───────────────────────────────────────────────────────────
 // Reachable npm → npm-global (auto-updatable via `npm i -g`); no npm → unknown
-// (manual upgrade only). classifyInstallMode is the pure core, so the decision
-// is testable without spawning npm; detectInstallMode wires the real probe.
+// (manual upgrade only). A slow npm is neither — see self-update-slow-npm.test.mjs.
 
 test('classifyInstallMode: reachable npm → npm-global', () => {
   assert.equal(classifyInstallMode('/usr/lib/node_modules'), 'npm-global');
@@ -50,10 +48,6 @@ test('classifyInstallMode: reachable npm → npm-global', () => {
 
 test('classifyInstallMode: no npm → unknown (manual upgrade only)', () => {
   assert.equal(classifyInstallMode(null), 'unknown');
-});
-
-test('detectInstallMode: this checkout resolves npm-global (npm is on PATH in CI)', () => {
-  assert.equal(detectInstallMode(), 'npm-global');
 });
 
 // ─── update channel ─────────────────────────────────────────────────────────
@@ -103,7 +97,7 @@ test('resolveUpdateChannel: rejects shell/argument injection attempts', () => {
 test('UpdateChecker: channel reaches UpdateStatus and defaults to latest', () => {
   const c = new UpdateChecker({ log: () => {} });
   const s = c.status();
-  assert.equal(s.install_mode, 'npm-global');
+  assert.equal(s.install_mode, null, 'nobody has asked npm yet — the constructor must not wait for it');
   assert.equal(s.update_channel, 'latest');
   assert.equal(typeof s.current_version, 'string');
   assert.notEqual(s.current_version, '0.0.0', 'the bundled version resolves from dist/package.json');
@@ -134,15 +128,6 @@ test('UpdateChecker: channel=off disables the poll loop entirely', () => {
   assert.equal(s.update_available, false);
   assert.equal(s.latest_version, null);
   assert.equal(s.last_checked_at, null);
-  c.stop();
-});
-
-test('UpdateChecker: install_mode=unknown disables the poll loop', () => {
-  const logs = [];
-  const c = new UpdateChecker({ log: (m) => logs.push(m), installMode: 'unknown' });
-  c.start();
-  assert.match(logs.join('\n'), /npm is not reachable/i);
-  assert.equal(c.status().last_checked_at, null);
   c.stop();
 });
 

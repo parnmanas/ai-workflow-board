@@ -1,10 +1,11 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageQuery } from '../../hooks/usePageQuery';
 import { api } from '../../api';
 import { tokens, alpha } from '../../tokens';
 import { installedVersionBadge, managerUpdateAction, updateFailureBadge } from './managerUpdateAction';
+import { followManagerUpdate, managerUpdateNotice, setManagerUpdateOutcome, useManagerUpdateNotice } from './managerUpdateRun';
 import type {
   AgentManagerInstance,
   CliInstallEntry,
@@ -106,6 +107,7 @@ function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
   useLocale();
   const stale = Date.now() - new Date(inst.last_seen_at).getTime() > 60_000;
   const degraded = degradedReason(inst);
+  const updateNotice = useManagerUpdateNotice(inst);
   return (
     <button
       onClick={onSelect}
@@ -170,6 +172,9 @@ function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
       <div style={{ marginTop: 2, fontSize: 11, color: tokens.colors.textMuted }}>
         {translate('last seen')} {formatRelative(inst.last_seen_at)} {translate('· up')} {formatDuration(inst.started_at)}
       </div>
+      {updateNotice && (
+        <div style={{ marginTop: 2, fontSize: 11, color: tokens.colors.warning }}>⚠ {updateNotice.title}</div>
+      )}
     </button>
   );
 }
@@ -189,6 +194,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
   const activeOps = useInstanceOps(inst.instance_id);
   const restartPending = activeOps.has(INSTANCE_OP.restart);
   const updatePending = activeOps.has(INSTANCE_OP.updateManager);
+  const updateNotice = useManagerUpdateNotice(inst);
   const refreshModelsPending = activeOps.has(INSTANCE_OP.refreshModels);
   // 진행 중인 **설치본 키** 집합 — 같은 호스트의 다른 설치본은 동시에 올릴 수 있다. 진짜
   // 레이스(같은 npm prefix 공유)는 매니저의 withCliUpdateLock 이 막는다.
@@ -262,15 +268,21 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
     });
     if (!ok) return;
     if (!startInstanceOp(id, INSTANCE_OP.updateManager)) return;
+    const host = inst.agent_name || inst.hostname;
+    setManagerUpdateOutcome(inst.agent_id, null);
     try {
       const resp = await api.sendAgentManagerCommand(id, { command: 'update_manager' });
-      showToast(
-        action.kind === 'restart'
-          ? translate('update_manager dispatched (id={0}) — the installed build is already on disk; the manager restarts into it and reappears in ~30s.', { 0: resp.command_id.slice(0, 8) })
-          : translate('update_manager dispatched (id={0}) — manager will rebuild + re-exec; ', { 0: resp.command_id.slice(0, 8) }) +
-            translate('it\'ll reappear in ~30s with the new version.'),
-        'success',
-      );
+      showToast(translate('Updating {0}. This can take a few minutes.', { 0: host }), 'info');
+      const outcome = await followManagerUpdate(inst, resp.command_id);
+      setManagerUpdateOutcome(inst.agent_id, outcome);
+      const notice = managerUpdateNotice(outcome);
+      if (outcome.kind === 'updated') showToast(translate('{0} now runs v{1}.', { 0: host, 1: outcome.version }), 'success');
+      else if (outcome.kind === 'up_to_date') showToast(translate('{0} is already on the newest version.', { 0: host }), 'info');
+      else if (outcome.kind === 'in_flight') showToast(translate('{0} is already updating or restarting.', { 0: host }), 'info');
+      else if (notice) {
+        // 이유는 호스트 화면에도 남는다. 다른 호스트를 보고 있어도 읽을 수 있게 토스트를 길게 둔다.
+        showToast(`${host}: ${notice.body || notice.detail || notice.title}`, outcome.kind === 'failed' ? 'error' : 'info', { durationMs: 12_000 });
+      }
     } catch (err: any) {
       showToast(translate('update_manager failed: {0}', { 0: err?.message || err }), 'error');
     } finally {
@@ -603,7 +615,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
                 {translate('v')}{inst.plugin_version}
               </span>
               <span style={{ fontSize: 11, color: tokens.colors.textMuted }}>
-                {inst.install_mode || translate('install mode unknown')}
+                {inst.install_mode === null ? '' : inst.install_mode || translate('install mode unknown')}
               </span>
               {installedVersionBadge(inst) && (
                 <span
@@ -658,6 +670,29 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
                 </button>
               )}
             </div>
+            {updateNotice && !updatePending && (
+              <div
+                role="alert"
+                data-testid="manager-update-notice"
+                style={{
+                  marginTop: 10,
+                  padding: '8px 10px',
+                  border: `1px solid ${tokens.colors.border}`,
+                  borderLeft: `3px solid ${tokens.colors.warning}`,
+                  borderRadius: tokens.radii.md,
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  color: tokens.colors.textStrong,
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                <div style={{ fontWeight: 600 }}>{updateNotice.title}</div>
+                {updateNotice.body && <div>{updateNotice.body}</div>}
+                {updateNotice.detail && (
+                  <div style={{ marginTop: 2, fontSize: 11, color: tokens.colors.textMuted }}>{updateNotice.detail}</div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -893,6 +928,7 @@ export default function AgentManagerPage() {
     return Array.from(byHost.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [instances, getLocale()]);
 
+  const selectedAgent = useRef<string | null>(null);
   // Auto-select the first instance once data arrives so the right pane has
   // something to render. Drops the selection if the instance disappears.
   useEffect(() => {
@@ -901,9 +937,15 @@ export default function AgentManagerPage() {
       if (selectedId !== null) setSelectedId(null);
       return;
     }
-    if (!isMobile && (!selectedId || !instances.some((i) => i.instance_id === selectedId))) {
-      setSelectedId(instances[0].instance_id);
+    const current = instances.find((i) => i.instance_id === selectedId);
+    if (current) {
+      selectedAgent.current = current.agent_id;
+      return;
     }
+    // 업데이트·재시작한 매니저는 새 instance_id 로 돌아온다 — 보고 있던 호스트를 그대로 이어 보여 준다.
+    const back = selectedId ? instances.find((i) => i.agent_id === selectedAgent.current) : undefined;
+    if (back) setSelectedId(back.instance_id);
+    else if (!isMobile) setSelectedId(instances[0].instance_id);
   }, [instances, isMobile, selectedId, loading, loadError, setSelectedId]);
 
   const selected = instances.find((i) => i.instance_id === selectedId) || null;
@@ -1901,21 +1943,8 @@ function ManagerVersionBadge({ inst }: { inst: AgentManagerInstance }) {
   // (silent fallback), false === checker ran and there's no update, true ===
   // checker ran and an update is on origin.
   if (inst.update_available === undefined) return null;
-  // npm-global is the only auto-updatable install (the Update button runs
-  // `npm i -g`). Everything else — 'unknown' mode, the retired 'git' mode from a
-  // manager that hasn't updated yet, or a manager too old to report install_mode
-  // at all — gets the "manual updates only" hint instead.
-  if (inst.install_mode !== 'npm-global') {
-    return (
-      <span
-        style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
-        title={translate('This manager can\'t auto-update — upgrade it manually with npm i -g --ignore-scripts awb-agent-manager@latest.')}
-      >
-        {translate('(manual updates only)')}</span>
-    );
-  }
   // Operator pinned this build (AWB_AGENT_MANAGER_UPDATE_CHANNEL=off) — the
-  // checker is deliberately idle, so no update badge would be honest.
+  // checker is deliberately idle and never asks npm, so no other badge would be honest.
   if (inst.update_channel === 'off') {
     return (
       <span
@@ -1925,14 +1954,35 @@ function ManagerVersionBadge({ inst }: { inst: AgentManagerInstance }) {
         {translate('(pinned)')}</span>
     );
   }
-  if (inst.update_last_error && !inst.latest_version) {
-    // Hard failure: fetch failed AND no cached remote ref to fall back on.
+  // The host could not read the newest version: npm is missing or did not answer
+  // ('unknown', null with an error), or the registry failed. The button beside
+  // this badge still lets the user try.
+  if (!inst.latest_version && (inst.install_mode === 'unknown' || inst.update_last_error)) {
     return (
       <span
         style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.warning }}
-        title={translate('Self-update checker error: {0}', { 0: inst.update_last_error })}
+        title={
+          inst.update_last_error
+            ? translate('Self-update checker error: {0}', { 0: inst.update_last_error })
+            : translate('This host could not check for updates. You can still try.')
+        }
       >
         {translate('(update check failed)')}</span>
+    );
+  }
+  // The first check has not finished; the button says "checking".
+  if (!inst.latest_version && (inst.install_mode === 'npm-global' || inst.install_mode === null)) return null;
+  // npm-global is the only auto-updatable install (the Update button runs
+  // `npm i -g`). The retired 'git' mode from a manager that hasn't updated yet, or
+  // a manager too old to report install_mode at all, gets the "manual updates only"
+  // hint instead.
+  if (inst.install_mode !== 'npm-global') {
+    return (
+      <span
+        style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
+        title={translate('This manager can\'t auto-update — upgrade it manually with npm i -g --ignore-scripts awb-agent-manager@latest.')}
+      >
+        {translate('(manual updates only)')}</span>
     );
   }
   if (!inst.update_available) {

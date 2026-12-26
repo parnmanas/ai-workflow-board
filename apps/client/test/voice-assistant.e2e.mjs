@@ -175,6 +175,7 @@ test('Live voice settings survive reload and a one-conversation change never edi
   await stop.click();
   await expect(voice.locator('option:checked')).toContainText('Cedar');
   await start.click();
+  await expect.poll(() => sessions.length).toBe(2);
   await stop.click();
   expect(sessions).toEqual([{ provider: 'openai', sdp: 'v=0-offer', voice: 'marin' }, { provider: 'openai', sdp: 'v=0-offer' }]);
   expect(updates).toHaveLength(1);

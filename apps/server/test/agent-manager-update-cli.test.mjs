@@ -229,6 +229,34 @@ test('update_cli 는 허용된 verb 이고, 하트비트의 cli_versions 가 레
   assert.equal(adapter.ok, true);
   assert.equal((await readOutcome(adapter.command_id)).command, 'update_acp_adapter');
 
+  // 매니저 업데이트의 실패 이유는 코드로도 온다 — 화면이 그 언어로 이유와 할 일을 보여 준다.
+  const update = await readJson(await sendCommand('update_manager', {}), 202);
+  const ack = (body) =>
+    fetch(`http://127.0.0.1:${port}/api/agent-manager/command/ack`, {
+      method: 'POST',
+      headers: { 'X-Agent-Key': managerKey.raw_key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  await readJson(await ack({ command_id: update.command_id, status: 'error', detail: 'npm did not answer', code: 'npm_slow' }), 201);
+  const slow = await readOutcome(update.command_id);
+  assert.deepEqual([slow.state, slow.code, slow.detail], ['error', 'npm_slow', 'npm did not answer']);
+  // 예전 매니저(코드 없음)와 코드 모양이 아닌 값은 null 이다.
+  const second = await readJson(await sendCommand('update_manager', {}), 202);
+  await readJson(await ack({ command_id: second.command_id, status: 'error', detail: 'x', code: '<b>Not a code</b>' }), 201);
+  assert.equal((await readOutcome(second.command_id)).code, null);
+  assert.equal(acked.code, null);
+
+  // npm 이 늦는 장비의 업데이트는 10분을 넘겨 답할 수 있다 — 그때까지 커맨드를 기억해야 이유가 화면에 닿는다.
+  const { CommandLedgerService } = await import('../dist/modules/agent-manager/command-ledger.service.js');
+  const ledger = app.get(CommandLedgerService);
+  const now = Date.now();
+  const late = await readJson(await sendCommand('update_manager', {}), 202);
+  const other = await readJson(await sendCommand('update_cli', { cli: 'claude' }), 202);
+  t.mock.method(Date, 'now', () => now + 30 * 60_000);
+  assert.equal(ledger.get(late.command_id)?.command, 'update_manager');
+  assert.equal(ledger.get(other.command_id), null, '다른 커맨드는 그대로 10분이다');
+  t.mock.restoreAll();
+
   // 오타 verb 는 기존대로 거부된다.
   await readJson(await sendCommand('update_clis'), 400);
 

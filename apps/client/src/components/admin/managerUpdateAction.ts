@@ -9,9 +9,9 @@ import { t as translate } from '../../i18n/core';
  *
  * 업데이트·재기동은 돌고 있는 작업을 기다리지 않는다 — 매니저가 끊길 작업을 저장했다가 재시작 뒤 AWB 가
  * 티켓을 다시 보내고, 끊긴 세션은 그 호스트의 operator 에게 이어서 진행하도록 넘긴다(INTERRUPTED_WORK_NOTE).
- *   - update:   레지스트리에 더 새 버전이 있다 — 기존 Update.
+ *   - update:   레지스트리에 더 새 버전이 있다 — 기존 Update. 확인에 실패해 버전을 모르는 호스트도 시도할 수 있다.
  *   - latest:   올릴 것이 없다.
- *   - unknown:  구버전 매니저라 업데이트 확인을 보고하지 않는다.
+ *   - unknown:  최신 버전을 모른다 — 구버전 매니저라 보고하지 않거나, 첫 확인이 아직 끝나지 않았다.
  */
 export interface ManagerUpdateActionInput {
   plugin_version: string;
@@ -20,6 +20,8 @@ export interface ManagerUpdateActionInput {
   installed_version?: string | null;
   restart_required?: boolean;
   install_mode?: string | null;
+  update_channel?: string | null;
+  update_last_error?: string | null;
   update_skipped_version?: string | null;
   update_failed_version?: string | null;
   update_failure_reason?: string | null;
@@ -64,6 +66,20 @@ export function managerUpdateAction(inst: ManagerUpdateActionInput): ManagerUpda
   }
   if (inst.update_available === undefined) {
     return { kind: 'unknown', label: translate('업데이트 확인 불가'), title: translate('이 매니저는 업데이트 확인을 보고하지 않는다 (구버전).') };
+  }
+  // 레지스트리를 한 번도 읽지 못했으면 "최신" 이 아니라 모르는 것이다.
+  if (!inst.latest_version && inst.update_channel !== 'off') {
+    // 확인에 실패한 호스트도 누를 수 있다. 매니저는 누를 때 npm 을 다시 확인하고, 안 되면 이유를 답한다.
+    // 1.6.401 까지의 매니저는 부팅 때 npm 이 한 번 늦으면 'unknown' 으로 남아 스스로는 다시 확인하지 않는다.
+    if (inst.install_mode === 'unknown' || inst.update_last_error) {
+      return {
+        kind: 'update',
+        label: translate('Try update'),
+        title: translate('This host could not check for updates. You can still try.'),
+        confirm: translate('Update this manager? It will reinstall from npm (npm i -g --ignore-scripts awb-agent-manager@latest) and restart. ') + translate(INTERRUPTED_WORK_NOTE),
+      };
+    }
+    return { kind: 'unknown', label: translate('Checking for updates…'), title: translate('Update checker has not yet completed its first poll') };
   }
   return { kind: 'latest', label: translate('최신'), title: translate('올릴 것이 없다.') };
 }

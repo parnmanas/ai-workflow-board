@@ -1059,11 +1059,12 @@ export class AgentManagerController {
     }
 
     const detail = typeof body?.detail === 'string' ? body.detail.slice(0, 2000) : '';
+    const code = typeof body?.code === 'string' && /^[a-z][a-z_]{0,39}$/.test(body.code) ? body.code : null;
 
     // ticket 40110b64 — 이 커맨드의 종단 결과를 조회 가능하게 남긴다. `consume()`
     // 이 원장 레코드를 지운 직후의 **같은 동기 구간**이어야 한다: 사이에 await 가
     // 끼면 폴링 중인 클라이언트가 "레코드도 결과도 없는" 찰나를 만나 만료로 오판한다.
-    this.commandLedger.recordOutcome(record, status, detail);
+    this.commandLedger.recordOutcome(record, status, detail, code);
 
     // Spawn-failure closed loop (ticket 1f750878). The manager already acks a
     // failed spawn_agent (working_dir empty / apiKey provisioning / codex prep /
@@ -1081,7 +1082,7 @@ export class AgentManagerController {
     this.logService.info(
       'AgentManager',
       `Command ack id=${command_id} status=${status} command=${record.command} agent=${callerAgentId}`,
-      { command_id, status, detail, command: record.command, agent_id: callerAgentId, target_agent_id: record.target_agent_id },
+      { command_id, status, detail, code, command: record.command, agent_id: callerAgentId, target_agent_id: record.target_agent_id },
     );
     return res.json({ ok: true });
   }
@@ -1835,6 +1836,7 @@ export class AgentManagerController {
         instance_id: outcome.instance_id,
         command: outcome.command,
         detail: outcome.detail,
+        code: outcome.code,
         issued_at: outcome.issued_at,
         acked_at: outcome.acked_at,
       });

@@ -22,8 +22,8 @@ export const REFRESH_MODELS_POLL_ATTEMPTS = 15;
 
 /** 폴링 창 안에 ack 가 오지 않았을 때 돌려주는 상태. */
 export type CommandAckWaitResult =
-  | { state: 'ok' | 'error' | 'unknown'; detail: string }
-  | { state: 'timeout'; detail: '' };
+  | { state: 'ok' | 'error' | 'unknown'; detail: string; code: string | null }
+  | { state: 'timeout'; detail: ''; code: null };
 
 /**
  * 주어진 `command_id` 의 ack 가 종단 상태(ok/error/unknown)에 이를 때까지
@@ -50,9 +50,9 @@ export async function waitForCommandAck(
       continue;
     }
     if (outcome.state === 'pending') continue;
-    return { state: outcome.state, detail: outcome.detail || '' };
+    return { state: outcome.state, detail: outcome.detail || '', code: outcome.code ?? null };
   }
-  return { state: 'timeout', detail: '' };
+  return { state: 'timeout', detail: '', code: null };
 }
 
 /** 성공 ack 이후 인스턴스 목록을 다시 읽어 해당 행을 돌려준다. 없으면 null. */

@@ -242,7 +242,11 @@ function fakeApp(t, answer = () => ({}), win) {
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const pngDataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+// 기다리는 것이 올 때까지 본다 — 고정 20ms 는 바쁜 장비에서 모자랐다. 끝에 한 번 더 쉬어 남는 메시지도 잡는다.
+const settle = async (arrived) => {
+  for (const end = Date.now() + 5_000; !arrived() && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
 
 test('앱 내려받기: 화면의 바이트를 조각으로 넘기고 앱이 정한 이름을 돌려준다', async (t) => {
   const chunks = [];
@@ -307,14 +311,14 @@ test('앱 안의 `<a download>` 는 앱의 다운로드 폴더로 — 바이트�
   };
 
   assert.equal(click({ href: pngDataUrl, download: 'shot.png' }), true, 'WebView 의 기본 동작보다 먼저 막는다');
-  await settle();
+  await settle(() => sent.length >= 3);
   assert.deepEqual(sent.map((m) => m.type), ['file.begin', 'file.chunk', 'file.end']);
   assert.deepEqual([sent[0].name, sent[0].mime, sent[0].size], ['shot.png', 'image/png', PNG.length]);
 
   sent.length = 0;
   click({ href: '/api/resources/r1/raw', download: 'r1.pdf' });
   click({ href: 'https://dive.example.com/preview/a.mp4', download: 'a.mp4' });
-  await settle();
+  await settle(() => sent.length >= 2);
   assert.deepEqual(sent.map((m) => [m.type, m.url, m.name]), [
     ['download.url', 'https://awb.example/api/resources/r1/raw', 'r1.pdf'],
     ['download.url', 'https://dive.example.com/preview/a.mp4', 'a.mp4'],
@@ -329,7 +333,7 @@ test('코드로 여는 내려받기(triggerBlobDownload — 장부 CSV · 계약
   const errors = [];
   t.after(interceptDownloadsInAndroidApp((m) => errors.push(m)));
   triggerBlobDownload(new Blob(['날짜,금액\n'], { type: 'text/csv;charset=utf-8' }), 'cashbook.csv');
-  await settle();
+  await settle(() => sent.length >= 3);
   assert.deepEqual(sent.map((m) => m.type), ['file.begin', 'file.chunk', 'file.end']);
   assert.deepEqual([sent[0].name, sent[0].mime], ['cashbook.csv', 'text/csv;charset=utf-8']);
   assert.equal(Buffer.from(sent[1].base64, 'base64').toString(), '날짜,금액\n');
@@ -366,7 +370,7 @@ test('옛 앱은 http(s) 내려받기를 예전처럼 WebView 에 맡기고, 바
   a.setAttribute('download', 'r1.pdf');
   document.body.appendChild(a);
   a.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
-  await settle();
+  await settle(() => passedThrough.length >= 2);
   assert.deepEqual(passedThrough, [
     ['/api/resources/r1/raw', 'r1.pdf', ''],
     ['https://awb.example/api/resources/r1/raw', 'r1.pdf', 'skip'],
@@ -377,7 +381,7 @@ test('옛 앱은 http(s) 내려받기를 예전처럼 WebView 에 맡기고, 바
   b.setAttribute('download', 'shot.png');
   document.body.appendChild(b);
   b.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
-  await settle();
+  await settle(() => errors.length >= 1);
   assert.deepEqual(errors, [ui('Update the Android app to use this.')]);
 });
 
@@ -479,7 +483,7 @@ test('Health Connect: 앱 안에서는 주소 · 토큰을 넘기고, 빈 칸은
 
   assert.equal((await disconnectNativeHealth()).connected, false);
   openNativeHealthSettings();
-  await settle();
+  await settle(() => sent.length >= 6);
   assert.deepEqual(sent.map((m) => m.type), [
     'health.status', 'health.connect', 'health.sync', 'health.sync', 'health.disconnect', 'health.settings',
   ]);
