@@ -134,7 +134,7 @@ export class MemoryController {
     });
   }
 
-  /** 자동 복사 — `{ mode?: 'off' | 'projects' | 'all', project_ids?, other_folders?, paused_hosts? }`. 뺀 값은 그대로 둔다. */
+  /** 자동 복사 — `{ mode?: 'off' | 'projects' | 'all', project_ids?, other_folders?, paused_hosts?, paused_folders? }`. 뺀 값은 그대로 둔다. */
   @Put('copying')
   copying(@Param('accountId') accountId: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
     return this.respond(res, async () => {

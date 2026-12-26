@@ -13,7 +13,7 @@ import { Badge, Button, Card, Input, Modal, Select } from '../common';
 import MemoryDiffView from './MemoryDiffView';
 import { relativeTime } from './memoryState.logic';
 import {
-  copyingFolders, copyingNotice, draftFor, folderRefKey, entriesIn, normalizeReview, normalizeVersions, filedBecause, folderTail, hostState, hostsNeedingUpdate, indexLevel, indexSizeText, issueHasDiff, issueText, memoryNameError,
+  copyingFolders, copyingInput, copyingNotice, draftFor, firstHost, folderRefKey, foldersLeftOut, entriesIn, normalizeReview, normalizeVersions, filedBecause, folderTail, hostState, hostsNeedingUpdate, indexLevel, indexSizeText, issueHasDiff, issueText, memoryNameError,
   scopeText, searchEntries, sourceText, targetError, targetOf, versionText, type MemoryNames, type MemoryView,
 } from './awbMemory.logic';
 
@@ -441,22 +441,25 @@ function CopyingCard({ ctx }: { ctx: MemoryContext }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const saved = ctx.overview.copying;
-  const keyOf = (v: Pick<AwbMemoryCopying, 'mode' | 'project_ids' | 'other_folders'>) => [v.mode, ...[...v.project_ids].sort(), ...v.other_folders.map(folderRefKey).sort()].join('\n');
+  const keyOf = (v: Omit<AwbMemoryCopying, 'paused_hosts'>) => [v.mode, ...[...v.project_ids].sort(), ...v.other_folders.map(folderRefKey).sort(), '-', ...v.paused_folders.map(folderRefKey).sort()].join('\n');
   const savedKey = keyOf(saved);
   const [mode, setMode] = useState(saved.mode);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(saved.project_ids));
   const [others, setOthers] = useState<Set<string>>(() => new Set(saved.other_folders.map(folderRefKey)));
+  const [leftOut, setLeftOut] = useState<Set<string>>(() => new Set(saved.paused_folders.map(folderRefKey)));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 화면은 가끔 다시 읽는다 — 저장된 값이 실제로 바뀐 때만 고르던 것을 되돌린다.
-  useEffect(() => {
+  const revert = () => {
     setMode(saved.mode);
     setChosen(new Set(saved.project_ids));
     setOthers(new Set(saved.other_folders.map(folderRefKey)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedKey]);
+    setLeftOut(new Set(saved.paused_folders.map(folderRefKey)));
+  };
+  // 화면은 가끔 다시 읽는다 — 저장된 값이 실제로 바뀐 때만 고르던 것을 되돌린다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(revert, [savedKey]);
 
-  const next = { mode, project_ids: mode === 'projects' ? [...chosen] : [], other_folders: mode === 'projects' ? ctx.overview.other_folders.filter((f) => others.has(folderRefKey(f))).map(({ host_id, path }) => ({ host_id, path })) : [] };
+  const next = copyingInput(ctx.overview, { mode, projects: chosen, others, leftOut });
   const changed = keyOf(next) !== savedKey;
   const outdated = hostsNeedingUpdate(ctx.overview.hosts);
   const open = editing || saved.mode === 'off';
@@ -482,7 +485,7 @@ function CopyingCard({ ctx }: { ctx: MemoryContext }) {
   const options: Array<[AwbMemoryCopying['mode'], string]> = [
     ['off', translate('Entries stay in AWB. Agents AWB starts read them; the CLI memory on hosts is neither read nor changed.')],
     ['projects', translate('The folders of the projects you choose. They receive shared and host entries too.')],
-    ['all', translate('Every project folder on every host, and the work folders you add below.')],
+    ['all', translate('Every project folder on every host, and your operator and work folders. Projects you add later are included.')],
   ];
 
   return (
@@ -492,6 +495,7 @@ function CopyingCard({ ctx }: { ctx: MemoryContext }) {
         <span style={{ fontSize: 12.5, color: tokens.colors.textSecondary, minWidth: 0, overflowWrap: 'anywhere' }}>
           {copyingLabel(saved.mode)}
           {saved.mode === 'projects' && ` — ${copyingFolders(saved, ctx.names)}`}
+          {saved.mode === 'all' && saved.paused_folders.length > 0 && ` — ${translate('left out: {0}', { 0: foldersLeftOut(saved, ctx.names) })}`}
         </span>
         {ctx.canEdit && !open && <button type="button" style={{ ...linkButton, marginLeft: 'auto' }} onClick={() => setEditing(true)}>{translate('Change…')}</button>}
       </div>
@@ -521,16 +525,22 @@ function CopyingCard({ ctx }: { ctx: MemoryContext }) {
                   ))}
                 </div>
               )}
-              {value === 'projects' && mode === 'projects' && ctx.overview.other_folders.length > 0 && (
+              {value !== 'off' && mode === value && ctx.overview.other_folders.length > 0 && (
                 <div style={{ display: 'grid', gap: '4px 14px', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', padding: '8px 0 2px 24px' }}>
-                  <span style={{ ...hintStyle, gridColumn: '1 / -1' }}>{translate('Operator folders and the work folders you added')}</span>
+                  <span style={{ ...hintStyle, gridColumn: '1 / -1' }}>
+                    {translate('Operator folders and the work folders you added')}
+                    {value === 'all' && ` — ${translate('uncheck one to leave its memory alone')}`}
+                  </span>
                   {ctx.overview.other_folders.map((f) => (
                     <label key={folderRefKey(f)} title={f.path} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 12.5, color: tokens.colors.textSecondary, minWidth: 0, overflowWrap: 'anywhere' }}>
                       <input
                         type="checkbox"
-                        checked={others.has(folderRefKey(f))}
+                        checked={value === 'all' ? !leftOut.has(folderRefKey(f)) : others.has(folderRefKey(f))}
                         disabled={!ctx.canEdit || busy}
-                        onChange={(e) => setOthers((prev) => { const out = new Set(prev); if (e.target.checked) out.add(folderRefKey(f)); else out.delete(folderRefKey(f)); return out; })}
+                        onChange={(e) => {
+                          const add = value === 'all' ? !e.target.checked : e.target.checked;
+                          (value === 'all' ? setLeftOut : setOthers)((prev) => { const out = new Set(prev); if (add) out.add(folderRefKey(f)); else out.delete(folderRefKey(f)); return out; });
+                        }}
                       />
                       {f.label} — {ctx.names.hosts.get(f.host_id) || translate('a removed host')}
                     </label>
@@ -550,7 +560,7 @@ function CopyingCard({ ctx }: { ctx: MemoryContext }) {
       {ctx.canEdit && open && (editing || changed) && (
         <div style={{ display: 'flex', gap: 8 }}>
           <Button size="sm" variant="primary" disabled={busy || !changed || (mode === 'projects' && chosen.size === 0 && others.size === 0)} onClick={() => void save()}>{busy ? translate('Saving…') : translate('Save')}</Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setMode(saved.mode); setChosen(new Set(saved.project_ids)); setOthers(new Set(saved.other_folders.map(folderRefKey))); setEditing(false); }}>{translate('Cancel')}</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => { revert(); setEditing(false); }}>{translate('Cancel')}</Button>
         </div>
       )}
     </Card>
@@ -713,7 +723,7 @@ export function HostMemoryPanel({ ctx, canBrowseFiles }: { ctx: MemoryContext; c
   useLocale();
   const hosts = ctx.overview.hosts;
   const [hostId, setHostId] = useState('');
-  const host = hosts.find((h) => h.host_id === hostId) ?? hosts.find((h) => h.online) ?? hosts[0] ?? null;
+  const host = hosts.find((h) => h.host_id === hostId) ?? firstHost(hosts);
   if (!host) {
     return <Card><span style={{ color: tokens.colors.textMuted, fontSize: 13 }}>{translate('No Runtime Host is paired with this account yet. Pair one from Runtime Hosts.')}</span></Card>;
   }

@@ -43,7 +43,7 @@ import {
   withOriginNote,
 } from './memory-format';
 import { secretKinds } from './memory-secrets';
-import { MemoryActor, MemoryError, MemoryFolderRef, MemoryLedger, MemorySaveContext, MemoryService, sameFolder } from './memory.service';
+import { MemoryActor, MemoryError, MemoryFolderRef, MemoryLedger, MemorySaveContext, MemoryService, folderChosen, sameFolder } from './memory.service';
 
 /** 호스트 RPC 에 싣는 요청자 — 사람이 아니라 서버의 동기화다. */
 const SYNC_ACTOR = 'system:memory-sync';
@@ -424,7 +424,7 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
     const setting = await this.memory.syncSetting(accountId);
     const paused = setting.paused_hosts.includes(hostId);
     const targets = paused ? [] : (await this.targets(accountId, hostId))
-      .filter((t) => setting.mode === 'all' || (setting.mode === 'projects' && (t.project_id ? setting.project_ids.includes(t.project_id) : setting.other_folders.some((f) => sameFolder(f, { host_id: hostId, path: t.folder })))));
+      .filter((t) => folderChosen(setting, { host_id: hostId, path: t.folder }, t.project_id));
     if (!targets.length) {
       const status = setting.mode === 'off' ? 'off' : paused ? 'paused' : 'synced';
       await this.saveState(state, { status, error: '', folders: [], fingerprint: '', inputs: '' });

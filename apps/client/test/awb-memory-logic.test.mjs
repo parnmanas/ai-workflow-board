@@ -12,8 +12,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  copyingNotice, draftFor, entriesIn, normalizeOverview, normalizeReview, normalizeVersions, filedBecause, folderTail, hostState, hostsNeedingUpdate, indexLevel, indexSizeText, issueHasDiff, issueText, memoryNameError,
-  scopeText, searchEntries, sourceText, targetError, targetOf, versionText,
+  copyingInput, copyingNotice, draftFor, entriesIn, firstHost, folderRefKey, foldersLeftOut, normalizeOverview, normalizeReview, normalizeVersions, filedBecause, folderTail, hostState, hostsNeedingUpdate, indexLevel, indexSizeText, issueHasDiff, issueText, memoryNameError,
+  projectLeftOut, scopeText, searchEntries, sourceText, targetError, targetOf, versionText,
 } from '../src/components/memory/awbMemory.logic.ts';
 
 const names = { projects: new Map([['p1', 'AWB']]), hosts: new Map([['h1', 'Rolf'], ['h2', 'Ralf']]) };
@@ -81,12 +81,45 @@ test('the MEMORY.md size warns before Claude stops reading, by lines or by bytes
 });
 
 test('a switched-off or partial copy is announced; a full one is not', () => {
-  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [] }, names), null);
-  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [...names.hosts.keys()].slice(0, 1) }, names), `Copying is paused on ${[...names.hosts.values()][0]}.`);
-  assert.match(copyingNotice({ mode: 'off', project_ids: [], other_folders: [], paused_hosts: [] }, names), /neither read nor changed/);
-  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [], paused_hosts: [] }, names), /AWB only/);
-  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/home/u/ops' }], paused_hosts: [] }, names), /AWB, ops \(Rolf\) only/);
-  assert.match(copyingNotice({ mode: 'projects', project_ids: ['gone'], other_folders: [], paused_hosts: [] }, names), /a removed project only/);
+  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [], paused_folders: [] }, names), null);
+  assert.equal(copyingNotice({ mode: 'all', project_ids: [], other_folders: [], paused_hosts: [...names.hosts.keys()].slice(0, 1), paused_folders: [] }, names), `Copying is paused on ${[...names.hosts.values()][0]}.`);
+  assert.match(copyingNotice({ mode: 'off', project_ids: [], other_folders: [], paused_hosts: [], paused_folders: [] }, names), /neither read nor changed/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [], paused_hosts: [], paused_folders: [] }, names), /AWB only/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/home/u/ops' }], paused_hosts: [], paused_folders: [] }, names), /AWB, ops \(Rolf\) only/);
+  assert.match(copyingNotice({ mode: 'projects', project_ids: ['gone'], other_folders: [], paused_hosts: [], paused_folders: [] }, names), /a removed project only/);
+  // 고른 것이 많으면 이름을 늘어놓지 않는다. 어느 프로젝트가 빠졌는지는 프로젝트 목록이 말한다.
+  const many = { mode: 'projects', project_ids: ['p1', 'p2', 'p3', 'p4'], other_folders: [{ host_id: 'h1', path: '/home/u/ops' }], paused_hosts: ['h2'], paused_folders: [] };
+  assert.equal(copyingNotice(many, names), 'Copying to hosts is on for the chosen folders only (projects: 4, others: 1). The rest is neither read nor changed. Copying is paused on Ralf.');
+  assert.deepEqual(['p1', 'p9'].map((id) => projectLeftOut(many, id)), [false, true]);
+  assert.deepEqual(['all', 'off'].map((mode) => projectLeftOut({ ...many, mode }, 'p9')), [false, false], 'the notice already says it for every project');
+});
+
+test('copying everything can leave single folders out', () => {
+  const ops = { host_id: 'h1', path: '/home/u/ops', label: 'Operator' };
+  const win = { host_id: 'h2', path: 'D:\\AWB\\Operators', label: 'Operator' };
+  const ref = ({ host_id, path }) => ({ host_id, path });
+  const hidden = { host_id: 'h2', path: 'D:\\work\\site' };
+  const saved = { mode: 'projects', project_ids: ['p1'], other_folders: [ref(ops)], paused_hosts: ['h2'], paused_folders: [{ host_id: 'h2', path: 'd:/awb/operators/' }, hidden] };
+  const overview = { copying: saved, other_folders: [ops, win] };
+  const pick = (over) => copyingInput(overview, { mode: 'all', projects: new Set(['p1']), others: new Set([folderRefKey(ops)]), leftOut: new Set(saved.paused_folders.map(folderRefKey)), ...over });
+  assert.equal(folderRefKey(win), folderRefKey(saved.paused_folders[0]), 'Windows paths match whatever their case or slashes');
+  assert.notEqual(folderRefKey(ops), folderRefKey({ host_id: 'h1', path: '/home/u/OPS' }));
+  assert.deepEqual(pick({}), { mode: 'all', project_ids: [], other_folders: [], paused_folders: [hidden, ref(win)] }, 'a left-out folder the screen does not list stays left out');
+  assert.deepEqual(pick({ leftOut: new Set() }).paused_folders, [hidden]);
+  assert.deepEqual(pick({ mode: 'projects' }), { mode: 'projects', project_ids: ['p1'], other_folders: [ref(ops)], paused_folders: [hidden, ref(win)] });
+  assert.deepEqual(pick({ mode: 'projects', others: new Set([folderRefKey(win)]) }), { mode: 'projects', project_ids: ['p1'], other_folders: [ref(win)], paused_folders: [hidden] }, 'choosing a left-out folder brings it back');
+  assert.deepEqual(pick({ mode: 'off' }).paused_folders, [hidden, ref(win)], 'turning copying off keeps what was left out');
+  const all = { ...saved, mode: 'all', paused_folders: [ref(win)] };
+  assert.equal(foldersLeftOut(all, names), 'Operators (Ralf)');
+  assert.equal(copyingNotice({ ...all, paused_hosts: [] }, names), 'Copying is paused on Operators (Ralf).');
+});
+
+test('the Hosts tab opens on a host that receives memory', () => {
+  const host = (host_id, online, status) => ({ host_id, name: host_id, online, status });
+  assert.equal(firstHost([host('a', true, 'paused'), host('b', false, 'synced'), host('c', true, 'synced')]).host_id, 'c');
+  assert.equal(firstHost([host('a', false, 'synced'), host('b', true, 'paused')]).host_id, 'b', 'all paused: the first one connected');
+  assert.equal(firstHost([host('a', false, 'synced')]).host_id, 'a');
+  assert.equal(firstHost([]), null);
 });
 
 test('an entry says why it was filed where it is', () => {
@@ -149,7 +182,7 @@ test('review items name both sides, and only discarding choices are marked dange
 test('a response with missing or malformed fields still gives the page something to draw', () => {
   for (const raw of [[], null, 'oops', {}, { hosts: null, entries: 'x', limits: [] }]) {
     const o = normalizeOverview(raw);
-    assert.deepEqual([o.entries, o.hosts, o.folders, o.copying, o.review], [[], [], [], { mode: 'off', project_ids: [], other_folders: [], paused_hosts: [] }, { issues: 0, proposals: 0 }], JSON.stringify(raw));
+    assert.deepEqual([o.entries, o.hosts, o.folders, o.copying, o.review], [[], [], [], { mode: 'off', project_ids: [], other_folders: [], paused_hosts: [], paused_folders: [] }, { issues: 0, proposals: 0 }], JSON.stringify(raw));
     assert.equal(o.limits.index_lines, 200);
     assert.equal(o.limits.index_bytes, 25000);
   }
@@ -158,7 +191,7 @@ test('a response with missing or malformed fields still gives the page something
   assert.deepEqual(o.hosts.map((h) => [h.name, h.folders, h.other_dirs, h.status]), [['Rolf', [], [], 'pending']]);
   assert.deepEqual(hostState(o.hosts[0]).tone, 'warning');
   assert.deepEqual([o.entries.length, o.entries[0].scope, o.entries[0].description, o.entries[0].hook], [1, 'shared', '', '']);
-  assert.deepEqual(o.copying, { mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/ops' }], paused_hosts: [] });
+  assert.deepEqual(o.copying, { mode: 'projects', project_ids: ['p1'], other_folders: [{ host_id: 'h1', path: '/ops' }], paused_hosts: [], paused_folders: [] });
   assert.deepEqual(o.other_folders, [{ host_id: 'h1', path: '/home/u/ops', label: 'ops' }]);
   assert.equal(indexLevel(o.hosts[0].folders[0] ?? { index_lines: 0 }, o.limits), 'ok');
   assert.deepEqual(normalizeReview([]), { issues: [], proposals: [] });

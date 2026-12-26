@@ -314,7 +314,7 @@ export function SharedMemoryPanel({ entries }: { entries?: React.ReactNode } = {
  * 프로젝트 범위 — 그 프로젝트의 작업에만. `entries(project)` 는 그 프로젝트의 메모리 항목 카드이고, 그 아래가
  * 지시문에 전문이 실리는 프로젝트 지침(`Project.instructions`)이다. 좁은 화면에서는 목록 대신 선택 상자를 쓴다.
  */
-export function ProjectMemoryPanel({ entries, counts }: { entries?: (project: Project) => React.ReactNode; counts?: Map<string, number> } = {}) {
+export function ProjectMemoryPanel({ entries, counts, leftOut }: { entries?: (project: Project) => React.ReactNode; counts?: Map<string, number>; leftOut?: (projectId: string) => boolean } = {}) {
   useLocale();
   const narrow = useMediaQuery('(max-width: 820px)');
   const navigate = useNavigate();
@@ -376,6 +376,7 @@ export function ProjectMemoryPanel({ entries, counts }: { entries?: (project: Pr
     const parts = [
       ...(counts ? [n === 1 ? translate('1 entry') : translate('{0} entries', { 0: n })] : []),
       ...((p.instructions || '').trim() ? [translate('instructions ≈{0} tokens', { 0: estimateTokens(p.instructions).toLocaleString(getLocaleTag()) })] : []),
+      ...(leftOut?.(p.id) ? [translate('not copied to hosts')] : []),
     ];
     return parts.join(' · ') || translate('empty');
   };

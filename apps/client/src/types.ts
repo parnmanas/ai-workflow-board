@@ -3808,6 +3808,8 @@ export interface AwbMemoryCopying {
   other_folders: AwbMemoryFolderRef[];
   /** Hosts left alone whatever the mode. */
   paused_hosts: string[];
+  /** Single folders left alone whatever the mode. */
+  paused_folders: AwbMemoryFolderRef[];
 }
 
 export interface AwbMemoryLimits {

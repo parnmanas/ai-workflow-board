@@ -11,7 +11,7 @@ import { Card, EmptyState, ErrorState } from '../common';
 import PageHeader from '../PageHeader';
 import { CopyingNotice, HostMemoryPanel, IndexLimitNotice, MemoryEntriesCard, MemoryReviewPanel, type MemoryContext } from './AwbMemoryPanels';
 import MemoryHostView from './MemoryHostView';
-import { normalizeOverview } from './awbMemory.logic';
+import { normalizeOverview, projectLeftOut } from './awbMemory.logic';
 
 type MemoryTab = 'shared' | 'projects' | 'hosts' | 'review';
 
@@ -153,6 +153,7 @@ export default function MemoryPage() {
           ) : tab === 'projects' ? (
             <ProjectMemoryPanel
               counts={ctx ? projectCounts : undefined}
+              leftOut={ctx ? (id) => projectLeftOut(ctx.overview.copying, id) : undefined}
               entries={(project) => (ctx ? (
                 <MemoryEntriesCard
                   ctx={ctx}

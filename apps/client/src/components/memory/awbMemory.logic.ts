@@ -1,7 +1,7 @@
 // AWB memory — 화면의 순수 로직(docs/memory.md). 테스트: test/awb-memory-logic.test.mjs.
 import { t as translate } from '../../i18n/core';
 import type {
-  AwbMemoryCopying, AwbMemoryEntry, AwbMemoryFolderState, AwbMemoryHostStatus, AwbMemoryIssue, AwbMemoryLimits, AwbMemoryOverview, AwbMemoryProposal, AwbMemoryScope, AwbMemoryVersion,
+  AwbMemoryCopying, AwbMemoryEntry, AwbMemoryFolderRef, AwbMemoryFolderState, AwbMemoryHostStatus, AwbMemoryIssue, AwbMemoryLimits, AwbMemoryOverview, AwbMemoryProposal, AwbMemoryScope, AwbMemoryVersion,
 } from '../../types';
 
 /** 서버 MEMORY_NAME_RE 와 같은 규칙 — 이름이 호스트의 파일 이름이 된다. */
@@ -32,14 +32,17 @@ export const DEFAULT_MEMORY_LIMITS: AwbMemoryLimits = {
 const folderRefs = (raw: unknown) => list<Record<string, any>>(raw).filter((f) => f && typeof f.host_id === 'string' && typeof f.path === 'string')
   .map((f) => ({ host_id: f.host_id as string, path: f.path as string }));
 
-/** 호스트 하나의 폴더 하나를 가리키는 키. */
-export const folderRefKey = (f: { host_id: string; path: string }): string => `${f.host_id}|${f.path}`;
+/** 호스트 하나의 폴더 하나를 가리키는 키 — 서버의 folderKey 와 같이 Windows 경로는 대소문자와 빗금 방향을 가리지 않는다. */
+export function folderRefKey(f: AwbMemoryFolderRef): string {
+  const path = f.path.trim().replace(/[\\/]+$/, '');
+  return `${f.host_id}|${/^[A-Za-z]:[\\/]/.test(path) || path.includes('\\') ? path.replace(/\\/g, '/').toLowerCase() : path}`;
+}
 
 export function normalizeCopying(raw: unknown): AwbMemoryCopying {
   const v = record(raw);
   const mode = v.mode === 'all' || v.mode === 'projects' ? v.mode : 'off';
   const ids = (value: unknown) => list<unknown>(value).filter((id): id is string => typeof id === 'string');
-  return { mode, project_ids: ids(v.project_ids), other_folders: folderRefs(v.other_folders), paused_hosts: ids(v.paused_hosts) };
+  return { mode, project_ids: ids(v.project_ids), other_folders: folderRefs(v.other_folders), paused_hosts: ids(v.paused_hosts), paused_folders: folderRefs(v.paused_folders) };
 }
 
 function normalizeHost(raw: unknown): AwbMemoryHostStatus | null {
@@ -204,21 +207,66 @@ export function indexSizeText(size: IndexSize, limits: IndexLimits): string {
   return size.index_bytes ? `${lines} · ${kb(size.index_bytes)} / ${kb(limits.index_bytes)} KB` : lines;
 }
 
+const folderName = (f: AwbMemoryFolderRef, names: MemoryNames) => `${folderTail(f.path)} (${names.hosts.get(f.host_id) || translate('a removed host')})`;
+
 /** 복사하는 폴더 — 고른 프로젝트의 이름과, 고른 다른 폴더(호스트와 함께). */
 export function copyingFolders(copying: AwbMemoryCopying, names: MemoryNames): string {
   const chosen = copying.project_ids.map((id) => names.projects.get(id) || translate('a removed project'));
-  const others = copying.other_folders.map((f) => `${folderTail(f.path)} (${names.hosts.get(f.host_id) || translate('a removed host')})`);
-  return Array.from(new Set([...chosen, ...others])).join(', ');
+  return Array.from(new Set([...chosen, ...copying.other_folders.map((f) => folderName(f, names))])).join(', ');
 }
+
+/** 빼 둔 폴더의 이름 — 전부 복사할 때 무엇이 빠지는지 보인다. */
+export function foldersLeftOut(copying: AwbMemoryCopying, names: MemoryNames): string {
+  return copying.paused_folders.map((f) => folderName(f, names)).join(', ');
+}
+
+/** 화면에서 고른 것. `others` 와 `leftOut` 은 folderRefKey 의 모음이다. */
+export interface CopyingPick {
+  mode: AwbMemoryCopying['mode'];
+  projects: ReadonlySet<string>;
+  /** mode projects — 함께 복사할, 프로젝트가 아닌 폴더. */
+  others: ReadonlySet<string>;
+  /** mode all — 빼 둘 폴더. */
+  leftOut: ReadonlySet<string>;
+}
+
+/** 고른 것을 서버가 받는 설정으로. 목록에 없는 빼 둔 폴더(MCP 로 뺀 프로젝트 폴더 등)는 그대로 두고, 이번에 고른 폴더는 다시 넣는다. */
+export function copyingInput(overview: Pick<AwbMemoryOverview, 'copying' | 'other_folders'>, pick: CopyingPick): Omit<AwbMemoryCopying, 'paused_hosts'> {
+  const ref = ({ host_id, path }: AwbMemoryFolderRef): AwbMemoryFolderRef => ({ host_id, path });
+  const listed = new Set(overview.other_folders.map(folderRefKey));
+  const chosen = pick.mode === 'projects' ? overview.other_folders.filter((f) => pick.others.has(folderRefKey(f))) : [];
+  const included = new Set(chosen.map(folderRefKey));
+  const paused = [
+    ...overview.copying.paused_folders.filter((f) => !listed.has(folderRefKey(f))),
+    ...overview.other_folders.filter((f) => pick.leftOut.has(folderRefKey(f)) && !included.has(folderRefKey(f))),
+  ];
+  return { mode: pick.mode, project_ids: pick.mode === 'projects' ? [...pick.projects] : [], other_folders: chosen.map(ref), paused_folders: paused.map(ref) };
+}
+
+/** 고른 폴더가 이보다 많으면 이름 대신 수로 알린다. 어떤 것인지는 호스트 탭과 프로젝트 목록에 있다. */
+const NOTICE_NAMES_MAX = 4;
 
 /** 자동 복사가 어디까지 켜졌는지 — 모두 켜져 있으면 알릴 것이 없다. */
 export function copyingNotice(copying: AwbMemoryCopying, names: MemoryNames): string | null {
-  const paused = copying.paused_hosts.map((id) => names.hosts.get(id)).filter(Boolean).join(', ');
+  const paused = [...copying.paused_hosts.map((id) => names.hosts.get(id)), foldersLeftOut(copying, names)].filter(Boolean).join(', ');
   const paused_text = paused ? translate('Copying is paused on {0}.', { 0: paused }) : '';
   if (copying.mode === 'all') return paused_text || null;
   if (copying.mode === 'off') return translate('Copying to hosts is off. Agents AWB starts read these entries, but the CLI memory on your hosts is neither read nor changed.');
-  const text = translate('Copying to hosts is on for {0} only. Other folders are neither read nor changed.', { 0: copyingFolders(copying, names) });
+  const chosen = copying.project_ids.length, others = copying.other_folders.length;
+  const text = chosen + others <= NOTICE_NAMES_MAX
+    ? translate('Copying to hosts is on for {0} only. Other folders are neither read nor changed.', { 0: copyingFolders(copying, names) })
+    : translate('Copying to hosts is on for the chosen folders only (projects: {0}, others: {1}). The rest is neither read nor changed.', { 0: chosen, 1: others });
   return paused_text ? `${text} ${paused_text}` : text;
+}
+
+/** 고른 프로젝트만 복사할 때, 이 프로젝트가 빠져 있나. */
+export function projectLeftOut(copying: AwbMemoryCopying, projectId: string): boolean {
+  return copying.mode === 'projects' && !copying.project_ids.includes(projectId);
+}
+
+/** 호스트 탭을 열면 먼저 보일 호스트 — 메모리를 받고 있는 곳. 모두 멈췄으면 붙어 있는 첫 호스트. */
+export function firstHost(hosts: readonly AwbMemoryHostStatus[]): AwbMemoryHostStatus | null {
+  return hosts.find((h) => h.online && h.status !== 'paused') ?? hosts.find((h) => h.online) ?? hosts[0] ?? null;
 }
 
 /** 업데이트해야 메모리를 주고받을 수 있는 호스트 — 붙어 있는 것만 안다. */

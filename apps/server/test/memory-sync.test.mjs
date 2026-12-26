@@ -228,10 +228,10 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal((await api('PUT', '/copying', { mode: 'projects', project_ids: [] })).status, 400);
   const other = await createProject(app, getDataSourceToken, account.id, { name: 'elsewhere', hostFolders: [{ hostId: rolf.id, path: '/repo/elsewhere' }] });
   await ds.getRepository('Project').update(other.id, { name: 'elsewhere' });
-  assert.deepEqual((await api('PUT', '/copying', { mode: 'projects', project_ids: [other.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [] });
+  assert.deepEqual((await api('PUT', '/copying', { mode: 'projects', project_ids: [other.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [], paused_folders: [] });
   // 멈춘 호스트는 mode 와 상관없이 읽지도 쓰지도 않는다. 주지 않은 값은 그대로다.
   assert.equal((await api('PUT', '/copying', { paused_hosts: ['nobody'] })).status, 404);
-  assert.deepEqual((await api('PUT', '/copying', { paused_hosts: [rolf.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [rolf.id] });
+  assert.deepEqual((await api('PUT', '/copying', { paused_hosts: [rolf.id] })).body, { mode: 'projects', project_ids: [other.id], other_folders: [], paused_hosts: [rolf.id], paused_folders: [] });
   assert.equal((await run(rolf)).status, 'paused');
   assert.equal((await api('GET', '')).body.hosts.find((h) => h.host_id === rolf.id).status, 'paused');
   assert.deepEqual(rolf.log, []);
@@ -567,9 +567,26 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal(history.versions[0].note, 'merged');
   assert.equal((await native.callTool('restore_memory_version', { version_id: history.versions[1].version_id })).restored.id, saved.entry.id);
   assert.equal((await native.callTool('delete_memory', { id: saved.entry.id, replaced_by: gpu.id })).deleted.name, 'ship-ready');
-  assert.deepEqual((await native.callTool('set_memory_sync', { mode: 'all', paused_hosts: [ralfRow.name] })).copying, { mode: 'all', project_ids: [], other_folders: [], paused_hosts: [ralf.id] });
-  assert.deepEqual((await native.callTool('get_memory_status', {})).copying, { mode: 'all', projects: [], other_folders: [{ host: rolfRow.name, path: OPS, label: 'Operator', on: true }], paused_hosts: [ralfRow.name] });
-  assert.deepEqual((await native.callTool('set_memory_sync', { paused_hosts: [] })).copying.paused_hosts, []);
+  assert.deepEqual((await native.callTool('set_memory_sync', { mode: 'all', paused_hosts: [ralfRow.name] })).copying, { mode: 'all', project_ids: [], other_folders: [], paused_hosts: [ralf.id], paused_folders: [] });
+  assert.deepEqual((await native.callTool('get_memory_status', {})).copying, { mode: 'all', projects: [], other_folders: [{ host: rolfRow.name, path: OPS, label: 'Operator', on: true }], paused_hosts: [ralfRow.name], paused_folders: [] });
+  // all 이면 나중에 만든 프로젝트도 저절로 들어간다. 빼 둔 폴더만은 읽지도 쓰지도 않고, 껐다 켜도 계속 빠져 있다.
+  const leftOut = [{ host_id: rolf.id, path: OPS }];
+  assert.deepEqual((await native.callTool('set_memory_sync', { paused_hosts: [], paused_folders: [{ host_id: rolfRow.name, path: `${OPS}/` }] })).copying, { mode: 'all', project_ids: [], other_folders: [], paused_hosts: [], paused_folders: leftOut });
+  assert.equal((await api('PUT', '/copying', { paused_folders: [{ host_id: rolf.id, path: 'ops' }] })).status, 400);
+  assert.deepEqual((await api('PUT', '/copying', { mode: 'off' })).body.paused_folders, leftOut);
+  assert.deepEqual((await api('PUT', '/copying', { mode: 'all' })).body.paused_folders, leftOut);
+  const { copying } = await native.callTool('get_memory_status', {});
+  assert.deepEqual([copying.other_folders.map((f) => [f.path, f.on]), copying.paused_folders], [[[OPS, false]], [{ host: rolfRow.name, path: OPS }]]);
+  rolf.write(OPS, 'left-alone.md', '---\nname: left-alone\ndescription: Not for AWB\n---\n\nStays on this host.\n');
+  await createProject(app, getDataSourceToken, account.id, { name: 'later', hostFolders: [{ hostId: rolf.id, path: '/repo/later' }] });
+  const readFrom = rolf.log.length;
+  assert.equal((await run(rolf)).status, 'synced');
+  assert.ok(rolf.names('/repo/later').includes('reply-in-korean.md'), 'a project added later gets its copies without touching the setting');
+  assert.equal(await entryByName('left-alone'), null);
+  assert.ok(rolf.log.slice(readFrom).every((r) => r.op !== 'inventory' || !r.project_dirs.includes(OPS)), 'the folder left out is not even read');
+  await api('PUT', '/copying', { paused_folders: [] });
+  await run(rolf);
+  assert.equal((await entryByName('left-alone')).scope, 'local');
   const synced = await native.callTool('sync_memory', { host_id: rolfRow.name });
   assert.equal(synced.results[0].status, 'synced', JSON.stringify(synced));
   assert.ok(rolf.names(AWB).includes('retry-rule.md'));
