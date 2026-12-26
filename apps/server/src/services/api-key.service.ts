@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomBytes, createHash } from 'crypto';
@@ -6,8 +6,18 @@ import { ApiKey } from '../entities/ApiKey';
 import { RuntimeHost } from '../entities/RuntimeHost';
 import { Account } from '../entities/Account';
 
+/**
+ * Every request presents a key, and most of a host's requests present the same one. Writing its usage per request made
+ * them all update one row, each waiting for the previous commit to reach the disk while holding a pool connection.
+ * Usage is only shown in the key list, so it is counted here and written once per interval.
+ */
+const USAGE_WRITE_INTERVAL_MS = 10_000;
+
 @Injectable()
-export class ApiKeyService {
+export class ApiKeyService implements OnModuleDestroy {
+  private readonly unwrittenUsage = new Map<string, { uses: number; lastUsedAt: Date }>();
+  private usageTimer: NodeJS.Timeout | null = null;
+
   constructor(
     @InjectRepository(ApiKey) private readonly repo: Repository<ApiKey>,
   ) {}
@@ -144,11 +154,32 @@ export class ApiKeyService {
       }
     }
 
-    this.repo.update(found.id, {
-      last_used_at: new Date(),
-      use_count: () => 'use_count + 1',
-    } as any).catch(() => {});
+    this.recordUsage(found.id);
 
     return { valid: true, apiKey: found };
+  }
+
+  private recordUsage(id: string): void {
+    const uses = (this.unwrittenUsage.get(id)?.uses ?? 0) + 1;
+    this.unwrittenUsage.set(id, { uses, lastUsedAt: new Date() });
+    this.usageTimer ??= setTimeout(() => void this.writeUsage(), USAGE_WRITE_INTERVAL_MS).unref();
+  }
+
+  /** Best effort, as before: a failed write loses a count, never a request. */
+  async writeUsage(): Promise<void> {
+    if (this.usageTimer) clearTimeout(this.usageTimer);
+    this.usageTimer = null;
+    const batch = [...this.unwrittenUsage];
+    this.unwrittenUsage.clear();
+    for (const [id, { uses, lastUsedAt }] of batch) {
+      await this.repo.update(id, {
+        last_used_at: lastUsedAt,
+        use_count: () => `use_count + ${uses}`,
+      }).catch(() => {});
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.writeUsage();
   }
 }

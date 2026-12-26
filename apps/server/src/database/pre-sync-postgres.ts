@@ -249,6 +249,16 @@ async function tableExists(client: Client, name: string): Promise<boolean> {
   return res.rows[0]?.exists === true;
 }
 
+/** Every live column as `table.column` → whether the database accepts NULL in it. */
+async function readColumnNullability(client: Client): Promise<Map<string, boolean>> {
+  const res = await client.query<{ table_name: string; column_name: string; is_nullable: string }>(
+    `SELECT table_name, column_name, is_nullable
+       FROM information_schema.columns
+      WHERE table_schema = current_schema()`,
+  );
+  return new Map(res.rows.map((r) => [`${r.table_name}.${r.column_name}`, r.is_nullable === 'YES']));
+}
+
 /**
  * Drop every FOREIGN KEY constraint in the current schema. Run before
  * the uuid → varchar cast pass so PG doesn't reject ALTER COLUMN TYPE
@@ -487,24 +497,13 @@ export async function preSyncPostgres(): Promise<void> {
     //        row is orphan/corrupt; the entity guarantees a value exists)
     //    Skips ManyToOne FK uuid columns — those were already scrubbed
     //    in step 3 with stricter regex-based validation.
-    const discovered = discoverNotNullColumnsFromEntities();
-    for (const spec of discovered) {
+    const acceptsNull = await readColumnNullability(client);
+    for (const spec of discoverNotNullColumnsFromEntities()) {
       if (KEEP_AS_UUID.has(`${spec.table}.${spec.column}`)) continue;
-      if (!(await tableExists(client, spec.table))) continue;
-
-      // Skip columns the live DB doesn't have yet (fresh DB before
-      // synchronize creates them) — avoid spurious "column does not
-      // exist" errors that would abort the whole transaction.
-      const colExists = await client.query<{ exists: boolean }>(
-        `SELECT EXISTS (
-           SELECT 1 FROM information_schema.columns
-            WHERE table_schema = current_schema()
-              AND table_name   = $1
-              AND column_name  = $2
-         ) AS exists`,
-        [spec.table, spec.column],
-      );
-      if (colExists.rows[0]?.exists !== true) continue;
+      // Not listed: synchronize has yet to create the column, and touching it would abort the transaction.
+      // Listed as NOT NULL: no row can need cleanup, and looking for one reads the whole table. That is every column on
+      // a normal start, where these scans alone took 7-25 s of each deploy's downtime.
+      if (!acceptsNull.get(`${spec.table}.${spec.column}`)) continue;
 
       if (isPrimitiveDefault(spec.defaultValue)) {
         const u = await client.query(

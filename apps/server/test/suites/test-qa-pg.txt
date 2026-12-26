@@ -38,6 +38,7 @@ test/ontology-graph-build-lease.test.mjs
 test/play-analytics-tools.test.mjs
 test/play-ingest-http.test.mjs
 test/play-privacy.test.mjs
+test/pre-sync-null-cleanup.test.mjs
 test/qa-flows/activity-actor-sentinel-pg.test.mjs
 test/qa-flows/chat-attachments.test.mjs
 test/qa-flows/chat-dm-promotion-pg-race.test.mjs
