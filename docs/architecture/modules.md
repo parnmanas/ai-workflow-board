@@ -245,6 +245,13 @@ with the Agent table, P4c-4.)
   and the table-driven event registry (`event-registry.ts`). Keepalive
   ping fires every 15s to survive reverse-proxy idle timeout. The ticket-change
   event keeps its historical name `board_update`.
+- Sign-in for the stream: agent managers and the Android app send `Authorization: Bearer`.
+  A browser cannot add a header to `EventSource`, media tags or links, so the web app writes
+  the login token to the `awb_login` cookie, which goes to `/api/events` and `/api/resources`
+  only (`apps/client/src/loginCookie.ts`). `common/login-token.ts` reads it for this endpoint
+  and for `GET /api/resources/:id/raw`, nowhere else. Do not put a key or token in an address:
+  proxies log addresses. `?token=` still works for older managers and for a page that uses
+  another server, and the server hides its value in its own log.
 
 ### `HealthModule`
 - Controllers: `HealthController`

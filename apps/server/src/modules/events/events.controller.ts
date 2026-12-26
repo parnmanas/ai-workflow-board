@@ -17,6 +17,7 @@ import { ApiKeyService } from '../../services/api-key.service';
 import { LogService } from '../../services/log.service';
 import { MemoryMetricsRegistry } from '../../services/memory-metrics.registry';
 import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
+import { loginToken } from '../../common/login-token';
 import { StreamEvent } from '../../common/types/stream-events';
 import { EVENT_TYPES } from './event-registry';
 import { EventDefinition, EventMapContext, SubscriberIdentity } from './types';
@@ -299,10 +300,8 @@ export class EventsController implements OnModuleDestroy {
   @Sse('stream')
   @Header('X-Accel-Buffering', 'no')
   async stream(@Req() req: Request): Promise<Observable<MessageEvent>> {
-    // Manual auth check since SSE uses query param for token
-    const token =
-      (req.query.token as string) ||
-      req.headers['authorization']?.toString().replace('Bearer ', '');
+    // Checked here and not by a guard: a user's login and a host's key are both accepted.
+    const token = loginToken(req);
     if (!token) {
       throw new UnauthorizedException('Authentication required');
     }

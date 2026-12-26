@@ -1,6 +1,7 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
 import { LogService } from '../../services/log.service';
+import { addressForLog } from '../login-token';
 import { SESSION_WORKSPACE_FILES_ROUTE, SESSION_REPORT_MEDIA_ROUTE } from '../types/agent-sessions';
 
 @Catch()
@@ -47,7 +48,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     const method = request?.method || '?';
-    const originalUrl = request?.originalUrl || request?.url || '?';
+    const originalUrl = addressForLog(request?.originalUrl || request?.url || '?');
     // OAuth callbacks can carry a Google code and state even on an upstream failure.
     // A parser or DB error can contain submitted data. Keep personal site-access diagnostics opaque.
     let url = originalUrl;

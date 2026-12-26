@@ -3,6 +3,7 @@ import { Observable } from 'rxjs';
 import { tap, catchError } from 'rxjs/operators';
 import { Request, Response } from 'express';
 import { LogService } from '../../services/log.service';
+import { addressForLog } from '../login-token';
 import { SESSION_WORKSPACE_FILES_ROUTE, SESSION_REPORT_MEDIA_ROUTE } from '../types/agent-sessions';
 import { throwError } from 'rxjs';
 
@@ -116,7 +117,7 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     if (req.path === '/api/admin/logs' || req.path.startsWith('/api/admin/logs/')) return next.handle();
 
     const method = req.method;
-    const url = req.originalUrl || req.url;
+    const url = addressForLog(req.originalUrl || req.url);
     const userId = (req as any).currentUser?.id || '-';
     const userName = (req as any).currentUser?.name || (req as any).currentUser?.email || '-';
     const accountId = req.headers['x-account-id'] || '-';

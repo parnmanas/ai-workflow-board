@@ -63,8 +63,10 @@ test('manager refuses missing, foreign and contradictory account stamps before i
     const connectedOwners = [];
     let receivedCommand;
     const received = new Promise(resolve => { receivedCommand = resolve; });
-    globalThis.fetch = async (_url, options) => new Response(new ReadableStream({
+    const opened = [];
+    globalThis.fetch = async (url, options) => new Response(new ReadableStream({
       start(controller) {
+        opened.push([String(url), options.headers.Authorization]);
         controller.enqueue(new TextEncoder().encode(
           'event: agent_manager_command\ndata: {"account_id":"old-account","command":"must-not-run"}\n\n' +
           'event: server_meta\ndata: {"chat_protocol_version":2,"account_id":"account-a"}\n\n' +
@@ -82,6 +84,8 @@ test('manager refuses missing, foreign and contradictory account stamps before i
       assert.equal(config.account_id, 'account-a');
       assert.equal(command.command, 'reload_config');
       assert.deepEqual(connectedOwners, ['account-a']);
+      // The key goes in a header: a proxy writes the address of a request to its log.
+      assert.deepEqual(opened, [['http://127.0.0.1:1/api/events/stream', 'Bearer unused']]);
     } finally {
       clearTimeout(timer);
       stream.stop();

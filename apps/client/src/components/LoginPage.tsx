@@ -38,16 +38,16 @@ export default function LoginPage() {
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const tokenConsumedRef = useRef(false);
 
-  // Handle OAuth callback: ?token= stores session, ?oauth_error= shows error
+  // Handle OAuth callback: #token= stores session (the browser sends that part to no server), ?oauth_error= shows error
   useEffect(() => {
     if (tokenConsumedRef.current) return;
     const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
+    const token = new URLSearchParams(window.location.hash.slice(1)).get('token');
     const oauthError = params.get('oauth_error');
     if (token) {
       tokenConsumedRef.current = true;
       localStorage.setItem('auth_token', token);
-      // Strip query string then reload so AuthContext picks up the token
+      // Drop the token from the address and reload so AuthContext picks it up
       window.location.replace(window.location.pathname);
     } else if (oauthError) {
       tokenConsumedRef.current = true;

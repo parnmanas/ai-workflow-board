@@ -290,7 +290,8 @@ export class AuthController {
     if (client.kind === 'app') {
       return expressRes.redirect(appRedirect({ code: this.oauthFlow.issueAppCode(result.token, client.challenge) }));
     }
-    return expressRes.redirect(`/?token=${encodeURIComponent(result.token)}`);
+    // After '#': the browser keeps that part to itself, so the token reaches no proxy or log.
+    return expressRes.redirect(`/#token=${encodeURIComponent(result.token)}`);
   }
 
   /** 앱이 `awb://oauth?code=` 로 받은 코드를 PKCE verifier 와 함께 세션 토큰으로 바꾼다. */

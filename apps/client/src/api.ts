@@ -154,6 +154,7 @@ import type {
   OutreachChannelSummary,
 } from './types';
 import type { ArtifactRefType } from './utils/artifactRef';
+import { addressWithLogin } from './loginCookie';
 import { getApiBase } from './serverConfig';
 
 // API 베이스는 PWA 서버 설정에 따라 바뀐다 — same-origin이면 '/api',
@@ -191,18 +192,12 @@ export function getActiveAccountId(): string | null {
   return _activeAccountId;
 }
 
-// Build a URL for the binary streaming endpoint (GET /api/resources/:id/raw).
-// Used directly as an <img>/<video> src — those tags can't send an
-// Authorization header, so the session token rides in the query string
-// (the /raw route accepts header OR ?token=). Pass { download: true } to get
-// an attachment Content-Disposition for download links.
+// Build a URL for the binary streaming endpoint (GET /api/resources/:id/raw),
+// used directly as an <img>/<video> src or a link. Those cannot send an
+// Authorization header; loginCookie.ts explains how they sign in. Pass
+// { download: true } to get an attachment Content-Disposition for download links.
 export function rawResourceUrl(id: string, opts?: { download?: boolean }): string {
-  const token = (() => { try { return localStorage.getItem('auth_token') || ''; } catch { return ''; } })();
-  const params = new URLSearchParams();
-  if (token) params.set('token', token);
-  if (opts?.download) params.set('download', '1');
-  const qs = params.toString();
-  return `${apiBase()}/resources/${id}/raw${qs ? `?${qs}` : ''}`;
+  return addressWithLogin(`${apiBase()}/resources/${id}/raw`, new URLSearchParams(opts?.download ? { download: '1' } : {}));
 }
 
 function getAuthHeaders(): Record<string, string> {

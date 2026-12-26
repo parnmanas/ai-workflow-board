@@ -196,12 +196,12 @@ describe('AuthController OAuth app endpoints', () => {
     assert.deepEqual(ok.body, { token: 'tok-from-google' });
   });
 
-  it('keeps the web flow on /?token= and refuses unknown state', async () => {
+  it('hands the web page its token after #, which no server or proxy sees, and refuses unknown state', async () => {
     const { c, issued } = controller();
     await c.googleOAuthStart(undefined, undefined, fakeReq(), fakeRes());
     const cb = fakeRes();
     await c.googleOAuthCallback('google-code', undefined, issued[0].state, fakeReq(), cb);
-    assert.equal(cb.redirectedTo, '/?token=tok-from-google');
+    assert.equal(cb.redirectedTo, '/#token=tok-from-google');
 
     const forged = fakeRes();
     await c.googleOAuthCallback('google-code', undefined, 'awb', fakeReq(), forged);

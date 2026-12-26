@@ -123,6 +123,7 @@ export class EventStream {
     return this.#dispatcher.restartChatSession(args);
   }
   #url: string;
+  #apiKey: string;
   #retryDelay = RECONNECT_INITIAL_MS;
   #abortController: AbortController | null = null;
   #reconnectTimer: NodeJS.Timeout | null = null;
@@ -143,7 +144,8 @@ export class EventStream {
 
   constructor(opts: EventStreamOptions) {
     const { config, deps = {}, pluginVersion = 'unknown', onConnect = null } = opts;
-    this.#url = `${config.url.replace(/\/$/, '')}/api/events/stream?token=${encodeURIComponent(config.apiKey)}`;
+    this.#url = `${config.url.replace(/\/$/, '')}/api/events/stream`;
+    this.#apiKey = config.apiKey;
     this.#dispatcher = new EventDispatcher(config, deps);
     this.#onConnect = onConnect;
     this.#pluginVersion = pluginVersion;
@@ -248,6 +250,8 @@ export class EventStream {
       this.#abortController = new AbortController();
       const headers: Record<string, string> = {
         Accept: 'text/event-stream',
+        // In a header, not in the address: proxies write addresses to their logs.
+        Authorization: `Bearer ${this.#apiKey}`,
         'X-Plugin-Ip': detectLocalIp(),
         'X-Plugin-Version': this.#pluginVersion,
       };

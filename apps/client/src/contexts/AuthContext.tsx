@@ -9,6 +9,7 @@ import {
   notifyNativeLoggedIn,
   notifyNativeLoggedOut,
 } from '../native/androidBridge';
+import { forgetLoginCookie } from '../loginCookie';
 import { User } from '../types';
 import { loadCliCatalog } from '../cli/catalog';
 
@@ -229,6 +230,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await notifyNativeLoggedOut();
     try { await api.logout(); } catch { /* ignore */ }
     localStorage.removeItem('auth_token');
+    forgetLoginCookie();
     localStorage.removeItem('currentAccountId');
     setActiveAccountId(null);
     setState({

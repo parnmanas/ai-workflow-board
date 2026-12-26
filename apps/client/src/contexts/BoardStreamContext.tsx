@@ -8,6 +8,7 @@ import React, {
   useCallback,
   useState,
 } from 'react';
+import { addressWithLogin } from '../loginCookie';
 import { getServerBaseUrl } from '../serverConfig';
 
 /**
@@ -134,8 +135,7 @@ export function BoardStreamProvider({ children }: ProviderProps) {
 
   // ─── The single authoritative EventSource ────────────────────────────
   useEffect(() => {
-    const token = localStorage.getItem('auth_token');
-    if (!token) return;
+    if (!localStorage.getItem('auth_token')) return;
 
     // PWA 서버 설정이 있으면 그 서버의 스트림을, 없으면 기존 규칙(same-origin,
     // 로컬 dev는 :7701 직결 — Vite 프록시의 SSE 버퍼링 회피)을 쓴다.
@@ -147,7 +147,7 @@ export function BoardStreamProvider({ children }: ProviderProps) {
         : '');
     // NOTE: no filter query param — this is a account-agnostic subscription.
     // Consumers filter board_update (ticket-change) events client-side.
-    const url = `${baseUrl}/api/events/stream?token=${encodeURIComponent(token)}`;
+    const url = `${baseUrl}/api/events/stream`;
 
     let eventSource: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -168,7 +168,7 @@ export function BoardStreamProvider({ children }: ProviderProps) {
     const connect = () => {
       if (closed) return;
 
-      eventSource = new EventSource(url);
+      eventSource = new EventSource(addressWithLogin(url));
 
       eventSource.onopen = () => {
         setIsConnected(true);

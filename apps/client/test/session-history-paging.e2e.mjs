@@ -265,6 +265,8 @@ test.describe('bottom notification gestures', () => {
 });
 
 test('session HTML preview renders under the deployed CSP and downloads the original file', async ({ page, baseURL }) => {
+  // Every module of the page goes through page.route() below. Alone that takes seconds, late in the full run on a busy computer half a minute.
+  test.setTimeout(90_000);
   // A sandboxed frame can issue requests before Playwright attaches to its
   // renderer. Serve its media on a real socket and pass the app through to Vite.
   const media = [];

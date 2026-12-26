@@ -4,7 +4,7 @@ import { Request, Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Resource } from '../../entities/Resource';
-import { User } from '../../entities/User';
+import { headerToken, loginToken } from '../../common/login-token';
 import { AuthService } from '../../services/auth.service';
 import { AccountAccessService } from '../../services/account-access.service';
 import { inferResourceMimetype } from '../mcp/shared/resource-helpers';
@@ -40,18 +40,6 @@ export class ResourceMediaController {
     private readonly accounts: AccountAccessService,
   ) {}
 
-  // Resolve the session user from an Authorization: Bearer header (fetch
-  // callers) OR a ?token= query param (media tags, which cannot set headers).
-  private async resolveUser(req: Request, queryToken?: string): Promise<User | null> {
-    const authHeader = req.headers['authorization'];
-    const headerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-    const token = headerToken || (typeof queryToken === 'string' ? queryToken.trim() : '');
-    if (!token) return null;
-    return this.authService.getSessionUser(token);
-  }
-
   // Raw binary upload — the body is a Buffer (express raw() parser mounted in
   // main.ts for this exact path), NOT JSON. Metadata rides in query params and
   // the X-File-Name header so no base64 inflation and no 10MB JSON ceiling: a
@@ -70,7 +58,8 @@ export class ResourceMediaController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const user = await this.resolveUser(req);
+    // Header only: a write must not be possible with the cookie the browser attaches by itself.
+    const user = await this.authService.getSessionUser(headerToken(req));
     if (!user) return res.status(401).json({ error: 'Authentication required' });
     const ids = await this.accounts.accessibleIds(user);
     accountId ||= ids[0];
@@ -121,18 +110,14 @@ export class ResourceMediaController {
   @Get(':id/raw')
   async raw(
     @Param('id') id: string,
-    @Query('token') queryToken: string | undefined,
     @Query('download') download: string | undefined,
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    // Auth: Authorization: Bearer <token> (fetch callers) OR ?token=<token>
-    // (media tags, which cannot set headers). Same session token either way.
-    const authHeader = req.headers['authorization'];
-    const hasToken = (typeof authHeader === 'string' && authHeader.startsWith('Bearer ') && authHeader.slice(7).trim())
-      || (typeof queryToken === 'string' && queryToken.trim());
-    if (!hasToken) return res.status(401).json({ error: 'Authentication required' });
-    const user = await this.resolveUser(req, queryToken);
+    // Media tags and download links cannot set a header; loginToken() says how they sign in.
+    const token = loginToken(req);
+    if (!token) return res.status(401).json({ error: 'Authentication required' });
+    const user = await this.authService.getSessionUser(token);
     if (!user) return res.status(401).json({ error: 'Invalid or expired session' });
 
     const resource = await this.resourceRepo.findOne({ where: { id } });
@@ -163,6 +148,8 @@ export class ResourceMediaController {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, max-age=86400');
+    // The address is the same for everyone, so a copy kept for one login must not answer the next one.
+    res.vary('Authorization, Cookie');
     res.setHeader(
       'Content-Disposition',
       `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,

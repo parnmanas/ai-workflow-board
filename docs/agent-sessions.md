@@ -882,7 +882,7 @@ Codex의 `view_image`는 ACP에서 경로만 담긴 완료 카드로 끝날 수 
    반드시 싣는다. SSE envelope 에만 소유권이 있으면 매니저는 빈 payload 소유권을 거절한다.
    재연결 재전송도 같은 계정을 유지한다(`test/agent-session-media-ownership.test.mjs`).
 4. 클라이언트는 그 응답을 **Blob URL** 로 바꿔 `<img>` 에 쓴다. `<img src>` 는 Authorization
-   헤더를 못 보내는데, `rawResourceUrl` 처럼 토큰을 쿼리에 싣는 두 번째 인증 경로는 만들지
+   헤더를 못 보내는데, 토큰을 주소에 싣는 두 번째 인증 경로는 만들지
    않았다(로그·referrer 로 샌다) — 엔드포인트는 기존 가드(`agent_sessions.use`)를 그대로
    통과하고, Blob URL 은 컴포넌트 unmount 때 revoke 한다.
 
