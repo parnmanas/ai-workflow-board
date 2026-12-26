@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { HOST_CHECK_TURN_PREFIX } from '../dist/common/types/agent-sessions.js';
 import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
@@ -149,6 +150,18 @@ test('the session-check operator can continue an existing human request once on 
     const additionalReply = textEvent('assistant-follow-up', 'text', 'Here is a further update.');
     pages = [[user, assistant, additionalReply]];
     await deny('already_continued', { last_message_id: additionalReply.id });
+
+    // An Agent Manager update can give the same history other event ids.
+    const renamed = [[{ ...user, id: 'renamed-user' }, { ...additionalReply, id: 'renamed-reply' }]];
+    pages = renamed;
+    await deny('already_continued', { last_message_id: 'renamed-reply' });
+    // A claim recorded with the id, before that, still counts and moves to the current form.
+    const { session_check_request: claimed } = await executions.findOneByOrFail(target);
+    const older = createHash('sha256').update(JSON.stringify(['renamed-user', user.created_at, user.payload.text])).digest('hex');
+    await executions.update(target, { session_check_request: older });
+    await deny('already_continued', { last_message_id: 'renamed-reply' });
+    assert.equal((await executions.findOneByOrFail(target)).session_check_request, claimed);
+    assert.equal(deliveries.length, 1);
   });
 
   await t.test('an assistant reply to an automatic prompt cannot restart a chain; a new human request can', async () => {

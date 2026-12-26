@@ -253,9 +253,14 @@ export interface CliSessionStoreDriver {
   /** 세션 하나의 요약과 기록에 남은 실행 설정(모델·effort·모드 …). 기록이 없으면 `null`.
    *  기록 전체를 트랜스크립트로 바꾸지 않는다 — 머리와 꼬리만 읽는다(꼬리에 모델이 없을 때만 전체). */
   readSessionInfo?(ctx: CliSessionStoreContext, sessionId: string): Promise<CliSessionInfoRead | null>;
-  /** 기록을 읽는다. 세션도 기록도 없으면 `null` — 호출자가 AWB 인덱스만으로 답한다.
-   *  sessionId 는 호출자가 이미 형식 검사를 마친 값이다. */
-  readHistory(
+  /**
+   * 기록이 줄 단위 파일(jsonl)이면 그 풀이 규칙 — `findSessionFile` 이 찾은 파일에서 **필요한 구간만** 읽는다
+   * (`transcript-pages.ts`). 기록은 수 GB 까지 자라므로 파일 기반 CLI 는 이것을 낸다.
+   */
+  readonly transcript?: import('../transcript-pages.js').TranscriptSource;
+  /** `transcript` 가 없는 CLI(DB 기반)의 기록 읽기. 세션도 기록도 없으면 `null` — 호출자가 AWB 인덱스만으로
+   *  답한다. sessionId 는 호출자가 이미 형식 검사를 마친 값이다. */
+  readHistory?(
     ctx: CliSessionStoreContext,
     sessionId: string,
     indexEntry: CliSessionIndexEntry | null,

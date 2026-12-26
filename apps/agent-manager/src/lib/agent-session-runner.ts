@@ -29,7 +29,7 @@ import { access, constants as fsConstants, lstat, mkdir, open, readFile, readdir
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
-import { AgentSessionStore, pageHistory, refitHistory, type HistoryEvent, type HistoryResult, type SessionSummary } from './agent-session-store.js';
+import { AgentSessionStore, refitHistory, shrinkHistoryPage, type HistoryEvent, type HistoryPage, type HistoryResult, type SessionSummary } from './agent-session-store.js';
 import { AgentSessionDelivery } from './agent-session-delivery.js';
 import { normalizeSessionUsage, usageEventPayload } from './session-usage.js';
 import { describeSessionFailure } from './session-failure.js';
@@ -1018,7 +1018,12 @@ export class AgentSessionRunner {
         }
         case 'history': {
           if (!sessionId) throw Object.assign(new Error('session_id is required'), { code: 'not_found' });
-          const history = await this.#store.readHistory(cli, sessionId);
+          // 페이지 요청은 그 구간만 읽는다. 페이지 크기를 모르는 옛 서버에는 창 하나를 통째로 준다.
+          const paged = request.history_page_bytes !== undefined || !!request.history_before;
+          const page: HistoryPage | null = paged
+            ? await this.#store.readHistoryPage(cli, sessionId, { before: request.history_before, maxBytes: request.history_page_bytes })
+            : null;
+          const history: HistoryResult = page ?? await this.#store.readHistory(cli, sessionId);
           const live = this.#live.get(this.#key(cli, sessionId));
           if (!history.session && !live) {
             await this.#reply(requestId, op, { ok: false, error: 'Session not found on this Runtime Host.', code: 'not_found' });
@@ -1042,9 +1047,8 @@ export class AgentSessionRunner {
             },
           });
           // 거절되면 창을 줄여 다시 보낸다 — 최근 대화만이라도 열리는 것이 40초 뒤 에러보다 낫다.
-          if (request.history_page_bytes !== undefined || request.history_before) {
-            const page = (max?: number) => reply(pageHistory(history, request.history_before, max ?? request.history_page_bytes));
-            await this.#reply(requestId, op, page(), () => page(64 * 1024), () => page(16 * 1024));
+          if (page) {
+            await this.#reply(requestId, op, reply(page), ...[64 * 1024, 16 * 1024].map((max) => () => reply(shrinkHistoryPage(page, max))));
           } else {
             await this.#reply(requestId, op, reply(history), ...HISTORY_RETRY_BYTES.map((max) => () => reply(refitHistory(history, max))));
           }

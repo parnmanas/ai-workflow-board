@@ -2,7 +2,7 @@
 // 목록·기록 파싱을 고정한다(docs/agent-sessions.md). 실제 홈은 건드리지 않는다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -106,7 +106,7 @@ test('codex: lists rollouts with the first real user prompt and parses function 
   assert.deepEqual(history.events[2].payload.input, { command: ['git', 'diff', '--stat'] });
   assert.equal(history.events[3].payload.output, '3 files changed');
   assert.equal(history.events[5].payload.stop_reason, 'end_turn');
-  assert.equal(history.events[0].turn_id, 'turn-1');
+  assert.ok(history.events[0].turn_id && history.events.every((e) => e.turn_id === history.events[0].turn_id), 'one prompt, one turn');
 });
 
 test('codex: delegated children stay out of the picker while standalone forks and child history remain available', async (t) => {
@@ -219,34 +219,11 @@ test('fitHistoryBytes keeps the newest events within the byte budget and never r
   assert.equal(single.length, 1, 'one oversized event still comes through rather than an empty transcript');
 });
 
-// ─── 큰 세션: 최근 창만 들고 온다 (BoundedHistory) ─────────────────────────────
+// ─── 큰 세션: 페이지를 모르는 요청(옛 서버)에는 최근 창 하나만 준다 ───────────────────
 //
-// 기록 파일은 수백 MB 까지 자란다(실측: codex rollout 353MB). 전부 배열에 쌓은 뒤 잘라내면
-// 파일 크기에 비례해 메모리를 먹었다(최대 RSS 586MB). 파싱하면서 창 밖으로 나간 건 즉시 버리고,
-// payload 크기도 담는 시점에 자른다. seq/id 는 절대 위치를 유지해야 앞부분이 그대로인 한
-// 같은 이벤트가 같은 id 를 갖는다(화면이 라이브 행과 중복을 거르는 근거).
-test('BoundedHistory keeps the newest N, counts what it dropped, and reports the absolute offset', async () => {
-  const { BoundedHistory } = await import('../dist/lib/agent-session-store.js');
-  const window = new BoundedHistory(3);
-  assert.deepEqual(window.items(), []);
-  assert.equal(window.total, 0);
-  for (let i = 1; i <= 10; i += 1) window.push(i);
-  assert.deepEqual(window.items(), [8, 9, 10], 'the newest survive');
-  assert.equal(window.total, 10, 'everything pushed is counted');
-  assert.equal(window.offset, 7, 'the first kept item sat at absolute index 7 (0-based)');
-
-  const unbounded = new BoundedHistory(0);
-  unbounded.push('a');
-  assert.deepEqual(unbounded.items(), [], 'a zero window keeps nothing');
-  assert.equal(unbounded.total, 1, 'but still counts');
-
-  const roomy = new BoundedHistory(100);
-  for (let i = 0; i < 5; i += 1) roomy.push(i);
-  assert.deepEqual(roomy.items(), [0, 1, 2, 3, 4]);
-  assert.equal(roomy.offset, 0, 'nothing dropped → offset 0');
-});
-
-test('a long codex session returns only the newest events, numbered by absolute position, with an omission note', async (t) => {
+// 기록 파일은 수 GB 까지 자란다(실측: codex rollout 3.75GB). 화면은 페이지로 읽고(transcript-pages.test.mjs), 페이지를 모르는
+// 옛 서버에는 창 하나를 준다. 이벤트 id 는 파일 안의 위치다 — 뒤가 자라도 같은 이벤트가 같은 id 를 갖는다.
+test('a long codex session returns only the newest events, identified by their place in the file, with an omission note', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'awb-store-window-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dir = join(root, 'codex', 'sessions', '2026', '09', '20');
@@ -259,7 +236,8 @@ test('a long codex session returns only the newest events, numbered by absolute 
     lines.push(JSON.stringify({ type: 'response_item', timestamp: '2026-09-20T00:00:02.000Z', payload: { type: 'custom_tool_call', call_id: `c${i}`, name: 'exec', status: 'completed', input: 'x'.repeat(50_000) } }));
     lines.push(JSON.stringify({ type: 'response_item', timestamp: '2026-09-20T00:00:03.000Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `answer ${i}` }] } }));
   }
-  await writeFile(join(dir, `rollout-2026-09-20T00-00-00-${sessionId}.jsonl`), lines.join('\n') + '\n');
+  const path = join(dir, `rollout-2026-09-20T00-00-00-${sessionId}.jsonl`);
+  await writeFile(path, lines.join('\n') + '\n');
 
   const store = new AgentSessionStore({ claudeHome: join(root, 'claude'), codexHome: join(root, 'codex'), indexPath: join(root, 'index.json'), historyEventLimit: 10 });
   const history = await store.readHistory('codex', sessionId);
@@ -272,7 +250,6 @@ test('a long codex session returns only the newest events, numbered by absolute 
   assert.equal(rows.length, 10, 'only the window is returned');
   assert.equal(rows.at(-1).payload.text, 'answer 299', 'the newest row is the end of the file');
   assert.equal(rows.at(-1).seq, 900, 'seq is the absolute position, not the position within the window');
-  assert.equal(rows.at(-1).id, `${sessionId}:900`);
   assert.ok(rows.every((e, i) => e.seq === rows[0].seq + i), 'seq is contiguous across the window');
   const omitted = Number(/\((\d+) events\)/.exec(note.payload.text)[1]);
   assert.equal(omitted, 900 - rows.length, 'the note counts everything that was dropped, not just the tail');
@@ -280,6 +257,11 @@ test('a long codex session returns only the newest events, numbered by absolute 
   const big = rows.find((e) => e.type === 'tool_call');
   assert.ok(big, 'the window still carries tool calls');
   assert.ok(JSON.stringify(big.payload).length < 40_000, 'oversized payloads are cut as they enter the window');
+
+  await appendFile(path, `${lines.at(-1).replace('answer 299', 'one more')}\n`);
+  const grown = await store.readHistory('codex', sessionId);
+  assert.equal(grown.events.at(-1).payload.text, 'one more');
+  assert.equal(grown.events.at(-2).id, rows.at(-1).id, 'the same event keeps its id when the file grows');
 });
 
 // 세션을 **다시 열었을 때도** tool 결과 이미지가 나온다 (실측 2026-10-02).
@@ -290,6 +272,12 @@ test('a long codex session returns only the newest events, numbered by absolute 
 // 텍스트만 뽑아 이미지 블록을 버렸다. 이제 이미지를 보관 통로(`storeImage`)로 넘기고 참조만
 // `image` 이벤트로 낸다 — 바이트를 payload 에 실으면 상한에 걸리고 창 안에 blob 이 남는다.
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+
+/** 턴 이름은 파일 안의 위치라 시험에서는 몇 번째 턴인지로 견준다. */
+function turnNumbers(events) {
+  const names = [...new Set(events.map((e) => e.turn_id))];
+  return (event) => names.indexOf(event.turn_id) + 1;
+}
 
 async function seedCodexRollout(home, records) {
   const path = join(home.codexHome, 'sessions', '2026', '09', '17', `rollout-2026-09-17T10-00-00-${CODEX_ID}.jsonl`);
@@ -369,9 +357,10 @@ test('codex: reopening restores attached, tool-returned and generated images fro
   assert.deepEqual(history.events[3].payload.output, [text('Screenshot read')]);
   assert.ok(!JSON.stringify(history.events).includes(PNG_1x1));
   const images = history.events.filter(e => e.type === 'image');
-  assert.deepEqual(images.map(e => [e.turn_id, e.payload.from, e.payload.tool_call_id]), [
-    ['turn-1', 'user', undefined], ['turn-1', 'agent', 'view'], ['turn-2', 'user', undefined],
-    ['turn-2', 'agent', 'custom'], ['turn-2', 'agent', 'generate'], ['turn-2', 'agent', undefined],
+  const turn = turnNumbers(history.events);
+  assert.deepEqual(images.map(e => [turn(e), e.payload.from, e.payload.tool_call_id]), [
+    [1, 'user', undefined], [1, 'agent', 'view'], [2, 'user', undefined],
+    [2, 'agent', 'custom'], [2, 'agent', 'generate'], [2, 'agent', undefined],
   ]);
   const ref = images[0].payload.image_ref;
   assert.match(ref, /^[a-f0-9]{32}$/);
@@ -416,8 +405,9 @@ test('codex: legacy image echoes reconstruct a prompt once, including at the end
   store.setImageSink(async () => ({ ref: 'png', size: 76 }));
   assert.equal((await store.listSessions('codex'))[0].title, '1 image(s)');
   const { events } = await store.readHistory('codex', CODEX_ID);
-  assert.deepEqual(events.filter(e => e.type === 'image').map(e => [e.turn_id, e.payload.from]), [
-    ['turn-1', 'user'], ['turn-2', 'user'], ['turn-2', 'agent'], ['turn-3', 'user'],
+  const turn = turnNumbers(events);
+  assert.deepEqual(events.filter(e => e.type === 'image').map(e => [turn(e), e.payload.from]), [
+    [1, 'user'], [2, 'user'], [2, 'agent'], [3, 'user'],
   ]);
   const noSink = await new AgentSessionStore(home).readHistory('codex', CODEX_ID);
   assert.deepEqual(noSink.events.map(e => e.type), ['turn', 'turn']);

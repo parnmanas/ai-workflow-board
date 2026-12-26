@@ -6,10 +6,8 @@ import { splitOperatorInstructionsBlock, stripOperatorInstructionsBlock, type Op
 // 찾아 호출하고, 스캐너는 여기 헬퍼로 파일/DB 를 읽는다. 스캐너가 store 를 import
 // 하면 순환이 되므로(store → clis/index → 스캐너 → store) 공용 코드는 이 leaf 에 둔다.
 
-import { createReadStream } from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 
 export const HEAD_BYTES = 256 * 1024;
 export const TAIL_BYTES = 64 * 1024;
@@ -140,20 +138,6 @@ export async function walkJsonl(dir: string, depth: number, out: string[]): Prom
     const full = join(dir, entry.name);
     if (entry.isDirectory()) await walkJsonl(full, depth - 1, out);
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(full);
-  }
-}
-
-export async function* readJsonlRecords(path: string): AsyncGenerator<Record<string, any>> {
-  const rl = createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity });
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (isRecord(parsed)) yield parsed;
-    } catch {
-      /* skip */
-    }
   }
 }
 
@@ -332,48 +316,6 @@ function boundValue(value: unknown, depth: number): unknown {
     out[key] = boundValue(entry, depth + 1);
   }
   return out;
-}
-
-/**
- * 마지막 `limit` 건만 들고 있는 링 버퍼. 기록 파일은 수백 MB 까지 자라는데(실측: codex rollout 353MB)
- * 어차피 화면은 최근 것만 쓴다 — 전부 배열에 쌓은 뒤 잘라내면 파일 크기에 비례해 메모리를 먹는다
- * (353MB 파일에서 최대 RSS 586MB). 파싱하면서 창(window) 밖으로 나간 건 즉시 버린다.
- * `total` 은 버린 것까지 포함한 전체 개수 — seq 를 절대 위치로 유지하고 생략 건수를 세는 데 쓴다.
- */
-export class BoundedHistory<T> {
-  #items: T[] = [];
-  #start = 0;
-  #total = 0;
-  constructor(private readonly limit: number) {}
-
-  push(item: T): void {
-    this.#total += 1;
-    if (this.limit <= 0) return;
-    this.#items.push(item);
-    if (this.#items.length > this.limit) {
-      // 앞을 자주 shift 하면 O(n²) 가 되므로 창의 두 배까지 모았다가 한 번에 접는다.
-      this.#start += 1;
-      if (this.#start >= this.limit) {
-        this.#items = this.#items.slice(this.#start);
-        this.#start = 0;
-      }
-    }
-  }
-
-  /** 남아 있는(최근) 항목. */
-  items(): T[] {
-    return this.#start > 0 ? this.#items.slice(this.#start) : this.#items;
-  }
-
-  /** 버려진 것까지 포함한 전체 개수. */
-  get total(): number {
-    return this.#total;
-  }
-
-  /** 남아 있는 첫 항목의 절대 인덱스(0-based). */
-  get offset(): number {
-    return this.#total - (this.#items.length - this.#start);
-  }
 }
 
 /**

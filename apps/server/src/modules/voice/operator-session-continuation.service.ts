@@ -95,7 +95,8 @@ export class OperatorSessionContinuationService {
       cursor = page.next_before ?? undefined;
       if (cursor && seen.has(cursor)) throw new AgentSessionError(409, 'history_cursor_repeated');
       if (cursor) seen.add(cursor);
-    } while (!request && cursor);
+      // A host can page back through gigabytes. Past this many pages the call would outlast the operator's turn.
+    } while (!request && cursor && seen.size < 64);
 
     if (!request || !String(request.payload.text ?? '').trim()) throw new AgentSessionError(409, 'user_request_required');
     // Machine prompts, including our own previous continuation, cannot start another chain.
@@ -104,7 +105,17 @@ export class OperatorSessionContinuationService {
       || requestText === '[Your previous response had no visible output. Please continue and produce a user-visible response.]') {
       throw new AgentSessionError(409, 'automatic_turn');
     }
-    const digest = createHash('sha256').update(JSON.stringify([request.id, request.created_at, request.payload.text])).digest('hex');
+    // The request is recognised by when it was made and what it says. Its event id is the Agent Manager's: an update can
+    // number the same history differently, and a request that was already continued must not be continued again for that.
+    const digestOf = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+    const digest = digestOf(request.created_at, request.payload.text);
+    // Claims recorded before 2026-12-27 included the id. Keep them valid, in the current form.
+    const olderDigest = digestOf(request.id, request.created_at, request.payload.text);
+    if (row.session_check_request === olderDigest) {
+      await repo.update({ id: row.id, session_check_request: olderDigest }, { session_check_request: digest });
+      await flushSqljs(this.dataSource);
+      throw new AgentSessionError(409, 'already_continued');
+    }
     if (row.session_check_request === digest) throw new AgentSessionError(409, 'already_continued');
     const claim = await this.dataSource.transaction(manager => manager.getRepository(AgentSessionExecution).update(
       { id: row.id, account_id: accountId, session_check_paused: false, session_check_request: row.session_check_request }, { session_check_request: digest },

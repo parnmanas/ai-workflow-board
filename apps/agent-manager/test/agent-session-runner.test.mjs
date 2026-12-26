@@ -187,14 +187,22 @@ test('list / history RPCs answer from the CLI home store', async (t) => {
   assert.equal(server.rpc('rpc-missing').code, 'not_found');
 });
 
+/** 프롬프트와 답이 번갈아 있는 claude 기록. 내용은 압축이 안 되는 글이다. */
+function claudeHistoryLines(root, sessionId, count) {
+  return Array.from({ length: count }, (_, i) => {
+    const text = `${i}: ${randomBytes(8000).toString('base64')}`;
+    const base = { uuid: `native-${i}`, sessionId, cwd: root, timestamp: new Date(i * 1000).toISOString() };
+    return `${JSON.stringify(i % 2
+      ? { ...base, type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }
+      : { ...base, type: 'user', message: { role: 'user', content: text } })}\n`;
+  });
+}
+
 test('history pages cross a slow upload link without losing earlier events or a newly appended turn', async (t) => {
-  const { root, runner, server, store } = await harness(t);
-  const events = Array.from({ length: 180 }, (_, i) => ({
-    id: `native-${i}`, seq: i + 1, turn_id: `turn-${Math.floor(i / 2)}`, type: i % 2 ? 'text' : 'user_prompt',
-    payload: { text: `${i}: ${randomBytes(8000).toString('base64')}` }, created_at: new Date(i * 1000).toISOString(),
-  }));
-  const history = { session: { cli: 'claude', session_id: CLAUDE_ID, cwd: root }, events, truncated: false, omitted: 0 };
-  t.mock.method(store, 'readHistory', async () => history);
+  const { root, runner, server } = await harness(t);
+  const path = join(root, 'claude', 'projects', '-work', `${CLAUDE_ID}.jsonl`);
+  const lines = claudeHistoryLines(root, CLAUDE_ID, 180);
+  await writeFile(path, lines.join(''));
   // The real failure was a 786KB compressed upload that arrived after the 40s RPC deadline.
   // This transport drops a reply larger than 150KB, rather than returning HTTP 413.
   const transport = globalThis.fetch;
@@ -213,11 +221,18 @@ test('history pages cross a slow upload link without losing earlier events or a 
     assert.ok(Buffer.byteLength(JSON.stringify(reply.result.events)) < 128 * 1024);
     collected = [...reply.result.events, ...collected];
     before = reply.result.next_before;
-    if (page === 1) history.events = [...events, { ...events[0], id: 'arrived-later', seq: 181 }];
+    if (page === 1) await appendFile(path, lines[0].replace('0: ', 'arrived later: '));
     assert.ok(page < 30, 'cursor makes backwards progress');
   } while (before);
-  assert.deepEqual(collected.map((e) => e.id), events.map((e) => e.id));
+  assert.deepEqual(collected.map((e) => Number(e.payload.text.split(':')[0])), lines.map((_, i) => i));
+  assert.equal(new Set(collected.map((e) => e.id)).size, lines.length);
   assert.ok(page > 1);
+
+  // 업데이트 전에 연 화면은 앞에서부터 센 번호를 커서로 들고 있다.
+  await runner.handle(request('history', { request_id: 'rpc-old-cursor', session_id: CLAUDE_ID, history_page_bytes: 128 * 1024, history_before: `${CLAUDE_ID}:5` }));
+  assert.deepEqual(server.rpc('rpc-old-cursor').result.events.map((e) => e.id), collected.slice(0, 4).map((e) => e.id));
+  await runner.handle(request('history', { request_id: 'rpc-bad-cursor', session_id: CLAUDE_ID, history_page_bytes: 128 * 1024, history_before: 'gone' }));
+  assert.equal(server.rpc('rpc-bad-cursor').code, 'history_cursor_expired');
 });
 
 test('a lost new-session reply retries delivery without creating a second session', async (t) => {
@@ -241,12 +256,8 @@ test('a lost new-session reply retries delivery without creating a second sessio
 });
 
 test('a timed-out history upload retries a smaller page within the server deadline', async (t) => {
-  const { root, runner, store, server } = await harness(t);
-  const events = Array.from({ length: 40 }, (_, i) => ({
-    id: `timeout-${i}`, seq: i + 1, turn_id: null, type: 'text',
-    payload: { text: randomBytes(8000).toString('base64') }, created_at: new Date(i * 1000).toISOString(),
-  }));
-  t.mock.method(store, 'readHistory', async () => ({ session: { cli: 'claude', session_id: CLAUDE_ID, cwd: root }, events, truncated: false, omitted: 0 }));
+  const { root, runner, server } = await harness(t);
+  await writeFile(join(root, 'claude', 'projects', '-work', `${CLAUDE_ID}.jsonl`), claudeHistoryLines(root, CLAUDE_ID, 40).join(''));
   const timeouts = [];
   t.mock.method(AbortSignal, 'timeout', (ms) => {
     timeouts.push(ms);
@@ -282,10 +293,11 @@ test('a timed-out history upload retries a smaller page within the server deadli
 
 test('reopening reads metadata without parsing the whole transcript again', async (t) => {
   const { runner, store, server } = await harness(t);
-  const history = t.mock.method(store, 'readHistory', () => { throw new Error('Unexpected full transcript scan'); });
+  const history = t.mock.method(store, 'readHistory', () => { throw new Error('Unexpected transcript scan'); });
+  const page = t.mock.method(store, 'readHistoryPage', () => { throw new Error('Unexpected transcript scan'); });
   await runner.handle(request('open', { request_id: 'rpc-info-resume', session_id: CLAUDE_ID }));
   assert.equal(server.rpc('rpc-info-resume').ok, true);
-  assert.equal(history.mock.callCount(), 0);
+  assert.equal(history.mock.callCount() + page.mock.callCount(), 0);
 });
 
 // 원격 서버에서 89MB(이미지 107장) 세션이 한 시간 동안 열리지 않았다 — 매니저 로그에 rpc POST 413 이 56번 남았고,

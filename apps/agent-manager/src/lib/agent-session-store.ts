@@ -30,11 +30,12 @@ import {
 import type { CliAsyncQuestion, CliNativeToolEvent, CliSessionInfoRead, CliSessionRecordSettings, CliSessionStoreContext, CliSessionStoreDriver, CliSessionWatcher } from './clis/cli-module.js';
 import type { SessionUsage } from './session-usage.js';
 import type { SessionUsageLimits } from './session-usage-limits.js';
+import { TranscriptPages, type TranscriptPage } from './transcript-pages.js';
 import { cliSessions } from './clis/index.js';
 import { AGENT_MANAGER_HOME } from './constants.js';
 
 // 스캐너와 테스트가 함께 쓰는 헬퍼는 leaf(agent-session-history.ts)에 있고 여기서 다시 내보낸다.
-export { BoundedHistory, boundHistoryPayload, fitHistoryBytes, type HistoryEvent } from './agent-session-history.js';
+export { boundHistoryPayload, fitHistoryBytes, type HistoryEvent } from './agent-session-history.js';
 export { claudeToolKind } from './clis/claude/sessions.js';
 export { resolveClaudeHome } from './clis/claude/index.js';
 export { resolveCodexHome } from './clis/codex/index.js';
@@ -60,8 +61,16 @@ export interface HistoryResult {
   session: SessionSummary | null;
   events: HistoryEvent[];
   truncated: boolean;
-  /** 창 밖으로 생략한 이벤트 수(맨 앞 안내 줄에 적힌 수). 응답에 싣지 않는다 — 다시 접을 때 쓴다. */
-  omitted: number;
+  /**
+   * 창 밖으로 생략한 이벤트 수(맨 앞 안내 줄에 적힌 수). 응답에 싣지 않는다 — 다시 접을 때 쓴다.
+   * null = 생략했지만 몇 건인지 모른다(큰 기록은 앞을 읽지 않는다).
+   */
+  omitted: number | null;
+}
+
+/** 기록 한 페이지 — `next_before` 를 다시 주면 그 앞을 이어 읽는다. null 이면 처음까지 읽었다. */
+export interface HistoryPage extends HistoryResult {
+  next_before: string | null;
 }
 
 export interface AwbSessionIndexEntry {
@@ -117,19 +126,19 @@ const HISTORY_BODY_MAX_BYTES = 6 * 1024 * 1024;
 function fitHistoryWindow(
   sessionId: string,
   events: HistoryEvent[],
-  omittedBefore: number,
+  omittedBefore: number | null,
   maxBytes: number,
 ): Pick<HistoryResult, 'events' | 'truncated' | 'omitted'> {
   const kept = fitHistoryBytes<HistoryEvent>(events, maxBytes);
-  const omitted = omittedBefore + (events.length - kept.length);
-  if (omitted > 0) {
+  const omitted = omittedBefore === null ? null : omittedBefore + (events.length - kept.length);
+  if (omitted !== 0) {
     kept.unshift({
       id: `${sessionId}:truncated`, seq: 0, turn_id: '', type: 'system',
-      payload: { text: `Earlier history omitted (${omitted} events).` },
+      payload: { text: omitted === null ? 'Earlier history omitted.' : `Earlier history omitted (${omitted} events).` },
       created_at: kept[0]?.created_at ?? new Date().toISOString(),
     });
   }
-  return { events: kept, truncated: omitted > 0, omitted };
+  return { events: kept, truncated: omitted !== 0, omitted };
 }
 
 /**
@@ -138,20 +147,40 @@ function fitHistoryWindow(
  */
 export function refitHistory(history: HistoryResult, maxBytes: number): HistoryResult {
   if (!history.session) return history;
-  const body = history.omitted > 0 ? history.events.slice(1) : history.events;
+  const body = history.omitted !== 0 ? history.events.slice(1) : history.events;
   return { ...history, ...fitHistoryWindow(history.session.session_id, body, history.omitted, maxBytes) };
 }
 
+const PAGE_MIN_BYTES = 16 * 1024;
+const PAGE_MAX_BYTES = 256 * 1024;
+const PAGE_DEFAULT_BYTES = 128 * 1024;
+
+function pageBytes(requested: number | undefined): number {
+  return Number.isFinite(requested) ? Math.max(PAGE_MIN_BYTES, Math.min(PAGE_MAX_BYTES, requested!)) : PAGE_DEFAULT_BYTES;
+}
+
 /** Page backwards by stable native event id, so appending a turn does not shift the cursor. */
-export function pageHistory(history: HistoryResult, before?: string, maxBytes = 128 * 1024): HistoryResult & { next_before: string | null } {
+export function pageHistory(history: HistoryResult, before?: string, maxBytes?: number): HistoryPage {
   const end = before ? history.events.findIndex((event) => event.id === before) : history.events.length;
   if (end < 0) {
     throw Object.assign(new Error('This history page is no longer available. Reload the session to read the latest history.'), { code: 'history_cursor_expired' });
   }
   const candidates = history.events.slice(0, end);
-  const bytes = Number.isFinite(maxBytes) ? Math.max(16 * 1024, Math.min(256 * 1024, maxBytes)) : 128 * 1024;
-  const events = fitHistoryBytes(candidates, bytes);
+  const events = fitHistoryBytes(candidates, pageBytes(maxBytes));
   return { ...history, events, next_before: events.length < candidates.length ? events[0].id : null };
+}
+
+/**
+ * 이미 읽은 페이지를 더 작게 줄인다 — 응답이 거절되거나 전송이 끊겨 다시 보낼 때 쓴다(기록을 다시 읽지 않는다).
+ * 최근 것을 지키고, 떨어진 앞부분은 다음 페이지가 잇는다.
+ */
+export function shrinkHistoryPage(page: HistoryPage, maxBytes: number): HistoryPage {
+  // 최신 페이지 끝의 사용 한도 행은 기록의 자리가 아니라 커서가 될 수 없다 — 대화만 줄인다.
+  const rows = page.events.filter((e) => e.type !== 'usage_limits');
+  const kept = fitHistoryBytes(rows, pageBytes(maxBytes));
+  return kept.length < rows.length
+    ? { ...page, events: [...kept, ...page.events.filter((e) => e.type === 'usage_limits')], next_before: kept[0].id }
+    : page;
 }
 
 /** `defaultExec` 출력 상한 — 예전 execFile `maxBuffer` 와 같은 값이다. */
@@ -249,6 +278,7 @@ async function defaultRunToFile(bin: string, args: string[]): Promise<string> {
 
 export class AgentSessionStore {
   #indexWrites: Promise<void> = Promise.resolve();
+  readonly #pages = new TranscriptPages();
   readonly indexPath: string;
   readonly #homes: Record<string, string>;
   readonly #env: NodeJS.ProcessEnv;
@@ -530,29 +560,25 @@ export class AgentSessionStore {
     };
   }
 
+  /**
+   * 기록 한 창 — 최근 `historyEventLimit` 건, 6MiB 까지. 페이지로 나누지 않는 요청(옛 서버)과 DB 기반 CLI 가 쓴다.
+   * 화면은 `readHistoryPage` 를 쓴다.
+   */
   async readHistory(cli: string, sessionId: string): Promise<HistoryResult> {
-    const index = await this.#readIndex();
-    const indexEntry = index.find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
-    const nativeId = await this.nativeSessionId(cli, sessionId, index);
-    const fromIndexOnly: HistoryResult = {
-      session: indexEntry
-        ? { cli, session_id: sessionId, cwd: indexEntry.cwd, title: indexEntry.title, created_at: indexEntry.created_at, updated_at: indexEntry.updated_at, source: 'awb' }
-        : null,
-      events: [],
-      truncated: false,
-      omitted: 0,
-    };
-    // id 는 파일명·SQL 에 그대로 박히므로 형식을 먼저 강제한다(따옴표·백슬래시가 낄 수 없는 집합).
-    if (!SESSION_ID_RE.test(sessionId)) return fromIndexOnly;
-    const bound = this.#driverFor(cli);
+    const { indexEntry, nativeId, fromIndexOnly } = await this.#historyTarget(cli, sessionId);
+    const bound = this.#historyDriver(cli, sessionId, nativeId);
     if (!bound) return fromIndexOnly;
+    if (bound.driver.transcript) {
+      const page = await this.#transcriptPage(bound, sessionId, nativeId, {}).catch(() => null);
+      if (!page) return fromIndexOnly;
+      return {
+        session: this.#historySummary(cli, sessionId, indexEntry, page),
+        ...fitHistoryWindow(sessionId, page.events, page.omitted, HISTORY_BODY_MAX_BYTES),
+      };
+    }
     let read;
     try {
-      const sink = bound.ctx.storeImage;
-      const ctx: CliSessionStoreContext = sink && nativeId !== sessionId
-        ? { ...bound.ctx, storeImage: (_, image, from) => sink(sessionId, image, from) }
-        : bound.ctx;
-      read = await bound.driver.readHistory(ctx, nativeId, indexEntry);
+      read = await bound.driver.readHistory?.(bound.ctx, nativeId, indexEntry) ?? null;
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'history_read_failed') throw err;
       read = null;
@@ -562,25 +588,104 @@ export class AgentSessionStore {
     // payload 크기 정리는 스캐너가 담는 시점에 이미 끝냈다(boundHistoryPayload). 여기서는
     // 절대 위치 번호와 응답 바이트 상한만 다룬다 — seq/id 는 절대 위치를 유지해 같은 세션을
     // 다시 읽어도 앞부분이 변하지 않는 한 같은 이벤트가 같은 id 를 갖는다.
+    const { offset } = read;
     const events: HistoryEvent[] = read.events.map((e, i) => {
-      const absolute = read.offset + i + 1;
+      const absolute = offset + i + 1;
       return { ...e, seq: absolute, id: e.id || `${sessionId}:${absolute}` };
     });
     // 생략분 = 창 앞의 것(offset) + 바이트 상한으로 떨어진 것. 스캐너가 화면에 안 그리는
     // 항목(opencode 의 step-start 등)을 건너뛰어도 그것을 "생략" 으로 세지 않는다.
-    const window = fitHistoryWindow(sessionId, events, read.offset, HISTORY_BODY_MAX_BYTES);
     return {
-      session: {
-        cli,
-        session_id: sessionId,
-        cwd: read.cwd || indexEntry?.cwd || '',
-        title: indexEntry?.title || read.title,
-        created_at: read.createdAt ?? indexEntry?.created_at ?? null,
-        updated_at: read.updatedAt ?? indexEntry?.updated_at ?? new Date().toISOString(),
-        source: indexEntry ? 'awb' : 'cli',
-        ...(read.sizeBytes !== undefined ? { size_bytes: read.sizeBytes } : {}),
+      session: this.#historySummary(cli, sessionId, indexEntry, read),
+      ...fitHistoryWindow(sessionId, events, offset, HISTORY_BODY_MAX_BYTES),
+    };
+  }
+
+  /**
+   * 기록 한 페이지(최신부터). `before` 는 앞 페이지의 `next_before` 이거나 받은 이벤트의 id 다. 파일 기반 CLI 는 그
+   * 구간만 읽으므로 기록이 몇 GB 여도 걸리는 시간이 같다(`transcript-pages.ts`).
+   */
+  async readHistoryPage(cli: string, sessionId: string, opts: { before?: string; maxBytes?: number } = {}): Promise<HistoryPage> {
+    const { indexEntry, nativeId, fromIndexOnly } = await this.#historyTarget(cli, sessionId);
+    const bound = this.#historyDriver(cli, sessionId, nativeId);
+    if (!bound?.driver.transcript) return pageHistory(await this.readHistory(cli, sessionId), opts.before, opts.maxBytes);
+    let page: TranscriptPage | null;
+    try {
+      page = await this.#transcriptPage(bound, sessionId, nativeId, { before: opts.before, pageBytes: pageBytes(opts.maxBytes) });
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'history_cursor_expired') throw err;
+      page = null;
+    }
+    if (!page) return { ...fromIndexOnly, next_before: null };
+    return {
+      session: this.#historySummary(cli, sessionId, indexEntry, page),
+      events: page.events, truncated: false, omitted: 0, next_before: page.next_before,
+    };
+  }
+
+  async #historyTarget(cli: string, sessionId: string): Promise<{ indexEntry: AwbSessionIndexEntry | null; nativeId: string; fromIndexOnly: HistoryResult }> {
+    const index = await this.#readIndex();
+    const indexEntry = index.find((e) => e.cli === cli && e.session_id === sessionId) ?? null;
+    return {
+      indexEntry,
+      nativeId: await this.nativeSessionId(cli, sessionId, index),
+      fromIndexOnly: {
+        session: indexEntry
+          ? { cli, session_id: sessionId, cwd: indexEntry.cwd, title: indexEntry.title, created_at: indexEntry.created_at, updated_at: indexEntry.updated_at, source: 'awb' }
+          : null,
+        events: [],
+        truncated: false,
+        omitted: 0,
       },
-      ...window,
+    };
+  }
+
+  /** 이 CLI 의 기록 드라이버. 이미지는 AWB 주소로 보관한다(codex 가 스레드를 바꿔 끼웠어도 화면은 원래 주소로 찾는다). */
+  #historyDriver(cli: string, sessionId: string, nativeId: string): { driver: CliSessionStoreDriver; ctx: CliSessionStoreContext } | null {
+    // id 는 파일명·SQL 에 그대로 박히므로 형식을 먼저 강제한다(따옴표·백슬래시가 낄 수 없는 집합).
+    if (!SESSION_ID_RE.test(sessionId)) return null;
+    const bound = this.#driverFor(cli);
+    const sink = bound?.ctx.storeImage;
+    if (!bound || !sink || nativeId === sessionId) return bound;
+    return { driver: bound.driver, ctx: { ...bound.ctx, storeImage: (_, image, from) => sink(sessionId, image, from) } };
+  }
+
+  /** 기록 파일이 없으면 null. */
+  async #transcriptPage(
+    bound: { driver: CliSessionStoreDriver; ctx: CliSessionStoreContext },
+    sessionId: string,
+    nativeId: string,
+    page: { before?: string; pageBytes?: number },
+  ): Promise<TranscriptPage | null> {
+    const path = await bound.driver.findSessionFile?.(bound.ctx, nativeId);
+    if (!path) return null;
+    const { storeImage } = bound.ctx;
+    return this.#pages.page({
+      path,
+      source: bound.driver.transcript!,
+      sessionId,
+      ...page,
+      maxEvents: this.#historyLimit,
+      windowBytes: HISTORY_BODY_MAX_BYTES,
+      ...(storeImage ? { storeImage: (base64, from) => storeImage(nativeId, base64, from) } : {}),
+    });
+  }
+
+  #historySummary(
+    cli: string,
+    sessionId: string,
+    indexEntry: AwbSessionIndexEntry | null,
+    read: { cwd: string; title: string; createdAt: string | null; updatedAt: string | null; sizeBytes?: number },
+  ): SessionSummary {
+    return {
+      cli,
+      session_id: sessionId,
+      cwd: read.cwd || indexEntry?.cwd || '',
+      title: indexEntry?.title || read.title,
+      created_at: read.createdAt ?? indexEntry?.created_at ?? null,
+      updated_at: read.updatedAt ?? indexEntry?.updated_at ?? new Date().toISOString(),
+      source: indexEntry ? 'awb' : 'cli',
+      ...(read.sizeBytes !== undefined ? { size_bytes: read.sizeBytes } : {}),
     };
   }
 
