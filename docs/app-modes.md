@@ -65,7 +65,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/actions`, `/functions`, `/schedules` | Actions · Functions · Schedules | 자동화·AI 소유 | 기존 | 변경 없음 |
 | `/teams` (`?team=`), `/missions`, `/missions/:missionId` (`?step=&tab=`) | 팀·미션 | 자동화·AI 소유 | 기존 | 변경 없음 |
 | `/skills` | Skills(범위별 배정) | 자동화·AI 소유 | `admin.agents` | 변경 없음. 서버 관리용 Skill Registry 와 분리 |
-| `/memory`, `/memory/:managerId` (`?tab=shared|projects|hosts`) | Memory | 자동화·AI 소유 | `cli_memory.use`, `admin.agents` | 변경 없음 |
+| `/memory`, `/memory/:managerId` (`?tab=shared|projects|hosts|review`) | Memory | 자동화·AI 소유 | `cli_memory.use`, `admin.agents` | 변경 없음 |
 | `/chat`, `/chat/:roomId` (`?new=1`, `?message=`) | 채팅 | **공통** | 기존 | 변경 없음 |
 | `/voice` (`?account=&operator=`) | 음성 지원 | **공통** | `voice.use`, `voice.call` | 변경 없음 |
 | `/library`, `/resources` | 자료실·리소스 | **공통**(자료는 한 곳, 각 작업 공간은 링크) | 기존 | 변경 없음 |
@@ -176,7 +176,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 화면 | 상태 | 비고 |
 | --- | --- | --- |
 | 미션 상세 | `step=`, `tab=graph|evidence|brief` | 변경 없음 |
-| Memory | `tab=shared|projects|hosts` | 변경 없음 |
+| Memory | `tab=shared|projects|hosts|review` | 변경 없음 |
 | Hosts | `tab=templates` | 변경 없음 |
 | 프로젝트 | `project=`, `tab=`(branches·history·files) | 변경 없음 |
 | 티켓 | `ticket=`, `comment=`, `status`·`tags`·`project`·`q` 필터 | `project` 는 개발의 현재 프로젝트(아래 “프로젝트별 보기”) |

@@ -83,11 +83,24 @@ export interface KnowledgeSkillLine {
   scope: 'account' | 'project' | 'runtime';
 }
 
+/** One AWB memory entry in the index (docs/memory.md) — the body is read with get_memory. */
+export interface KnowledgeMemoryLine {
+  name: string;
+  description: string;
+  scope: 'shared' | 'project' | 'host' | 'local';
+}
+
 export interface KnowledgeBlock {
   /** Account.knowledge_memory — applies to every agent of the account. */
   shared_memory: string;
   skills: KnowledgeSkillLine[];
+  /** AWB memory entries that apply to this run (shared, its project, its host). */
+  memory?: KnowledgeMemoryLine[];
+  /** How many apply in total — the index is capped. */
+  memory_total?: number;
 }
+
+const MEMORY_SCOPE_LABEL: Record<KnowledgeMemoryLine['scope'], string> = { shared: 'shared', project: 'project', host: 'this host', local: 'this host and folder' };
 
 const SCOPE_LABEL: Record<KnowledgeSkillLine['scope'], string> = { account: 'shared', project: 'project', runtime: 'this agent' };
 
@@ -100,9 +113,22 @@ export function renderKnowledgeSection(knowledge: KnowledgeBlock | null | undefi
   if (!knowledge) return '';
   const memory = (knowledge.shared_memory || '').trim();
   const skills = knowledge.skills || [];
-  if (!memory && !skills.length) return '';
+  const entries = knowledge.memory || [];
+  if (!memory && !skills.length && !entries.length) return '';
   const parts = ['## Knowledge'];
   if (memory) parts.push('### Shared memory (applies to every agent of this account)', memory);
+  if (entries.length) {
+    const scopeArg = opts.ticketId ? `, ticket_id: "${opts.ticketId}"` : opts.projectId ? `, project_id: "${opts.projectId}"` : '';
+    const more = (knowledge.memory_total || 0) - entries.length;
+    parts.push(
+      '### Memory (what earlier work here learned)',
+      `One line per entry. Read the ones that bear on this task with \`mcp__awb__get_memory\` \`{ name${scopeArg} }\` before you rely on them.`,
+      [
+        ...entries.map((m) => `- **${m.name}** (${MEMORY_SCOPE_LABEL[m.scope]})${m.description ? ` — ${m.description}` : ''}`),
+        ...(more > 0 ? [`- …and ${more} more (\`mcp__awb__list_memory\`).`] : []),
+      ].join('\n'),
+    );
+  }
   if (skills.length) {
     const call = opts.ticketId
       ? `\`mcp__awb__get_skill\` with \`{ slug, ticket_id: "${opts.ticketId}" }\``

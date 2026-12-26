@@ -749,6 +749,11 @@ replacing the link). It scans the operator home plus credential session homes, b
 those homes do not share global instructions. Support is advertised with the
 `cli_memory` manager capability. Details: `docs/cli-memory.md`.
 
+The same runner answers `inventory` for memory AWB owns (`docs/memory.md`): the files in the
+auto-memory directories of the folders the server names, with files that hold a password,
+token or key reported by path only — their text never leaves the host. It is advertised
+separately as `cli_memory_inventory`; the server sends nothing to a manager without it.
+
 ## Security boundaries
 
 - API keys and credentials remain scoped to the managed Agent.

@@ -3663,6 +3663,174 @@ export type MemoryKind = 'instructions' | 'rules' | 'auto_index' | 'auto_topic' 
 export type MemoryFormat = 'markdown' | 'section_entries';
 export type MemoryLoadMode = 'always' | 'index_head' | 'conditional' | 'on_demand';
 
+// ─── AWB memory (docs/memory.md) — entries AWB owns and copies into each host's auto memory ───
+
+export type AwbMemoryScope = 'shared' | 'project' | 'host' | 'local';
+
+export interface AwbMemoryEntry {
+  id: string;
+  account_id: string;
+  scope: AwbMemoryScope;
+  project_id: string;
+  host_id: string;
+  /** Local entries outside a project: the folder on that host. */
+  folder: string;
+  name: string;
+  description: string;
+  /** The index line, when it says more than the description. */
+  hook: string;
+  type: string;
+  /** Why it is filed where it is: marked | project_folder | names_project | work_habit | folder_only | chosen. */
+  scope_reason: string;
+  scope_detail: string;
+  /** Written in a folder its scope does not reach — that folder keeps a copy too. */
+  origin_host_id: string;
+  origin_folder: string;
+  /** user | mcp | cli | proposal | restore — how the text last changed. */
+  source: string;
+  source_host_id: string;
+  /** When the text was written, if that is known to differ from when AWB stored it. */
+  content_at: string | null;
+  updated_at: string;
+  created_at: string;
+  /** Lists carry the size only; the editor loads the body. */
+  body_bytes?: number;
+  body?: string;
+}
+
+export interface AwbMemoryFolder {
+  id: string;
+  host_id: string;
+  path: string;
+  label: string;
+}
+
+export interface AwbMemoryFolderState {
+  folder: string;
+  project_id: string | null;
+  label: string;
+  memory_dir: string;
+  entries: number;
+  index_lines: number;
+  index_bytes?: number;
+  managed_lines: number;
+  withheld: number;
+}
+
+export interface AwbMemoryHostStatus {
+  host_id: string;
+  name: string;
+  online: boolean;
+  /** ok | offline | unsupported */
+  support: string;
+  /** synced | pending | error | unsupported | off */
+  status: string;
+  error: string;
+  synced_at: string | null;
+  attempted_at: string | null;
+  folders: AwbMemoryFolderState[];
+  other_dirs: Array<{ memory_dir: string; folder: string | null; files: number }>;
+}
+
+export interface AwbMemoryIssue {
+  id: string;
+  host_id: string;
+  folder: string;
+  project_id: string;
+  name: string;
+  /** both_changed | deleted_on_host | kept_after_removal | secret | unreadable */
+  kind: string;
+  path: string;
+  entry_id: string;
+  host_side: { description: string; type: string; scope: string; body: string; hash: string | null; mtime: string | null } | null;
+  detail: string;
+  /** open | resolving | ignored */
+  status: string;
+  resolution: string;
+  updated_at: string;
+}
+
+export interface AwbMemoryProposal {
+  id: string;
+  action: string;
+  scope: AwbMemoryScope;
+  project_id: string;
+  host_id: string;
+  folder: string;
+  name: string;
+  description: string;
+  type: string;
+  body: string;
+  reason: string;
+  created_at: string;
+}
+
+/** One row of an entry's history — the state after that change. */
+export interface AwbMemoryVersion {
+  id: string;
+  entry_id: string;
+  rev: number;
+  /** created | edited | moved | restored | older (found on a host, not used) | deleted */
+  action: string;
+  scope: AwbMemoryScope;
+  project_id: string;
+  host_id: string;
+  folder: string;
+  name: string;
+  description: string;
+  hook: string;
+  type: string;
+  scope_reason: string;
+  scope_detail: string;
+  origin_host_id: string;
+  origin_folder: string;
+  source: string;
+  source_host_id: string;
+  note: string;
+  /** Deleted because it was merged into this entry. */
+  replaced_by: string;
+  content_at: string | null;
+  created_at: string;
+  body_bytes?: number;
+  body?: string;
+}
+
+/** Which host folders receive copies: none, the folders of chosen projects, or every folder. */
+export interface AwbMemoryCopying {
+  mode: 'off' | 'projects' | 'all';
+  project_ids: string[];
+}
+
+export interface AwbMemoryLimits {
+  description: number;
+  hook: number;
+  body_bytes: number;
+  index_lines: number;
+  index_warn_lines: number;
+  index_bytes: number;
+  index_warn_bytes: number;
+  types: string[];
+}
+
+export interface AwbMemoryOverview {
+  copying: AwbMemoryCopying;
+  entries: AwbMemoryEntry[];
+  folders: AwbMemoryFolder[];
+  hosts: AwbMemoryHostStatus[];
+  review: { issues: number; proposals: number };
+  limits: AwbMemoryLimits;
+}
+
+export interface AwbMemorySyncResult {
+  host_id: string;
+  status: string;
+  error: string;
+  written: number;
+  deleted: number;
+  ingested: number;
+  issues: number;
+}
+
 export interface MemoryHostInfo {
   manager_id: string;
   name: string;

@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { Account } from '../../../entities/Account';
 import { Project } from '../../../entities/Project';
+import { RuntimeHost } from '../../../entities/RuntimeHost';
 import { RunSkillSnapshot } from '../../../entities/RunSkillSnapshot';
 import { Ticket } from '../../../entities/Ticket';
 import { knowledgeBlockFor, knowledgeRepos, projectMemoryFor, skillManifestFor, type ManifestEntry } from '../../skills/knowledge';
@@ -25,6 +26,8 @@ interface Scope {
   projectId: string | null;
   ticketId: string | null;
   runtimeKey: string | null;
+  /** 호출자가 도는 Runtime Host — 그 호스트 범위의 메모리를 더한다. 호스트를 알 수 없으면 null. */
+  hostId: string | null;
 }
 
 async function resolveScope(
@@ -65,7 +68,11 @@ async function resolveScope(
   }
   if (!accountId) return { error: 'Cannot tell which account this is for — pass ticket_id, project_id or account_id.' };
   if (bound && accountId !== bound) return { error: 'This API key is bound to a different account.' };
-  return { accountId, projectId, ticketId, runtimeKey: caller.runtimeKey || null };
+  // Host 키와 실행 키(rt-)는 agentId 가 Host 의 id 다. 그 계정의 Host 가 아니면 호스트 범위는 붙이지 않는다.
+  const host = caller.agentId
+    ? await ctx.dataSource.getRepository(RuntimeHost).findOne({ where: { id: caller.agentId, account_id: accountId }, select: ['id'] }).catch(() => null)
+    : null;
+  return { accountId, projectId, ticketId, runtimeKey: caller.runtimeKey || null, hostId: host?.id ?? null };
 }
 
 /** 티켓이면 그 런에 고정된 manifest(핀된 버전), 아니면 지금 배정으로 푼 manifest. */
@@ -91,17 +98,20 @@ const scopeArgs = {
   project_id: z.string().optional().describe('Project you are working in — adds that project\'s memory and skills.'),
   account_id: z.string().optional().describe('Only for Runtime Host keys not bound to an account and not inside a ticket/session.'),
 };
+const folderArg = {
+  folder: z.string().optional().describe('Your working folder when it is not a project folder — adds the memory kept for that folder on this host.'),
+};
 
 export function registerKnowledgeTools(server: McpServer, ctx: ToolContext): void {
   server.tool(
     'get_knowledge',
-    'Read what AWB wants every agent here to know: the account\'s shared memory, the project memory (when a ticket or project is given) and the index of skills assigned to you (shared, project and your own runtime). Read-only. Load a skill\'s full text with get_skill.',
-    scopeArgs,
+    'Read what AWB wants every agent here to know: the account\'s shared instructions, the project instructions (when a ticket or project is given), the index of memory entries that apply here (shared, project, this host) and the index of skills assigned to you. Read-only. Load a memory entry with get_memory and a skill with get_skill.',
+    { ...scopeArgs, ...folderArg },
     async (args, extra: { sessionId?: string }) => {
       const scope = await resolveScope(ctx, extra, args);
       if ('error' in scope) return err(scope.error);
       const [block, project, { manifest, pinned }] = await Promise.all([
-        knowledgeBlockFor(ctx.dataSource, { accountId: scope.accountId, runtimeKey: scope.runtimeKey, projectId: scope.projectId }),
+        knowledgeBlockFor(ctx.dataSource, { accountId: scope.accountId, runtimeKey: scope.runtimeKey, projectId: scope.projectId, hostId: scope.hostId, folder: args.folder || null }),
         projectMemoryFor(ctx.dataSource, scope.accountId, scope.projectId),
         manifestFor(ctx, scope),
       ]);
@@ -109,6 +119,8 @@ export function registerKnowledgeTools(server: McpServer, ctx: ToolContext): voi
         account_id: scope.accountId,
         shared_memory: block.shared_memory,
         project: project ? { id: project.id, name: project.name, memory: project.instructions } : null,
+        memory: block.memory || [],
+        memory_total: block.memory_total ?? 0,
         skills: manifest.map((entry) => ({
           slug: entry.slug,
           name: entry.name || entry.slug,
@@ -117,7 +129,10 @@ export function registerKnowledgeTools(server: McpServer, ctx: ToolContext): voi
           scope: entry.scope ?? 'runtime',
         })),
         skills_pinned_for_ticket: pinned,
-        next: manifest.length ? 'Call get_skill with a slug before using that skill.' : undefined,
+        next: [
+          block.memory?.length ? 'Call get_memory with a name to read a memory entry that bears on your task.' : '',
+          manifest.length ? 'Call get_skill with a slug before using that skill.' : '',
+        ].filter(Boolean).join(' ') || undefined,
       });
     },
   );

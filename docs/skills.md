@@ -84,14 +84,15 @@ AWB 네이티브 세션에서 `configure_host_session_checks({enabled: true})`�
 `null`이면 점검이 돌지 않는다. 내장 skill이 새 버전으로 바뀌었을 때 이 도구가 만든 핀을 새 버전으로
 옮기려면 끈 뒤 다시 켠다.
 
-## Knowledge — 공용 메모리 · 프로젝트 메모리 · skill
+## Knowledge — 지침 · 메모리 · skill
 
-화면은 Knowledge → **Memory**(Shared / Projects / Host files) 와 **Skills**(배정 · 카탈로그 · 제안)다.
+화면은 **Memory**(Shared / Projects / Hosts / Review)와 **Skills**(배정 · 카탈로그 · 제안)다.
 
 | 지식 | 저장 | 실리는 곳 |
 | --- | --- | --- |
-| 공용 메모리 | `Account.knowledge_memory`(소유자만 수정, 32,000자) | 모든 티켓 work order · 미션 step 의 `## Knowledge` 섹션, MCP `get_knowledge`, 호스트 동기화 |
-| 프로젝트 메모리 | `Project.instructions` | 그 프로젝트 티켓의 `### Project instructions`, 미션 step 의 Project 섹션, `get_knowledge({project_id})` |
+| 공용 지침 | `Account.knowledge_memory`(소유자만 수정, 32,000자) | 모든 티켓 work order · 미션 step 의 `## Knowledge` 섹션, MCP `get_knowledge`, 호스트 동기화 |
+| 프로젝트 지침 | `Project.instructions` | 그 프로젝트 티켓의 `### Project instructions`, 미션 step 의 Project 섹션, `get_knowledge({project_id})` |
+| 메모리 항목 | `memory_entries` — 공용 · 프로젝트 · 호스트 · 한 폴더([메모리](memory.md)) | work order / step · `get_knowledge` 의 메모리 **목차**(이름·한 줄 설명·범위), 본문은 MCP `get_memory`. 호스트의 Claude auto memory 로도 복사된다 |
 | skill | 위 배정 범위 | work order / step 의 skill **목차**(이름·설명·버전·범위), 본문은 MCP `get_skill` |
 
 - **목차만 싣고 본문은 꺼내 읽는다.** 쓰지 않는 skill 이 매 실행의 맥락을 차지하지 않게. 지시문이 `get_skill`
@@ -110,7 +111,7 @@ AWB 네이티브 세션에서 `configure_host_session_checks({enabled: true})`�
   `get_knowledge`로 현재 배정을 확인하고, 해당 작업에 쓰는 skill 본문을 `get_skill`로 읽는다. 티켓 작업은
   두 호출에 `ticket_id`를, 프로젝트 작업은 `project_id`를 전달한다. 일반 세션은 배정을 변경한 다음 턴부터 새 목차를 읽는다.
 - **호스트의 CLI 파일에 동기화**하려면 Memory → Shared 의 "Sync to a host's CLI files"를 사용한다.
-  공용 메모리와 공용 skill 목차를 각 CLI 전역 지침 파일(CLAUDE.md · AGENTS.md · GEMINI.md …, AWB credential
+  공용 지침과 공용 skill 목차를 각 CLI 전역 지침 파일(CLAUDE.md · AGENTS.md · GEMINI.md …, AWB credential
   세션 홈 포함)에 관리 블록(`awb-knowledge:<account_id>`)으로 넣는다. 나머지 내용은 그대로이고 다시 동기화하면
   블록만 바뀐다. 쓰기는 CLI Memory 경로(base_hash · 백업)를 그대로 탄다(docs/cli-memory.md). 프로젝트 지식은
   전역 파일에 넣지 않는다 — 블록이 `get_knowledge({project_id})` 를 안내한다.

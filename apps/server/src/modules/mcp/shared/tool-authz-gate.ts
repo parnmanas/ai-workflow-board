@@ -203,6 +203,24 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   save_skill: 'full',
   assign_skill: 'full',
   unassign_skill: 'full',
+  // AWB memory (docs/memory.md "MCP"). Reads resolve the caller's account like get_knowledge and
+  // refuse other accounts. Writes go through resolveSessionCaller (requireFullScopeCaller for Host
+  // keys, refuses ticket-run keys) plus the owner's admin.agents and the native session — the same
+  // boundary as save_skill, because shared memory reaches every agent's prompt.
+  // propose_memory_change only records a pending proposal; the handler requires a runtime-child run.
+  list_memory: 'caller',
+  get_memory: 'caller',
+  propose_memory_change: 'caller',
+  save_memory: 'full',
+  delete_memory: 'full',
+  get_memory_history: 'full',
+  restore_memory_version: 'full',
+  set_memory_sync: 'full',
+  get_memory_status: 'full',
+  resolve_memory_issue: 'full',
+  review_memory_proposal: 'full',
+  sync_memory: 'full',
+  set_memory_folder: 'full',
   // Project check (docs/project-check.md): resolveSessionCaller on every call, like the session directory.
   check_host_projects: 'full',
   // Coordinated multi-role QA (docs/qa-multi-role.md). Same audience as the

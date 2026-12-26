@@ -8,7 +8,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { tokens, alpha } from '../../tokens';
 import type { MemoryBatchResultItem, MemoryHostInfo, MemoryHostSnapshot, Project, SkillAssignment } from '../../types';
-import { Button, Card } from '../common';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { Button, Card, Select } from '../common';
 import MemoryDiffView from '../memory/MemoryDiffView';
 import { estimateTokens } from '../memory/memoryFormat.logic';
 import { knowledgeBlockId, sharedKnowledgeBody, syncOps, syncStatus, syncTargets, type SyncStatus, type SyncTarget } from './knowledge.logic';
@@ -197,8 +198,11 @@ function HostSync({ accountId, body }: { accountId: string; body: string }) {
   );
 }
 
-/** 공용 메모리 — 계정의 모든 Agent 가 알아야 할 것. */
-export function SharedMemoryPanel() {
+/**
+ * 공용 범위 — 계정의 모든 Agent 가 알아야 할 것. `entries` 는 주제별 메모리 항목(docs/memory.md)이고, 아래
+ * 카드의 글은 모든 프롬프트에 전문이 실리는 지침이다(`Account.knowledge_memory`).
+ */
+export function SharedMemoryPanel({ entries }: { entries?: React.ReactNode } = {}) {
   useLocale();
   const navigate = useNavigate();
   const { showToast } = useToast();
@@ -237,9 +241,9 @@ export function SharedMemoryPanel() {
       setSaved(account.knowledge_memory ?? draft);
       setDraft(account.knowledge_memory ?? draft);
       setShowDiff(false);
-      showToast(translate('Shared memory saved — the next ticket and mission step will carry it.'), 'success');
+      showToast(translate('Saved — the next ticket and mission step will carry it.'), 'success');
     } catch (err: any) {
-      showToast(err?.status === 403 ? translate('You do not have permission to change this shared memory.') : err?.message || translate('Save failed'), 'error');
+      showToast(err?.status === 403 ? translate('Only the account owner can change these instructions.') : err?.message || translate('Save failed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -255,17 +259,18 @@ export function SharedMemoryPanel() {
 
   return (
     <div style={{ display: 'grid', gap: 14 }}>
+      {entries}
       <Card style={{ display: 'grid', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-          <strong style={{ color: tokens.colors.textPrimary, fontSize: 15 }}>{translate('Shared memory')}</strong>
+          <strong style={{ color: tokens.colors.textPrimary, fontSize: 15 }}>{translate('Instructions in every prompt')}</strong>
           <span style={{ marginLeft: 'auto', fontSize: 11.5, color: draft.length > SHARED_MEMORY_MAX ? tokens.colors.danger : tokens.colors.textMuted }}>
             {draft.length.toLocaleString(getLocaleTag())} / {SHARED_MEMORY_MAX.toLocaleString(getLocaleTag())} {translate('chars · ≈')}{estimateTokens(draft).toLocaleString(getLocaleTag())} {translate('tokens')}</span>
         </div>
         <div style={{ fontSize: 12.5, color: tokens.colors.textSecondary }}>
-          {translate('Shared instructions for agents — conventions, preferences, how you like work reported. Keep it short: it is read on every run.')}<WhereItApplies items={[
-            'Every ticket work order and mission step prompt (Knowledge section)',
-            'Any agent via the AWB MCP tool get_knowledge — including Agent Sessions',
-            'CLI sessions you open yourself, once synced to a host below',
+          {translate('The few rules every agent must follow on every run — this text goes into each prompt in full, so keep it short. What agents learn along the way belongs in the memory entries above: only their one-line index is loaded, and the text is read when needed.')}<WhereItApplies items={[
+            translate('Every ticket work order and mission step prompt (Knowledge section)'),
+            translate('Any agent via the AWB MCP tool get_knowledge — including Agent Sessions'),
+            translate('CLI sessions you open yourself, once synced to a host below'),
           ]} />
         </div>
         {loading ? (
@@ -291,13 +296,13 @@ export function SharedMemoryPanel() {
 
       <Card style={{ display: 'grid', gap: 8 }}>
         <strong style={{ color: tokens.colors.textPrimary }}>{translate('Shared skills')}</strong>
-        <SkillChips items={shared} empty="No skill is assigned to every agent yet." onManage={() => navigate('/skills')} />
+        <SkillChips items={shared} empty={translate('No skill is assigned to every agent yet.')} onManage={() => navigate('/skills')} />
       </Card>
 
       <Card style={{ display: 'grid', gap: 8 }}>
         <strong style={{ color: tokens.colors.textPrimary }}>{translate('Sync to a host\'s CLI files')}</strong>
         <div style={{ fontSize: 12.5, color: tokens.colors.textSecondary }}>
-          {translate('Writes the shared memory and the shared skill list as one managed block into each CLI\'s global instruction file (')}{translate('CLAUDE.md, AGENTS.md, GEMINI.md')} {translate('…), including AWB credential session homes. The rest of each file stays as it is; syncing again replaces only the block, and every write is backed up first.')}{dirty && <b style={{ color: tokens.colors.warning }}> {translate('Save first — the block uses the saved memory.')}</b>}
+          {translate('Writes the instructions above and the shared skill list as one managed block into each CLI\'s global instruction file (')}{translate('CLAUDE.md, AGENTS.md, GEMINI.md')} {translate('…), including AWB credential session homes. The rest of each file stays as it is; syncing again replaces only the block, and every write is backed up first.')}{dirty && <b style={{ color: tokens.colors.warning }}> {translate('Save first — the block uses the saved text.')}</b>}
         </div>
         {accountId && <HostSync accountId={accountId} body={body} />}
       </Card>
@@ -305,9 +310,13 @@ export function SharedMemoryPanel() {
   );
 }
 
-/** 프로젝트 메모리 — 그 프로젝트의 작업에만(Project.instructions). */
-export function ProjectMemoryPanel() {
+/**
+ * 프로젝트 범위 — 그 프로젝트의 작업에만. `entries(project)` 는 그 프로젝트의 메모리 항목 카드이고, 그 아래가
+ * 지시문에 전문이 실리는 프로젝트 지침(`Project.instructions`)이다. 좁은 화면에서는 목록 대신 선택 상자를 쓴다.
+ */
+export function ProjectMemoryPanel({ entries, counts }: { entries?: (project: Project) => React.ReactNode; counts?: Map<string, number> } = {}) {
   useLocale();
+  const narrow = useMediaQuery('(max-width: 820px)');
   const navigate = useNavigate();
   const { showToast } = useToast();
   const { currentAccountId } = useAuth();
@@ -362,38 +371,57 @@ export function ProjectMemoryPanel() {
   }
   const dirty = !!project && draft !== (project.instructions || '');
 
+  const countText = (p: Project) => {
+    const n = counts?.get(p.id) ?? 0;
+    const parts = [
+      ...(counts ? [n === 1 ? translate('1 entry') : translate('{0} entries', { 0: n })] : []),
+      ...((p.instructions || '').trim() ? [translate('instructions ≈{0} tokens', { 0: estimateTokens(p.instructions).toLocaleString(getLocaleTag()) })] : []),
+    ];
+    return parts.join(' · ') || translate('empty');
+  };
+
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 240px) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
-      <div style={{ display: 'grid', gap: 4 }}>
-        {projects.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            onClick={() => setProjectId(p.id)}
-            style={{
-              textAlign: 'left', padding: '7px 10px', borderRadius: tokens.radii.md, cursor: 'pointer', fontFamily: 'inherit',
-              border: `1px solid ${p.id === projectId ? tokens.colors.accent : tokens.colors.border}`,
-              background: p.id === projectId ? tokens.colors.badgeAgentBg : 'transparent',
-            }}
-          >
-            <div style={{ fontSize: 13, fontWeight: 600, color: tokens.colors.textPrimary }}>{p.name}</div>
-            <div style={{ fontSize: 11, color: tokens.colors.textMuted }}>{(p.instructions || '').trim() ? translate('≈{0} tokens', { 0: estimateTokens(p.instructions).toLocaleString(getLocaleTag()) }) : translate('empty')}</div>
-          </button>
-        ))}
-      </div>
+    <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(180px, 240px) minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
+      {narrow ? (
+        <Select
+          label={translate('Project')}
+          value={projectId}
+          onChange={(e) => setProjectId(e.target.value)}
+          options={projects.map((p) => ({ value: p.id, label: `${p.name} — ${countText(p)}` }))}
+        />
+      ) : (
+        <div style={{ display: 'grid', gap: 4 }}>
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setProjectId(p.id)}
+              style={{
+                textAlign: 'left', padding: '7px 10px', borderRadius: tokens.radii.md, cursor: 'pointer', fontFamily: 'inherit',
+                border: `1px solid ${p.id === projectId ? tokens.colors.accent : tokens.colors.border}`,
+                background: p.id === projectId ? tokens.colors.badgeAgentBg : 'transparent',
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600, color: tokens.colors.textPrimary, overflowWrap: 'anywhere' }}>{p.name}</div>
+              <div style={{ fontSize: 11, color: tokens.colors.textMuted }}>{countText(p)}</div>
+            </button>
+          ))}
+        </div>
+      )}
       {project && (
-        <div style={{ display: 'grid', gap: 14 }}>
+        <div style={{ display: 'grid', gap: 14, minWidth: 0 }}>
+          {entries?.(project)}
           <Card style={{ display: 'grid', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-              <strong style={{ color: tokens.colors.textPrimary, fontSize: 15 }}>{project.name}</strong>
-              <span style={{ fontSize: 11.5, color: tokens.colors.textMuted }}>{project.repo_url}</span>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '2px 10px', flexWrap: 'wrap' }}>
+              <strong style={{ color: tokens.colors.textPrimary, fontSize: 15 }}>{translate('Project instructions')}</strong>
+              <span style={{ fontSize: 11.5, color: tokens.colors.textMuted, minWidth: 0, overflowWrap: 'anywhere' }}>{project.repo_url}</span>
               <span style={{ marginLeft: 'auto', fontSize: 11.5, color: tokens.colors.textMuted }}>≈{estimateTokens(draft).toLocaleString(getLocaleTag())} {translate('tokens')}</span>
             </div>
             <div style={{ fontSize: 12.5, color: tokens.colors.textSecondary }}>
-              {translate('What agents need for this project only — build and test commands, conventions, where things live. The repository\'s own CLAUDE.md / AGENTS.md still apply; use this for what is not in the repo.')}<WhereItApplies items={[
-                'Every ticket of this project (work order → Project instructions)',
-                'Every mission step that works on this project',
-                'Any agent via get_knowledge with this project',
+              {translate('What every run on this project must follow — build and test commands, conventions. This text goes into each prompt in full; the repository\'s own CLAUDE.md / AGENTS.md still apply. What agents learn along the way belongs in the memory entries above.')}<WhereItApplies items={[
+                translate('Every ticket of this project (work order → Project instructions)'),
+                translate('Every mission step that works on this project'),
+                translate('Any agent via get_knowledge with this project'),
               ]} />
             </div>
             <textarea value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} style={textareaStyle} placeholder={translate('Build: npm run build\nTest: npm test (server suites need dist)\nNever commit generated files.')} />
@@ -405,7 +433,7 @@ export function ProjectMemoryPanel() {
           </Card>
           <Card style={{ display: 'grid', gap: 8 }}>
             <strong style={{ color: tokens.colors.textPrimary }}>{translate('Project skills')}</strong>
-            <SkillChips items={assignments} empty="No skill is assigned to this project yet." onManage={() => navigate('/skills')} />
+            <SkillChips items={assignments} empty={translate('No skill is assigned to this project yet.')} onManage={() => navigate('/skills')} />
           </Card>
         </div>
       )}

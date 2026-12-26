@@ -68,6 +68,16 @@ export { SkillTap } from './SkillTap';
 export { RuntimeSkillAssignment } from './RuntimeSkillAssignment';
 export { RunSkillSnapshot } from './RunSkillSnapshot';
 export { SkillProposal } from './SkillProposal';
+// AWB 가 원본인 메모리(docs/memory.md) — 항목, 프로젝트가 아닌 대상 폴더, 호스트별 동기화 상태,
+// 사람이 골라야 하는 어긋남, 에이전트의 변경 제안, 바뀐 기록.
+export { MemoryEntry } from './MemoryEntry';
+export { MemoryFolder } from './MemoryFolder';
+export { MemoryHostState } from './MemoryHostState';
+export type { MemoryCopy, MemoryFolderState, MemoryKnownFile } from './MemoryHostState';
+export { MemoryIssue } from './MemoryIssue';
+export type { MemoryIssueHostSide } from './MemoryIssue';
+export { MemoryProposal } from './MemoryProposal';
+export { MemoryVersion } from './MemoryVersion';
 export { ChildRun } from './ChildRun';
 // External-channel outreach intake pipeline (ticket 2500fea3) — OutreachChannel
 // (poll config + cursor) and OutreachInboundItem (dedupe ledger + noise/held

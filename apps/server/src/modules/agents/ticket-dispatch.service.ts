@@ -11,6 +11,7 @@ import { isUuidShapedId } from '../../utils/agent-name';
 import { ActivityLog } from '../../entities/ActivityLog';
 import { TicketDuplicateDecision } from '../../entities/TicketDuplicateDecision';
 import { ActivityService, activityEvents } from '../../services/activity.service';
+import { memoryIndexFor } from '../memory/memory-index';
 import { LogService } from '../../services/log.service';
 import { InstanceQuiesceService } from '../../services/instance-quiesce.service';
 import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
@@ -610,6 +611,12 @@ export class TicketDispatchService implements OnModuleInit, OnModuleDestroy {
       order: { position: 'ASC', created_at: 'ASC' },
     });
 
+    // AWB memory index for this run (shared + project + the host it runs on). Supplementary context:
+    // a failed read never blocks the dispatch.
+    const memoryIndex = await memoryIndexFor(this.dataSource, {
+      accountId: ticket.account_id, projectId: ticket.project_id || null, hostId: spec.manager_agent_id || null,
+    }).catch(() => ({ lines: [], total: 0 }));
+
     const workOrder = renderTicketWorkOrder({
       base_branch: baseBranch,
       ticket_id: ticket.id,
@@ -617,6 +624,8 @@ export class TicketDispatchService implements OnModuleInit, OnModuleDestroy {
       knowledge: {
         shared_memory: account.knowledge_memory || '',
         skills: RunSkillSnapshotService.index((snapshot.manifest as PinnedSkillManifestEntry[]) || []),
+        memory: memoryIndex.lines,
+        memory_total: memoryIndex.total,
       },
       project: project
         ? {

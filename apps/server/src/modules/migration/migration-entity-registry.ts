@@ -116,6 +116,9 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
 
   // Skill 체인 / 배치-런
   'SkillProposal', 'SkillVersion', 'RuntimeSkillAssignment', 'RunSkillSnapshot',
+  // AWB 메모리 — (연성) Account·Project·RuntimeHost 의존, 실FK 없음. 호스트별 상태는 다음 동기화가
+  // 호스트 파일에서 다시 만들지만, 무엇을 복사했는지의 기억(copies)이 있어야 호스트에서 지워진 것을 안다.
+  'MemoryEntry', 'MemoryFolder', 'MemoryHostState', 'MemoryIssue', 'MemoryProposal', 'MemoryVersion',
   'QaRunBatch', 'QaSchedule', 'SecurityRunBatch', 'SecuritySchedule',
 
   // ChatRoom 계열

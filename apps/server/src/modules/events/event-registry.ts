@@ -1534,6 +1534,8 @@ export const EVENT_TYPES: EventDefinition[] = [
         ops: event.ops,
         project_dirs: event.project_dirs,
         check_paths: event.check_paths,
+        known: event.known,
+        fingerprint: event.fingerprint,
         driver_user_id: event.driver_user_id,
         issued_at: event.issued_at,
       };

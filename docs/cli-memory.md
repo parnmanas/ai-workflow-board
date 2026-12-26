@@ -1,9 +1,10 @@
 # CLI Memory (LLM CLI 메모리 파일)
 
 Runtime Host 장비에 있는 LLM CLI 의 **메모리**를 AWB 화면에서 보고, 분석하고, 고치고, 다른 CLI·다른
-장비로 옮기는 표면이다(Knowledge → Memory → **Host files**, `/memory?tab=hosts`). 메모리의 원본은 그 장비의
-파일이고, AWB 는 아무것도 저장하지 않는다. 같은 화면의 Shared / Projects 탭은 AWB 가 저장하는 공용·프로젝트
-메모리다(docs/skills.md "Knowledge") — 공용 메모리는 이 문서의 쓰기 경로로 호스트 CLI 파일에 동기화된다.
+장비로 옮기는 표면이다(Memory → Hosts → **Browse files**, `/memory/:managerId`). 여기서 보는 것은 그 장비의
+파일이고, 이 화면은 아무것도 저장하지 않는다. AWB 가 원본인 메모리 항목과 호스트로의 자동 복사는
+[메모리](memory.md)에 있다 — 그 복사도 이 문서의 쓰기 규칙(`base_hash` · 백업 · 원자적 교체)을 그대로 탄다.
+AWB 가 관리하는 파일(frontmatter 의 `awb_entry`)을 여기서 고쳐도 다음 동기화 때 항목에 반영된다.
 
 ## CLI 마다 메모리는 어디에 있나
 
@@ -12,7 +13,7 @@ Runtime Host 장비에 있는 LLM CLI 의 **메모리**를 AWB 화면에서 보�
 
 | CLI | 전역 | 프로젝트 | CLI 가 스스로 쌓는 것 |
 |---|---|---|---|
-| Claude Code | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md` | `<P>/CLAUDE.md`, `<P>/.claude/CLAUDE.md`, `<P>/CLAUDE.local.md`, `<P>/.claude/rules/*.md` | auto memory `~/.claude/projects/<key>/memory/` — `MEMORY.md` 색인(앞 **200줄**만 매 세션에 들어간다) + 주제 파일(필요할 때 읽는다) |
+| Claude Code | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md` | `<P>/CLAUDE.md`, `<P>/.claude/CLAUDE.md`, `<P>/CLAUDE.local.md`, `<P>/.claude/rules/*.md` | auto memory `~/.claude/projects/<key>/memory/` — `MEMORY.md` 색인(앞 **200줄 또는 25KB**, 먼저 닿는 데까지만 매 세션에 들어간다) + 주제 파일(필요할 때 읽는다) |
 | Codex | `$CODEX_HOME/AGENTS.md` (`AGENTS.override.md` 가 대신한다) | `<P>/AGENTS.md`, `<P>/AGENTS.override.md` | `$CODEX_HOME/memories/` — `memory_summary.md`(매 세션) · `MEMORY.md` · `raw_memories.md` · `rollout_summaries/*.md`(필요할 때). Codex 가 다시 만든다 |
 | Hermes | `$HERMES_HOME/memories/MEMORY.md`(에이전트 메모) · `USER.md`(사용자) — `\n§\n` 로 나뉜 항목, **글자 수 상한**(config.yaml) · `SOUL.md` | `<P>/.hermes.md`, `<P>/AGENTS.md` | 위 두 목록을 Hermes 가 직접 고친다 |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/AGENTS.md` | `<P>/AGENTS.md` | — (AGENTS.md 가 없으면 Claude 의 CLAUDE.md 를 읽는다) |
@@ -40,8 +41,9 @@ AWB 세션에 credential 을 묶으면 매니저는 `<AWB_AGENT_MANAGER_HOME>/se
 
 - **매니저 `cli-memory-runner.ts`** — 상태 없는 파일 러너. `cli_memory_request` SSE 를 받아
   `POST /api/agent/cli-memory/rpc/:id` 로 답한다(큰 응답은 gzip). op: `scan` / `read` / `write` /
-  `delete` / `history` / `read_version` / `restore` / `link` / `batch`. 지원 여부는 하트비트
-  `manager_capabilities` 의 `cli_memory` 로 광고한다.
+  `delete` / `history` / `read_version` / `restore` / `link` / `batch` / `inventory`. 지원 여부는 하트비트
+  `manager_capabilities` 의 `cli_memory` 로 광고한다. `inventory` 는 AWB 메모리 동기화 전용이고
+  `cli_memory_inventory` 로 따로 광고한다([메모리](memory.md) "동기화").
 - **서버 `modules/cli-memory`** — 중계자. 사용자 REST `/api/cli-memory/hosts[/:managerId/(snapshot|file|
   file/delete|history[/:versionId]|restore|link|batch)]`, 권한 `cli_memory.use`(기본 admin 전용). 입력
   형식(cli id, 경로 길이, `base_hash`, 쓰기 크기)은 RPC 전에 거르고, 프로젝트 폴더를 붙이고, 세션 홈에
@@ -103,7 +105,7 @@ AWB 세션에 credential 을 묶으면 매니저는 `<AWB_AGENT_MANAGER_HOME>/se
 ## agent-manager contract 변경 규칙
 
 `cli_memory_request` payload(`CliMemoryRequestPayload`), `/api/agent/cli-memory/rpc` 바디, 하트비트
-`manager_capabilities` 의 `cli_memory` 는 server·agent-manager 공동 contract — 변경은 같은 PR.
+`manager_capabilities` 의 `cli_memory` · `cli_memory_inventory` 는 server·agent-manager 공동 contract — 변경은 같은 PR.
 `MEMORY_REQUEST_OPS`(서버 `common/types/cli-memory.ts`)와 매니저 `MemoryRequest.op` 유니온은 사본이므로
 op 추가는 양쪽을 같이 고친다. 클라이언트 `types.ts` 의 Memory* 타입도 미러다. 버전은 손으로 올리지 않는다.
 

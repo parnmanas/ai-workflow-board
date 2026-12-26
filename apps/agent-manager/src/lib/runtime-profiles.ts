@@ -412,6 +412,11 @@ export const MANAGER_CAPABILITY_ACP_ADAPTER_UPDATE = 'acp_adapter_update';
  *  메모리 화면에 열 수 있는 호스트로 내고, 나머지는 "매니저 업데이트 필요" 로 보여 준다. 값은 서버
  *  `MANAGER_CAPABILITY_CLI_MEMORY`(common/types/cli-memory.ts)와 같아야 한다. */
 export const MANAGER_CAPABILITY_CLI_MEMORY = 'cli_memory';
+/** 이 빌드는 메모리 RPC 의 `inventory` op 을 안다(docs/memory.md) — AWB 가 관리하는 메모리를 이 호스트의
+ *  auto memory 로 복사하고, CLI 가 새로 쓴 메모리를 비밀값 검사 뒤에 받아 가는 데 쓴다. 이 플래그가 없는
+ *  호스트는 화면에 "매니저 업데이트 필요" 로 나오고 복사하지 않는다. 값은 서버
+ *  `MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY`(common/types/cli-memory.ts)와 같아야 한다. */
+export const MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY = 'cli_memory_inventory';
 /** 이 빌드는 미션 방의 `approve` 세션 권한 요청을 AWB 로 올린다(docs/orchestration.md "실행 승인",
  *  orchestration-approval-bridge.ts). 서버는 이 플래그가 없는 호스트에 approve slot 을 보내지 않는다 —
  *  옛 매니저는 그 실행을 거부해 step 이 lease 만료까지 소식 없이 멈춘다. 값은 서버
@@ -428,6 +433,7 @@ export const MANAGER_CAPABILITIES: readonly string[] = [
   MANAGER_CAPABILITY_CONTEXT_WINDOW_CLAMP,
   MANAGER_CAPABILITY_ACP_ADAPTER_UPDATE,
   MANAGER_CAPABILITY_CLI_MEMORY,
+  MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY,
   MANAGER_CAPABILITY_MISSION_APPROVALS,
   MANAGER_CAPABILITY_SESSION_OPTIONS,
 ];

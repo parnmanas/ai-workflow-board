@@ -2809,6 +2809,7 @@ export class OrchestrationRunnerService {
       accountId: mission.account_id,
       runtimeKey: runtimeIdentityKey(execSpec),
       projectId: project?.id ?? null,
+      hostId: stepHostId || null,
     }).catch((err: any) => {
       this.logService.warn('Orchestration', `knowledge for step ${step.step_key} unavailable: ${err?.message ?? err}`);
       return null;

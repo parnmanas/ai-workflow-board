@@ -17,6 +17,7 @@ import { Skill } from '../../entities/Skill';
 import { SkillVersion } from '../../entities/SkillVersion';
 import type { KnowledgeBlock, KnowledgeSkillLine } from '../../common/ticket-work-order';
 import { pickNarrowest, targetKeysFor, type SkillAssignmentScope } from './skill-assignment-target';
+import { memoryIndexFor } from '../memory/memory-index';
 
 export interface ManifestEntry {
   skill_id: string;
@@ -102,11 +103,13 @@ export function skillIndex(manifest: readonly ManifestEntry[]): KnowledgeSkillLi
 /** 공용 메모리 + 이 실행의 skill 목차. 미션 step 지시문과 MCP 가 쓴다. */
 export async function knowledgeBlockFor(
   dataSource: DataSource,
-  args: { accountId: string; runtimeKey?: string | null; projectId?: string | null },
+  args: { accountId: string; runtimeKey?: string | null; projectId?: string | null; hostId?: string | null; folder?: string | null },
 ): Promise<KnowledgeBlock> {
   const account = await dataSource.getRepository(Account).findOne({ where: { id: args.accountId }, select: ['id', 'knowledge_memory'] });
   const manifest = await skillManifestFor(knowledgeRepos(dataSource), args);
-  return { shared_memory: account?.knowledge_memory || '', skills: skillIndex(manifest) };
+  // 메모리 목차는 보조 맥락이다 — 못 읽어도 지시문은 나간다.
+  const memory = await memoryIndexFor(dataSource, args).catch(() => ({ lines: [], total: 0 }));
+  return { shared_memory: account?.knowledge_memory || '', skills: skillIndex(manifest), memory: memory.lines, memory_total: memory.total };
 }
 
 /** 프로젝트 메모리(Project.instructions) — 그 계정의 프로젝트일 때만. */

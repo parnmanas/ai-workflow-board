@@ -109,6 +109,8 @@ export const COMPACT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   // 일반 세션은 현재 배정 목차를 조회한다. 티켓 work order는 목차를 직접 준다.
   'get_knowledge',
   'get_skill',
+  // get_knowledge 와 work order 가 메모리 목차를 싣는다 — 본문은 이 도구로 읽는다(docs/memory.md).
+  'get_memory',
 ]);
 
 type ToolMethod = McpServer['tool'];

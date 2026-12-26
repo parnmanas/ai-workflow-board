@@ -14,11 +14,16 @@
 //   - 쓰기는 같은 디렉터리의 임시 파일 → rename 으로 원자적이다. 심볼릭 링크는 링크 자체가
 //     아니라 대상 파일을 갈아 끼운다(세션 홈의 링크가 끊어지지 않게).
 //
+// `inventory` 는 AWB 가 관리하는 메모리(docs/memory.md)의 읽기 쪽이다: 서버가 준 폴더의 auto memory
+// 디렉터리에 지금 무엇이 있는지 낸다. 서버는 그 답으로 무엇을 쓰고 지울지 정해 `batch` 로 보낸다.
+// 비밀값이 든 파일은 내용을 싣지 않는다(memory-secrets.ts) — AWB 는 받은 내용을 저장하고 다른 호스트로
+// 복사하므로 이 장비를 떠나기 전에 걸러야 한다.
+//
 // AWB 서버는 `cli_memory_request` SSE 로 묻고, 답은 `POST /api/agent/cli-memory/rpc/:id` 다.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
@@ -26,6 +31,7 @@ import { AGENT_MANAGER_HOME } from './constants.js';
 import { cliModulesWith } from './clis/index.js';
 import type { CliMemoryDirDecl, CliMemoryFileDecl, CliMemoryHome, CliMemorySpec } from './clis/cli-module.js';
 import { log } from './logging.js';
+import { secretKinds } from './memory-secrets.js';
 import { postCliMemoryRpcResponse, type AwbConfig } from './rest.js';
 
 /** 서버 payload (apps/server/src/common/types/stream-events.ts CliMemoryRequestPayload).
@@ -33,7 +39,7 @@ import { postCliMemoryRpcResponse, type AwbConfig } from './rest.js';
 export interface MemoryRequest {
   manager_id: string;
   account_id?: string;
-  op: 'scan' | 'read' | 'write' | 'delete' | 'history' | 'read_version' | 'restore' | 'link' | 'batch';
+  op: 'scan' | 'read' | 'write' | 'delete' | 'history' | 'read_version' | 'restore' | 'link' | 'batch' | 'inventory';
   request_id?: string;
   cli?: string;
   path?: string;
@@ -46,8 +52,43 @@ export interface MemoryRequest {
   ops?: MemoryBatchOp[];
   project_dirs?: string[];
   check_paths?: boolean;
+  /** inventory — 서버가 이미 아는 `경로 → 해시`. 해시가 같으면 내용을 다시 싣지 않는다. */
+  known?: Record<string, string>;
+  /** inventory — 지난번 답의 `fingerprint`. 주면 바뀌었는지만 답한다(파일 목록 없이). */
+  fingerprint?: string;
   driver_user_id?: string;
   issued_at?: string;
+}
+
+/** inventory 의 파일 하나. 서버 `MemoryInventoryFile` 의 원본. */
+export interface MemoryInventoryFile {
+  /** 파일 이름(`foo.md`, 색인은 `MEMORY.md`). */
+  name: string;
+  path: string;
+  hash: string | null;
+  size: number;
+  mtime: string | null;
+  /** 내용. 비밀값이 있거나, 너무 크거나, 서버가 이미 아는 해시면 null. */
+  content: string | null;
+  /** 서버가 보낸 `known` 해시와 같아 내용을 싣지 않았다. */
+  unchanged: boolean;
+  /** 이 파일에서 찾은 비밀값의 종류. 비어 있지 않으면 내용은 이 장비를 떠나지 않는다. */
+  secrets: string[];
+  /** 상한을 넘거나 텍스트가 아니라서 읽지 않았다. */
+  unreadable: boolean;
+}
+
+/** inventory 의 폴더 하나 — 서버가 준 작업 폴더와 그 CLI 의 auto memory 디렉터리. */
+export interface MemoryInventoryFolder {
+  /** 서버가 보낸 폴더 문자열 그대로. */
+  folder: string;
+  cli: string;
+  home_id: string;
+  memory_dir: string;
+  exists: boolean;
+  files: MemoryInventoryFile[];
+  /** 응답 상한에 걸려 일부 파일의 내용을 싣지 못했다(다음 요청에서 이어 받는다). */
+  truncated: boolean;
 }
 
 export interface MemoryBatchOp {
@@ -58,6 +99,8 @@ export interface MemoryBatchOp {
   base_hash?: string | null;
   target?: string;
   reason?: string;
+  /** write — 이 글이 쓰인 때(ISO). CLI 는 파일의 시각으로 메모리가 얼마나 묵었는지 본다. */
+  mtime?: string;
 }
 
 /** 서버 `MemoryFileInfo` 의 원본. */
@@ -143,6 +186,10 @@ const WRITE_MAX = 1024 * 1024;
 const HASH_MAX = 16 * 1024 * 1024;
 const FILES_MAX = 2000;
 const BATCH_MAX = 200;
+/** inventory — 주제 파일 하나 / 응답 전체의 내용 상한. 서버 common/types/cli-memory.ts 와 같은 값. */
+const INVENTORY_FILE_MAX = 256 * 1024;
+const INVENTORY_TOTAL_MAX = 8 * 1024 * 1024;
+const INVENTORY_FILES_PER_DIR = 1000;
 const VERSIONS_KEEP = 30;
 const PATH_MAX = 4096;
 /** 한 파일에서 확인하는 참조 경로 수 / 스캔 전체 상한. */
@@ -297,6 +344,8 @@ export class MemoryRunner {
         return this.link(this.#cli(req.cli), this.#path(req.path), this.#path(req.target), req.base_hash, projectDirs);
       case 'batch':
         return { results: await this.batch(Array.isArray(req.ops) ? req.ops : [], projectDirs) };
+      case 'inventory':
+        return this.inventory(req.project_dirs, req.known, req.fingerprint);
       default:
         throw new MemoryError('op_unknown', `Unknown memory op ${String((req as any).op)}`);
     }
@@ -625,6 +674,111 @@ export class MemoryRunner {
     return { platform: process.platform, clis, content_budget_exhausted: budget <= 0 };
   }
 
+  // ─── inventory (AWB 가 관리하는 auto memory) ─────────────────────────────
+
+  /**
+   * 서버가 준 작업 폴더마다, auto memory 를 선언한 CLI 의 그 폴더용 메모리 디렉터리에 있는 `.md` 를 낸다.
+   * 어느 디렉터리인지는 CLI 모듈의 선언(`auto_topic` 디렉터리의 `projectDir`)으로만 정한다 — 여기서
+   * CLI 이름이나 경로 규칙을 알지 않는다. 링크로 공유된 세션 홈은 같은 실제 디렉터리이므로 한 번만 낸다.
+   *
+   * `other_dirs` 는 요청하지 않은 폴더의 auto memory 다(개수만). 화면이 "AWB 가 관리하지 않는 폴더" 로 보여 준다.
+   *
+   * `fingerprint` 는 요청한 폴더의 파일 전체(이름과 해시)의 해시다. 서버가 지난번 값을 보내면 같은지만 답한다 —
+   * 서버는 몇 분마다 묻고 대개 아무것도 바뀌지 않았으므로, 파일 목록 전체를 매번 주고받지 않는다.
+   */
+  async inventory(rawFolders: unknown, rawKnown: unknown, rawFingerprint?: unknown): Promise<{
+    platform: string;
+    fingerprint: string;
+    unchanged?: boolean;
+    folders: MemoryInventoryFolder[];
+    other_dirs: Array<{ cli: string; memory_dir: string; folder: string | null; files: number }>;
+  }> {
+    // 서버가 보낸 문자열 그대로를 답에 돌려준다 — `resolve` 한 값은 Windows 에서 글자가 달라질 수 있다.
+    const requested = new Map<string, string>();
+    if (Array.isArray(rawFolders)) {
+      for (const item of rawFolders.slice(0, 500)) {
+        if (typeof item !== 'string' || !item || item.length > PATH_MAX || item.includes('\0') || !isAbsolute(item)) continue;
+        const dir = resolve(item);
+        if (!requested.has(dir)) requested.set(dir, item);
+      }
+    }
+    const known: Record<string, string> = rawKnown && typeof rawKnown === 'object' ? rawKnown as Record<string, string> : {};
+    const folderKey = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const byKey = new Map(Array.from(requested.keys(), (dir) => [folderKey(dir), dir]));
+    let budget = INVENTORY_TOTAL_MAX;
+    const folders: MemoryInventoryFolder[] = [];
+    const otherDirs: Array<{ cli: string; memory_dir: string; folder: string | null; files: number }> = [];
+    for (const module of this.modules()) {
+      const located = await this.#locate(module, Array.from(requested.keys()));
+      // 같은 실제 디렉터리가 여러 선언으로 나올 수 있다(링크된 세션 홈, Windows 에서 글자만 다른 key).
+      // 요청한 폴더와 맞는 선언을 먼저 잡고, 남은 것만 "다른 폴더" 로 센다.
+      const seen = new Set<string>();
+      const unmatched: Array<{ real: string; path: string; folder: string | null }> = [];
+      for (const loc of located) {
+        for (const dir of loc.dirs) {
+          if (dir.kind !== 'auto_topic') continue;
+          const real = folderKey(await realpath(dir.path).catch(() => dir.path));
+          const match = dir.projectDir ? byKey.get(folderKey(resolve(dir.projectDir))) : undefined;
+          if (!match) {
+            unmatched.push({ real, path: dir.path, folder: dir.projectDir });
+            continue;
+          }
+          if (seen.has(real)) continue;
+          seen.add(real);
+          const out: MemoryInventoryFolder = {
+            folder: requested.get(match)!, cli: module.id, home_id: loc.home.id, memory_dir: dir.path,
+            exists: existsSync(dir.path), files: [], truncated: false,
+          };
+          for (const name of await this.#markdownNames(dir.path)) {
+            const path = join(dir.path, name);
+            const raw = await this.#readRaw(path, INVENTORY_FILE_MAX);
+            if (!raw.exists) continue;
+            const unreadable = !raw.buf || raw.size > INVENTORY_FILE_MAX || isBinary(raw.buf);
+            const text = unreadable ? '' : raw.buf!.toString('utf8');
+            const secrets = unreadable ? [] : secretKinds(text);
+            const unchanged = !!raw.hash && known[path] === raw.hash;
+            let content: string | null = null;
+            if (!unreadable && !secrets.length && !unchanged) {
+              if (budget >= raw.size) {
+                content = text;
+                budget -= raw.size;
+              } else {
+                out.truncated = true;
+              }
+            }
+            out.files.push({ name, path, hash: raw.hash, size: raw.size, mtime: raw.mtime, content, unchanged, secrets, unreadable });
+          }
+          folders.push(out);
+        }
+      }
+      for (const dir of unmatched) {
+        if (seen.has(dir.real)) continue;
+        seen.add(dir.real);
+        const topics = (await this.#markdownNames(dir.path)).filter((n) => n !== 'MEMORY.md').length;
+        if (topics > 0) otherDirs.push({ cli: module.id, memory_dir: dir.path, folder: dir.folder, files: topics });
+      }
+    }
+    const print = createHash('sha256');
+    for (const folder of folders) {
+      print.update(`\n${folder.cli}\n${folder.folder}`);
+      for (const file of folder.files) print.update(`\n${file.name} ${file.hash ?? file.size}`);
+    }
+    const fingerprint = print.digest('hex').slice(0, 32);
+    if (typeof rawFingerprint === 'string' && rawFingerprint) {
+      return { platform: process.platform, fingerprint, unchanged: rawFingerprint === fingerprint, folders: [], other_dirs: [] };
+    }
+    return { platform: process.platform, fingerprint, folders, other_dirs: otherDirs };
+  }
+
+  /** 디렉터리 바로 아래의 `.md` 이름(정렬). 숨김 파일과 우리 임시 파일은 뺀다. */
+  async #markdownNames(dir: string): Promise<string[]> {
+    try {
+      return readdirSync(dir).filter((name) => !name.startsWith('.') && /\.md$/i.test(name)).sort().slice(0, INVENTORY_FILES_PER_DIR);
+    } catch {
+      return [];
+    }
+  }
+
   // ─── read / write / delete ───────────────────────────────────────────────
 
   async read(module: MemoryModule, path: string, projectDirs: string[]): Promise<MemoryFileInfo> {
@@ -651,7 +805,7 @@ export class MemoryRunner {
     baseHash: string | null | undefined,
     projectDirs: string[],
     reason: string,
-    opts: { allowBackedUp?: boolean } = {},
+    opts: { allowBackedUp?: boolean; mtime?: unknown } = {},
   ): Promise<MemoryFileInfo> {
     if (typeof content !== 'string') throw new MemoryError('content_required', 'content must be a string.');
     const bytes = Buffer.from(content, 'utf8');
@@ -679,6 +833,9 @@ export class MemoryRunner {
     try {
       await writeFile(tmp, bytes, { mode: mode ?? 0o644 });
       if (mode !== null) await chmod(tmp, mode).catch(() => {});
+      // 다른 호스트에서 온 오래된 글이 "방금 쓴 것" 으로 보이지 않게 원래 시각을 둔다. 앞선 시각은 쓰지 않는다.
+      const at = typeof opts.mtime === 'string' ? Date.parse(opts.mtime) : NaN;
+      if (Number.isFinite(at) && at > 0 && at <= Date.now()) await utimes(tmp, new Date(at), new Date(at)).catch(() => {});
       await rename(tmp, dest);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
@@ -755,7 +912,7 @@ export class MemoryRunner {
         const path = this.#path(rawPath);
         const reason = typeof item.reason === 'string' && item.reason ? item.reason.slice(0, 40) : op;
         if (op === 'write') {
-          results.push({ ok: true, op, path, file: await this.write(module, path, item.content, item.base_hash, projectDirs, reason) });
+          results.push({ ok: true, op, path, file: await this.write(module, path, item.content, item.base_hash, projectDirs, reason, { mtime: item.mtime }) });
         } else if (op === 'delete') {
           await this.remove(module, path, item.base_hash, projectDirs, reason);
           results.push({ ok: true, op, path, file: null });

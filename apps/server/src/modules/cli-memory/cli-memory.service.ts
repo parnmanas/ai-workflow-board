@@ -11,6 +11,7 @@ import { LogService } from '../../services/log.service';
 import { InstanceRecord, InstanceRegistryService } from '../agent-manager/instance-registry.service';
 import {
   MANAGER_CAPABILITY_CLI_MEMORY,
+  MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY,
   MEMORY_BATCH_MAX,
   MEMORY_PATH_MAX,
   MEMORY_WRITE_MAX_BYTES,
@@ -22,6 +23,7 @@ import type {
   MemoryFileInfo,
   MemoryHostInfo,
   MemoryHostSnapshot,
+  MemoryInventory,
   MemoryProjectDir,
   MemoryRequestOp,
   MemoryVersionInfo,
@@ -58,7 +60,7 @@ const CLI_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const VERSION_ID_RE = /^[0-9]{13}-[0-9a-f]{8}$/;
 const HASH_RE = /^[0-9a-f]{16}$/;
 const MAX_PENDING = 200;
-const RPC_TIMEOUT_MS: Record<string, number> = { scan: 45_000, batch: 90_000 };
+const RPC_TIMEOUT_MS: Record<string, number> = { scan: 45_000, batch: 90_000, inventory: 60_000 };
 const DEFAULT_RPC_TIMEOUT_MS = 20_000;
 
 /** 매니저가 돌려준 오류 코드 → HTTP. 나머지는 HOST_RPC_FAILED_STATUS(사유가 Cloudflare 를 통과한다). */
@@ -228,6 +230,40 @@ export class CliMemoryService {
 
   get pendingCount(): number {
     return this.pending.size;
+  }
+
+  // ─── AWB 메모리 동기화(docs/memory.md) — 사용자 요청이 아니라 서버가 스스로 부른다 ─────────────
+
+  /** 이 호스트가 지금 붙어 있고 `inventory` 를 아는가. 붙어 있지 않으면 'offline'. */
+  syncSupport(managerId: string): 'ok' | 'offline' | 'unsupported' {
+    const records = this.managerRecords().filter((r) => r.agent_id === managerId);
+    if (!records.length) return 'offline';
+    return records.some((r) => Array.isArray(r.manager_capabilities) && r.manager_capabilities.includes(MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY))
+      ? 'ok' : 'unsupported';
+  }
+
+  /**
+   * 그 폴더들의 auto memory 디렉터리에 지금 있는 파일. 폴더는 호출자(동기화 서비스)가 DB 에서 정한 것만
+   * 넘긴다 — 프로젝트 폴더, operator 폴더, 소유자가 등록한 폴더. 비밀값이 든 파일의 내용은 오지 않는다.
+   */
+  inventory(managerId: string, folders: string[], known: Record<string, string>, actor: string): Promise<MemoryInventory> {
+    return this.rpc<MemoryInventory>(managerId, 'inventory', { project_dirs: folders, known }, actor);
+  }
+
+  /** 지난번에 본 뒤로 그 폴더들의 파일이 그대로인가 — 주기 점검은 대개 이것으로 끝난다. */
+  async inventoryUnchanged(managerId: string, folders: string[], fingerprint: string, actor: string): Promise<boolean> {
+    return (await this.rpc<MemoryInventory>(managerId, 'inventory', { project_dirs: folders, fingerprint }, actor))?.unchanged === true;
+  }
+
+  /** 동기화가 정한 쓰기 · 지우기. 화면의 batch 와 같은 매니저 규칙(선언된 위치 · base_hash · 백업)을 탄다. */
+  async syncBatch(managerId: string, folders: string[], ops: MemoryBatchOp[], actor: string): Promise<MemoryBatchResultItem[]> {
+    const results: MemoryBatchResultItem[] = [];
+    for (let i = 0; i < ops.length; i += MEMORY_BATCH_MAX) {
+      const chunk = ops.slice(i, i + MEMORY_BATCH_MAX);
+      const result = await this.rpc<{ results?: MemoryBatchResultItem[] }>(managerId, 'batch', { ops: chunk, project_dirs: folders }, actor);
+      results.push(...(Array.isArray(result?.results) ? result.results : []));
+    }
+    return results;
   }
 
   // ─── 입력 검사 ──────────────────────────────────────────────────────────

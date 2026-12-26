@@ -51,7 +51,8 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Manager quickstart](../apps/agent-manager/README.md) | Installation, pairing, background services, config, and local builds. |
 | [Runtime Host reference](agent-manager.md) | Runtime policy, permissions, capabilities, CLI updates, process ownership, and self-update. |
 | [CLI modules](cli-modules.md) | The CLI descriptor contract and the shared source of model/effort options. |
-| [CLI memory](cli-memory.md) | Host and project instruction files, conflict detection, and backups. |
+| [Memory](memory.md) | Entries AWB owns and copies into each host's Claude memory: scopes, automatic filing, sync, history, and what needs a person. |
+| [CLI memory](cli-memory.md) | Viewing and editing the memory and instruction files on a host directly: conflict detection and backups. |
 | [CLI runtime profiles](cli-runtime-profiles.md) | Backend/profile selection and pinned session settings. |
 | [Hermes runtime](hermes-runtime.md) | ACP execution, delegated/swarm budgets, and runtime skill enforcement. |
 | [Credential relogin](managed-agent-relogin.md) | Credential preparation and reauthentication for existing runtime homes. |

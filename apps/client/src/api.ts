@@ -2,6 +2,7 @@ import { t as translate } from './i18n/core';
 import type { MailConnections, MailConnection, MailConnectionInput, MailList, MailReply, BusinessMailMessage, MailThreadList, BusinessMailWithThread, MailSendInput } from './business-mail.types';
 import { localizeBusinessConnector, localizeMailConnector, localizeSelfServiceAssessment, localizeTrademarkConnector } from './i18n/catalog';
 import type { AgentTemplate } from './types';
+import type { AwbMemoryCopying, AwbMemoryEntry, AwbMemoryFolder, AwbMemoryHostStatus, AwbMemoryIssue, AwbMemoryOverview, AwbMemoryProposal, AwbMemorySyncResult, AwbMemoryVersion } from './types';
 import type { LiveVoiceProvider, VoicePhoneCall, VoicePhoneOptions } from './types';
 import type { AgentSessionProcessSettings, AgentSessionRestartSettings, ChatAgentSettings } from './types';
 import type { SelfServiceAssessment, Cashbook, CashEntry, CashEntryInput, CashPeriod } from './business.types';
@@ -2214,6 +2215,42 @@ export const api = {
     return { blob, latencyMs: Math.round(performance.now() - startedAt),
       synthesisMs: header('X-Voice-Synthesis-Ms'), estimatedUsd: header('X-Voice-Estimated-Usd') };
   },
+
+  // ─── AWB memory (docs/memory.md) — 항목은 AWB 가 원본이고 호스트의 auto memory 로 복사된다 ───
+  getAwbMemory: (accountId: string) => request<AwbMemoryOverview>(`/accounts/${encodeURIComponent(accountId)}/memory`),
+  getAwbMemoryEntry: (accountId: string, id: string) =>
+    request<AwbMemoryEntry>(`/accounts/${encodeURIComponent(accountId)}/memory/entries/${encodeURIComponent(id)}`),
+  createAwbMemoryEntry: (accountId: string, body: Partial<AwbMemoryEntry>) =>
+    request<AwbMemoryEntry>(`/accounts/${encodeURIComponent(accountId)}/memory/entries`, { method: 'POST', body: JSON.stringify(body) }),
+  updateAwbMemoryEntry: (accountId: string, id: string, body: Partial<AwbMemoryEntry>) =>
+    request<AwbMemoryEntry>(`/accounts/${encodeURIComponent(accountId)}/memory/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAwbMemoryEntry: (accountId: string, id: string) =>
+    request<{ ok: true }>(`/accounts/${encodeURIComponent(accountId)}/memory/entries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addAwbMemoryFolder: (accountId: string, body: { host_id: string; path: string; label?: string }) =>
+    request<AwbMemoryFolder>(`/accounts/${encodeURIComponent(accountId)}/memory/folders`, { method: 'POST', body: JSON.stringify(body) }),
+  removeAwbMemoryFolder: (accountId: string, id: string) =>
+    request<{ ok: true }>(`/accounts/${encodeURIComponent(accountId)}/memory/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getAwbMemoryReview: (accountId: string) =>
+    request<{ issues: AwbMemoryIssue[]; proposals: AwbMemoryProposal[] }>(`/accounts/${encodeURIComponent(accountId)}/memory/review`),
+  resolveAwbMemoryIssue: (accountId: string, id: string, resolution: 'awb' | 'host' | 'ignore') =>
+    request<AwbMemoryIssue>(`/accounts/${encodeURIComponent(accountId)}/memory/issues/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ resolution }) }),
+  reviewAwbMemoryProposal: (accountId: string, id: string, approve: boolean, note?: string) =>
+    request<unknown>(`/accounts/${encodeURIComponent(accountId)}/memory/proposals/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ approve, note }) }),
+  syncAwbMemory: (accountId: string, hostId?: string) =>
+    request<{ results: AwbMemorySyncResult[]; hosts: AwbMemoryHostStatus[] }>(`/accounts/${encodeURIComponent(accountId)}/memory/sync`, { method: 'POST', body: JSON.stringify(hostId ? { host_id: hostId } : {}) }),
+  setAwbMemoryCopying: (accountId: string, copying: AwbMemoryCopying) =>
+    request<AwbMemoryCopying>(`/accounts/${encodeURIComponent(accountId)}/memory/copying`, { method: 'PUT', body: JSON.stringify(copying) }),
+  /** Newest first. Without an entry id: the account's recent changes, deleted entries included. */
+  listAwbMemoryVersions: (accountId: string, opts: { entryId?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (opts.entryId) query.set('entry_id', opts.entryId);
+    if (opts.limit) query.set('limit', String(opts.limit));
+    return request<{ versions: AwbMemoryVersion[] }>(`/accounts/${encodeURIComponent(accountId)}/memory/versions${query.size ? `?${query}` : ''}`);
+  },
+  getAwbMemoryVersion: (accountId: string, id: string) =>
+    request<AwbMemoryVersion>(`/accounts/${encodeURIComponent(accountId)}/memory/versions/${encodeURIComponent(id)}`),
+  restoreAwbMemoryVersion: (accountId: string, id: string) =>
+    request<AwbMemoryEntry>(`/accounts/${encodeURIComponent(accountId)}/memory/versions/${encodeURIComponent(id)}/restore`, { method: 'POST', body: '{}' }),
 
   // ─── CLI Memory (LLM CLI 메모리 파일) ──────────────────────────────────
   // 서버: apps/server/src/modules/cli-memory — 상태 없는 중계자. 파일은 Runtime Host 장비에 있고

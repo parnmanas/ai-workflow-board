@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApiKey } from '../../entities/ApiKey';
 import { SkillsModule } from '../skills/skills.module';
+import { MemoryModule } from '../memory/memory.module';
 import { McpController } from './mcp.controller';
 import { AgentsModule } from '../agents/agents.module';
 import { McpServicesModule } from './mcp-services.module';
@@ -37,6 +38,7 @@ import { McpOAuthModule } from '../mcp-oauth/mcp-oauth.module';
     AgentsModule,
     McpServicesModule,
     SkillsModule,
+    MemoryModule,
     ChatRoomsModule,
     ActionsModule,
     // Provides QaService + QaRunService for the qa-tools MCP tools.

@@ -1194,6 +1194,10 @@ export interface CliMemoryRequestPayload {
   /** 서버가 정한 이 장비의 프로젝트 폴더 — project 범위 파일은 여기서만 찾고 쓴다. */
   project_dirs?: string[];
   check_paths?: boolean;
+  /** inventory — 서버가 이미 아는 `경로 → 해시`. 같은 해시의 파일은 내용을 다시 싣지 않는다. */
+  known?: Record<string, string>;
+  /** inventory — 지난번 답의 `fingerprint`. 주면 바뀌었는지만 답한다(파일 목록 없이). */
+  fingerprint?: string;
   driver_user_id: string;
   issued_at: string;
 }

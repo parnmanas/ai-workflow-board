@@ -51,6 +51,15 @@ async function fixture(page, { busy = false, withStep = false, ticketTitle = tit
     // 아래의 `endsWith('counts')` 보다 먼저 와야 한다 — '/accounts' 도 'counts' 로 끝난다.
     else if (path === '/accounts') body = [account];
     else if (path === `/accounts/${account.id}`) body = account;
+    // AWB memory: one host on a manager too old to sync, copying still off — the state right after a deploy.
+    else if (path === `/accounts/${account.id}/memory`) body = {
+      copying: { mode: 'off', project_ids: [] }, folders: [], review: { issues: 0, proposals: 0 },
+      entries: [{ id: 'memory-entry', account_id: account.id, scope: 'shared', project_id: '', host_id: '', folder: '', name: 'reply-in-the-users-language-with-a-long-name', description: 'Answer in the language the user writes in, and keep the report short enough to read on a phone', hook: '', type: 'feedback', scope_reason: 'chosen', scope_detail: '', origin_host_id: '', origin_folder: '', source: 'user', source_host_id: '', content_at: null, updated_at: live.updated_at, created_at: live.updated_at, body_bytes: 40 }],
+      hosts: [{ host_id: host.manager_id, name: host.name, online: true, support: 'unsupported', status: 'unsupported', error: '', synced_at: null, attempted_at: null, folders: [], other_dirs: [] }],
+      limits: { description: 300, hook: 500, body_bytes: 65536, index_lines: 200, index_warn_lines: 170, index_bytes: 25000, index_warn_bytes: 23000, types: [] },
+    };
+    else if (path === `/accounts/${account.id}/memory/review`) body = { issues: [], proposals: [] };
+    else if (path === `/accounts/${account.id}/memory/versions`) body = { versions: [] };
     else if (path === '/admin/agent-manager/instances') body = [{ instance_id: 'instance', host_id: host.manager_id, agent_id: host.manager_id, agent_name: host.name, hostname: host.hostname, account_id: account.id, mode: 'manager', cli: 'mixed', cli_adapters: ['codex'], pid: 123, plugin_version: '1.0.0', started_at: live.updated_at, last_seen_at: live.updated_at, working_dirs: [], agent_ids: [] }];
     else if (path === '/voice/config') body = { stt: { provider: 'openai', ready: true }, tts: { provider: 'openai', ready: true }, wake: { ready: false } };
     else if (path === '/voice/operators') body = { operators: [] };

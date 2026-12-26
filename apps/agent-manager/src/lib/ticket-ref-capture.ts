@@ -454,6 +454,8 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   get_function: 'read',
   // Knowledge(공용 메모리 · 프로젝트 메모리 · skill) 읽기 — 티켓을 바꾸지 않는다.
   get_knowledge: 'read', get_skill: 'read', list_skills: 'read',
+  // AWB 메모리 읽기(docs/memory.md) — 티켓을 바꾸지 않는다.
+  list_memory: 'read', get_memory: 'read', get_memory_status: 'read', get_memory_history: 'read',
   get_latest_artifact: 'read',
   get_mcp_connection_diagnostics: 'read',
   get_my_tickets: 'read', get_qa_batch: 'read', get_qa_run: 'read', get_qa_scenario: 'read',
@@ -569,6 +571,9 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   propose_skill_change: 'non-ticket', configure_host_session_checks: 'non-ticket',
   // Skill 카탈로그 쓰기(docs/skills.md "MCP로 카탈로그 관리") — skill·버전·배정만 바꾸고 티켓은 건드리지 않는다.
   save_skill: 'non-ticket', assign_skill: 'non-ticket', unassign_skill: 'non-ticket',
+  // AWB 메모리 쓰기(docs/memory.md "MCP") — 메모리 항목 · 폴더 · 제안만 바꾸고 티켓은 건드리지 않는다.
+  save_memory: 'non-ticket', delete_memory: 'non-ticket', resolve_memory_issue: 'non-ticket', review_memory_proposal: 'non-ticket',
+  restore_memory_version: 'non-ticket', set_memory_sync: 'non-ticket', sync_memory: 'non-ticket', set_memory_folder: 'non-ticket', propose_memory_change: 'non-ticket',
   // Play analytics 등록(docs/play-analytics.md "MCP 도구") — 수집 대상 · 수집 키 · 구간 목록만 바꾸고 티켓은 건드리지 않는다.
   save_play_app: 'non-ticket', create_play_ingest_key: 'non-ticket', revoke_play_ingest_key: 'non-ticket', register_play_section_catalog: 'non-ticket',
   qa_run_heartbeat: 'non-ticket', record_outreach_classification: 'non-ticket',

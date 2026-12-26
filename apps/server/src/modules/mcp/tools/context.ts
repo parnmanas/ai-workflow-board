@@ -96,6 +96,8 @@ import type { SessionOpenService } from '../../agent-sessions/session-open.servi
 import type { McpOAuthService } from '../../mcp-oauth/mcp-oauth.service';
 import type { SessionMessagesService } from '../../agent-sessions/session-messages.service';
 import type { SkillsService } from '../../skills/skills.service';
+import type { MemoryService } from '../../memory/memory.service';
+import type { MemorySyncService } from '../../memory/memory-sync.service';
 import type { SessionDirectoryService } from '../../agent-sessions/session-directory.service';
 import type { ProjectCheckService } from '../../agent-sessions/project-check.service';
 
@@ -192,6 +194,10 @@ export interface ToolContext {
   // (no background tick in standalone mode).
   automationScheduleService?: AutomationScheduleService;
   skillsService?: SkillsService;
+  // AWB memory (docs/memory.md) — entries and the host sync. Standalone context omits both; the tools
+  // degrade to an explicit error.
+  memoryService?: MemoryService;
+  memorySyncService?: MemorySyncService;
   artifactRefsService?: ArtifactRefsService;
   // Ticket 48d14fff: prerequisite ("blocked-by ticket") mutations. Present in
   // both modes — the standalone builder constructs a thin instance directly

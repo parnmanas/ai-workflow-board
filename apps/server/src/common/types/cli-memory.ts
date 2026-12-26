@@ -23,11 +23,14 @@ export const MEMORY_REQUEST_OPS = [
   'restore',       // 백업 버전으로 되돌리기(현재 내용도 백업한다)
   'link',          // 세션 홈의 빈 자리를 운영자 홈 파일로 심볼릭 링크(Windows 는 복사)
   'batch',         // write/delete/link 여러 개를 순서대로 — import · 여러 CLI 에 적용 · 일괄 수정
+  'inventory',     // 서버가 준 폴더의 auto memory 디렉터리에 있는 파일(비밀값이 든 파일은 내용 없이) — docs/memory.md
 ] as const;
 export type MemoryRequestOp = (typeof MEMORY_REQUEST_OPS)[number];
 
 /** 이 매니저 빌드가 메모리 RPC 를 안다 — 하트비트 `manager_capabilities` 에 실린다. */
 export const MANAGER_CAPABILITY_CLI_MEMORY = 'cli_memory';
+/** 이 매니저 빌드가 `inventory` op 을 안다 — AWB 메모리의 자동 복사(docs/memory.md)가 이것을 요구한다. */
+export const MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY = 'cli_memory_inventory';
 
 export const MEMORY_SCOPES = ['global', 'project'] as const;
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
@@ -187,6 +190,8 @@ export interface MemoryBatchOp {
   target?: string;
   /** 백업에 남기는 사유(`import` / `apply` / `fix` …). */
   reason?: string;
+  /** write — 이 글이 쓰인 때(ISO). 매니저가 파일의 시각으로 둔다(AWB 메모리의 복사, docs/memory.md). */
+  mtime?: string;
 }
 
 export interface MemoryBatchResultItem {
@@ -209,6 +214,46 @@ export interface MemoryHostInfo {
   supported: boolean;
   /** 이 장비에 폴더가 등록된 프로젝트 수(project 범위 메모리를 찾는 근거). */
   project_count: number;
+}
+
+/** `inventory` 의 파일 하나(매니저 `MemoryInventoryFile` 의 사본). */
+export interface MemoryInventoryFile {
+  /** 파일 이름(`foo.md`, 색인은 `MEMORY.md`). */
+  name: string;
+  path: string;
+  hash: string | null;
+  size: number;
+  mtime: string | null;
+  /** 비밀값이 있거나, 읽을 수 없거나, 서버가 보낸 `known` 해시와 같으면 null. */
+  content: string | null;
+  unchanged: boolean;
+  /** 이 파일에서 찾은 비밀값의 종류. 비어 있지 않으면 내용은 호스트를 떠나지 않았다. */
+  secrets: string[];
+  unreadable: boolean;
+}
+
+/** `inventory` 의 폴더 하나 — 서버가 보낸 작업 폴더와 그 CLI 의 auto memory 디렉터리. */
+export interface MemoryInventoryFolder {
+  /** 서버가 보낸 폴더 문자열 그대로. */
+  folder: string;
+  cli: string;
+  home_id: string;
+  memory_dir: string;
+  exists: boolean;
+  files: MemoryInventoryFile[];
+  /** 응답 상한에 걸려 일부 내용을 싣지 못했다. */
+  truncated: boolean;
+}
+
+export interface MemoryInventory {
+  platform: string;
+  /** 요청한 폴더의 파일 전체(이름과 해시)의 해시. 서버가 다음에 `fingerprint` 로 보내 바뀐 것이 있는지만 묻는다. */
+  fingerprint: string;
+  /** `fingerprint` 를 보냈을 때 — 그때와 같은가. 이 물음의 답에는 `folders` 가 비어 있다. */
+  unchanged?: boolean;
+  folders: MemoryInventoryFolder[];
+  /** 요청하지 않은 폴더의 auto memory(주제 파일 수만). */
+  other_dirs: Array<{ cli: string; memory_dir: string; folder: string | null; files: number }>;
 }
 
 /** 스캔 때 파일 하나에 싣는 내용 상한. 넘으면 앞부분만 싣고 `truncated`. */

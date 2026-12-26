@@ -29,6 +29,8 @@ import { RoomCrudService } from '../chat-rooms/room-crud.service';
 import { RoomMembershipService } from '../chat-rooms/room-membership.service';
 import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
 import { SkillsService } from '../skills/skills.service';
+import { MemoryService } from '../memory/memory.service';
+import { MemorySyncService } from '../memory/memory-sync.service';
 import { ActionsService } from '../actions/actions.service';
 import { QaService } from '../qa/qa.service';
 import { QaRunService } from '../qa/qa-run.service';
@@ -167,6 +169,8 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly roomMessagingService: RoomMessagingService,
     private readonly actionsService: ActionsService,
     private readonly skillsService: SkillsService,
+    private readonly memoryService: MemoryService,
+    private readonly memorySyncService: MemorySyncService,
     private readonly qaService: QaService,
     private readonly qaRunService: QaRunService,
     private readonly buildArtifactService: BuildArtifactService,
@@ -307,6 +311,8 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       projectsService: this.projectsService,
       actionsService: this.actionsService,
       skillsService: this.skillsService,
+      memoryService: this.memoryService,
+      memorySyncService: this.memorySyncService,
       qaService: this.qaService,
       qaRunService: this.qaRunService,
       buildArtifactService: this.buildArtifactService,
