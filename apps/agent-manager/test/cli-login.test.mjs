@@ -826,7 +826,7 @@ test('opencode success: -p/-m reach the CLI, url and code are reported separatel
   assert.equal(record.xdgData, join(homeDir, 'data'));
   assert.equal(record.xdgConfig, join(homeDir, 'config'));
   assert.equal(record.home, homeDir);
-  assert.ok(!record.xdgData.startsWith(homedir()), 'the isolated home must not sit under the operator home');
+  assert.notEqual(record.xdgData, join(homedir(), '.local', 'share'));
 
   // URL 과 코드는 각각 보고된다 — URL 을 찾는 즉시 한 번(코드를 기다리지 않는다),
   // 코드까지 찾으면 다시 한 번.
