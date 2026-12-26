@@ -56,8 +56,20 @@ const TICK_MS = 60_000;
 const POLL_MS = 2 * 60_000;
 /** 실패했거나 덜 끝난 호스트를 다시 해 보는 간격. */
 const RETRY_MS = 60_000;
+/** 한 번에 보내는 쓰기 수 — 바쁜 매니저가 파일 하나에 몇 초씩 써도 요청 제한 시간 안에 답할 만큼. */
+const APPLY_CHUNK = 40;
 /** 같은 입력에서 다른 결과를 내게 규칙을 바꾸면 올린다 — 그대로인 호스트도 한 번 다시 맞춘다. */
 const PLAN_VERSION = 1;
+
+/**
+ * 주기 점검의 이번 눈금에 이 호스트를 다시 볼 차례인가. 맞추기는 눈금보다 조금 늦게 끝나므로 반 눈금을 봐준다 —
+ * 그러지 않으면 2분마다 볼 것을 3분마다 본다.
+ */
+export function syncDue(state: { status: string; attempted_at: Date | string | null } | undefined, now: number): boolean {
+  if (!state?.attempted_at) return true;
+  const wait = ['synced', 'unsupported', 'off', 'paused'].includes(state.status) ? POLL_MS : RETRY_MS;
+  return now - new Date(state.attempted_at).getTime() >= wait - TICK_MS / 2;
+}
 
 export interface MemoryHostStatus {
   host_id: string;
@@ -100,6 +112,8 @@ interface HostFile {
 }
 
 interface PlannedOp {
+  /** 그 파일이 속한 작업 폴더. */
+  folder: string;
   op: MemoryBatchOp;
   done: (hash: string | null) => void;
   failed?: () => void;
@@ -292,10 +306,7 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       const byHost = new Map(rows.map((r) => [r.host_id, r]));
       const now = Date.now();
       for (const host of connected) {
-        const state = byHost.get(host.host_id);
-        const last = state?.attempted_at ? new Date(state.attempted_at).getTime() : 0;
-        const wait = state && ['synced', 'unsupported', 'off', 'paused'].includes(state.status) ? POLL_MS : RETRY_MS;
-        if (!state || now - last >= wait) this.mark(host.account_id, host.host_id);
+        if (syncDue(byHost.get(host.host_id), now)) this.mark(host.account_id, host.host_id);
       }
     } catch (err: any) {
       this.logService.warn('Memory', `sync tick failed: ${err?.message ?? err}`);
@@ -439,9 +450,9 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
 
     // 정하는 일은 계정에서 한 호스트씩 — 두 호스트가 같은 이름의 새 메모리를 동시에 받아들이면 어느 쪽이 먼저인지 어긋난다.
     const plan = await this.exclusive(accountId, () => this.decide({ accountId, hostId, state, targets, inventory, result }));
-    await this.apply(hostId, folders, plan, plan.fileOps);
+    await this.apply(hostId, plan, plan.fileOps);
     const folderStates = await this.exclusive(accountId, () => this.composeIndexes(accountId, plan));
-    await this.apply(hostId, folders, plan, plan.indexOps);
+    await this.apply(hostId, plan, plan.indexOps);
     await this.closeSettled(plan);
 
     result.status = plan.failure ? 'error' : plan.incomplete ? 'pending' : 'synced';
@@ -643,13 +654,19 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       : null);
     const write = (entry: MemoryEntry, file: HostFile | null, name: string) => {
       const content = renderMemoryFile(entry);
+      const placed = (hash: string) => {
+        run.copies[name] = { id: entry.id, digest: entry.digest, hash, scope: entry.scope, line: previous[name]?.id === entry.id ? previous[name].line : '' };
+      };
       run.present.set(name, entry);
+      // 쓰려는 그대로 이미 놓여 있다 — 지난번에 쓰고 답을 받지 못했다.
+      if (file?.hash === contentHash(content)) { placed(file.hash); return; }
       plan.fileOps.push({
+        folder: target.folder,
         op: { op: 'write', cli: folder.cli, path: file?.path ?? joinPath(folder.memory_dir, `${name}.md`), content, base_hash: file ? file.hash : null, reason: 'awb_sync', ...(entry.content_at ? { mtime: new Date(entry.content_at).toISOString() } : {}) },
         done: (hash) => {
           // 매니저가 쓴 뒤 다시 읽은 해시다 — 보낸 글과 다르면 온전히 복사된 것이 아니다.
           if (hash !== contentHash(content)) { plan.incomplete = true; return; }
-          run.copies[name] = { id: entry.id, digest: entry.digest, hash, scope: entry.scope, line: previous[name]?.id === entry.id ? previous[name].line : '' };
+          placed(hash);
           plan.result.written += 1;
         },
         failed: () => { if (!file) run.present.delete(name); },
@@ -659,6 +676,7 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       run.present.delete(name);
       run.gone.add(name);
       plan.fileOps.push({
+        folder: target.folder,
         op: { op: 'delete', cli: folder.cli, path: file.path, base_hash: file.hash ?? undefined, reason: 'awb_sync' },
         done: () => { plan.result.deleted += 1; },
         failed: () => { run.gone.delete(name); },
@@ -777,6 +795,12 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
           await settle('both_changed', name);
           await rescope(entry, facts, mine);
           // 내용이 AWB 의 것과 같다 — 원래 파일이면 관리 파일로 바꾼다.
+          write(entry, file, name);
+          continue;
+        }
+        // 표시가 없는데 이 항목의 지난 글이면 되살린 원본이다(백업, 다른 동기화 도구). 예전 글이 지금 글을 되돌리지 않는다.
+        if (!facts.entry_id && facts.body_digest !== bodyDigest(entry.body) && ledger.isTextOf(entry.id, name, facts.body_digest)) {
+          await settle('both_changed', name);
           write(entry, file, name);
           continue;
         }
@@ -936,24 +960,30 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** 정한 쓰기와 지우기를 호스트에 보낸다. 그 사이 호스트에서 바뀐 파일은 건드리지 않고 다음 번에 다시 본다. */
-  private async apply(hostId: string, folders: string[], plan: HostPlan, ops: PlannedOp[]): Promise<void> {
-    if (!ops.length) return;
-    try {
-      const results = await this.cliMemory.syncBatch(hostId, folders, ops.map((o) => o.op), SYNC_ACTOR);
-      ops.forEach((planned, i) => {
-        const res = results[i];
-        if (res?.ok) {
-          planned.done(planned.op.op === 'write' ? res.file?.hash ?? null : null);
-          return;
-        }
-        planned.failed?.();
-        if (res?.code === 'conflict') plan.incomplete = true;
-        else plan.failure = plan.failure || String(res?.error || 'The Runtime Host did not apply a memory change.').slice(0, 500);
-      });
-    } catch (err: any) {
-      for (const planned of ops) planned.failed?.();
-      plan.failure = plan.failure || String(err?.message ?? err).slice(0, 500);
+  /**
+   * 정한 쓰기와 지우기를 호스트에 나눠 보낸다. 그 사이 호스트에서 바뀐 파일은 건드리지 않고 다음 번에 다시 본다.
+   * 중간에 끊기면 끝난 만큼은 기억하고 나머지는 다음 번에 잇는다.
+   */
+  private async apply(hostId: string, plan: HostPlan, ops: PlannedOp[]): Promise<void> {
+    for (let from = 0; from < ops.length; from += APPLY_CHUNK) {
+      const part = ops.slice(from, from + APPLY_CHUNK);
+      try {
+        const results = await this.cliMemory.syncBatch(hostId, Array.from(new Set(part.map((o) => o.folder))), part.map((o) => o.op), SYNC_ACTOR);
+        part.forEach((planned, i) => {
+          const res = results[i];
+          if (res?.ok) {
+            planned.done(planned.op.op === 'write' ? res.file?.hash ?? null : null);
+            return;
+          }
+          planned.failed?.();
+          if (res?.code === 'conflict') plan.incomplete = true;
+          else plan.failure = plan.failure || String(res?.error || 'The Runtime Host did not apply a memory change.').slice(0, 500);
+        });
+      } catch (err: any) {
+        for (const planned of ops.slice(from)) planned.failed?.();
+        plan.failure = plan.failure || String(err?.message ?? err).slice(0, 500);
+        return;
+      }
     }
   }
 
@@ -1021,6 +1051,7 @@ export class MemorySyncService implements OnModuleInit, OnModuleDestroy {
       summary.index_lines = composed.total_lines;
       summary.index_bytes = composed.bytes;
       plan.indexOps.push({
+        folder: target.folder,
         op: { op: 'write', cli: folder.cli, path: index?.path ?? joinPath(folder.memory_dir, MEMORY_INDEX_FILE), content: composed.content, base_hash: index ? index.hash : null, reason: 'awb_sync' },
         // 색인을 못 썼으면 줄의 기억도 무효다 — 다음 번에 CLI 가 고친 것으로 잘못 보지 않게.
         done: () => undefined,

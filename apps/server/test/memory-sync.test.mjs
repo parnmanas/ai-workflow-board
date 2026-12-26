@@ -26,7 +26,7 @@ import { createAccount, createAgent, createApiKey, createProject, createUser, ru
 import { McpClient } from './helpers/mcp-client.mjs';
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const { MemorySyncService } = await import('file://' + path.join(dist, 'modules', 'memory', 'memory-sync.service.js'));
+const { MemorySyncService, syncDue } = await import('file://' + path.join(dist, 'modules', 'memory', 'memory-sync.service.js'));
 const { secretKinds } = await import('file://' + path.join(dist, 'modules', 'memory', 'memory-secrets.js'));
 const { EVENT_TYPES } = await import('file://' + path.join(dist, 'modules', 'events', 'event-registry.js'));
 const fmt = await import('file://' + path.join(dist, 'modules', 'memory', 'memory-format.js'));
@@ -47,6 +47,8 @@ class FakeHost {
     this.log = [];
     /** 비밀값 검사 규칙이 더 오래된 매니저 — 놓치고 내용을 그대로 보낸다. */
     this.blind = false;
+    /** 답을 돌려줄 batch 의 수. 그 뒤로는 쓰기는 하지만 답이 닿지 않는다(제한 시간을 넘긴 매니저). */
+    this.answers = Infinity;
   }
   dir(folder) { return `${this.home}${this.sep}${folder.replace(/[^a-zA-Z0-9]/g, '-')}${this.sep}memory`; }
   file(folder, name) { return `${this.dir(folder)}${this.sep}${name}`; }
@@ -82,7 +84,9 @@ class FakeHost {
       };
     }
     if (req.op === 'batch') {
-      return {
+      const answered = this.answers > 0;
+      this.answers -= 1;
+      const done = {
         results: (req.ops || []).map((op) => {
           const current = this.files.get(op.path);
           const conflict = op.base_hash === null ? current !== undefined : typeof op.base_hash === 'string' && (current === undefined || hash(current) !== op.base_hash);
@@ -96,10 +100,30 @@ class FakeHost {
           return { ok: true, op: 'delete', path: op.path };
         }),
       };
+      if (!answered) throw new Error('no answer in time');
+      return done;
     }
     throw new Error(`unexpected op ${req.op}`);
   }
 }
+
+test('a settled host is looked at every two minutes, an unfinished one every minute', () => {
+  // 1분 눈금으로 도는 서버 — 맞추기는 눈금보다 1.5초 늦게 끝난다.
+  const seen = (status, minutes) => {
+    const at = [];
+    let state = { status, attempted_at: new Date(1_500) };
+    for (let now = 60_000; now <= minutes * 60_000; now += 60_000) {
+      if (!syncDue(state, now)) continue;
+      at.push(now / 60_000);
+      state = { status, attempted_at: new Date(now + 1_500) };
+    }
+    return at;
+  };
+  assert.deepEqual(seen('synced', 6), [2, 4, 6]);
+  assert.deepEqual(seen('failed', 3), [1, 2, 3]);
+  assert.equal(syncDue(undefined, 0), true);
+  assert.equal(syncDue({ status: 'pending', attempted_at: null }, 0), true);
+});
 
 test('AWB memory copies to hosts, takes in what CLIs write, and asks before overwriting or discarding', async (t) => {
   const { app, port, modules } = await bootApp({ port: 0 });
@@ -195,7 +219,8 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   await heartbeat(ralf, ['cli_memory', 'cli_memory_inventory']);
   const cliIndex = '# Notes\n\n- [Old note](old-note.md) — written before AWB, see the release list\n- plain line the CLI wrote\n';
   rolf.write(AWB, 'MEMORY.md', cliIndex);
-  rolf.write(AWB, 'old-note.md', '---\nname: old-note\ndescription: written before AWB\nmetadata:\n  type: project\n---\n\nAn old note. The log is /home/u/build.log on this machine. See [[deploy-flow]].\n', '2026-11-01T00:00:00.000Z');
+  const oldNoteFile = '---\nname: old-note\ndescription: written before AWB\nmetadata:\n  type: project\n---\n\nAn old note. The log is /home/u/build.log on this machine. See [[deploy-flow]].\n';
+  rolf.write(AWB, 'old-note.md', oldNoteFile, '2026-11-01T00:00:00.000Z');
   ralf.write(AWB_WIN, 'deploy-flow.md', 'Ralf used to deploy by hand.\n', '2026-10-01T00:00:00.000Z');
   assert.equal((await run(rolf)).status, 'off');
   assert.equal((await api('GET', '')).body.copying.mode, 'off');
@@ -334,6 +359,22 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal(flowNow.source_host_id, ralf.id);
   await run(rolf);
   assert.ok(rolf.read(AWB, 'deploy-flow.md').includes('then check deploy-status.json'), 'the edit reaches the other host');
+  // 사본에서 앞의 글로 되돌리는 것은 고친 것이다. 백업에서 되살린 원본(표시 없음)은 예전 글이 지금 글을 되돌리지 않고,
+  // AWB 가 붙인 첫 줄도 그대로다.
+  const copyNow = rolf.read(AWB, 'deploy-flow.md');
+  rolf.write(AWB, 'deploy-flow.md', copyNow.replace('Push, wait for CI, then check deploy-status.json.', 'Push, wait for CI.'));
+  await run(rolf);
+  assert.equal((await entryByName('deploy-flow')).body, 'Push, wait for CI.');
+  rolf.write(AWB, 'deploy-flow.md', rolf.read(AWB, 'deploy-flow.md').replace('Push, wait for CI.', 'Push, wait for CI, then check deploy-status.json.'));
+  await run(rolf);
+  rolf.write(AWB, 'deploy-flow.md', '---\nname: deploy-flow\ndescription: CI first, then the poll timer\n---\n\nPush, wait for CI.\n');
+  rolf.write(AWB, 'old-note.md', oldNoteFile);
+  const restored = await run(rolf);
+  assert.deepEqual([restored.status, restored.ingested, restored.written], ['synced', 0, 2], JSON.stringify(restored));
+  assert.deepEqual((await api('GET', '/review')).body.issues.map((i) => i.name), ['db-login'], 'nobody is asked');
+  assert.equal((await entryByName('deploy-flow')).body, 'Push, wait for CI, then check deploy-status.json.');
+  assert.equal((await entryByName('old-note')).body, oldNote.body);
+  assert.ok(rolf.read(AWB, 'deploy-flow.md').includes('then check deploy-status.json') && rolf.read(AWB, 'old-note.md').includes(`> Written on ${rolfRow.name}`));
   // 색인의 줄, 범위, 이름도 그 자리에서 고칠 수 있다.
   rolf.write(AWB, 'MEMORY.md', rolf.read(AWB, 'MEMORY.md').replace('CI is Node 22, this host 24', 'CI is Node 22; check with 22 before a push'));
   rolf.write(AWB, 'ci-quirk.md', rolf.read(AWB, 'ci-quirk.md').replace('scope: project', 'scope: shared'));
@@ -533,4 +574,25 @@ test('AWB memory copies to hosts, takes in what CLIs write, and asks before over
   assert.equal(synced.results[0].status, 'synced', JSON.stringify(synced));
   assert.ok(rolf.names(AWB).includes('retry-rule.md'));
   assert.ok(!rolf.names(AWB).includes('ship-ready.md'));
+
+  // 쓸 것이 많으면 나눠 보낸다. 중간에 답이 끊겨도 끝난 만큼은 기억하고, 이미 놓인 파일은 다시 쓰지 않는다.
+  const bulk = Array.from({ length: 50 }, (_, i) => `bulk-${i}`);
+  for (const name of bulk) rolf.write('/repo/elsewhere', `${name}.md`, `---\nname: ${name}\ndescription: note ${name}\n---\n\nText of ${name}.\n`);
+  const sentFrom = rolf.log.length;
+  rolf.answers = 1;
+  const cut = await sync.syncHost(account.id, rolf.id);
+  assert.deepEqual([cut.status, cut.ingested, cut.written], ['error', 50, 40], JSON.stringify(cut));
+  const batches = rolf.log.slice(sentFrom).filter((r) => r.op === 'batch');
+  assert.deepEqual(batches.map((r) => [r.ops.length, r.project_dirs]), [[40, ['/repo/elsewhere']], [10, ['/repo/elsewhere']], [1, ['/repo/elsewhere']]]);
+  rolf.answers = Infinity;
+  const retryFrom = rolf.log.length;
+  const caughtUp = await sync.syncHost(account.id, rolf.id);
+  assert.deepEqual([caughtUp.status, caughtUp.ingested, caughtUp.written], ['synced', 0, 0], JSON.stringify(caughtUp));
+  assert.deepEqual(rolf.log.slice(retryFrom).filter((r) => r.op === 'batch'), [], 'what is already in place is not written again');
+  const bulkIndex = rolf.read('/repo/elsewhere', 'MEMORY.md');
+  for (const name of bulk) assert.ok(fmt.parseMemoryFile(rolf.read('/repo/elsewhere', `${name}.md`), `${name}.md`).entryId && bulkIndex.includes(`(${name}.md)`), name);
+  // 답을 받지 못한 사본도 AWB 의 사본이다 — 항목을 지우면 묻지 않고 사라진다.
+  await api('DELETE', `/entries/${(await entryByName('bulk-49')).id}`);
+  await run(rolf);
+  assert.ok(!rolf.names('/repo/elsewhere').includes('bulk-49.md'));
 });
