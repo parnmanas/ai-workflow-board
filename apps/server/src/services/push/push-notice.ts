@@ -85,6 +85,8 @@ const VOICE_TITLES: Record<string, string> = {
   session_turn_finished: '작업이 끝났습니다',
   session_turn_failed: '작업이 실패했습니다',
   session_needs_input: '입력이 필요합니다',
+  session_task_undelivered: '맡긴 작업을 전달하지 못했습니다',
+  session_task_result_missed: '맡긴 작업의 결과를 받지 못했습니다',
   operator_report: '작업 보고',
   operator_reply: '답변',
   project_check: '프로젝트 점검',

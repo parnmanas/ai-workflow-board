@@ -16,6 +16,12 @@ export const SESSION_RESUME_PREFIX = '[AWB 재개]';
 /** 이보다 오래된 끊김은 재개하지 않는다 — 매니저도 같은 한도로 저장본을 버린다(restart-resume.ts). */
 export const INTERRUPTED_SESSION_TTL_MS = 6 * 60 * 60_000;
 
+/**
+ * 끊긴 세션에 줄 서 있던 다음 작업(승인된 제안 · 위임)을 이만큼 붙잡아 둔다. 원래 끊긴 턴이 끝난 뒤에 갈 작업이라, 먼저
+ * 보내면 하던 일은 이어지지 못한다(재개가 `session_busy` 로 거절된다). operator 가 재개하지 않기로 했으면 이 시간 뒤에 간다.
+ */
+export const RESUME_FIRST_MS = 10 * 60_000;
+
 /** 매니저 엔드포인트 → operator 쪽으로 넘기는 프로세스 안 이벤트(SSE 로 나가지 않는다). */
 export const AGENT_MANAGER_RESTART_RESUME_EVENT = 'agent_manager_restart_resume';
 

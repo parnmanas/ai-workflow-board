@@ -3001,6 +3001,7 @@
   "The bundle has no files.": "The bundle has no files.",
   "The credential file must contain a JSON object.": "The credential file must contain a JSON object.",
   "The file you are editing has changes that are not saved on the host.": "The file you are editing has changes that are not saved on the host.",
+  "The host is not connected — this goes to the session once the host is back (AWB waits up to 30 minutes).": "The host is not connected — this goes to the session once the host is back (AWB waits up to 30 minutes).",
   "The host must already be signed in. On a new host, select an AWB credential or add one below.": "The host must already be signed in. On a new host, select an AWB credential or add one below.",
   "The last build attempt failed — try Refresh Graph to retry.": "The last build attempt failed — try Refresh Graph to retry.",
   "The mission is paused here until you answer. It will not time out.": "The mission is paused here until you answer. It will not time out.",

@@ -641,6 +641,8 @@ voice_announcement kind `operator_report`(+ operator 이름) → 토스트 "🎙
 - **조용히 버리지 않는다.** operator 에게 닿지 못하면(호스트 꺼짐) 다음 후보로, 아무도 안 되거나 operator 가 보고 턴을
   실패·10분 무응답하면, 승인·질문 보고가 바쁜 operator 를 2분 넘게 기다리면(요청은 15분이면 취소된다), 나머지는
   20분 넘게 기다리면 — 아래 템플릿 문장으로 직접 알린다. 등록된 operator 가 없으면 예전처럼 직접 알린다.
+  operator 의 호스트가 끊겼어도 마지막 소식이 3분 안이면(`OPERATOR_HOST_RETURN_MS`) 넘기지 않고 줄에 둔다 — 배포로 서버가
+  다시 뜨면 모든 operator 의 호스트가 함께 끊겨 있어, 다음 후보로 넘겨도 아무에게도 닿지 않는다.
 - operator 자신의 턴은 보고하지 않는다. 사용자가 그 operator 화면을 떠나 있을 때 끝난 대화 턴은 operator 의 답 자체를
   들려준다(`operator_reply`). operator 가 사용자의 승인을 기다리면 직접 알린다.
 - **보고 있는 세션도 보고한다**(2026-10-04 사용자 결정) — operator 가 사이트의 흐름을 결과까지 알게. **승인·질문은 보고
@@ -732,6 +734,7 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
 - 저장: `AgentSessionPromptProposal`(`agent_session_prompt_proposals`). 사용자 승인을 기다리는 상태라 메모리가 아니라 DB 에
   둔다 — 메모리였다면 배포(서버 재시작)마다 승인 대기 제안이 조용히 사라진다. status: `pending` → `queued` → `sent` | `failed`,
   또는 `dismissed`(사용자) · `withdrawn`(operator) · `superseded`(같은 operator 가 같은 세션에 새 제안 — 마지막 생각만 남긴다).
+  `queued` 는 대상의 턴이 끝나기를, 또는 끊긴 호스트가 다시 연결되기를 기다린다(아래 "기다리는 작업").
 - MCP(`mcp/tools/operator-tools.ts`, 티어 `full`): `propose_session_prompt` · `send_session_prompt_proposal` ·
   `withdraw_session_prompt_proposal` · `list_session_prompt_proposals`. 서비스는 `voice/operator-proposal.service.ts`.
 - REST(사용자, 권한 `agent_sessions.use` — 보내는 것은 그 세션에 프롬프트를 넣는 일이다): `GET /api/voice/proposals`,
@@ -751,8 +754,8 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
   승인 없이 이어 보낼 수 있지만(자동 전송) 그 고리는 사람의 말 없이 3번에서 멈춘다 — operator 끼리 끝없이 일을 주고받는
   고리는 생기지 않는다.
 - 다른 호스트의 일반 세션에도 제안할 수 있다 — 보고에 적힌 `manager_id`를 그대로 쓰면 된다. 승인되면 그 호스트에
-  프롬프트가 가고(`promptOnBehalf`), 결과는 `delegated`로 제안한 operator 에게 돌아온다(호스트 무관). 대상 호스트가
-  꺼져 있으면 배달이 실패(`failed`)로 남고, 켜진 뒤 Retry로 다시 보낼 수 있다. 회귀:
+  프롬프트가 가고(`promptOnBehalf`), 결과는 `delegated`로 제안한 operator 에게 돌아온다(호스트 무관). 승인할 때 대상 호스트가
+  꺼져 있으면 바로 실패(`failed`)로 남고, 켜진 뒤 Retry로 다시 보낼 수 있다. 회귀:
   `apps/server/test/voice-operator-proposals.test.mjs` "cross-host proposals".
 - 출처 줄 `[AWB 오퍼레이터 작업] <이름> — 사용자 승인` 은 server(`voice/operator-proposal.ts`)·client
   (`sessionTranscript.logic.ts` `OPERATOR_TASK_PREFIX`) 계약이다 — 받는 세션은 누가 시켰고 사람이 승인했다는 것을 알고,
@@ -770,6 +773,65 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
   superseded · 화면 승인 → 턴 끝나면 전송 · 음성 승인 · 거둠/거절), `apps/client/test/session-proposals.test.mjs`(목록 규칙 · 화면별
   필터 · 전사 라벨 · 카드 동작).
 
+#### 기다리는 작업 — 재시작해도 사라지지 않는다 (2026-12-26)
+
+받을 세션이 턴 중이면 승인된 제안과 위임은 `queued` 로 기다린다. 예전에는 기다리는 동안 AWB 서버가 다시 뜨면(배포) 부팅
+점검이 어느 호스트도 붙기 전에 보내려다 "This Runtime Host is not connected right now." 로 실패시키고 끝냈다. 운영 로그에는
+10월 21일부터 12월 26일까지 11번 있었고 모두 서버가 뜬 직후였다. 맡긴 operator 에게는 알리지 않았다. 매니저가 업데이트로
+내려갈 때는 전달 연결이 닫힌 뒤에 보내고 `sent` 로 적었다. 지금은 이렇게 한다(`voice/operator-proposal.service.ts`):
+
+- **호스트가 끊기면 기다린다.** 이미 기다리던 작업은 `queued` 로 두고, 처음 끊긴 시각을 행(`host_missing_since`)에 적는다.
+  화면 카드에는 호스트를 기다린다고 나온다(`waiting_for_host`).
+- **닿을 수 있을 때만 보낸다.** 등록(하트비트)과 전달 연결(SSE)이 모두 있고, 전달 연결이 5초 이어졌을 때다
+  (`AgentSessionsService.hostReachable`). 서버가 다시 뜨면 둘은 따로 붙는데, 요청에는 답이 없어서 등록만 된 매니저에게 보낸
+  프롬프트는 사라져도 보낸 것으로 보인다. 다시 뜬 서버는 세션의 상태를 하트비트에서 읽어(`reportedSession`) 도는 턴에
+  끼어들지 않는다.
+- **취소나 오류로 끝난 턴 뒤에는 5초를 두고 보낸다.** 내려가는 매니저도 도는 턴을 이렇게 끝내는데, 그때 서버는 전달 연결이 닫힌
+  것을 아직 모를 수 있다. 5초 뒤에도 연결이 그대로면 다음 작업을 보낸다(`settleCut`).
+- **30분까지 기다린다**(`HOST_WAIT_MS`). 배포 · 매니저 업데이트 · 재부팅은 몇 분이면 끝난다. 더 길면 장비가 꺼졌거나 잠든
+  것이고, 몇 시간 뒤 상황이 달라졌을 때 갑자기 실행하는 것보다 맡긴 쪽이 알고 다시 정하는 편이 낫다. 배포가 이어져도 처음 끊긴
+  때부터 센다. 서버가 꺼져 있던 시간 때문에 바로 실패하지 않게, 뜬 뒤 2분은 한도가 지났어도 기다린다(`BOOT_GRACE_MS`).
+- **두 번 보내지 않는다.** 보낼 턴의 id 를 먼저 행에 적고(`delivered_turn_id`), 요청을 내보낸 뒤 `sent` 로 바꾼다. 그 사이에
+  서버가 멈췄으면 다시 뜬 서버는 그 행을 다시 보내지 않는다 — 그 턴이 돌고 있으면 `sent` 다. 보이지 않으면 세션을 아직 여는
+  중일 수 있어(매니저는 다 연 세션만 알린다) 3분을 기다린 뒤(`OPENING_MS`) 받았는지 알 수 없다는 이유로 `failed` 다. 넘기는 중인
+  작업은 거둘 수도 없다(`proposal_closed`). 첫 시도가 DB 오류로 멈추면 오류 대신 지금 상태(`queued` · `sent`)로 답한다 — 행이 남아
+  AWB 가 이어서 보내므로, 오류로 답하면 맡긴 쪽이 같은 일을 다시 보낸다.
+- **끝내 못 보내면 맡긴 operator 에게 "전달 못 함" 으로 보고한다**(보고 종류 `undelivered`). 한도를 넘겼을 때, 받았는지 알 수
+  없을 때, 매니저가 세션을 열지 못했을 때다(`prompt_failed` — 그 턴이 시작되지 않았을 때만). 보고에는 이유와 맡긴 글,
+  거두는 도구 호출이 실린다. 화면에 Retry 가 24시간 남아 있으므로, operator 는 다시 맡기기 전에 먼저 거둔다. operator 에게
+  닿지 못하면 사용자에게 직접 알린다. 알릴 것이 남았다는 표시(`notice_due`)를 행에 두므로 그 사이에 서버가 다시 떠도 알린다.
+- **처음 보낼 때 호스트가 꺼져 있으면 기다리지 않는다.** 보낸 쪽이 그 자리에서 보고 있으므로 바로 오류로 답한다.
+- **매니저가 다시 떴으면 끊긴 턴의 재개가 먼저다.** 기다리던 작업은 그 턴이 끝난 뒤에 갈 것이었다. 먼저 보내면 재개가
+  `session_busy` 로 거절된다. 재개되지 않으면 10분 뒤에 보낸다(`RESUME_FIRST_MS`).
+- **먼저 맡긴 것이 먼저 간다.** 같은 세션에 기다리는 작업이 있으면 새로 보낸 작업은 그 뒤에 선다. 한 번에 하나씩, 앞의 턴이 끝나면
+  다음 것이 간다.
+- 회귀: `apps/server/test/voice-operator-restart.test.mjs`(같은 DB 위에 서버를 다시 띄워: 호스트가 없으면 그대로 대기 · 등록만 된
+  호스트에 보내지 않음 · 도는 턴에 끼어들지 않음 · 한 번만 전달 · 앞 서버가 넘기던 작업 · 30분 한도와 보고 · 매니저 재시작 뒤 순서 ·
+  세션을 열지 못한 작업), `voice-operator-reports.test.mjs`(보고 글 · 3분 대기 · 직접 알림), `apps/client/test/session-proposals.test.mjs`(카드).
+
+#### 보낸 작업의 결과 — 재시작해도 맡긴 operator 에게 돌아온다 (2026-12-26)
+
+결과는 그 턴이 끝날 때 작업 보고로 간다. 그런데 매니저는 턴의 끝을 한 번만 알리고(`agent-session-delivery.ts`), 보고의 줄은 서버
+메모리에 있다. 그래서 서버가 꺼져 있는 동안 끝난 턴의 결과와, 바쁜 operator 를 기다리던 결과는 배포 때 사라졌다. 지금은 작업을
+넘길 때 행에 표시(`result_due`)를 켜고, 결과나 끊김 보고가 operator 에게 넘어간 뒤에 지운다. 표시가 남은 채 그 턴이 더는 돌지
+않으면 **"결과 못 받음"**(보고 종류 `result_missed`)으로 알린다.
+
+- 30초 점검 두 번에 걸쳐 정한다(`RESULT_GRACE_MS`) — 막 끝난 턴의 소식이 오는 중일 수 있다. 호스트가 이어져 있고, 매니저가 알려
+  온 그 세션이 한가하거나 다른 턴을 돌고 있을 때만이다(`sessionAtRest`). 호스트가 끊겨 있으면 그 턴이 아직 돌 수 있어 기다린다.
+  넘긴 지 3분(앞 서버가 넘긴 것은 서버가 뜬 지 3분) 안이고 시작 소식이 없으면 세션을 여는 중으로 본다(`OPENING_MS`).
+- AWB 가 답을 대신 찾아 싣지는 않는다. 그 세션이 그 사이에 다른 턴을 돌았을 수 있어서다. 보고에는 맡긴 글과 세션 참조, 먼저
+  `get_session_messages` 로 읽어 보라는 안내가 실린다. 읽어 보지 않고 다시 맡기면 끝난 일을 두 번 하게 된다.
+- 사용자가 멈춘 턴은 알리지 않는다(멈춘 사람이 안다). 멈춘 지 5초 뒤에도 매니저가 이어져 있으면 표시를 지운다 — 내려가는 매니저가
+  끊은 턴도 똑같이 `cancelled` 로 끝난다. 진행이 없어 매니저가 멈춘 턴(`turn_stalled`)도 그렇게 끝나지만 아무도 모르므로 알린다.
+  7일이 지난 것은 찾지 않는다.
+- 매니저 재시작에 끊긴 작업은 그 호스트의 operator 가 이을 차례이므로 기다린다. 10분 안에 이어지지 않으면 맡긴 operator 에게
+  알린다(아래 "재시작으로 끊긴 작업").
+- 알려진 한계: 세션을 닫는 기능(`session/close`)이 없는 어댑터(Hermes)는 매니저가 내려갈 때 도는 턴이 오류로 끝난다. 맡긴 operator
+  는 "오류" 보고를 받고, 그 턴이 이어져도 결과는 그 호스트의 operator 에게만 간다. 매니저 쪽을 고쳐야 한다.
+- 회귀: `voice-operator-restart.test.mjs`(꺼진 동안 끝난 턴 · 줄 서 있던 결과 · 다른 턴으로 넘어간 세션 · 아직 돌거나 여는 중인 턴 ·
+  한 번만 · 사용자가 멈춘 턴 · 매니저가 멈춘 턴 · 매니저가 죽은 경우), `voice-operator-reports.test.mjs`(보고 글 · 늦게 온 진짜 결과 ·
+  기다리는 승인 요청을 밀어내지 않음).
+
 #### 직접 위임 — 사용자가 시킨 일은 바로 보낸다 (2026-12-10)
 
 사용자가 operator 에게 "그 세션에 테스트 돌리라고 해" 라고 했는데 제안을 만들고 다시 승인받게 하면 같은 말을 두 번 하게
@@ -781,7 +843,8 @@ queued → 대상이 한가하면 바로, 턴 중이면 그 턴이 끝날 때 pr
   `operator_requires_proposal` 로 거절한다 — 그때는 제안을 남긴다.
 - 전달은 제안과 **같은 길**이다(`OperatorProposalService.sendDirect` → `deliver`). `AgentSessionPromptProposal` 행을
   `queued` · `origin: 'user'` · `decided_via: 'direct'` 로 만들어 곧바로 보낸다: 받는 세션이 한가하면 그 자리에서(`submitted`),
-  턴 중이면 그 턴이 끝날 때(`queued`). 꺼져 있던 세션은 먼저 연다. 곧바로 실패하면 행을 거두고 오류를 돌려준다.
+  턴 중이면 그 턴이 끝날 때(`queued`, 위 "기다리는 작업"). 꺼져 있던 세션은 먼저 연다. 곧바로 실패하면 행을 거두고 오류를
+  돌려준다.
 - 받는 세션의 프롬프트 첫 줄은 `[AWB 오퍼레이터 작업] <이름> — 사용자 요청` 이다(승인된 제안은 `— 사용자 승인`). 화면은
   "🧭 <이름> 위임 · 사용자 요청" 으로 그린다.
 - **결과는 맡긴 operator 에게 돌아온다.** 같은 행의 `delivered_turn_id` 로 제안과 똑같이 `delegated` 가 붙어, 그 턴의 완료 ·
@@ -902,12 +965,18 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 - 보고는 음성 지원 스위치와 무관하게 간다 — 결과 알림이 아니라 operator 가 할 일이다. operator 가 없으면 보고하지 않는다(세션
   전사에 "Agent process stopped (self_update_restart)" 가 남는다). operator 에게 닿지 못하면 평소처럼 직접 알림으로 되돌리고,
   템플릿에 "끊김" 이 없어 "턴 실패" 문장을 쓴다.
-- 끊김 기록은 메모리에만 있다 — 그 사이 서버가 다시 뜨면(배포) 아직 잇지 않은 세션은 사용자가 직접 이어야 한다.
+- 끊김 기록은 메모리에만 있다 — 그 사이 서버가 다시 뜨면(배포) 아직 잇지 않은 세션은 사용자가 직접 이어야 한다. operator 가
+  맡긴 작업이었으면 맡긴 operator 에게 "결과 못 받음" 으로 알린다(위 "보낸 작업의 결과").
+- **끊긴 턴이 operator 가 맡긴 작업이었으면 이어진 턴도 같은 작업이다**(2026-12-26). 잇는 것은 위 규칙대로 그 호스트의 operator
+  이고, 결과는 맡긴 operator 에게 `delegated` 로 돌아간다. 받은 세션이 operator 여도 그 턴은 작업 턴으로 표시돼 승인 권한이 생기지
+  않는다. 맡긴 operator 가 그 호스트에 있으면 끊김 보고를 그 operator 가 받고 "네가 시킨 작업" 이 붙는다.
+- 끊긴 세션에 줄 서 있던 작업은 재개를 기다린다(최대 10분, 위 "기다리는 작업").
 - 재개 프롬프트 첫머리 `[AWB 재개]` 는 server(`voice/interrupted-sessions.ts` `SESSION_RESUME_PREFIX`)·client
   (`sessionTranscript.logic.ts`) 계약이다 — 화면은 사용자 말풍선이 아니라 "🔄 재시작으로 끊긴 턴 이어서 · AWB" 로 그린다.
 - 회귀: `apps/server/test/manager-restart-resume.test.mjs`(티켓 재전송 범위 · 보고 문장 · 재개 문구·계정·사용자 · 거절 조건 ·
-  한 번만 · resume-triggers), `apps/agent-manager/test/restart-resume.test.mjs`(저장·합치기·만료·전달 결과별 처리 · 끊긴 작업의
-  범위), `apps/client/test/agent-session-transcript.test.mjs`·`session-interactive-ui.test.mjs`(전사 표시).
+  한 번만 · resume-triggers), `voice-operator-restart.test.mjs`(맡긴 작업이 끊겼을 때),
+  `apps/agent-manager/test/restart-resume.test.mjs`(저장·합치기·만료·전달 결과별 처리 · 끊긴 작업의 범위),
+  `apps/client/test/agent-session-transcript.test.mjs`·`session-interactive-ui.test.mjs`(전사 표시).
 
 ### 출처 이벤트 (기본값)
 

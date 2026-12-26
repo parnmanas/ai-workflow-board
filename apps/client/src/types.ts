@@ -3418,7 +3418,7 @@ export interface VoiceConfigView {
 
 /**
  * operator 의 작업 제안(docs/voice-operator.md "작업 제안") — 서버 `SessionProposalView` 와 같은 모양.
- * status: pending(승인 대기) · queued(승인됨, 대상의 턴이 끝나면 보낸다) · sent · failed · dismissed · withdrawn · superseded.
+ * status: pending(승인 대기) · queued(승인됨, 대상의 턴이 끝나거나 호스트가 다시 연결되면 보낸다) · sent · failed · dismissed · withdrawn · superseded.
  */
 export interface SessionProposal {
   id: string;
@@ -3433,6 +3433,8 @@ export interface SessionProposal {
   error: string | null;
   decided_via: string | null;
   delivered_turn_id: string | null;
+  /** `queued` 인데 대상의 턴이 아니라 끊긴 호스트를 기다린다 — 다시 연결되면 보낸다. */
+  waiting_for_host: boolean;
   created_at: string;
   decided_at: string | null;
 }
@@ -3440,7 +3442,7 @@ export interface SessionProposal {
 export interface SessionProposalEvent {
   event_type: 'agent_session_proposal';
   proposal: SessionProposal;
-  /** proposed · approved · sent · failed · dismissed · withdrawn · superseded */
+  /** proposed · approved · sent · failed · dismissed · withdrawn · superseded · waiting_host · host_back */
   reason: string;
 }
 

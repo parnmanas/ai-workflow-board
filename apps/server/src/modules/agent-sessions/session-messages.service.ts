@@ -214,7 +214,7 @@ export class SessionMessagesService {
           from, to, via, status: sent.status, turn_id: sent.delivered_turn_id, opened, ...(autoSend ? { chain_depth: depth } : {}),
         });
         const returns = 'When that turn finishes, fails or waits for a decision, AWB reports it back to you as a work report.';
-        const queued = 'The session is in a turn — AWB sends this as soon as that turn ends, then reports the result back to you as a work report. Withdraw it with withdraw_session_prompt_proposal(delegation_id).';
+        const queued = 'The session is in a turn, or work sent to it earlier is still waiting — AWB sends this as soon as its turn comes, then reports the result back to you as a work report. If it cannot be delivered after all (the session\'s host stays away), that comes back as a work report too. Withdraw it with withdraw_session_prompt_proposal(delegation_id).';
         return {
           status: sent.status === 'sent' ? 'submitted' : sent.status,
           from, to,

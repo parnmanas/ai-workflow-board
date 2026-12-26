@@ -1247,7 +1247,8 @@ export interface VoiceAnnouncementPayload {
 
 /**
  * UI 전용(승인할 사용자만). operator 가 다른 세션에 시키자고 남긴 제안이 생기거나(proposed) 정해졌다
- * (approved · sent · failed · dismissed · withdrawn · superseded). `proposal` 은 `SessionProposalView`
+ * (approved · sent · failed · dismissed · withdrawn · superseded), 또는 기다리는 이유가 바뀌었다(waiting_host: 대상
+ * 호스트가 끊겼다 · host_back: 다시 연결됐다). `proposal` 은 `SessionProposalView`
  * (`modules/voice/operator-proposal.ts`). agent-manager 는 구독하지 않는다.
  */
 export interface AgentSessionProposalPayload {

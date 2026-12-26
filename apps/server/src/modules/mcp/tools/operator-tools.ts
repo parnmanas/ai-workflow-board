@@ -18,7 +18,7 @@
  *   - propose_session_prompt:          대상 세션에 보낼 프롬프트를 제안한다(어느 턴에서든). 사용자가 승인해야 간다.
  *   - send_session_prompt_proposal:    사용자가 말로 승인한 제안을 보낸다 — 사용자가 시작한 턴에서만.
  *   - withdraw_session_prompt_proposal: 자기 제안(· 아직 나가지 않은 위임)을 거둔다.
- *   - list_session_prompt_proposals:   자기 제안과 보낸 위임의 상태(승인 대기 · 보낼 차례 · 보냄 · 거절 …)와 어떻게 보냈는지(decided_via).
+ *   - list_session_prompt_proposals:   자기 제안과 보낸 위임의 상태(승인 대기 · 보낼 차례 · 보냄 · 거절 · 전달 못 함 …)와 어떻게 보냈는지(decided_via).
  * 조건과 이유는 `voice/operator-proposal.service.ts`.
  *
  * 재시작으로 끊긴 작업(docs/voice-operator.md "재시작으로 끊긴 작업") — 제안의 유일한 예외:
@@ -162,7 +162,9 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
   server.tool(
     'withdraw_session_prompt_proposal',
     `${WHO} Withdraws one of your own proposals that has not been sent yet (waiting for approval, or approved and ` +
-    'waiting for the session to finish its turn) — also a send_session_message of yours still waiting for a busy session (its delegation_id).',
+    'waiting for the session to finish its turn or for its host to reconnect) — also a send_session_message of yours still ' +
+    'waiting (its delegation_id). Also takes back one that failed ("not delivered" in a work report): do that before you ' +
+    'send the same work again, because the user can still press Retry on it. If this is refused, it has gone out.',
     { proposal_id: z.string().describe('The proposal id') },
     async ({ proposal_id }, extra) => {
       if (!operatorProposalService) return unavailable();
@@ -217,8 +219,9 @@ export function registerOperatorTools(server: McpServer, ctx: ToolContext): void
   server.tool(
     'list_session_prompt_proposals',
     `${WHO} Lists your own proposals that are still open (pending = waiting for the user, queued = approved and ` +
-    'waiting for the session to finish its turn) and those decided in the last two hours (sent, dismissed by the user, ' +
-    'withdrawn, replaced, failed). Includes the work you sent straight away with send_session_message: decided_via ' +
+    'waiting for the session to finish its turn, or with waiting_for_host true for its host to reconnect — up to 30 ' +
+    'minutes), those that failed in the last 24 hours (error says why) and those decided in the last two hours (sent, ' +
+    'dismissed by the user, withdrawn, replaced). Includes the work you sent straight away with send_session_message: decided_via ' +
     '"direct" = the user asked for it in that turn, "auto" = you sent it on your own in a turn the user did not start ' +
     '(no-approval permission mode; these stay listed for 24 hours so the user can review what went out without them). ' +
     'This tool only reads them.',

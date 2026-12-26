@@ -37,7 +37,7 @@ const operator = (id, managerId, over = {}) => ({
   account_id: 'ws-1', last_conversation_at: '', created_at: '', created_by: 'u1', updated_at: '', ...over,
 });
 
-function setup(operators, { prompt, proposals = [] } = {}) {
+function setup(operators, { prompt, proposals = [], hosts = {} } = {}) {
   const settings = {
     'voice.tts.provider': 'openai',
     'voice.openai.api_key': 'sk-test',
@@ -46,7 +46,7 @@ function setup(operators, { prompt, proposals = [] } = {}) {
   const rows = Object.entries(settings).map(([key, value]) => ({ key, value: key.endsWith('.api_key') ? encrypt(value) : value }));
   const stored = new Map([[OPERATORS_SETTING_KEY, { key: OPERATORS_SETTING_KEY, value: JSON.stringify(operators) }]]);
   const repos = {
-    RuntimeHost: { findOneBy: async ({ id }) => ({ id, account_id: 'ws-1', is_active: 1 }) },
+    RuntimeHost: { findOneBy: async ({ id }) => ({ id, account_id: 'ws-1', is_active: 1, ...hosts[id] }) },
     Account: { findOneBy: async ({ id }) => ({ id, owner_user_id: 'u1' }) },
     SystemSetting: {
       find: async () => rows,
@@ -322,6 +322,121 @@ test('an unreachable operator passes the report on; with no one left it is annou
   assert.equal(heard.length, 2, 'nobody to report to — said directly instead of dropped');
   assert.equal(heard[1].kind, 'session_turn_failed');
   assert.equal(heard[1].text, "rolf의 Codex 세션 '배포 정리'에서 오류가 났어요.");
+});
+
+test('a report waits while the operator\'s host is reconnecting, and moves on when it stays away', async (t) => {
+  // 배포로 서버가 다시 뜨면 모든 operator 의 호스트가 잠시 끊긴다 — 그때 다음 후보로 넘기면 아무에게도 닿지 않는다.
+  const jarvis = operator('jarvis', 'host-rolf');
+  let offline = true;
+  const hosts = { 'host-rolf': { last_seen_at: new Date(Date.now() - 20_000) } };
+  const { heard, prompts, reports, teardown } = setup([jarvis], {
+    hosts,
+    prompt: async () => { if (offline) throw Object.assign(new Error('This Runtime Host is not connected right now.'), { code: 'host_offline' }); },
+  });
+  t.after(teardown);
+  finishTurn(session('host-rolf', 's1'), 't1', '끝났어요.');
+  await flush();
+  assert.deepEqual([prompts.length, heard.length], [0, 0], 'it was here a moment ago — the report waits');
+  offline = false;
+  await reports.sweep();
+  assert.equal(prompts.length, 1, 'delivered once the host is back');
+  finishTurn(opSession(jarvis), prompts[0].turn_id, '롤프 세션이 끝났어요.');
+  await flush();
+  assert.equal(heard.length, 1);
+
+  offline = true;
+  finishTurn(session('host-rolf', 's2'), 't2', '이것도 끝났어요.');
+  await flush();
+  hosts['host-rolf'].last_seen_at = new Date(Date.now() - 4 * 60_000);
+  await reports.sweep();
+  assert.equal(heard.length, 2, 'no word for minutes — the user hears it directly');
+  assert.equal(heard[1].kind, 'session_turn_finished');
+});
+
+test('a task that could not be delivered is told to the operator that sent it, else to the user directly', async (t) => {
+  const jarvis = operator('jarvis', 'host-rolf');
+  const friday = operator('friday', 'host-ragnar', { last_conversation_at: new Date().toISOString() });
+  const { heard, prompts, reports, teardown } = setup([jarvis, friday]);
+  t.after(teardown);
+  const undelivered = {
+    kind: 'undelivered', user_id: 'u1', detail: 'The Runtime Host did not reconnect within 30 minutes.', duration_ms: null, at: Date.now(),
+    session: { manager_id: 'host-ralf', manager_name: 'ralf', cli: 'codex', cli_label: 'Codex', session_id: 's9', title: '라이트', cwd: '' },
+    delegated: { proposal_id: 'p9', operator_id: 'jarvis', operator_name: 'jarvis', task: '라이트를 구워 줘', direct: true },
+  };
+  const handedOver = [];
+  reports.onHandedOver((batch) => handedOver.push(...batch.map((r) => r.delegated?.proposal_id)));
+  await reports.submitOrAnnounce(undelivered);
+  assert.deepEqual(prompts.map((p) => p.sessionId), ['op-jarvis'], 'to the operator that sent it, not the one talked to last');
+  assert.deepEqual(handedOver, ['p9'], 'the sender learns that it was passed on');
+  for (const [lang, parts] of [
+    ['ko', ['1. 전달 못 함 — ralf / Codex', '전달하지 못한 이유', '네가 시킨 작업(jarvis, 사용자 요청): "라이트를 구워 줘"', '거두기: withdraw_session_prompt_proposal(proposal_id="p9")', '거두기가 거절되면 이미 나간 것이니 다시 보내지 마세요']],
+    ['en', ['1. not delivered — ralf / Codex', 'Why it was not delivered', 'Withdraw with: withdraw_session_prompt_proposal(proposal_id="p9")', 'if withdrawing is refused it already went out, so do not send it again']],
+  ]) {
+    const text = composeReportPrompt([undelivered], lang);
+    for (const part of [...parts, undelivered.detail]) assert.ok(text.includes(part), `${lang}: ${part}\n${text}`);
+    assert.ok(!text.includes(lang === 'ko' ? '표시가 붙은 건은 네가 다른 세션에 보낸 작업' : 'are results of work you sent'), 'there is no result to summarise');
+  }
+
+  // 줄 서 있는 동안 그 세션의 다른 소식이 이것을 대신하지 않고, 이것도 세션의 소식을 대신하지 않는다.
+  const news = { ...undelivered, kind: 'finished', delegated: undefined };
+  assert.deepEqual(mergeReport(mergeReport([undelivered], news), { ...undelivered, delegated: { ...undelivered.delegated, proposal_id: 'p10' } }).map((r) => r.kind), ['undelivered', 'finished', 'undelivered']);
+
+  // 다시 보냈거나 거둔 작업의 소식은 줄에서 뺀다(jarvis 는 아직 첫 보고 턴을 돌고 있다).
+  await reports.submitOrAnnounce({ ...undelivered, delegated: { ...undelivered.delegated, proposal_id: 'p10' } });
+  reports.dropTaskNotice('p10');
+  finishTurn(opSession(jarvis), prompts[0].turn_id, '랄프가 꺼져 있어 라이트 작업을 맡기지 못했어요.');
+  await flush();
+  assert.equal(prompts.length, 1);
+  assert.equal(heard.at(-1).kind, 'operator_report');
+
+  // operator 에게 닿지 못하면 사용자에게 직접.
+  const { heard: direct, reports: alone, teardown: off } = setup([]);
+  t.after(off);
+  await alone.submitOrAnnounce(undelivered);
+  await flush();
+  assert.deepEqual([direct.at(-1).kind, direct.at(-1).text], ['session_task_undelivered', "ralf의 Codex 세션 '라이트'에 맡긴 작업을 전달하지 못했어요."]);
+});
+
+test('a lost result says so and points at the session instead of asking for the work again', async (t) => {
+  const missed = {
+    kind: 'result_missed', user_id: 'u1', detail: '', duration_ms: null, at: Date.now(),
+    session: { manager_id: 'host-ralf', manager_name: 'ralf', cli: 'codex', cli_label: 'Codex', session_id: 's9', title: '라이트', cwd: '' },
+    delegated: { proposal_id: 'p9', operator_id: 'jarvis', operator_name: 'jarvis', task: '라이트를 구워 줘', direct: true },
+  };
+  for (const [lang, parts, summarise] of [
+    ['ko', ['1. 결과 못 받음 — ralf / Codex', '네가 시킨 작업(jarvis, 사용자 요청): "라이트를 구워 줘"', 'get_session_messages', '읽어 보지 않고 같은 일을 다시 보내지 마세요'], '표시가 붙은 건은 네가 다른 세션에 보낸 작업'],
+    ['en', ['1. result not received — ralf / Codex', 'Your task (jarvis, user-requested): "라이트를 구워 줘"', 'get_session_messages', 'Do not send the same work again without reading it'], 'are results of work you sent'],
+  ]) {
+    const text = composeReportPrompt([missed], lang);
+    for (const part of [...parts, 'manager_id="host-ralf", cli="codex", session_id="s9"']) assert.ok(text.includes(part), `${lang}: ${part}\n${text}`);
+    assert.ok(!text.includes(summarise), 'there is no result to summarise');
+  }
+
+  // 그 세션의 다른 소식이 이것을 대신하지 않는다. 늦게라도 온 진짜 결과는 대신한다.
+  const other = { ...missed, kind: 'finished', delegated: undefined, detail: '다른 일이 끝났어요.' };
+  const late = { ...missed, kind: 'finished', detail: '라이트를 구웠어요.' };
+  assert.deepEqual(mergeReport([missed], other).map((r) => r.kind), ['result_missed', 'finished']);
+  assert.deepEqual(mergeReport([missed], late).map((r) => r.detail), ['라이트를 구웠어요.']);
+  // 이것도 그 세션의 다른 소식을 밀어내지 않는다 — 기다리는 승인 요청이 줄에서 사라지면 operator 가 못 듣는다.
+  const waiting = { ...other, kind: 'needs_permission', detail: '' };
+  assert.deepEqual(mergeReport([waiting, other], missed).map((r) => r.kind), ['needs_permission', 'finished', 'result_missed']);
+  assert.deepEqual(mergeReport([{ ...missed, kind: 'needs_permission' }], missed).map((r) => r.kind), ['result_missed'], 'the same task is told once');
+
+  // 줄에 있는지는 끝을 알리는 보고만 센다 — 승인을 기다린다는 보고는 끝이 아니다.
+  const busy = setup([operator('jarvis', 'host-rolf')], { prompt: async () => { throw Object.assign(new Error('busy'), { code: 'session_busy' }); } });
+  t.after(busy.teardown);
+  await busy.reports.submitOrAnnounce({ ...missed, kind: 'needs_permission' });
+  assert.equal(busy.reports.holdsOutcome('p9'), false);
+  await busy.reports.submitOrAnnounce(missed);
+  assert.equal(busy.reports.holdsOutcome('p9'), true);
+  busy.reports.dropTaskNotice('p9'); // 그 일이 다시 이어졌다
+  assert.equal(busy.reports.holdsOutcome('p9'), false);
+
+  const { heard, reports, teardown } = setup([]);
+  t.after(teardown);
+  await reports.submitOrAnnounce(missed);
+  await flush();
+  assert.deepEqual([heard.at(-1).kind, heard.at(-1).text], ['session_task_result_missed', "ralf의 Codex 세션 '라이트'에 맡긴 작업의 결과를 받지 못했어요. 세션에서 확인해 주세요."]);
 });
 
 test('an operator that fails its report turn hands the news back as direct announcements', async (t) => {

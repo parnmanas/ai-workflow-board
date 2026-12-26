@@ -9,6 +9,7 @@ import { hasUnattendedModes, sessionAutonomy, unattendedSessionMode, type Sessio
 import { cachedOperators, touchOperatorConversation, type OperatorEntry } from './operator-config';
 import {
   MAX_REPORTS_PER_PROMPT,
+  TASK_OUTCOME_KINDS,
   composeReportPrompt,
   isUrgentReport,
   mergeReport,
@@ -25,6 +26,11 @@ export const REPORT_TURN_TIMEOUT_MS = 10 * 60_000;
 export const URGENT_REPORT_WAIT_MS = 2 * 60_000;
 /** 그 밖의 보고를 기다리는 한도. */
 export const REPORT_WAIT_MS = 20 * 60_000;
+/**
+ * operator 의 호스트가 연결돼 있지 않아도 마지막 소식이 이보다 최근이면 곧 돌아온다고 보고 보고를 들고 있는다. 배포로 서버가
+ * 다시 뜨거나 매니저가 업데이트되는 동안이 그렇다 — 그때는 다른 operator 들도 모두 끊겨 있어, 돌려보내면 아무에게도 닿지 않는다.
+ */
+export const OPERATOR_HOST_RETURN_MS = 3 * 60_000;
 /** operator 작업 턴 표시의 보관 한도 — 끝남 표시를 놓쳐도 여기까지만 기억한다. */
 const OPERATOR_TASK_TURN_TTL_MS = 24 * 60 * 60_000;
 const SWEEP_MS = 30_000;
@@ -32,7 +38,7 @@ const SWEEP_MS = 30_000;
 /** 대신 보내는 프롬프트 — 테스트가 가짜를 끼운다. */
 export type OperatorPrompter = Pick<AgentSessionsService, 'promptOnBehalf'>;
 /** 세션의 라이브 상태를 읽는 부분 — 테스트의 가짜 prompter 에는 없을 수 있다(그때는 "모른다"). */
-type SessionStateReader = Partial<Pick<AgentSessionsService, 'liveSnapshot' | 'messageChainDepth' | 'learnLiveMode'>>;
+type SessionStateReader = Partial<Pick<AgentSessionsService, 'liveSnapshot' | 'messageChainDepth' | 'learnLiveMode' | 'hostReachable'>>;
 /** 지금 도는 operator 턴의 종류(`AgentSessionPromptProposal.origin` 과 같은 값). */
 export type OperatorTurnKind = 'user' | 'report' | 'host_check' | 'task' | 'unknown';
 
@@ -58,6 +64,7 @@ export interface OperatorSummary {
 
 type SummaryListener = (summary: OperatorSummary) => void;
 type UndeliverableListener = (reports: SessionReport[], reason: string) => void;
+type HandedOverListener = (reports: SessionReport[]) => void;
 
 /**
  * 작업 보고의 배달(docs/voice-operator.md "작업 보고"). 보고를 operator 별로 줄 세우고, operator 가 한가할
@@ -84,6 +91,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
   #operatorTaskTurns = new Map<string, number>();
   #summaryListeners: SummaryListener[] = [];
   #undeliverableListeners: UndeliverableListener[] = [];
+  #handedOverListeners: HandedOverListener[] = [];
   #timer: NodeJS.Timeout | null = null;
   /** 테스트가 가짜를 끼운다. */
   prompter: OperatorPrompter;
@@ -114,6 +122,24 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
 
   onUndeliverable(listener: UndeliverableListener): void {
     this.#undeliverableListeners.push(listener);
+  }
+
+  /**
+   * 보고가 이 서비스의 손을 떠났다 — operator 의 턴으로 나갔거나 직접 알리도록 넘겨졌다. 줄 선 보고는 메모리에만 있으므로,
+   * 서버가 다시 떠도 잃으면 안 되는 보고를 낸 쪽은 이때까지 자기 기록을 남겨 둔다(`OperatorProposalService`).
+   */
+  onHandedOver(listener: HandedOverListener): void {
+    this.#handedOverListeners.push(listener);
+  }
+
+  /** 이 보고들은 여기서 끝났다 — 줄 세우지 않고 직접 알린 쪽도 부른다. */
+  handedOver(reports: SessionReport[]): void {
+    for (const listener of this.#handedOverListeners) listener(reports);
+  }
+
+  /** 이 작업이 어떻게 됐는지 알리는 보고가 아직 줄 서 있는가. */
+  holdsOutcome(proposalId: string): boolean {
+    return [...this.#queues.values()].some((queue) => queue.some((r) => r.delegated?.proposal_id === proposalId && TASK_OUTCOME_KINDS.has(r.kind)));
   }
 
   /** 이 턴은 AWB 가 보낸 보고였나(대화가 아니다). */
@@ -240,9 +266,15 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     return this.enqueue({ ...report, tried: [] });
   }
 
-  /** 줄 세우지 못한 보고를 버리지 않고 직접 알리도록 넘긴다 — 세션의 소식이 아닌 보고(프로젝트 점검)가 쓴다. */
+  /** 줄 세우지 못한 보고를 버리지 않고 직접 알리도록 넘긴다 — 세션의 소식이 아닌 보고(프로젝트 점검 · 전달 못 함)가 쓴다. */
   async submitOrAnnounce(report: SessionReport): Promise<void> {
     if (!(await this.submit(report))) this.undeliverable([report], 'no operator could take the report');
+  }
+
+  /** 아직 줄 서 있는 "전달 못 함" · "결과 못 받음" 을 뺀다 — 그 작업을 다시 보냈거나 거뒀거나 이어졌다. */
+  dropTaskNotice(proposalId: string): void {
+    const stale = (r: SessionReport) => (r.kind === 'undelivered' || r.kind === 'result_missed') && r.delegated?.proposal_id === proposalId;
+    for (const [operatorId, queue] of this.#queues) this.#queues.set(operatorId, queue.filter((r) => !stale(r)));
   }
 
   private async enqueue(report: QueuedReport): Promise<boolean> {
@@ -293,11 +325,16 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
       const chainDepth = Math.max(0, ...batch.map((r) => r.chain_depth ?? 0));
       const taken = () => this.#queues.set(operatorId, (this.#queues.get(operatorId) ?? []).filter((r) => !batch.includes(r)));
       try {
+        // 등록만 되고 전달 연결이 아직 없는 호스트에 보내면 보고가 그냥 사라진다.
+        if (this.#sessions.hostReachable?.(operator.manager_id) === false) {
+          throw Object.assign(new Error('This Runtime Host is not connected right now.'), { code: 'host_offline' });
+        }
         const { turn_id } = await this.prompter.promptOnBehalf(
           await this.accountFor(operator), userId, operator.manager_id, operator.cli, operator.session_id, text,
           ...(chainDepth ? [{ messageChainDepth: chainDepth }] : []),
         );
         taken();
+        this.handedOver(batch);
         this.#reportTurns.add(turn_id);
         this.#inflight.set(operatorId, { turnId: turn_id, reports: batch, userId, sentAt: Date.now() });
         // 이 경로가 실제로 돌았는지 운영에서 볼 수 있게 — 보고는 화면 밖에서 일어난다.
@@ -311,6 +348,10 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
           this.logService.debug('Voice', `operator "${operator.name}" is busy — ${queue.length} report(s) wait`);
           return;
         }
+        if (err?.code === 'host_offline' && await this.hostReturning(operator.manager_id)) {
+          this.logService.info('Voice', `the host of operator "${operator.name}" is reconnecting — ${queue.length} report(s) wait`);
+          return; // 다음 점검(sweep) 때 다시 보낸다
+        }
         taken();
         this.logService.warn('Voice', `report to operator "${operator.name}" not delivered: ${err?.message ?? err}`);
         await this.reroute(batch, operatorId, String(err?.message || err));
@@ -318,6 +359,13 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.#flushing.delete(operatorId);
     }
+  }
+
+  /** 지금은 끊겼지만 방금까지 소식을 보내던 호스트인가(`OPERATOR_HOST_RETURN_MS`). */
+  private async hostReturning(managerId: string): Promise<boolean> {
+    const host: any = await this.dataSource.getRepository('RuntimeHost').findOneBy({ id: managerId }).catch(() => null);
+    const seenAt = host?.last_seen_at ? new Date(host.last_seen_at).getTime() : NaN;
+    return Number.isFinite(seenAt) && Date.now() - seenAt < OPERATOR_HOST_RETURN_MS;
   }
 
   /** 닿지 못한 operator 를 빼고 다음 후보로. 후보가 없으면 직접 알리도록 넘긴다. */
@@ -365,6 +413,7 @@ export class OperatorReportService implements OnModuleInit, OnModuleDestroy {
   private undeliverable(reports: SessionReport[], reason: string): void {
     if (!reports.length) return;
     for (const listener of this.#undeliverableListeners) listener(reports, reason);
+    this.handedOver(reports);
   }
 
   /**

@@ -12,6 +12,9 @@ export type AnnouncementKind =
   | 'session_turn_finished'
   | 'session_turn_failed'
   | 'session_needs_input'
+  /** operator 가 맡긴 작업이 그 세션에 전달되지 못했다 · 그 결과를 AWB 가 받지 못했다 — operator 에게도 닿지 못했을 때만 직접 나간다. */
+  | 'session_task_undelivered'
+  | 'session_task_result_missed'
   | 'mission_completed'
   | 'mission_failed'
   | 'mission_cancelled'
@@ -57,11 +60,15 @@ export function sessionAnnouncementText(
     const subject = `${input.hostName}의 ${input.cliLabel} 세션${title ? ` '${title}'` : ''}`;
     if (kind === 'session_turn_finished') return `${subject} 작업이 끝났어요.${detail(input.answer)}`;
     if (kind === 'session_turn_failed') return `${subject}에서 오류가 났어요.`;
+    if (kind === 'session_task_undelivered') return `${subject}에 맡긴 작업을 전달하지 못했어요.`;
+    if (kind === 'session_task_result_missed') return `${subject}에 맡긴 작업의 결과를 받지 못했어요. 세션에서 확인해 주세요.`;
     return `${subject}에서 확인을 기다리고 있어요.`;
   }
   const subject = `The ${input.cliLabel} session${title ? ` "${title}"` : ''} on ${input.hostName}`;
   if (kind === 'session_turn_finished') return `${subject} finished.${detail(input.answer)}`;
   if (kind === 'session_turn_failed') return `${subject} hit an error.`;
+  if (kind === 'session_task_undelivered') return `${subject} did not get the work it was given.`;
+  if (kind === 'session_task_result_missed') return `${subject} is no longer working on its task, but AWB did not get the result. Check the session.`;
   return `${subject} is waiting for you.`;
 }
 

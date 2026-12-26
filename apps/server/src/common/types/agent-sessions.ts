@@ -292,6 +292,8 @@ export interface SessionProposalView {
   error: string | null;
   decided_via: string | null;
   delivered_turn_id: string | null;
+  /** `queued` 인데 대상의 턴이 아니라 끊긴 호스트를 기다린다 — 다시 연결되면 보낸다. */
+  waiting_for_host: boolean;
   created_at: string;
   decided_at: string | null;
 }

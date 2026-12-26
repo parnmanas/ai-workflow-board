@@ -32,7 +32,7 @@ import { OperatorReportService, type OperatorSummary } from './operator-report.s
 import { SPOKEN_SUMMARY_CHARS, toSpokenSummary } from './speakable';
 import { VoicePresenceService } from './voice-presence.service';
 import { VoiceSupportService } from './voice-support.service';
-import { operatorTaskSource } from './operator-proposal';
+import { delegationOf } from './operator-proposal';
 
 /**
  * 작업 알림(docs/voice-operator.md) — 작업 보고는 알림음, 사용자 대화 답변은 TTS.
@@ -81,6 +81,8 @@ const DIRECT_KIND: Record<Exclude<SessionReportKind, 'project_check'>, Extract<A
   needs_input: 'session_needs_input',
   // operator 에게 닿지 못한 재시작 보고 — 템플릿에 "끊김" 이 없어 가장 가까운 "턴 실패" 로 알린다.
   interrupted: 'session_turn_failed',
+  undelivered: 'session_task_undelivered',
+  result_missed: 'session_task_result_missed',
 };
 
 /** 매니저가 중계한 요청 행 → 보고에 실을 요청(답을 전하는 데 필요한 id · 선택지 · 칸). */
@@ -258,8 +260,8 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
             const extra = { ...(viewing() ? { viewed: true } : {}), delegated: sentTask.delegated, ...chainOf(liveChainDepth, sentTask.chainDepth) };
             if (reason === 'turn_failed') {
               await this.reports.submit({ ...this.toReport('failed', userId, session, session.last_error || '', null, now), ...extra });
-            } else if (finished && finished.stopReason !== 'cancelled' && finished.answer) {
-              await this.reports.submit({ ...this.toReport('finished', userId, session, finished.answer, null, now), ...extra });
+            } else if (finished?.stopReason !== 'cancelled') {
+              await this.reports.submit({ ...this.toReport('finished', userId, session, finished?.answer || '', null, now), ...extra });
             }
             return;
           }
@@ -340,6 +342,7 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (await this.reports.submit(report)) return;
+    this.reports.handedOver([report]); // 받을 operator 가 없다 — 이 소식은 여기서 끝난다
     // 등록된 operator 가 없다 — 템플릿 문장으로 직접 알린다(보고 있는 것·짧은 턴은 말하지 않는다).
     if (report.viewed || (kind === 'finished' && durationMs !== null && durationMs < MIN_ANNOUNCED_TURN_MS)) return;
     await this.announceReportsDirectly([report]);
@@ -356,14 +359,7 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
         where: { manager_id: session.manager_id, cli: session.cli, session_id: session.session_id, delivered_turn_id: turnId },
       });
       if (!row) return undefined;
-      const source = operatorTaskSource(row.decided_via);
-      return {
-        delegated: {
-          proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text,
-          ...(source === 'direct' ? { direct: true } : source === 'auto' ? { auto: true } : {}),
-        },
-        chainDepth: Number(row.chain_depth) || 0,
-      };
+      return { delegated: delegationOf(row), chainDepth: Number(row.chain_depth) || 0 };
     } catch (err: any) {
       this.logService.debug('Voice', `delegated-task lookup failed: ${err?.message ?? err}`);
       return undefined;

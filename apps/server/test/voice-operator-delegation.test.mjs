@@ -20,6 +20,7 @@ import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from '
 import { McpClient } from './helpers/mcp-client.mjs';
 import { openSseStream } from './helpers/sse-listener.mjs';
 import { OPERATOR_TASK_PREFIX } from '../dist/modules/voice/operator-proposal.js';
+import { OperatorProposalService } from '../dist/modules/voice/operator-proposal.service.js';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
 
@@ -65,6 +66,7 @@ test('work the user asked an operator for goes straight to the session, and its 
   // send_session_message 는 Host 의 전달 연결(SSE)이 살아 있을 때만 보낸다.
   const hostStream = await openSseStream(port, hostKey);
   t.after(() => hostStream.close());
+  app.get(OperatorProposalService).hostSettleMs = 0; // 방금 붙은 호스트에도 기다리던 작업을 바로 보낸다
 
   const requests = [];
   const onRequest = (payload) => requests.push(payload);

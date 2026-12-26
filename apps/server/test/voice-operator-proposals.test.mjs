@@ -21,6 +21,7 @@ import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from '
 import { McpClient } from './helpers/mcp-client.mjs';
 import { openSseStream } from './helpers/sse-listener.mjs';
 import { OPERATOR_TASK_PREFIX } from '../dist/modules/voice/operator-proposal.js';
+import { OperatorProposalService } from '../dist/modules/voice/operator-proposal.service.js';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
 
@@ -69,6 +70,10 @@ test('an operator proposes work for a session; it reaches the session only after
     }),
   });
   assert.ok(heartbeat.status < 300, heartbeat.text);
+  // 매니저의 전달 연결(SSE) — 보고 · 작업은 이것이 붙어 있을 때만 나간다.
+  const hostStream = await openSseStream(port, hostKey);
+  t.after(() => hostStream.close());
+  app.get(OperatorProposalService).hostSettleMs = 0; // 방금 붙은 호스트에도 기다리던 작업을 바로 보낸다
 
   const requests = [];
   const onRequest = (payload) => requests.push(payload);
@@ -257,6 +262,8 @@ test('cross-host proposals: an operator on one host can task an ordinary session
   });
   assert.ok((await beat(hostA, 'laptop')).status < 300);
   assert.ok((await beat(hostB, 'ragnar')).status < 300);
+  const hostStreams = await Promise.all([hostA, hostB].map((host) => openSseStream(port, keyFor(host))));
+  t.after(() => hostStreams.forEach((s) => s.close()));
 
   const requests = [];
   const onRequest = (payload) => requests.push(payload);

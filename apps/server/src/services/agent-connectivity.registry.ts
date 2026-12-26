@@ -35,6 +35,9 @@ export class AgentConnectivityRegistry {
   // agentId → number of live sessions currently making it reachable. Entry
   // removed at zero so `.size` tracks the distinct reachable-agent count.
   private readonly reach = new Map<string, number>();
+  // agentId → when it last went from unreachable to reachable. Same lifetime as
+  // the `reach` entry.
+  private readonly since = new Map<string, number>();
   private readonly reachableListeners = new Set<(agentId: string) => void>();
 
   constructor(metrics: MemoryMetricsRegistry) {
@@ -48,6 +51,7 @@ export class AgentConnectivityRegistry {
     const prev = this.reach.get(id) ?? 0;
     this.reach.set(id, prev + 1);
     if (prev === 0) {
+      this.since.set(id, Date.now());
       for (const listener of this.reachableListeners) {
         try {
           listener(id);
@@ -74,8 +78,10 @@ export class AgentConnectivityRegistry {
   private _dec(id: string): void {
     if (!id) return;
     const n = (this.reach.get(id) ?? 0) - 1;
-    if (n <= 0) this.reach.delete(id);
-    else this.reach.set(id, n);
+    if (n <= 0) {
+      this.reach.delete(id);
+      this.since.delete(id);
+    } else this.reach.set(id, n);
   }
 
   /**
@@ -106,5 +112,11 @@ export class AgentConnectivityRegistry {
   /** Would an X-scoped SSE event reach a live subscriber right now? */
   isReachable(agentId: string): boolean {
     return !!agentId && (this.reach.get(agentId) ?? 0) > 0;
+  }
+
+  /** How long `agentId` has been reachable without a gap, in ms; null while it is not reachable. */
+  reachableForMs(agentId: string, now = Date.now()): number | null {
+    const since = agentId ? this.since.get(agentId) : undefined;
+    return since === undefined ? null : Math.max(0, now - since);
   }
 }

@@ -78,6 +78,9 @@ test('a spoken choice reaches the waiting session only from a turn the user star
     }),
   });
   assert.ok(heartbeat.status < 300, heartbeat.text);
+  // 매니저의 전달 연결(SSE) — 보고 · 작업은 이것이 붙어 있을 때만 나간다.
+  const hostStream = await openSseStream(port, hostKey);
+  t.after(() => hostStream.close());
 
   const requests = [];
   const onRequest = (payload) => requests.push(payload);

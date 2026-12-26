@@ -11,7 +11,7 @@ import { Entity, PrimaryGeneratedColumn, Column, Index, CreateDateColumn, Update
  * 사용자가 직접 시킨 일(`decided_via: 'direct'`)과, 묻지 않는 권한 모드로 도는 operator 가 스스로 보낸 일(`'auto'`)은
  * 승인을 기다리지 않고 `queued` 로 만들어져 같은 배달 경로를 탄다 — 무엇을 어떻게 보냈는지의 기록이 이 행이다.
  *
- * status: pending(승인 대기) → queued(승인됨, 대상이 턴 중이라 끝나면 보낸다) → sent | failed,
+ * status: pending(승인 대기) → queued(승인됨, 대상의 턴이 끝나거나 호스트가 다시 연결되면 보낸다) → sent | failed,
  *         또는 dismissed(사용자가 거절) · withdrawn(operator 가 거둠) · superseded(같은 대상에 새 제안).
  */
 @Entity('agent_session_prompt_proposals')
@@ -60,8 +60,31 @@ export class AgentSessionPromptProposal {
    */
   @Column({ type: 'varchar', nullable: true, default: null })
   decided_via: string | null;
+  /**
+   * 보낸 턴. 요청을 내보내기 **전에** 적는다 — `queued` 인데 이 값이 있으면 지금 넘기는 중이거나, 넘기던 중에 서버가 멈춘
+   * 것이다. 뒤의 것은 받았는지 알 수 없으므로 다시 보내지 않는다(`OperatorProposalService`).
+   */
   @Column({ type: 'varchar', nullable: true, default: null })
   delivered_turn_id: string | null;
+  /**
+   * 기다리던(`queued`) 작업을 호스트 연결이 없어 보내지 못한 첫 시각 — 다시 연결되면 비운다. 얼마나 기다릴지를 여기서부터
+   * 세므로, 배포로 서버가 여러 번 다시 떠도 기다림이 처음부터 다시 시작되지 않게 행에 둔다.
+   */
+  @Column({ type: Date, nullable: true, default: null })
+  host_missing_since: Date | null;
+  /**
+   * 기다리던 작업이 끝내 나가지 못했고, 맡긴 operator 에게 아직 알리지 못했다. 알린 뒤에 지운다 — 그 사이에 서버가 다시
+   * 떠도 소식이 사라지지 않게 행에 둔다.
+   */
+  @Column({ type: 'boolean', default: false })
+  notice_due: boolean;
+  /**
+   * 보낸 작업이 어떻게 끝났는지 맡긴 operator 가 아직 듣지 못했다. 넘길 때 켜고, 결과나 끊김 보고가 operator 에게 넘어가면
+   * 지운다. 턴의 끝은 매니저가 한 번만 알리고 보고의 줄은 메모리에만 있다 — 그 사이에 서버가 다시 떠서 결과를 잃어도 이
+   * 표시가 남아 다시 알린다.
+   */
+  @Column({ type: 'boolean', default: false })
+  result_due: boolean;
   /**
    * 사람의 말 없이 이어진 자동 전송의 깊이 — 받는 세션의 턴에 그대로 실린다(`messageChainDepth`). 사용자가 승인했거나
    * 직접 시킨 것은 0, 자동 전송은 보낸 operator 턴의 깊이 + 1(상한 3, `SessionMessagesService`). 대상이 턴 중이라

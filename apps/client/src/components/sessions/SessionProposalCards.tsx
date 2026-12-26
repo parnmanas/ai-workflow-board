@@ -14,7 +14,7 @@ import { sessionPath } from './sessionList.logic';
 /**
  * operator 의 작업 제안 카드(docs/voice-operator.md "작업 제안"). operator 는 다른 세션에 일을 직접 시키지 못하고
  * 제안만 남긴다 — 여기서 사람이 글을 그대로 읽고 보내거나 거절한다. 대상이 턴 중이면 보낸 제안은 그 턴이
- * 끝날 때 간다(queued).
+ * 끝날 때 간다(queued). 기다리는 동안 대상 호스트가 끊기면 다시 연결될 때까지 기다린다(waiting_for_host).
  */
 export default function SessionProposalCards({ proposals, showTarget }: {
   proposals: SessionProposal[];
@@ -30,7 +30,9 @@ export default function SessionProposalCards({ proposals, showTarget }: {
     try {
       const { proposal } = action === 'send' ? await api.sendSessionProposal(p.id) : await api.dismissSessionProposal(p.id);
       sessionProposalStore.apply(proposal);
-      if (action === 'send') {
+      if (action === 'send' && proposal.status === 'failed') {
+        showToast(`${translate('Not sent:')} ${proposal.error || translate('unknown error')}`, 'error');
+      } else if (action === 'send') {
         showToast(proposal.status === 'queued' ? translate('Approved — it goes to the session when its current turn ends.') : translate('Sent to the session.'), 'info');
       }
     } catch (err: any) {
@@ -77,7 +79,11 @@ export default function SessionProposalCards({ proposals, showTarget }: {
             {p.reason && <div style={{ fontSize: 12, color: tokens.colors.textSecondary }}>{p.reason}</div>}
             <pre className="awb-session-proposal-text" style={{ color: tokens.colors.textPrimary, background: tokens.colors.surfaceCard, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md }}>{p.text}</pre>
             {p.status === 'queued' && (
-              <div style={{ fontSize: 12, color: tokens.colors.textSecondary }}>{translate('Approved — it goes to the session when its current turn ends.')}</div>
+              <div style={{ fontSize: 12, color: tokens.colors.textSecondary }}>
+                {p.waiting_for_host
+                  ? translate('The host is not connected — this goes to the session once the host is back (AWB waits up to 30 minutes).')
+                  : translate('Approved — it goes to the session when its current turn ends.')}
+              </div>
             )}
             {p.status === 'failed' && (
               <div role="alert" style={{ fontSize: 12, color: tokens.colors.dangerLight }}>{translate('Not sent:')} {p.error || translate('unknown error')}</div>

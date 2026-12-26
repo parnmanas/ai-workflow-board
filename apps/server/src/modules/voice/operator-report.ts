@@ -19,8 +19,17 @@ export const OPERATOR_REPORT_PREFIX = '[AWB 작업 보고]';
  *
  * `project_check` — 세션의 소식이 아니라 정기 프로젝트 점검의 결과다(docs/project-check.md). `session` 에는 보고를
  * 받는 operator 자신의 세션이 들어가고(알림을 누르면 그 대화로 간다), 내용은 `headline` 과 `detail` 에 있다.
+ *
+ * `undelivered` — operator 가 맡긴 작업(`delegated`)이 끝내 전달되지 못했다. `session` 은 받을 세션이었고, 그 세션에서
+ * 일어난 일이 아니다.
+ *
+ * `result_missed` — 맡긴 작업(`delegated`)의 턴이 더는 돌지 않는데 AWB 가 그 결과를 받지 못했다(서버나 매니저가 다시 뜨는
+ * 동안 끝났거나 끊겼다). 결과는 그 세션에 남아 있다.
  */
-export type SessionReportKind = 'finished' | 'failed' | 'needs_permission' | 'needs_input' | 'interrupted' | 'project_check';
+export type SessionReportKind = 'finished' | 'failed' | 'needs_permission' | 'needs_input' | 'interrupted' | 'project_check' | 'undelivered' | 'result_missed';
+
+/** 맡긴 작업이 어떻게 됐는지 알려 주는 보고 — 승인 · 질문 대기는 아직 끝이 아니다. */
+export const TASK_OUTCOME_KINDS: ReadonlySet<SessionReportKind> = new Set(['finished', 'failed', 'interrupted', 'undelivered', 'result_missed']);
 
 export interface ReportedSession {
   manager_id: string;
@@ -136,11 +145,16 @@ export function reportRecipients(operators: readonly OperatorEntry[]): OperatorE
  * 결과만은 대신하지 않는다 — 그 뒤에 사용자가 같은 세션에 다른 일을 시켜도 operator 는 자기가 시킨 일의 결과를 받아야 한다.
  */
 export function mergeReport(queue: readonly SessionReport[], next: SessionReport): SessionReport[] {
-  // 프로젝트 점검은 세션 소식과 서로 대신하지 않는다 — 그 보고의 `session` 은 operator 자신의 세션일 뿐이다.
-  const same = (r: SessionReport) => (r.kind === 'project_check') === (next.kind === 'project_check')
+  // "결과 못 받음" 은 지난 작업의 뒤늦은 소식이다 — 그 세션이 지금 기다리는 승인이나 새 결과를 밀어내지 않고, 같은 작업의 것만 대신한다.
+  if (next.kind === 'result_missed') return [...queue.filter((r) => r.delegated?.proposal_id !== next.delegated?.proposal_id), next];
+  // 프로젝트 점검과 "전달 못 함" 은 세션 소식과 서로 대신하지 않는다 — 앞의 것의 `session` 은 operator 자신의 세션일
+  // 뿐이고, 뒤의 것은 그 세션에서 일어난 일이 아니다.
+  const apart = (r: SessionReport) => (r.kind === 'project_check' || r.kind === 'undelivered' ? r.kind : 'session');
+  const same = (r: SessionReport) => apart(r) === apart(next)
     && r.session.manager_id === next.session.manager_id
     && r.session.cli === next.session.cli && r.session.session_id === next.session.session_id;
-  const kept = (r: SessionReport) => !same(r) || (!!r.delegated && (r.kind === 'finished' || r.kind === 'failed') && r.delegated.proposal_id !== next.delegated?.proposal_id);
+  const kept = (r: SessionReport) => !same(r)
+    || (!!r.delegated && TASK_OUTCOME_KINDS.has(r.kind) && r.kind !== 'interrupted' && r.delegated.proposal_id !== next.delegated?.proposal_id);
   return [...queue.filter(kept), next];
 }
 
@@ -164,13 +178,13 @@ function minutes(ms: number | null, lang: AnnouncementLanguage): string {
 }
 
 const KIND_LABEL: Record<AnnouncementLanguage, Record<SessionReportKind, string>> = {
-  ko: { finished: '완료', failed: '오류', needs_permission: '승인 필요', needs_input: '답변 필요', interrupted: '중단됨', project_check: '프로젝트 점검' },
-  en: { finished: 'finished', failed: 'failed', needs_permission: 'needs approval', needs_input: 'needs an answer', interrupted: 'interrupted', project_check: 'project check' },
+  ko: { finished: '완료', failed: '오류', needs_permission: '승인 필요', needs_input: '답변 필요', interrupted: '중단됨', project_check: '프로젝트 점검', undelivered: '전달 못 함', result_missed: '결과 못 받음' },
+  en: { finished: 'finished', failed: 'failed', needs_permission: 'needs approval', needs_input: 'needs an answer', interrupted: 'interrupted', project_check: 'project check', undelivered: 'not delivered', result_missed: 'result not received' },
 };
 
 const DETAIL_LABEL: Record<AnnouncementLanguage, Record<SessionReportKind, string>> = {
-  ko: { finished: '마지막 답', failed: '오류', needs_permission: '요청', needs_input: '질문', interrupted: '상황', project_check: '저장소별로 남은 것' },
-  en: { finished: 'Last answer', failed: 'Error', needs_permission: 'Request', needs_input: 'Question', interrupted: 'What happened', project_check: 'What is left, per repository' },
+  ko: { finished: '마지막 답', failed: '오류', needs_permission: '요청', needs_input: '질문', interrupted: '상황', project_check: '저장소별로 남은 것', undelivered: '전달하지 못한 이유', result_missed: '상황' },
+  en: { finished: 'Last answer', failed: 'Error', needs_permission: 'Request', needs_input: 'Question', interrupted: 'What happened', project_check: 'What is left, per repository', undelivered: 'Why it was not delivered', result_missed: 'What happened' },
 };
 
 /**
@@ -240,7 +254,25 @@ export function composeReportPrompt(
         + 'In the summary say only how many repositories on which host and what stands out; explain per repository when the user asks. Do not clean anything up yourself, and whatever permission mode this session is in, do not send or propose cleanup work on your own — '
         + 'when the user asks for one, hand it to that repository\'s "last session" (or a new session in that folder). check_host_projects shows the current state again.';
   }
-  if (reports.some((r) => r.delegated)) {
+  if (reports.some((r) => r.kind === 'undelivered')) {
+    // 맡긴 작업이 나가지 못했다 — 화면에도 Retry 가 남으므로, 다시 맡기기 전에 거두게 해 같은 일이 두 번 가지 않게 한다.
+    lines[0] += lang === 'ko'
+      ? ' "전달 못 함" 은 네가 맡긴 작업을 AWB 가 그 세션에 전달하지 못한 것입니다 — 결과가 돌아오지 않으니 사용자에게 알리세요. '
+        + '아직 필요한 일이면 먼저 그 건의 withdraw_session_prompt_proposal(proposal_id) 로 거둔 뒤 다시 맡기거나 다른 세션에 맡기세요. 화면에 Retry 가 남아 있어 거두지 않으면 같은 일이 두 번 갈 수 있고, '
+        + '거두기가 거절되면 이미 나간 것이니 다시 보내지 마세요. 이유에 받았는지 알 수 없다고 적혀 있으면 그 세션을 먼저 확인하세요.'
+      : ' Items marked "not delivered" are work of yours that AWB could not hand to the session — no result will come back, so tell the user. '
+        + 'If it is still needed, first take that item back with withdraw_session_prompt_proposal(proposal_id), then send it again or give it to another session. The screen still offers Retry, so without withdrawing the same work could go out twice; '
+        + 'if withdrawing is refused it already went out, so do not send it again. If the reason says AWB cannot tell whether it arrived, check that session first.';
+  }
+  if (reports.some((r) => r.kind === 'result_missed')) {
+    // 결과가 AWB 에 오지 않았을 뿐 그 세션에는 남아 있다 — 읽어 보지 않고 다시 맡기면 끝난 일을 두 번 하게 된다.
+    lines[0] += lang === 'ko'
+      ? ' "결과 못 받음" 은 네가 맡긴 작업의 턴이 더는 돌지 않는데 AWB 가 그 결과를 받지 못한 것입니다 — AWB 서버나 Agent Manager 가 다시 시작되는 동안 끝났거나 끊겼을 수 있습니다. '
+        + '먼저 get_session_messages 로 그 세션의 마지막 답을 읽고, 끝났으면 그 결과를, 중간에 멈췄으면 그 사실을 요약에 쓰세요. 읽어 보지 않고 같은 일을 다시 보내지 마세요.'
+      : ' Items marked "result not received" are work of yours whose turn is no longer running although AWB never got its result — it may have ended, or been cut off, while the AWB server or the Agent Manager was restarting. '
+        + 'First read that session\'s last answer with get_session_messages: if the work is done, sum up its result; if it stopped halfway, say so. Do not send the same work again without reading it.';
+  }
+  if (reports.some((r) => r.delegated && r.kind !== 'undelivered' && r.kind !== 'result_missed')) {
     lines[0] += lang === 'ko'
       ? ' "네가 시킨 작업" 표시가 붙은 건은 네가 다른 세션에 보낸 작업(사용자가 시켜서 바로 보냈거나, 제안을 사용자가 승인했거나, 네가 스스로 보낸 것)의 결과입니다 — 결과를 그대로 옮기지 말고 무엇이 됐는지 1~2문장으로 요약하세요.'
       : ' Items marked "your task" are results of work you sent to another session (the user asked for it, approved your proposal, or you sent it on your own) — do not copy the result; summarise what happened in one or two sentences.';
@@ -274,6 +306,7 @@ export function composeReportPrompt(
         : r.delegated.direct ? (lang === 'ko' ? '사용자 요청' : 'user-requested') : (lang === 'ko' ? '사용자 승인' : 'user-approved');
       lines.push(`   ${lang === 'ko' ? `네가 시킨 작업(${r.delegated.operator_name}, ${how})` : `Your task (${r.delegated.operator_name}, ${how})`}: "${clip(r.delegated.task, 300, lang)}"`);
     }
+    if (r.kind === 'undelivered' && r.delegated) lines.push(`   ${lang === 'ko' ? '거두기' : 'Withdraw with'}: withdraw_session_prompt_proposal(proposal_id="${r.delegated.proposal_id}")`);
     // 승인·질문은 답 전하기 줄이 같은 값을 싣는다. 그 밖의 보고에도 제안할 때 쓸 세션 참조를 단다.
     if (!r.request) lines.push(`   ${lang === 'ko' ? '세션' : 'Session'}: manager_id="${s.manager_id}", cli="${s.cli}", session_id="${s.session_id}"`);
     if (r.request) {

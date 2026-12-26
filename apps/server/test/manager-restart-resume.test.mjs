@@ -14,6 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
+import { openSseStream } from './helpers/sse-listener.mjs';
 import { McpClient } from './helpers/mcp-client.mjs';
 import { runtimeIdentityKey } from '../dist/common/runtime-spec.js';
 import { SESSION_RESUME_PREFIX } from '../dist/modules/voice/interrupted-sessions.js';
@@ -64,6 +65,9 @@ test('a planned restart hands its interrupted work to AWB: tickets re-sent, sess
     }),
   });
   assert.ok(heartbeat.status < 300, heartbeat.text);
+  // 매니저의 전달 연결(SSE) — 보고 · 작업은 이것이 붙어 있을 때만 나간다.
+  const hostStream = await openSseStream(port, hostKey);
+  t.after(() => hostStream.close());
 
   const requests = [];
   const triggers = [];

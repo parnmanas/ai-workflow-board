@@ -12,12 +12,13 @@ import { api } from '../src/api.ts';
 import { applyProposal, proposalsForSession, sessionProposalStore } from '../src/components/sessions/sessionProposals.ts';
 import { buildTranscript, parseOperatorTaskPrompt, OPERATOR_TASK_PREFIX } from '../src/components/sessions/sessionTranscript.logic.ts';
 import SessionProposalCards from '../src/components/sessions/SessionProposalCards.tsx';
+import { ToastProvider } from '../src/contexts/ToastContext.tsx';
 
 const h = React.createElement;
 const proposal = (id, over = {}) => ({
   id, operator: { id: 'op-jarvis', name: 'Jarvis' }, origin: 'report',
   target: { manager_id: 'host', manager_name: 'rolf', cli: 'codex', cli_label: 'Codex', session_id: 'work', title: 'Build' },
-  text: '테스트 돌려 줘', reason: '빌드는 고쳤다', status: 'pending', error: null, decided_via: null, delivered_turn_id: null,
+  text: '테스트 돌려 줘', reason: '빌드는 고쳤다', status: 'pending', error: null, decided_via: null, delivered_turn_id: null, waiting_for_host: false,
   created_at: `2026-10-07T10:00:0${id.slice(-1)}.000Z`, decided_at: null, ...over,
 });
 
@@ -74,6 +75,30 @@ test('Send and Dismiss decide one proposal and update the list at once', async (
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   assert.deepEqual(dismissed.mock.calls.map((c) => c.arguments[0]), ['p2']);
   assert.deepEqual(sessionProposalStore.get().map((p) => p.id), ['p1'], 'dismissed leaves the list');
+});
+
+test('a waiting proposal says what it waits for, and a Send that failed is not announced as sent', async (t) => {
+  const dom = setupDom();
+  globalThis.Audio = class { play() { return Promise.resolve(); } pause() {} }; // jsdom 에 없다 — 토스트의 알림음 자리
+  sessionProposalStore.reset();
+  t.mock.method(api, 'sendSessionProposal', async (id) => ({ proposal: proposal(id, { status: 'failed', error: 'This Runtime Host is not connected right now.' }) }));
+  let view;
+  const render = (list) => h(MemoryRouter, null, h(ToastProvider, null, h(SessionProposalCards, { proposals: list, showTarget: () => true })));
+  t.after(() => { view?.unmount(); sessionProposalStore.reset(); dom.cleanup(); });
+  view = mount(render([
+    proposal('p1', { status: 'queued', waiting_for_host: true }),
+    proposal('p2', { status: 'queued' }),
+    proposal('p3', { status: 'failed', error: 'The Runtime Host did not reconnect within 30 minutes.' }),
+  ]));
+  const cards = [...document.querySelectorAll('.awb-session-proposal')];
+  assert.ok(cards[0].textContent.includes(ui('The host is not connected — this goes to the session once the host is back (AWB waits up to 30 minutes).')), cards[0].textContent);
+  assert.ok(cards[1].textContent.includes(ui('Approved — it goes to the session when its current turn ends.')));
+  assert.match(cards[2].textContent, /did not reconnect within 30 minutes/);
+  click([...cards[2].querySelectorAll('button')].find((b) => b.textContent.trim() === ui('Retry')));
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const toasts = document.querySelector('.awb-toasts')?.textContent ?? '';
+  assert.ok(toasts.includes(`${ui('Not sent:')} This Runtime Host is not connected right now.`), toasts);
+  assert.ok(!toasts.includes(ui('Sent to the session.')), toasts);
 });
 
 test('an operator session reads only the spoken summary of its answers', async () => {

@@ -12,6 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootApp, closeTestApp } from './helpers/boot.mjs';
 import { createAgent, createUser, createAccount, runtimeHostKeyForAgent } from './helpers/fixtures.mjs';
+import { openSseStream } from './helpers/sse-listener.mjs';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
 
@@ -41,6 +42,9 @@ test('turning voice support off on the device stops session completion reports t
       cli: 'claude', cli_adapters: ['claude', 'codex'], acp_session_clis: ['claude', 'codex'], pid: 4242, started_at: new Date().toISOString() }),
   });
   assert.ok(hb.status < 300, hb.text);
+  // 매니저의 전달 연결(SSE) — 보고 · 작업은 이것이 붙어 있을 때만 나간다.
+  const hostStream = await openSseStream(port, runtimeHostKeyForAgent(host.id));
+  t.after(() => hostStream.close());
   const requests = [];
   const onRequest = (payload) => requests.push(payload);
   activityEvents.on('agent_session_request', onRequest);

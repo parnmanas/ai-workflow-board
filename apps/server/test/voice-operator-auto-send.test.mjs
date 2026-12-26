@@ -28,6 +28,7 @@ import { openSseStream } from './helpers/sse-listener.mjs';
 import { AgentSessionsService } from '../dist/modules/agent-sessions/agent-sessions.service.js';
 import { sessionAutonomy, unattendedSessionMode } from '../dist/modules/voice/operator-autonomy.js';
 import { OPERATOR_TASK_PREFIX, composeOperatorTaskPrompt, operatorTaskSource } from '../dist/modules/voice/operator-proposal.js';
+import { OperatorProposalService } from '../dist/modules/voice/operator-proposal.service.js';
 import { composeReportPrompt } from '../dist/modules/voice/operator-report.js';
 
 process.env.PORT = process.env.TEST_SERVER_PORT || '0';
@@ -147,6 +148,7 @@ test('an operator whose session never asks for permission sends follow-up work f
   assert.ok(heartbeat.status < 300, heartbeat.text);
   const hostStream = await openSseStream(port, hostKey);
   t.after(() => hostStream.close());
+  app.get(OperatorProposalService).hostSettleMs = 0; // 방금 붙은 호스트에도 기다리던 작업을 바로 보낸다
 
   const requests = [];
   const onRequest = (payload) => requests.push(payload);

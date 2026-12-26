@@ -19,7 +19,7 @@ import { normalizeCredentialFields } from '../../common/credential-fields';
 import { activityEvents } from '../../services/activity.service';
 import { AgentConnectivityRegistry } from '../../services/agent-connectivity.registry';
 import { LogService } from '../../services/log.service';
-import { InstanceRecord, InstanceRegistryService } from '../agent-manager/instance-registry.service';
+import { InstanceRecord, InstanceRegistryService, type AgentSessionHeartbeatEntry } from '../agent-manager/instance-registry.service';
 import { type CatalogAdapter, type CatalogProbeRequest, HostModelsService, type KnownConfigMeta, modelLabelsFromOptions, parseKnownConfigMeta } from '../agent-manager/host-models.service';
 import { cleanEffortLevels, effortOptionFor } from '../agent-manager/host-effort-options';
 import {
@@ -72,6 +72,9 @@ export interface SessionPromptOptions {
   userPrompt?: boolean;
   hostCheck?: boolean;
   messageChainDepth?: number;
+  /** 호출자가 미리 정한 턴 id — 넘기기 전에 그 id 를 저장해 두려는 쪽(작업 제안의 배달)이 준다. */
+  turnId?: string;
+  /** 요청이 나가기 바로 전에 부른다(그 사이에 기다림이 없다). 여기서 던지면 아무것도 보내지 않는다. */
   beforeDispatch?: (turnId: string) => void;
 }
 
@@ -1989,8 +1992,13 @@ export class AgentSessionsService implements OnModuleDestroy {
       }
     }
     if (!text.trim() && images.length === 0) throw new AgentSessionError(400, 'text_required');
-    const state = this.live.get(liveKey(managerId, cli, sessionId))
-      ?? await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: 'idle', driver_user_id: userId });
+    let state = this.live.get(liveKey(managerId, cli, sessionId));
+    if (!state) {
+      // 서버가 다시 뜬 뒤에는 그 세션의 소식이 올 때까지 상태를 모른다 — 하트비트가 알린 상태로 시작한다. 한가하다고
+      // 치면 도는 턴을 보지 못하고, 서버가 대신 보내는 프롬프트가 그 턴에 끼어든다.
+      const reported = this.reportedSession(managerId, cli, sessionId);
+      state = await this.seedState(rec, managerId, cli, sessionId, { cwd: '', title: '', status: reported?.status ?? 'idle', driver_user_id: userId }, reported ?? undefined);
+    }
     const execution = await this.executionFor(accountId, managerId, cli, sessionId);
     accountId = execution.account_id;
     if (options.userPrompt && execution.session_check_paused) {
@@ -2002,7 +2010,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (!opensTurn && !options.duringTurn) {
       throw new AgentSessionError(409, 'session_busy', 'A turn is already in progress. Cancel it or wait for it to finish.');
     }
-    const turnId = options.hostCheck ? HOST_CHECK_TURN_PREFIX + randomUUID() : randomUUID();
+    const turnId = options.turnId ?? (options.hostCheck ? HOST_CHECK_TURN_PREFIX + randomUUID() : randomUUID());
     options.beforeDispatch?.(turnId);
     state.messageChainDepth = options.messageChainDepth ?? 0;
     state.driver_user_id = userId;
@@ -2443,7 +2451,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     }
     let live: AgentSessionLiveSnapshot | null = null;
     if (patch && Object.keys(patch).length) {
-      live = accepted ? this.emitUpdate(state, patch.reason || 'manager_patch') : this.snapshot(state);
+      live = accepted ? this.emitUpdate(state, patch.reason || 'manager_patch', patch.turn_id) : this.snapshot(state);
     } else {
       this.touchState(state);
     }
@@ -2575,6 +2583,39 @@ export class AgentSessionsService implements OnModuleDestroy {
       out.push({ cli: state.cli, session_id: state.session_id, cwd: state.cwd, title: state.title, status: state.status });
     }
     return out;
+  }
+
+  /**
+   * 지금 이 Host 에 보낸 요청이 매니저에게 닿는가. 서버가 다시 뜨면 하트비트(등록)와 전달 연결(SSE)이 **따로** 붙고,
+   * 둘 다 있어야 닿는다: 등록만 된 매니저에게 보낸 프롬프트는 그냥 사라지는데, `prompt` 는 답을 기다리지 않으므로 보낸
+   * 것으로 보인다. `heldMs` 를 주면 전달 연결이 그만큼 끊기지 않고 이어진 뒤에만 true 다.
+   */
+  hostReachable(managerId: string, heldMs = 0): boolean {
+    const held = this.connectivity.reachableForMs(managerId);
+    return held !== null && held >= heldMs && this.managerRecords().some((r) => r.agent_id === managerId);
+  }
+
+  /**
+   * 매니저가 마지막 하트비트로 알린 이 세션의 상태와 도는 턴 — 살아 있는 프로세스가 없으면 null. 서버가 다시 뜨면
+   * `liveSnapshot` 은 그 세션의 소식이 올 때까지 비어 있지만, 하트비트에는 살아 있는 세션이 모두 실려 온다.
+   */
+  reportedSession(managerId: string, cli: string, sessionId: string): AgentSessionHeartbeatEntry | null {
+    return this.latestRecord(managerId)?.agent_sessions?.find((s) => s.cli === cli && s.session_id === sessionId) ?? null;
+  }
+
+  /**
+   * 이 세션이 지금 턴 중이 **아닌 것이 확실한가** — 호스트가 이어져 있고 살아 있는 세션을 알려 오는데, 그 세션이 거기 없거나
+   * 한가할 때다. 끊긴 호스트와 세션을 알리지 않는 매니저는 모르는 것이라 false 다.
+   */
+  sessionAtRest(managerId: string, cli: string, sessionId: string): boolean {
+    if (!this.hostReachable(managerId) || !this.latestRecord(managerId)?.agent_sessions) return false;
+    return agentSessionAcceptsPrompt(this.reportedSession(managerId, cli, sessionId)?.status)
+      && agentSessionAcceptsPrompt(this.live.get(liveKey(managerId, cli, sessionId))?.status);
+  }
+
+  private latestRecord(managerId: string): InstanceRecord | undefined {
+    return this.managerRecords().filter((r) => r.agent_id === managerId)
+      .sort((a, b) => b.last_seen_at.localeCompare(a.last_seen_at))[0];
   }
 
   /** 서버가 아는 이 세션의 라이브 상태(없으면 null). */
@@ -2964,12 +3005,14 @@ export class AgentSessionsService implements OnModuleDestroy {
     };
   }
 
-  private emitUpdate(state: LiveState, reason: string): AgentSessionLiveSnapshot {
+  /** `turnId` — 매니저의 상태 패치가 말하는 턴. 서버 안에서만 쓴다(`prompt_failed` 가 어느 프롬프트인지). */
+  private emitUpdate(state: LiveState, reason: string, turnId?: string): AgentSessionLiveSnapshot {
     const snap = this.snapshot(state);
     // driver 가 없어도 서버 안에서는 흘려보낸다(작업 보고) — 사용자 SSE 는 driver 에게만 간다(event-registry).
     activityEvents.emit('agent_session_update', {
       session: snap,
       reason,
+      ...(typeof turnId === 'string' && turnId ? { turn_id: turnId } : {}),
       driver_user_id: state.driver_user_id,
       timestamp: snap.updated_at,
     });

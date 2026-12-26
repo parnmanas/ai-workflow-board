@@ -13,6 +13,7 @@
  */
 import type { AgentSessionPromptProposal } from '../../entities/AgentSessionPromptProposal';
 import type { SessionProposalView } from '../../common/types/agent-sessions';
+import type { ReportedDelegation } from './operator-report';
 
 export type { SessionProposalView };
 
@@ -35,6 +36,17 @@ export type OperatorTaskSource = 'approved' | 'direct' | 'auto';
 /** 행의 `decided_via`(screen · voice · direct · auto) → 출처. */
 export function operatorTaskSource(decidedVia: string | null | undefined): OperatorTaskSource {
   return decidedVia === PROPOSAL_VIA_DIRECT ? 'direct' : decidedVia === PROPOSAL_VIA_AUTO ? 'auto' : 'approved';
+}
+
+/** 보고에 싣는 "네가 시킨 작업" — 누가 무엇을 어떻게 보냈는지. */
+export function delegationOf(
+  row: Pick<AgentSessionPromptProposal, 'id' | 'operator_id' | 'operator_name' | 'text' | 'decided_via'>,
+): ReportedDelegation {
+  const source = operatorTaskSource(row.decided_via);
+  return {
+    proposal_id: row.id, operator_id: row.operator_id, operator_name: row.operator_name, task: row.text,
+    ...(source === 'direct' ? { direct: true } : source === 'auto' ? { auto: true } : {}),
+  };
 }
 
 const TASK_SOURCE_LABEL: Record<OperatorTaskSource, string> = {
@@ -73,6 +85,7 @@ export function proposalView(
     error: row.error,
     decided_via: row.decided_via,
     delivered_turn_id: row.delivered_turn_id,
+    waiting_for_host: row.status === 'queued' && !!row.host_missing_since,
     created_at: new Date(row.created_at).toISOString(),
     decided_at: row.decided_at ? new Date(row.decided_at).toISOString() : null,
   };
