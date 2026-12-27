@@ -21,6 +21,7 @@ import { ensureSqljsDbHealthy, ensureOntologySqljsDbHealthy } from './db';
 import { applyHttpBodyParsers } from './common/http-body-parsers';
 import { applySpaFallback } from './common/spa-fallback';
 import { applyMcpOAuth } from './modules/mcp-oauth/mcp-oauth-http';
+import { applyPhoneStream } from './modules/voice/voice-phone-upgrade';
 import { applyWebPreview } from './modules/agent-sessions/web-preview-http';
 import { applyPlayIngest } from './modules/play-analytics/play-ingest.http';
 
@@ -81,6 +82,7 @@ async function bootstrap() {
   // (base64→raw media upload) and 5e5959ef (test harness missing these parsers).
   applyHttpBodyParsers(app);
   applyMcpOAuth(app);
+  applyPhoneStream(app);
 
   // Gzip everything over 1KB. The MCP tools/list response alone is ~59KB
   // uncompressed; compression cuts it ~10x and stacks on top of the

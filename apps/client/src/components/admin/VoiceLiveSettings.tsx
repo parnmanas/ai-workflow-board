@@ -4,6 +4,7 @@ import { useLocale } from '../../i18n/react';
 import { api } from '../../api';
 import { tokens } from '../../tokens';
 import type { LiveVoiceCheck, LiveVoiceProvider, PhoneAgentVoices, VoiceConfigView } from '../../types';
+import { phoneErrorMessage } from '../../voice/phoneError';
 import { liveChoiceOptions, liveEnginesLabel, liveModelOptions, liveVoiceName, liveVoiceOptions } from '../../voice/liveModels';
 import { Button, Card, Select } from '../common';
 import VoicePicker from './VoicePicker';
@@ -227,18 +228,24 @@ function agentError(agent: { error?: string; error_status?: number } | null | un
     : translate('Could not read the agent.');
 }
 
+/** 07012345678 → 070-1234-5678 */
+const phoneNumberText = (number: string) => number.replace(/^(02|0\d\d)(\d{3,4})(\d{4})$/, '$1-$2-$3');
+
 export function PhoneSettingsCard({ values, saved, set, field, status, preferred }: CardProps) {
   useLocale();
   const filled = (key: string) => !!(values[key] || '').trim();
+  // 고르지 않았으면 서버와 같은 규칙(openAiPhoneRoute): SIP 회선을 넣어 두었으면 SIP, 아니면 KAT Cloud.
+  const route = values['voice.phone.openai.route'] || (filled('voice.phone.openai.sip_url') ? 'sip' : 'kat');
+  const katKeySaved = !!saved['voice.phone.kat.api_key'];
   const elevenReady = !!saved['voice.elevenlabs.api_key'] && !!saved['voice.live.elevenlabs.agent_id'];
-  const katReady = !!saved['voice.phone.kat.api_key'] && !!saved['voice.phone.kat.group_id'] && !!saved['voice.phone.kat.agent_id'];
+  const katReady = katKeySaved && !!saved['voice.phone.kat.group_id'] && !!saved['voice.phone.kat.agent_id'];
   const [agents, setAgents] = useState<PhoneAgentVoices | null>(null);
   const [agentsError, setAgentsError] = useState<string | null>(null);
   const [agentsLoading, setAgentsLoading] = useState(false);
   const agentKey = [saved['voice.live.elevenlabs.agent_id'], saved['voice.phone.kat.group_id'], saved['voice.phone.kat.agent_id'],
     saved['voice.elevenlabs.api_key'], saved['voice.phone.kat.api_key']].join('\u0000');
 
-  // 에이전트 목소리는 공급자에서 읽는다(무료 GET) — 연결 정보가 저장돼 있을 때만.
+  // 에이전트 목소리와 KAT 번호는 공급자에서 읽는다(무료 GET) — 연결 정보가 저장돼 있을 때만.
   const loadAgents = useCallback(async () => {
     setAgentsLoading(true);
     setAgentsError(null);
@@ -251,18 +258,22 @@ export function PhoneSettingsCard({ values, saved, set, field, status, preferred
     }
   }, []);
   useEffect(() => {
-    if (elevenReady || katReady) void loadAgents();
+    if (elevenReady || katKeySaved) void loadAgents();
     else setAgents(null);
-  }, [agentKey, elevenReady, katReady, loadAgents]);
+  }, [agentKey, elevenReady, katKeySaved, loadAgents]);
 
   const liveVoices = status?.live?.voices?.openai;
   const liveVoice = values['voice.live.openai.voice'] || liveVoices?.selected || 'noeul';
   const openaiMissing = [
     !status?.live?.providers.openai && translate('GPT-Live key'),
-    !filled('voice.phone.openai.sip_url') && translate('SIP provider URL'),
-    !filled('voice.phone.openai.sip_username') && translate('SIP username'),
-    !filled('voice.phone.openai.sip_password') && translate('SIP password'),
-    !filled('voice.phone.openai.caller_number') && translate('Registered caller number'),
+    ...(route === 'kat' ? [
+      !filled('voice.phone.kat.api_key') && translate('KAT Cloud API key'),
+    ] : [
+      !filled('voice.phone.openai.sip_url') && translate('SIP provider URL'),
+      !filled('voice.phone.openai.sip_username') && translate('SIP username'),
+      !filled('voice.phone.openai.sip_password') && translate('SIP password'),
+      !filled('voice.phone.openai.caller_number') && translate('Registered caller number'),
+    ]),
   ].filter(Boolean) as string[];
   const elevenMissing = [
     !filled('voice.elevenlabs.api_key') && translate('ElevenLabs API key'),
@@ -281,6 +292,15 @@ export function PhoneSettingsCard({ values, saved, set, field, status, preferred
   const elevenVoice = values['voice.phone.elevenlabs.voice'] || '';
   const elevenListing = useVoiceListing(saved['voice.elevenlabs.api_key'] ? 'elevenlabs' : undefined);
   const kat = agents?.kat;
+  const katNumbers = agents?.kat_numbers;
+  const katNumber = values['voice.phone.kat.caller_number'] || '';
+  const katNumberOptions = [
+    { value: '', label: katNumbers?.main_number
+      ? translate('Main number · {number}', { number: phoneNumberText(katNumbers.main_number) }) : translate('Main number of the project') },
+    ...(katNumbers?.numbers ?? []).map((n) => ({ value: n.number, label: [phoneNumberText(n.number), n.name].filter(Boolean).join(' · ') })),
+  ];
+  // 저장한 번호가 목록에 없어도(목록을 읽지 못했거나 번호를 해지) 무엇이 저장돼 있는지는 보인다.
+  if (katNumber && !katNumberOptions.some((o) => o.value === katNumber)) katNumberOptions.push({ value: katNumber, label: phoneNumberText(katNumber) });
   const agentState = agentsLoading ? translate('Reading the agent…') : agentsError;
 
   return (
@@ -297,17 +317,32 @@ export function PhoneSettingsCard({ values, saved, set, field, status, preferred
         </div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: 14, alignItems: 'start' }}>
-        <PhoneProviderBox id="openai" title="OpenAI SIP · GPT-Live" missing={openaiMissing}
-          voice={<Select label={translate('Phone voice')} aria-label={translate('OpenAI phone voice')}
+        <PhoneProviderBox id="openai" title="OpenAI · GPT-Live" missing={openaiMissing}
+          voice={<><Select label={translate('Phone voice')} aria-label={translate('OpenAI phone voice')}
             value={values['voice.phone.openai.voice'] || ''}
             options={[{ value: '', label: translate('Same as live conversation · {voice}', { voice: liveVoiceName(liveVoice) }) },
               ...liveVoiceOptions(liveVoices?.options ?? [])]}
-            onChange={(e) => set('voice.phone.openai.voice', e.target.value)} />}
-          note={translate('Sent with every call.')}>
-          {field('voice.phone.openai.sip_url', translate('SIP provider URL'), { placeholder: 'sips:trunk.example.com' })}
-          {field('voice.phone.openai.sip_username', translate('SIP username'))}
-          {field('voice.phone.openai.sip_password', translate('SIP password'), { secret: true })}
-          {field('voice.phone.openai.caller_number', translate('Registered caller number'), { placeholder: '+82…' })}
+            onChange={(e) => set('voice.phone.openai.voice', e.target.value)} />
+            {route === 'kat' && katKeySaved && <Select label={translate('Caller number')} aria-label={translate('Caller number')}
+              value={katNumber} options={katNumberOptions} disabled={!katNumbers}
+              onChange={(e) => set('voice.phone.kat.caller_number', e.target.value)} />}
+            {route === 'kat' && katNumbers?.error && <div role="status" style={warning}>{phoneErrorMessage(katNumbers.error)}</div>}
+          </>}
+          note={route === 'kat' ? translate('Calls go out from your KAT Cloud number.') : translate('Calls go out through your SIP trunk.')}>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <Select label={translate('Phone line')} aria-label={translate('Phone line')} value={route}
+              options={[{ value: 'kat', label: translate('KAT Cloud number (070)') }, { value: 'sip', label: translate('My SIP trunk') }]}
+              onChange={(e) => set('voice.phone.openai.route', e.target.value)} />
+          </div>
+          {route === 'kat' ? <>
+            {field('voice.phone.kat.api_key', translate('KAT Cloud API key'), { secret: true })}
+            <p style={{ ...sectionHint, gridColumn: '1 / -1', margin: 0 }}>{translate('Sign up at katcloud.kr, create an API key and paste it here. Your number is found from the key.')}</p>
+          </> : <>
+            {field('voice.phone.openai.sip_url', translate('SIP provider URL'), { placeholder: 'sips:trunk.example.com' })}
+            {field('voice.phone.openai.sip_username', translate('SIP username'))}
+            {field('voice.phone.openai.sip_password', translate('SIP password'), { secret: true })}
+            {field('voice.phone.openai.caller_number', translate('Registered caller number'), { placeholder: '+82…' })}
+          </>}
         </PhoneProviderBox>
 
         <PhoneProviderBox id="elevenlabs" title="ElevenLabs · Eleven Realtime v1 Max" missing={elevenMissing}
@@ -359,9 +394,9 @@ export function PhoneSettingsCard({ values, saved, set, field, status, preferred
           <p style={{ ...sectionHint, gridColumn: '1 / -1', margin: 0 }}>{translate('KAT result tool fields: outcome, summary, counterparty_confirmed (boolean).')}</p>
         </PhoneProviderBox>
       </div>
-      {(elevenReady || katReady) && (
+      {(elevenReady || katKeySaved) && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
-          <Button size="sm" variant="ghost" onClick={() => void loadAgents()} disabled={agentsLoading}>↻ {translate('Read agent voices again')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => void loadAgents()} disabled={agentsLoading}>↻ {translate('Read voices and numbers again')}</Button>
         </div>
       )}
     </Card>

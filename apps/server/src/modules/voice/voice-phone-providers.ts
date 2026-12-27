@@ -2,15 +2,10 @@ import { WebSocket } from 'undici';
 import type { PhoneOutcome, PhoneProvider, PhoneStatus, VoicePhoneCall } from '../../entities/VoicePhoneCall';
 import type { VoiceConfig } from './voice-config';
 import { LIVE_DEFAULT_VOICES } from './live-voices';
+import { readKatNumbers, type KatNumbersView } from './voice-phone-kat-stream';
+import { PhoneProviderError, phoneRequest as request, providerId } from './voice-phone-request';
 
-export class PhoneProviderError extends Error {
-  constructor(
-    readonly code: string,
-    readonly ambiguous = false,
-  ) {
-    super(code);
-  }
-}
+export { PhoneProviderError };
 
 const OPENAI = 'https://api.openai.com/v1/live/sessions';
 const ELEVEN = 'https://api.elevenlabs.io/v1/convai';
@@ -39,6 +34,14 @@ export function readResult(body: unknown): PhoneResult | null {
   return { outcome: data.outcome, summary: data.summary.trim() };
 }
 
+/**
+ * GPT-Live 통화를 전화망에 잇는 길. `kat` 은 KAT Cloud 070 번호로 걸고 음성을 AWB 가 중계한다. `sip` 은 OpenAI 가 사용자의
+ * SIP 회선으로 직접 건다. 고르지 않았으면 이미 넣어 둔 SIP 회선을 쓰고, 없으면 KAT Cloud 다.
+ */
+export function openAiPhoneRoute(phone: VoiceConfig['phone']): 'kat' | 'sip' {
+  return phone.openaiRoute || (phone.openaiSipUrl ? 'sip' : 'kat');
+}
+
 export function phoneOptions(cfg: VoiceConfig) {
   const { phone, live } = cfg;
   const sipReady =
@@ -55,7 +58,7 @@ export function phoneOptions(cfg: VoiceConfig) {
     default_provider: live.provider === 'engines' ? 'none' : live.provider,
     monthly_call_limit: phone.monthlyCallLimit,
     providers: {
-      openai: Boolean(phone.enabled && live.openaiKey && sipReady),
+      openai: Boolean(phone.enabled && live.openaiKey && (openAiPhoneRoute(phone) === 'kat' ? phone.katApiKey : sipReady)),
       gemini: Boolean(phone.enabled && phone.katApiKey && katReady),
       elevenlabs: Boolean(
         phone.enabled && live.elevenlabsKey && live.elevenlabsAgentId && phone.elevenlabsPhoneNumberId,
@@ -65,7 +68,7 @@ export function phoneOptions(cfg: VoiceConfig) {
 }
 
 /**
- * 통화에 쓸 목소리. OpenAI SIP 는 전화 목소리를 따로 정하지 않았으면 실시간 대화 목소리(기본 noeul)다.
+ * 통화에 쓸 목소리. OpenAI 는 전화 목소리를 따로 정하지 않았으면 실시간 대화 목소리(기본 noeul)다.
  * ElevenLabs 는 고른 목소리가 있을 때만 통화별 override 로 보낸다 — 비우면 에이전트에 설정된 목소리.
  */
 export function phoneVoice(cfg: VoiceConfig, provider: 'openai' | 'elevenlabs'): string {
@@ -78,50 +81,24 @@ export function dialNumber(input: unknown, provider: PhoneProvider): string {
   let number = input.replace(/[\s()-]/g, '');
   if (/^0\d{8,11}$/.test(number)) number = '+82' + number.slice(1);
   if (!E164.test(number)) throw new PhoneProviderError('invalid_destination');
-  if (provider === 'gemini' && !KAT_NUMBER.test(number))
-    throw new PhoneProviderError('kat_unsupported_number');
+  if (provider === 'gemini') requireKatNumber(number);
   return number;
 }
 
-async function request(url: string, headers: Record<string, string>, method = 'GET', body?: unknown) {
-  // An interrupted POST may already have placed a call. Its caller persists ambiguity without redialing.
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      headers: { ...headers, 'content-type': 'application/json' },
-      redirect: 'error',
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(12_000),
-    });
-  } catch {
-    throw new PhoneProviderError('provider_connection_unknown', true);
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new PhoneProviderError(
-      'provider_http_' + response.status,
-      response.status >= 500 || response.status === 408,
-    );
-  }
-  try {
-    const text = await response.text();
-    return text ? JSON.parse(text) : {};
-  } catch {
-    throw new PhoneProviderError('invalid_provider_response', true);
-  }
+/** KAT Cloud 가 거는 국내 번호 — 050X · 15XX 같은 번호는 걸리지 않는다. */
+function requireKatNumber(number: string) {
+  if (!KAT_NUMBER.test(number)) throw new PhoneProviderError('kat_unsupported_number');
+}
+
+/** GPT-Live + KAT 통화. 국제 번호는 프로젝트마다 다르므로 KAT 의 답에 맡긴다. */
+export function requireKatStreamNumber(number: string) {
+  if (number.startsWith('+82')) requireKatNumber(number);
 }
 
 const katHeaders = (cfg: VoiceConfig) => ({ 'x-api-key': cfg.phone.katApiKey });
 const elevenHeaders = (cfg: VoiceConfig) => ({ 'xi-api-key': cfg.live.elevenlabsKey });
 const openaiHeaders = (cfg: VoiceConfig) => ({ Authorization: 'Bearer ' + cfg.live.openaiKey });
 const katBase = (cfg: VoiceConfig) => KAT + encodeURIComponent(cfg.phone.katGroupId);
-
-function providerId(raw: unknown): string {
-  if (typeof raw !== 'string' || !/^[\w-]{1,200}$/.test(raw))
-    throw new PhoneProviderError('missing_provider_call_id', true);
-  return raw;
-}
 
 const recordResult = {
   type: 'function',
@@ -154,8 +131,8 @@ const finishCall = {
   parameters: { type: 'object', properties: {}, additionalProperties: false, required: [] },
 };
 
-async function openAiCall(cfg: VoiceConfig, row: VoicePhoneCall) {
-  const { phone } = cfg;
+/** GPT-Live 전화 세션 설정 — SIP 와 KAT 스트림이 같은 지시 · 목소리 · 도구를 쓴다. */
+export function openAiPhoneSession(cfg: VoiceConfig, row: VoicePhoneCall) {
   const instructions = [
     '당신은 의뢰인을 대신해 전화하는 AWB AI 비서입니다. 한국어로 짧고 자연스럽게 이야기하세요.',
     '첫 문장에서 AI 비서임을 밝히세요. 이름, 날짜, 시간 등 핵심 조건은 소리 내어 확인하세요.',
@@ -164,34 +141,39 @@ async function openAiCall(cfg: VoiceConfig, row: VoicePhoneCall) {
     '끝인사를 마치면 finish_call을 위임해 전화를 끊으세요.',
     JSON.stringify({ objective: row.objective, conditions: row.conditions }),
   ].join('\n');
-  const result = await request(OPENAI, openaiHeaders(cfg), 'POST', {
-    session: {
-      model: 'gpt-live-1.1',
-      instructions,
-      audio: { output: { voice: phoneVoice(cfg, 'openai') } },
-      input: [
-        {
-          type: 'message',
-          role: 'developer',
-          content: [
-            {
-              type: 'input_text',
-              text: '연결되면 먼저 한국어로 인사하고 의뢰인을 대신해 전화한 AWB AI 비서라고 밝히세요. 용건을 간단히 말하고 상대의 답을 들으세요.',
-            },
-          ],
-        },
-      ],
-      delegation: {
-        type: 'responses',
-        responses: {
-          model: 'gpt-6-luna',
-          tools: [recordResult, finishCall],
-          parallel_tool_calls: false,
-          instructions:
-            'Record the actual answer using record_outcome. Use unconfirmed when unclear. When asked to finish after the farewell, use finish_call.',
-        },
+  return {
+    model: 'gpt-live-1.1',
+    instructions,
+    audio: { output: { voice: phoneVoice(cfg, 'openai') } },
+    input: [
+      {
+        type: 'message',
+        role: 'developer',
+        content: [
+          {
+            type: 'input_text',
+            text: '연결되면 먼저 한국어로 인사하고 의뢰인을 대신해 전화한 AWB AI 비서라고 밝히세요. 용건을 간단히 말하고 상대의 답을 들으세요.',
+          },
+        ],
+      },
+    ],
+    delegation: {
+      type: 'responses',
+      responses: {
+        model: 'gpt-6-luna',
+        tools: [recordResult, finishCall],
+        parallel_tool_calls: false,
+        instructions:
+          'Record the actual answer using record_outcome. Use unconfirmed when unclear. When asked to finish after the farewell, use finish_call.',
       },
     },
+  };
+}
+
+async function openAiCall(cfg: VoiceConfig, row: VoicePhoneCall) {
+  const { phone } = cfg;
+  const result = await request(OPENAI, openaiHeaders(cfg), 'POST', {
+    session: openAiPhoneSession(cfg, row),
     transport: {
       type: 'sip',
       destination: row.destination,
@@ -273,6 +255,8 @@ export interface PhoneAgentVoices {
   /** error 는 영어 문장, error_status 는 공급자의 HTTP 상태(화면은 이 값으로 번역한다). */
   elevenlabs: null | { voice_id: string; voice_name: string; override_allowed: boolean; error?: string; error_status?: number };
   kat: null | { voice: string | null; error?: string; error_status?: number };
+  /** GPT-Live 통화를 거는 KAT Cloud 번호. KAT 키가 없으면 null. */
+  kat_numbers: null | KatNumbersView;
 }
 
 function agentReadError(err: unknown): { error: string; error_status?: number } {
@@ -288,8 +272,9 @@ function agentReadError(err: unknown): { error: string; error_status?: number } 
  * ElevenLabs 는 목소리 이름(`GET /v1/voices/{id}`)과 통화별 override 허용 여부를 함께 읽는다.
  */
 export async function readPhoneAgentVoices(cfg: VoiceConfig): Promise<PhoneAgentVoices> {
-  const out: PhoneAgentVoices = { elevenlabs: null, kat: null };
+  const out: PhoneAgentVoices = { elevenlabs: null, kat: null, kat_numbers: null };
   const jobs: Promise<void>[] = [];
+  if (cfg.phone.katApiKey) jobs.push(readKatNumbers(cfg).then((view) => { out.kat_numbers = view; }));
   if (cfg.live.elevenlabsKey && cfg.live.elevenlabsAgentId) {
     jobs.push((async () => {
       try {

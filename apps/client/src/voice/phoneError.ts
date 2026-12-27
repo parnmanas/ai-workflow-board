@@ -23,6 +23,43 @@ export function phoneErrorMessage(error: unknown, fallback = 'The phone service 
     case 'elevenlabs_agent_unavailable':
     case 'kat_agent_unavailable':
       return t('Check the agent ID and API key permissions in Voice settings.');
+    case 'kat_plan_required':
+      return t('Your KAT Cloud trial or plan cannot place this call. Check your plan and remaining minutes in the KAT Cloud console.');
+    case 'kat_outbound_stopped':
+      return t('KAT Cloud has stopped outbound calls for this project. Contact KAT Cloud support.');
+    case 'kat_budget_stopped':
+      return t('The KAT Cloud project reached its budget, so calls are paused. Raise the budget in the KAT Cloud console.');
+    case 'kat_number_blocked':
+      return t('KAT Cloud does not place calls to this number. It is blocked or has refused your calls.');
+    case 'kat_lines_busy':
+      return t('All KAT Cloud lines are in use. Try again when another call ends.');
+    case 'kat_stream_unavailable':
+      return t('KAT Cloud is not accepting calls right now. Try again later.');
+    case 'kat_caller_number_invalid':
+    case 'kat_caller_number_required':
+      return t('Choose a caller number that belongs to your KAT Cloud project in Voice settings.');
+    case 'kat_group_not_found':
+    case 'kat_group_required':
+      return t('AWB could not tell which KAT Cloud project to use. Check the KAT group ID in Voice settings.');
+    case 'kat_signing_secret_unavailable':
+      return t('AWB could not read the key KAT Cloud signs calls with. Check the permissions of the KAT Cloud API key.');
+    case 'kat_stream_connect_failed':
+    case 'kat_stream_format_unsupported':
+      return t('The recipient answered, but the call audio did not reach AWB. Check that the AWB server address is reachable from the internet.');
+    case 'phone_public_url_required':
+      return t('AWB needs an HTTPS address on the internet to receive call audio. Set the server address in Settings.');
+    case 'phone_bridge_interrupted':
+      return t('The call was cut off because the AWB server restarted.');
+    case 'openai_live_key_rejected':
+      return t('OpenAI rejected the key. Check the GPT-Live key in Voice settings.');
+    case 'openai_live_model_unavailable':
+      return t('This OpenAI key cannot use GPT-Live. Check the model access of the project.');
+    case 'openai_live_quota':
+      return t('The OpenAI usage limit was reached or the credit ran out. Check billing on the OpenAI platform.');
+    case 'openai_live_unavailable':
+      return t('Could not start GPT-Live. Try again later.');
+    case 'openai_live_disconnected':
+      return t('GPT-Live disconnected during the call, so the call ended.');
     case 'provider_connection_unknown':
     case 'invalid_provider_response':
     case 'missing_provider_call_id':

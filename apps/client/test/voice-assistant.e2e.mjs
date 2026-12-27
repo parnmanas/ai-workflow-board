@@ -201,7 +201,7 @@ test('Voice settings choose engine conversations, check live keys and set per-ca
   await expect(openai.getByRole('status')).toContainText('✓ Connected — this key can use gpt-live-1.1.');
   expect(checks).toEqual(['openai']);
 
-  // OpenAI SIP — 비워 두면 실시간 대화 목소리를 따른다.
+  // OpenAI 전화 — 비워 두면 실시간 대화 목소리를 따른다.
   const sip = page.getByLabel('OpenAI phone voice', { exact: true });
   await expect(sip.locator('option:checked')).toHaveText('Same as live conversation · Noeul (Korean)');
   await sip.selectOption('marin');
@@ -247,6 +247,44 @@ test('the voice assistant starts engine conversations with the saved default onc
   await expect(page.getByRole('button', { name: '대화 시작', exact: true })).toBeEnabled();
   await model.selectOption('openai');
   await expect(page.getByLabel('이번 대화 목소리', { exact: true })).toBeVisible();
+});
+
+test('OpenAI phone calls need only a KAT Cloud key, pick a caller number and can switch to a SIP trunk', async ({ page }) => {
+  const kat_numbers = { main_number: '07012345678', error: '', numbers: [{ number: '07012345678', name: '' }, { number: '07012345679', name: '예약' }] };
+  const { updates } = await voiceFixture(page, { admin: true, phoneAgents: { elevenlabs: null, kat: null, kat_numbers },
+    extraSettings: { 'voice.phone.kat.api_key': '', 'voice.live.openai.api_key': '••••1111' } });
+  await page.goto('/admin/voice');
+  const box = page.locator('[data-phone-provider="openai"]');
+  await expect(box).toContainText('누락: KAT Cloud API 키');
+  await expect(box).not.toContainText('SIP');
+  await expect(box.getByLabel('발신 번호', { exact: true })).toHaveCount(0);
+  await box.getByRole('button', { name: /^연결 설정/ }).click();
+  const line = box.getByLabel('전화 회선', { exact: true });
+  await expect(line).toHaveValue('kat');
+  await box.getByLabel('KAT Cloud API 키', { exact: true }).fill('zpa.1.key');
+  await expect(box.getByText('준비됨', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '저장', exact: true }).last().click();
+  const number = box.getByLabel('발신 번호', { exact: true });
+  await expect(number.locator('option')).toHaveText(['대표 번호 · 070-1234-5678', '070-1234-5678', '070-1234-5679 · 예약']);
+  await number.selectOption('07012345679');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => box.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    const edges = await box.evaluate(el => { const outer = el.getBoundingClientRect(); return [...el.querySelectorAll('select, input, button')]
+      .every(x => { const r = x.getBoundingClientRect(); return r.left >= outer.left && r.right <= outer.right + 1; }); });
+    expect(edges).toBe(true);
+    if (process.env.VOICE_SHOTS) await box.screenshot({ path: `${process.env.VOICE_SHOTS}/kat-${width}.png` });
+  }
+  await line.selectOption('sip');
+  await expect(box.getByLabel('SIP 회선 주소', { exact: true })).toBeVisible();
+  await expect(box.getByLabel('KAT Cloud API 키', { exact: true })).toHaveCount(0);
+  await expect(box).toContainText('누락: SIP 회선 주소, SIP 사용자 이름, SIP 비밀번호, 등록한 발신 번호');
+  if (process.env.VOICE_SHOTS) await box.screenshot({ path: `${process.env.VOICE_SHOTS}/sip-390.png` });
+  await line.selectOption('kat');
+  await page.getByRole('button', { name: '저장', exact: true }).last().click();
+  await expect.poll(() => updates.length).toBe(2);
+  expect(updates[0]).toEqual({ 'voice.phone.kat.api_key': 'zpa.1.key' });
+  expect(updates[1]['voice.phone.kat.caller_number']).toBe('07012345679');
 });
 
 test('phone-only user reviews then submits and can safely retry a lost reply', async ({ page }) => {

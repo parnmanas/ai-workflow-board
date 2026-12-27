@@ -3383,6 +3383,8 @@ export interface LiveVoiceCheck {
 export interface PhoneAgentVoices {
   elevenlabs: null | { voice_id: string; voice_name: string; override_allowed: boolean; error?: string; error_status?: number };
   kat: null | { voice: string | null; error?: string; error_status?: number };
+  /** KAT Cloud numbers GPT-Live calls can be placed from. null without a KAT key. `error` is a phone error code. */
+  kat_numbers?: null | { main_number: string; numbers: { number: string; name: string }[]; error: string };
 }
 export interface VoicePhoneOptions {
   enabled: boolean;

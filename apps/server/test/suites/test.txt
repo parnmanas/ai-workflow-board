@@ -361,6 +361,7 @@ test/voice-operator-reports.test.mjs
 test/voice-operator-restart.test.mjs
 test/voice-operators.test.mjs
 test/voice-phone-mcp.test.mjs
+test/voice-phone-stream.test.mjs
 test/voice-phone.test.mjs
 test/voice-speakable.test.mjs
 test/voice-support-switch.test.mjs

@@ -186,10 +186,16 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
     assert.equal(session.status, 400);
     assert.equal((await settings({ 'voice.live.provider': 'bogus' })).status, 400);
 
-    // 전화 목소리: OpenAI SIP 는 GPT-Live 목소리만, ElevenLabs 는 voice id 모양만.
+    // 전화 목소리: OpenAI 는 GPT-Live 목소리만, ElevenLabs 는 voice id 모양만.
     assert.equal((await settings({ 'voice.phone.openai.voice': 'Kore' })).status, 400);
     assert.equal((await settings({ 'voice.phone.elevenlabs.voice': 'not a voice id!' })).status, 400);
     assert.equal((await settings({ 'voice.phone.openai.voice': 'marin', 'voice.phone.elevenlabs.voice': 'voice_123' })).status, 200);
+
+    // GPT-Live 통화를 거는 길과 KAT 발신 번호.
+    assert.equal((await settings({ 'voice.phone.openai.route': 'twilio' })).status, 400);
+    assert.equal((await settings({ 'voice.phone.kat.caller_number': '070' })).status, 400);
+    assert.equal((await settings({ 'voice.phone.openai.route': 'kat', 'voice.phone.kat.caller_number': '070-1234-5678' })).status, 200);
+    assert.equal((await settings({ 'voice.phone.openai.route': '', 'voice.phone.kat.caller_number': '' })).status, 200);
 
     // 연결 확인 — admin 만, 저장한 키로 무료 읽기 하나. 키는 응답에 없다.
     const check = (provider, auth = adminAuth) => call(`${base}/api/voice/engines/live/${provider}/check`, { method: 'POST', headers: auth });
@@ -220,7 +226,7 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
 
     // 전화 에이전트 목소리 — 연결 정보가 없으면 읽지 않는다.
     assert.equal((await call(base + '/api/voice/engines/phone/agents', { headers: plainAuth })).status, 403);
-    assert.deepEqual((await call(base + '/api/voice/engines/phone/agents', { headers: adminAuth })).body, { elevenlabs: null, kat: null });
+    assert.deepEqual((await call(base + '/api/voice/engines/phone/agents', { headers: adminAuth })).body, { elevenlabs: null, kat: null, kat_numbers: null });
     await settings({ 'voice.live.provider': 'none', 'voice.live.gemini.api_key': '', 'voice.phone.openai.voice': '', 'voice.phone.elevenlabs.voice': '' });
   });
 
@@ -248,6 +254,12 @@ test('voice gateway: permissions, settings, transcribe, speakable → speech, an
     const list = await call(`${phone}/calls`, { headers: owned });
     assert.deepEqual([list.status, list.body.calls], [200, []]);
     assert.equal((await call(`${phone}/results/kat`, { method: 'POST', headers: { ...adminAuth, ...json }, body: '{}' })).status, 401);
+
+    // 통화 음성 WebSocket 은 로그인 없이 닿지만, AWB 가 건 통화에 KAT 이 서명한 접속만 받는다.
+    const socket = new WebSocket(`${base.replace('http:', 'ws:')}/api/voice/phone/stream/${id}`, { headers: { 'X-Kat-Call-Id': id } });
+    const [, refused] = await once(socket, 'unexpected-response');
+    assert.equal(refused.statusCode, 403);
+    refused.destroy();
   });
 
   // 꺼져 있으면 꺼져 있다고 말한다.

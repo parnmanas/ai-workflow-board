@@ -260,6 +260,8 @@ test('phone voices: OpenAI SIP uses its own voice, ElevenLabs overrides only whe
       return success({ conversation_config: { realtime_model: 'eleven_realtime_v1_max', tts: { voice_id: 'agent_voice' } }, platform_settings: { overrides } });
     }
     if (url.endsWith('/v1/voices/agent_voice')) return success({ voice_id: 'agent_voice', name: 'Mina' });
+    if (url === 'https://api.katcloud.kr/group') return kat([{ id: 7, phoneNumber: '07012345678' }]);
+    if (url === 'https://api.katcloud.kr/group/7/channel') return kat([{ id: 3, phoneNumber: '07012345678', displayName: null }]);
     if (url.includes('api.katcloud.kr')) {
       assert.equal(url, 'https://api.katcloud.kr/group/7/agent/9');
       return kat({ voice: 'LOW_FEMALE', liveModel: 'gemini-3.8-live' });
@@ -286,14 +288,16 @@ test('phone voices: OpenAI SIP uses its own voice, ElevenLabs overrides only whe
   assert.deepEqual(await readPhoneAgentVoices(cfg()), {
     elevenlabs: { voice_id: 'agent_voice', voice_name: 'Mina', override_allowed: true },
     kat: { voice: 'LOW_FEMALE' },
+    kat_numbers: { main_number: '07012345678', numbers: [{ number: '07012345678', name: '' }], error: '' },
   });
   assert.equal(sent.length, 3);
   globalThis.fetch = async () => new Response('{}', { status: 401 });
   assert.deepEqual(await readPhoneAgentVoices(cfg()), {
     elevenlabs: { voice_id: '', voice_name: '', override_allowed: false, error: 'Could not read the agent (HTTP 401).', error_status: 401 },
     kat: { voice: null, error: 'Could not read the agent (HTTP 401).', error_status: 401 },
+    kat_numbers: { main_number: '', numbers: [], error: 'provider_http_401' },
   });
-  assert.deepEqual(await readPhoneAgentVoices(cfg({ katApiKey: '' }, { elevenlabsAgentId: '' })), { elevenlabs: null, kat: null });
+  assert.deepEqual(await readPhoneAgentVoices(cfg({ katApiKey: '' }, { elevenlabsAgentId: '' })), { elevenlabs: null, kat: null, kat_numbers: null });
 
   // 엔진 설정 대화는 브라우저 전용 — 전화의 기본 공급자가 될 수 없다.
   assert.equal(phoneOptions(cfg({}, { provider: 'engines' })).default_provider, 'none');

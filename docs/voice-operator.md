@@ -64,7 +64,7 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 
 | 공급자 | 통화마다 목소리 지정 | AWB 동작 |
 |---|---|---|
-| OpenAI SIP (GPT-Live) | 된다 — SIP 세션을 열 때 목소리를 싣는다 | `voice.phone.openai.voice`. 비우면 실시간 대화의 GPT-Live 목소리(`voice.live.openai.voice`, 초기 `noeul`)를 쓴다. |
+| OpenAI GPT-Live (KAT Cloud 번호 · SIP 회선) | 된다 — 음성 세션을 열 때 목소리를 싣는다 | `voice.phone.openai.voice`. 비우면 실시간 대화의 GPT-Live 목소리(`voice.live.openai.voice`, 초기 `noeul`)를 쓴다. |
 | ElevenLabs | 에이전트가 허용하면 된다 — [`conversation_initiation_client_data.conversation_config_override.tts.voice_id`](https://elevenlabs.io/docs/api-reference/sip-trunk/outbound-call) | `voice.phone.elevenlabs.voice`. 비우면 에이전트 목소리를 쓴다. 값이 있으면 매 발신에 재정의를 싣는다. |
 | KAT Cloud (Gemini 3.8 Live) | 안 된다 — 발신 API(`ai-outbound/calls`)에 목소리 칸이 없다 | 에이전트 목소리를 읽어서 보여 주기만 한다. 바꾸려면 KAT Cloud 콘솔에서 에이전트를 고친다. |
 
@@ -82,7 +82,7 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 
 | Voice에서 선택할 모델 | 브라우저 대화에 필요한 설정 | 일반 전화번호로 발신할 때 필요한 추가 설정 |
 |---|---|---|
-| OpenAI GPT-Live 1.1 | GPT-Live 사용 권한이 있는 OpenAI 프로젝트 API 키. 한국어 기본 음성은 `noeul` | 발신이 허용된 SIP 트렁크 주소(`sips:호스트`), Digest 사용자명·비밀번호, 사업자에 등록된 E.164 발신번호. 사업자가 SIP TLS와 SRTP를 지원해야 한다. |
+| OpenAI GPT-Live 1.1 | GPT-Live 사용 권한이 있는 OpenAI 프로젝트 API 키. 한국어 기본 음성은 `noeul` | **KAT Cloud 번호**: KAT Cloud API 키 하나. **SIP 회선**: 발신이 허용된 SIP 트렁크 주소(`sips:호스트`), Digest 사용자명·비밀번호, 사업자에 등록된 E.164 발신번호. 사업자가 SIP TLS와 SRTP를 지원해야 한다. |
 | Google Gemini 3.8 Live | Gemini Developer API 키 | KAT Cloud의 API 키, 그룹 ID, 활성 발신 에이전트 ID, 발신 채널 ID, 결과 보고용 비밀값. KAT 에이전트의 모델은 `gemini-3.8-live`로 설정한다. |
 | ElevenLabs Eleven Realtime v1 Max | ElevenLabs API 키 | SIP 회선에 연결된 전화번호 ID와 `eleven_realtime_v1_max` 에이전트 ID. 진행 중인 통화를 AWB에서 원격 종료하려면 ElevenLabs의 모니터링 쓰기 권한과 해당 기능을 지원하는 요금제가 필요하다. |
 
@@ -90,8 +90,8 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 
 **전화 발신**을 활성화하고 계정별 월 발신 건수 한도를 지정한다. 실시간 대화 권한은 `voice.use`, 전화 권한은 `voice.call`이다. 발신과 통화 내역은 선택한 계정의 소유자에게 귀속된다. 한도는 UTC 월 기준으로 접수한 요청 수에 적용되며 통화료 및 모델 사용료는 공급자가 정산한다.
 
-- **OpenAI**는 통화 시작 시 AWB의 AI 비서임을 밝힌다. 서버가 SIP 세션에 연결해 상태와 상대가 명시적으로 답한 내용을 수신한다. GPT-Live에서 AWB 도구를 호출하는 작업은 Responses 모델 `gpt-6-luna`에 위임하므로 프로젝트에 두 모델의 접근 권한이 필요하다. [OpenAI SIP 연동](https://developers.openai.com/api/docs/guides/voice-sip)
-- **KAT Cloud** 에이전트에 `objective`, `conditions` 두 입력을 만들고 첫 인사에 AI 대리 통화임을 밝히도록 설정한다. 국내 휴대전화(010), 인터넷전화(070), 지역번호를 지원한다. 0507 및 1588 등 대표번호는 이 경로에서 발신할 수 없다. 결과 보고용 쓰기 HTTP 도구(`write: true`)를 `POST https://<AWB 호스트>/api/voice/phone/results/kat`에 연결하고 AWB와 같은 32자 이상의 무작위 비밀값을 Bearer 인증으로 설정한다. KAT가 보내는 통화·에이전트 식별자와 재시도 키를 유지한다. 본문 필드는 `outcome`과 `summary`이다. [KAT Cloud API](https://katcloud.kr/docs/api)
+- **OpenAI**는 통화 시작 시 AWB의 AI 비서임을 밝힌다. 전화망에 잇는 길은 두 가지다 — [KAT Cloud 번호](#gpt-live를-kat-cloud-번호로-걸기) 또는 SIP 회선. SIP 회선에서는 OpenAI가 직접 걸고, 서버는 그 세션에 연결해 상태와 상대가 명시적으로 답한 내용을 수신한다. GPT-Live에서 AWB 도구를 호출하는 작업은 Responses 모델 `gpt-6-luna`에 위임하므로 프로젝트에 두 모델의 접근 권한이 필요하다. [OpenAI SIP 연동](https://developers.openai.com/api/docs/guides/voice-sip)
+- **KAT Cloud의 Gemini 에이전트**로 걸 때는 에이전트에 `objective`, `conditions` 두 입력을 만들고 첫 인사에 AI 대리 통화임을 밝히도록 설정한다. 국내 휴대전화(010), 인터넷전화(070), 지역번호를 지원한다. 0507 및 1588 등 대표번호는 이 경로에서 발신할 수 없다. 결과 보고용 쓰기 HTTP 도구(`write: true`)를 `POST https://<AWB 호스트>/api/voice/phone/results/kat`에 연결하고 AWB와 같은 32자 이상의 무작위 비밀값을 Bearer 인증으로 설정한다. KAT가 보내는 통화·에이전트 식별자와 재시도 키를 유지한다. 본문 필드는 `outcome`과 `summary`이다. [KAT Cloud API](https://katcloud.kr/docs/api)
 - **ElevenLabs** 에이전트의 한국어 지침에 `{{awb_objective}}`와 `{{awb_conditions}}`를 넣고, 첫 인사에서 AI임을 밝히고 조건을 벗어난 제안은 사용자에게 전달하도록 설정한다. 용무를 마치고 끝인사를 한 뒤 통화를 종료할 수 있도록 에이전트의 `end_call` 도구를 활성화한다. 통화 후 수집할 문자열 필드는 `awb_outcome`과 `awb_summary`다. [ElevenLabs 에이전트 모델](https://elevenlabs.io/docs/eleven-agents/customization/realtime-models) · [통화 모니터링](https://elevenlabs.io/docs/eleven-agents/guides/realtime-monitoring)
 
 공급자에 설정하는 결과 값은 `confirmed`(상대가 명시적으로 수락), `alternative`(다른 조건을 제안), `declined`(거절), `unconfirmed`(확인할 수 없음)이다. 확정 결과에는 상대가 최종 조건에 명시적으로 동의했는지 나타내는 불리언 필드를 추가한다. KAT 결과 도구에서는 `counterparty_confirmed`, ElevenLabs 데이터 수집에서는 `awb_counterparty_confirmed`이다. 상대가 동의한 경우에만 이 필드에 `true`를 보낸다. 요약에는 날짜·시간·인원 등 실제 답변을 담는다. 발신 접수·연결·종료와 약속의 성립은 통화 내역에 각각 표시된다. 응답이 끊긴 요청은 같은 요청 ID로 조회·재시도한다. 상대방 전화가 이미 울렸을 수 있으므로 새 요청을 자동 생성하지 않는다.
@@ -101,6 +101,30 @@ AWB 전체를 관리하는 에이전트 하나(**operator**)와 웹·Android 앱
 AWB 통화 내역은 전화번호, 요청 목적·조건, 상태와 결과 요약을 저장한다. AWB는 통화 녹음이나 전체 녹취를 보관하지 않는다. 공급자 측 녹음·보관은 해당 계정의 설정을 확인한다. 오퍼레이터에게 직접 맡긴 작업은 해당 세션 기록에 남는다.
 
 **ChatGPT Dot**에서 워크스페이스가 AWB 앱의 쓰기 작업을 지원하고 허용하면, 해당 계정에 연결한 앱으로 전화를 맡길 수 있다. OAuth에서 `awb.manage`에 동의하고 계정 소유자에게 `voice.call`을 부여한다. 도구 목록을 새로 고치면 `list_voice_phone_calls`, `start_voice_phone_call`, `get_voice_phone_call`, `cancel_voice_phone_call`이 제공된다. 일반 전화망 연결과 과금은 AWB에 설정한 회선을 사용한다. [AWB 앱 연결](mcp-connections.md) · [Dot의 앱 권한](https://help.openai.com/en/articles/20001554-managing-dots-in-chatgpt-workspaces)
+
+### GPT-Live를 KAT Cloud 번호로 걸기
+
+**관리 → Voice → 전화 발신 → OpenAI · GPT-Live**의 연결 설정에서 **전화 회선**을 고른다(`voice.phone.openai.route`). 고르지 않으면
+SIP 회선 주소를 저장해 두었을 때는 SIP, 아니면 KAT Cloud다. KAT Cloud([katcloud.kr](https://katcloud.kr))는 API 키만 넣으면 된다.
+프로젝트와 발신 번호는 키로 찾고, 번호가 여럿이면 **발신 번호**에서 고른다(`voice.phone.kat.caller_number`, 비우면 대표 번호).
+
+```
+AWB ──(발신 요청)──▶ KAT Cloud ──(전화)──▶ 상대
+상대가 받으면  KAT Cloud ──(WebSocket)──▶ AWB ──(WebSocket)──▶ OpenAI GPT-Live
+```
+
+- **음성은 AWB 서버가 중계한다.** 양쪽 모두 G.711 μ-law 8 kHz라 변환하지 않고 넘기며 저장하지 않는다. 그래서 AWB가 인터넷에서 닿는
+  HTTPS 주소를 가져야 하고, 서버를 재시작하면 진행 중인 통화가 끊긴다(통화 내역에 이유가 남는다).
+- **걸기 전에 확인한다** — 공개 주소, 받는 번호, KAT 프로젝트와 발신 번호, OpenAI 키의 GPT-Live 권한, KAT 서명 키. 하나라도
+  안 되면 걸지 않는다. 받는 번호 규칙은 KAT Cloud를 따른다(국내 010 · 070 · 지역번호, 국제 번호는 KAT에서 켠 프로젝트만).
+- **접속 주소는 `/api/voice/phone/stream/<통화 ID>`다.** 로그인 없이 닿지만 AWB가 건 통화이고 KAT의 서명(`X-Webhook-Signature`, 5분 이내)이
+  맞는 접속만 받는다. 주소에는 키를 싣지 않는다. KAT는 5초 안에 접속하지 못하면 통화를 끊으므로 서명 키는 걸기 전에 받아 둔다.
+- **끊기** — 끝인사가 상대에게 다 재생된 것을 확인한 뒤 소켓을 닫는다. 상대가 먼저 끊었는데 결과가 없으면 GPT-Live에게 지금까지의
+  대화로 결과를 기록하게 하고(최대 15초) 세션을 닫는다. 통화 한 건은 최대 30분이다.
+- **응답을 잃은 발신**은 같은 통화 ID(`Idempotency-Key`)로 한 번 더 묻는다. KAT는 같은 키로 다시 걸지 않는다.
+
+요금은 KAT Cloud 통화료와 OpenAI GPT-Live 사용료가 각각 붙는다. 상대가 받은 뒤 음성 연결에 실패해도 받은 시간의 통화료는 붙는다.
+[KAT Cloud 미디어 스트림](https://katcloud.kr/docs/api) · [GPT-Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=live)
 
 ## 목소리 등록과 인식 개선 (2026-10-05)
 
@@ -1038,7 +1062,7 @@ promptOnBehalf(그 세션의 계정·사용자, "[AWB 재개] Agent Manager 가 
 | 공급자 | STT: soniox(실시간 WebSocket 에 발화 하나를 흘린다) · elevenlabs(Scribe) · openai(호환 서버 포함) · local. TTS: elevenlabs · typecast · azure · google · openai · openai-realtime · local | `modules/voice/providers/*` |
 | 낭독 정리 | `toSpeakable()`(코드·표·URL·식별자 제거, 경로는 마지막 조각) + `splitSpeakable()`(문장 경계 조각, 첫 조각은 짧게) | `modules/voice/speakable.ts` |
 | REST (`voice.use`, 기본 admin) | `GET /api/voice/config` · `POST /api/voice/transcribe`(raw 오디오 본문) · `POST /api/voice/speakable` · `POST /api/voice/speech` | `modules/voice/voice.controller.ts` |
-| REST (admin) | Voice lab — `POST /api/voice/lab/transcribe?provider=` · `POST /api/voice/lab/speech`. 엔진 카드 — `GET /api/voice/engines` · `GET /api/voice/engines/:provider/voices?refresh=1&model=` · `POST /api/voice/engines/:provider/preview`. 실시간 대화 연결 확인 — `POST /api/voice/engines/live/:provider/check`. 전화 에이전트 목소리 — `GET /api/voice/engines/phone/agents` | 같은 파일 |
+| REST (admin) | Voice lab — `POST /api/voice/lab/transcribe?provider=` · `POST /api/voice/lab/speech`. 엔진 카드 — `GET /api/voice/engines` · `GET /api/voice/engines/:provider/voices?refresh=1&model=` · `POST /api/voice/engines/:provider/preview`. 실시간 대화 연결 확인 — `POST /api/voice/engines/live/:provider/check`. 전화 에이전트 목소리와 KAT 발신 번호 — `GET /api/voice/engines/phone/agents` | 같은 파일 |
 | 화면 — 세션 | 컴포저 🎙 = **대화 모드**(아래), 헤더 ☰ 메뉴의 "Read replies aloud"(턴이 끝나면 최종 답 낭독). **말로 물은 답은 Read aloud 가 꺼져 있어도 읽는다**(voice in → voice out). 보고 있는(visible) 화면에서만 읽고, 세션 화면을 떠나면 멈춘다 | `components/sessions/*`, `voice/*` |
 | 화면 — Admin → Voice | 엔진 설정 + STT 비교(같은 발화를 모든 공급자에, 정답을 적으면 CER) + TTS 블라인드 테스트(문장마다 다시 섞은 A/B/C, 평점 뒤 공개, "Use this voice") | `components/admin/VoicePage.tsx` |
 

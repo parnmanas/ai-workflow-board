@@ -24,6 +24,8 @@ export class VoicePhoneCall {
   @Column({ type: 'varchar' }) user_id: string;
   @Column({ type: 'varchar' }) request_id: string;
   @Column({ type: 'varchar' }) provider: PhoneProvider;
+  /** GPT-Live 통화를 건 길. 'kat' 이면 provider_ref 가 KAT 통화 ID 이고 음성은 AWB 가 중계한다. 빈 값은 공급자가 직접 건 통화. */
+  @Column({ type: 'varchar', default: '' }) transport: '' | 'kat';
   @Column({ type: 'varchar', nullable: true }) provider_ref: string | null;
   @Column({ type: 'text', default: '[]' }) result_receipts: string;
   @Column({ type: 'varchar' }) destination: string;

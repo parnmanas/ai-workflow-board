@@ -8,7 +8,8 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { encrypt, decrypt } from '../../services/encryption.service';
 import { maskSecret } from '../../common/mask';
 import { sessionStore, DEFAULT_MAX_SESSIONS } from '../../modules/mcp/internal/session-store';
-import { LIVE_CHOICES, LIVE_PROVIDERS, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { LIVE_CHOICES, LIVE_PROVIDERS, PHONE_ROUTES, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
+import { domesticNumber } from '../voice/voice-phone-kat-stream';
 import { validLiveVoiceSetting } from '../voice/live-voices';
 import { OPERATOR_INSTRUCTION_SETTING_DEFINITIONS, invalidateOperatorInstructions } from '../voice/operator-instructions';
 import { PUBLIC_URL_DETECTED_SETTING, PUBLIC_URL_SETTING, learnedPublicUrl, normalizeConfiguredBase, setConfiguredPublicUrl } from '../../common/public-url';
@@ -129,7 +130,7 @@ export class SettingsController {
         return res.status(400).json({ error: `Unsupported live voice for ${provider}.` });
       }
     }
-    // 전화 목소리: OpenAI SIP 는 GPT-Live 목소리 중 하나, ElevenLabs 는 라이브러리 voice id.
+    // 전화 목소리: OpenAI 는 GPT-Live 목소리 중 하나, ElevenLabs 는 라이브러리 voice id.
     for (const provider of ['openai', 'elevenlabs'] as const) {
       const key = `voice.phone.${provider}.voice`;
       if (key in settings && !validLiveVoiceSetting(provider, settings[key])) {
@@ -141,6 +142,12 @@ export class SettingsController {
     }
     if ('voice.phone.monthly_call_limit' in settings && (!/^\d+$/.test(settings['voice.phone.monthly_call_limit']) || !Number.isSafeInteger(Number(settings['voice.phone.monthly_call_limit'])))) {
       return res.status(400).json({ error: 'Monthly call limit must be a non-negative whole number.' });
+    }
+    if ('voice.phone.openai.route' in settings && !['', ...PHONE_ROUTES].includes(settings['voice.phone.openai.route'])) {
+      return res.status(400).json({ error: 'Phone connection must be kat or sip.' });
+    }
+    if (settings['voice.phone.kat.caller_number'] && !domesticNumber(settings['voice.phone.kat.caller_number'])) {
+      return res.status(400).json({ error: 'KAT caller number must be a Korean number such as 07012345678.' });
     }
     const resultSecret = settings['voice.phone.kat.result_secret'];
     if (resultSecret && !isMasked(resultSecret) && resultSecret.length < 32) {

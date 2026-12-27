@@ -29,6 +29,10 @@ export const LIVE_ENGINE_PIPELINE = 'engines';
 export type LiveChoice = LiveProvider | typeof LIVE_ENGINE_PIPELINE | 'none';
 export const LIVE_CHOICES: readonly LiveChoice[] = ['none', ...LIVE_PROVIDERS, LIVE_ENGINE_PIPELINE];
 
+/** GPT-Live 전화를 전화망에 잇는 길 — KAT Cloud 번호(음성은 AWB 가 중계) 또는 사용자의 SIP 회선. */
+export const PHONE_ROUTES = ['kat', 'sip'] as const;
+export type PhoneRoute = typeof PHONE_ROUTES[number];
+
 const setting = (description: string, default_value = '', is_secret = false) => ({ description, default_value, is_secret });
 
 /**
@@ -83,15 +87,17 @@ export const VOICE_SETTING_DEFINITIONS: Record<string, { description: string; is
   'voice.live.elevenlabs.agent_id': setting('ElevenLabs phone agent configured for Korean and Eleven Realtime v1 Max.'),
   'voice.phone.enabled': setting('Allow authorized users to place outbound phone calls.', 'false'),
   'voice.phone.monthly_call_limit': setting('Maximum number of outbound calls per account per month.', '100'),
+  'voice.phone.openai.route': setting('How GPT-Live calls reach the phone network: kat (KAT Cloud number, audio relayed by AWB) or sip (your SIP trunk). Blank uses the SIP trunk when one is saved, otherwise KAT Cloud.'),
   'voice.phone.openai.sip_url': setting('Provider SIP trunk URL for outgoing calls.'),
   'voice.phone.openai.sip_username': setting('SIP trunk authentication username.'),
   'voice.phone.openai.sip_password': setting('SIP trunk authentication password.', '', true),
   'voice.phone.openai.caller_number': setting('Registered outbound caller number in E.164 format.'),
-  'voice.phone.openai.voice': setting('GPT-Live voice for OpenAI SIP calls. Blank uses the live conversation voice.'),
+  'voice.phone.openai.voice': setting('GPT-Live voice for phone calls. Blank uses the live conversation voice.'),
   'voice.phone.elevenlabs.voice': setting('ElevenLabs voice ID for phone calls, sent as a per-call override. Blank uses the agent voice. The agent must allow the voice override.'),
   'voice.phone.elevenlabs.phone_number_id': setting('ElevenLabs outbound phone number ID connected to your trunk.'),
-  'voice.phone.kat.api_key': setting('KAT Cloud API key for managed outbound calls.', '', true),
-  'voice.phone.kat.group_id': setting('KAT Cloud group ID.'),
+  'voice.phone.kat.api_key': setting('KAT Cloud API key for outbound calls.', '', true),
+  'voice.phone.kat.group_id': setting('KAT Cloud project (group) ID. GPT-Live calls find it from the API key when blank.'),
+  'voice.phone.kat.caller_number': setting('KAT Cloud number GPT-Live calls are placed from. Blank uses the main number of the project.'),
   'voice.phone.kat.agent_id': setting('KAT outbound agent configured with Gemini 3.8 Live.'),
   'voice.phone.kat.channel_id': setting('KAT caller channel ID for the registered outgoing number.'),
   'voice.phone.kat.result_secret': setting('Shared bearer secret for the KAT result tool. Use at least 32 random characters.', '', true),
@@ -182,9 +188,12 @@ export interface VoiceConfig {
   };
   phone: {
     enabled: boolean; monthlyCallLimit: number;
+    /** '' 이면 저장된 SIP 회선이 있는지로 정한다(openAiPhoneRoute). */
+    openaiRoute: '' | PhoneRoute;
     openaiSipUrl: string; openaiSipUsername: string; openaiSipPassword: string; openaiCallerNumber: string;
     openaiVoice: string; elevenlabsVoice: string;
     elevenlabsPhoneNumberId: string; katApiKey: string; katGroupId: string; katAgentId: string; katChannelId: string; katResultSecret: string;
+    katCallerNumber: string;
   };
   stt: { provider: string; model: string; languages: string[]; terms: string[] };
   /** 활성 엔진의 선택(`engines[provider]`)과 엔진마다 저장된 목소리 · 모델(비어 있으면 엔진 기본값). */
@@ -240,6 +249,7 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
     phone: {
       enabled: get('voice.phone.enabled') === 'true',
       monthlyCallLimit: Number.isSafeInteger(monthlyCallLimit) && monthlyCallLimit >= 0 ? monthlyCallLimit : 0,
+      openaiRoute: PHONE_ROUTES.find((id) => id === get('voice.phone.openai.route')) ?? '',
       openaiSipUrl: get('voice.phone.openai.sip_url').trim(),
       openaiSipUsername: get('voice.phone.openai.sip_username').trim(),
       openaiSipPassword: get('voice.phone.openai.sip_password'),
@@ -252,6 +262,7 @@ export function parseVoiceConfig(rows: Record<string, string | null | undefined>
       katAgentId: get('voice.phone.kat.agent_id').trim(),
       katChannelId: get('voice.phone.kat.channel_id').trim(),
       katResultSecret: get('voice.phone.kat.result_secret'),
+      katCallerNumber: get('voice.phone.kat.caller_number').trim(),
     },
     stt: {
       provider: get('voice.stt.provider').trim().toLowerCase() || 'none',

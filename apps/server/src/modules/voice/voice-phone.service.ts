@@ -7,27 +7,49 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, MoreThanOrEqual } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, MoreThanOrEqual } from 'typeorm';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import type { IncomingHttpHeaders } from 'node:http';
+import type WebSocket from 'ws';
+import { publicBaseUrl } from '../../common/public-url';
 import { Account } from '../../entities/Account';
 import { PhoneOutcome, PhoneProvider, PhoneStatus, VoicePhoneCall } from '../../entities/VoicePhoneCall';
 import { flushSqljs } from '../../db';
+import { LogService } from '../../services/log.service';
+import { checkLiveProvider } from './live-check';
 import { loadVoiceConfig, type VoiceConfig } from './voice-config';
 import {
   dialNumber,
   endPhoneCall,
   finalPhoneStatuses,
+  openAiPhoneRoute,
+  openAiPhoneSession,
   phoneOptions,
   PhoneProviderError,
   placePhoneCall,
   readPhoneProgress,
   readResult,
+  requireKatStreamNumber,
 } from './voice-phone-providers';
+import { bridgePhoneStream, type LiveConnect, type PhoneBridge } from './voice-phone-bridge';
+import {
+  endKatStreamCall,
+  findKatProject,
+  katCallerNumber,
+  placeKatStreamCall,
+  readKatSecrets,
+  readKatStreamCall,
+  signedKatCall,
+} from './voice-phone-kat-stream';
 import { monitorOpenAiCall } from './voice-phone-monitor';
+
+/** KAT Cloud 가 통화 음성을 보내는 주소의 앞부분. 뒤에 통화 ID 가 붙는다(voice-phone-upgrade.ts). */
+export const PHONE_STREAM_PATH = '/api/voice/phone/stream/';
 
 const ACTIVE: PhoneStatus[] = ['dispatching', 'dialing', 'connected', 'canceling', 'analyzing', 'unknown'];
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -114,8 +136,17 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private sweeping = false;
   private destroyed = false;
+  /** 음성을 중계하는 중인 통화. null 은 접속을 받는 중(아직 소켓이 열리지 않음). */
+  private bridges = new Map<string, PhoneBridge | null>();
+  /** 걸기 전에 받아 둔 KAT 서명 비밀값 — 상대가 받은 뒤 5초 안에 접속을 확인해야 한다. 메모리에만 둔다. */
+  private streamSecrets = new Map<string, string[]>();
+  /** 테스트가 가짜 GPT-Live 소켓을 끼우는 자리. */
+  liveConnect?: LiveConnect;
 
-  constructor(@InjectDataSource() private readonly db: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly db: DataSource,
+    @Optional() private readonly logs?: LogService,
+  ) {}
   private get calls() {
     return this.db.getRepository(VoicePhoneCall);
   }
@@ -192,7 +223,13 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
       if (count >= options.monthly_call_limit)
         throw new HttpException('phone_monthly_call_limit_reached', 429);
       const row = await repo.save(
-        repo.create({ ...match, ...input, status: 'dispatching', provider_ref: null }),
+        repo.create({
+          ...match,
+          ...input,
+          transport: input.provider === 'openai' && openAiPhoneRoute(cfg.phone) === 'kat' ? 'kat' : '',
+          status: 'dispatching',
+          provider_ref: null,
+        }),
       );
       return { row, newCall: true };
     });
@@ -202,7 +239,7 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
     await flushSqljs(this.db, true);
     let ref: string;
     try {
-      ref = await placePhoneCall(cfg, row);
+      ref = await (row.transport === 'kat' ? this.placeKatCall(cfg, row) : placePhoneCall(cfg, row));
     } catch (err) {
       const ambiguous = !(err instanceof PhoneProviderError) || err.ambiguous;
       await this.calls.update(
@@ -210,15 +247,115 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
         { status: ambiguous ? 'unknown' : 'failed', error: code(err) },
       );
       await flushSqljs(this.db);
+      if (!ambiguous) this.streamSecrets.delete(row.id);
       return view(await this.byId(accountId, userId, row.id));
     }
     await this.calls.update({ id: row.id }, { provider_ref: ref });
     await this.calls.update({ id: row.id, status: 'dispatching' }, { status: 'dialing' });
     await flushSqljs(this.db, true);
     const current = await this.byId(accountId, userId, row.id);
-    if (current.provider === 'openai') this.monitor(current, cfg);
+    if (current.provider === 'openai' && !current.transport) this.monitor(current, cfg);
     if (current.status === 'canceling') await this.terminate(current, cfg);
     return view(await this.byId(accountId, userId, row.id));
+  }
+
+  private async placeKatCall(cfg: VoiceConfig, row: VoicePhoneCall): Promise<string> {
+    let ready;
+    try {
+      ready = await this.prepareKatCall(cfg, row);
+    } catch (err) {
+      // 아직 걸지 않았다. 응답이 끊겼어도 전화가 울렸을 가능성은 없으므로 "확인 불가" 가 아니라 실패다.
+      throw new PhoneProviderError(err instanceof PhoneProviderError && !err.ambiguous ? err.code : 'kat_stream_unavailable');
+    }
+    return placeKatStreamCall(cfg, row, ready.line, ready.streamUrl);
+  }
+
+  /** 요금이 붙기 전에 확인할 수 있는 것을 모두 확인한다 — 상대가 받은 뒤에 알면 빈 전화가 된다. */
+  private async prepareKatCall(cfg: VoiceConfig, row: VoicePhoneCall) {
+    const base = publicBaseUrl();
+    if (!base.startsWith('https://')) throw new PhoneProviderError('phone_public_url_required');
+    requireKatStreamNumber(row.destination);
+    const [project, live] = await Promise.all([findKatProject(cfg), checkLiveProvider(cfg.live, 'openai')]);
+    const line = { groupId: project.groupId, from: katCallerNumber(cfg, project) };
+    if (!live.ok) {
+      throw new PhoneProviderError(
+        live.code === 'key_rejected' || live.code === 'no_key' ? 'openai_live_key_rejected'
+          : live.code === 'model_unavailable' ? 'openai_live_model_unavailable' : 'openai_live_unavailable',
+      );
+    }
+    this.streamSecrets.set(row.id, await readKatSecrets(cfg, line.groupId));
+    return { line, streamUrl: 'wss://' + base.slice('https://'.length) + PHONE_STREAM_PATH + row.id };
+  }
+
+  /**
+   * KAT Cloud 가 통화 음성을 보내려고 접속했다. 우리가 건 통화이고 KAT 의 서명이 맞을 때만 받는다. 받으면 소켓을 넘길
+   * 함수를 돌려준다. `release` 는 소켓이 열리지 못했을 때 자리를 비운다.
+   */
+  async acceptStream(id: string, headers: IncomingHttpHeaders) {
+    if (this.destroyed || !UUID.test(id) || this.bridges.has(id)) return null;
+    const row = await this.calls.findOneBy({
+      id,
+      transport: 'kat',
+      status: In(['dispatching', 'dialing', 'connected', 'unknown']),
+    });
+    if (!row || (row.provider_ref && row.provider_ref !== headers['x-kat-call-id'])) return null;
+    const cfg = await loadVoiceConfig(this.db);
+    // 비밀값은 접속마다 바뀌지 않는다. 재시작했거나 그 사이 재발급했을 때만 다시 받는다.
+    let callId = signedKatCall(headers, this.streamSecrets.get(id) ?? []);
+    if (!callId) callId = signedKatCall(headers, await readKatSecrets(cfg, (await findKatProject(cfg)).groupId));
+    if (!callId) this.logs?.warn('Voice', 'Phone call audio with an invalid signature was refused', { call: id });
+    if (!callId || this.destroyed || this.bridges.has(id)) return null;
+    this.bridges.set(id, null);
+    // 거는 요청의 응답을 잃었어도 서명된 접속이 통화 ID 를 알려 준다.
+    if (!row.provider_ref) await this.calls.update({ id, provider_ref: IsNull() }, { provider_ref: callId });
+    return {
+      open: (socket: WebSocket) => this.bridge(row, cfg, socket),
+      release: () => {
+        if (this.bridges.get(id) === null) this.bridges.delete(id);
+      },
+    };
+  }
+
+  private bridge(row: VoicePhoneCall, cfg: VoiceConfig, line: WebSocket) {
+    const { id } = row;
+    if (this.destroyed) return line.terminate();
+    const bridge = bridgePhoneStream({
+      line,
+      session: openAiPhoneSession(cfg, row),
+      apiKey: cfg.live.openaiKey,
+      connect: this.liveConnect,
+      events: {
+        connected: async () => {
+          await this.calls.update(
+            { id, status: In(['dispatching', 'dialing', 'unknown']) },
+            { status: 'connected', error: '' },
+          );
+        },
+        result: async (outcome, summary, receipt) => {
+          await this.storeResult({ id }, receipt, { outcome, summary });
+          await flushSqljs(this.db);
+        },
+        hungUp: async () => {
+          await this.calls.update(
+            { id, status: In(['dispatching', 'dialing', 'connected', 'unknown']) },
+            { status: 'analyzing' },
+          );
+        },
+        done: async ({ error, spoke }) => {
+          if (error) this.logs?.warn('Voice', 'Phone call bridge ended early', { call: id, error });
+          try {
+            await this.calls.update({ id, status: 'canceling' }, { status: 'canceled', error: '' });
+            await this.calls.update({ id, status: In(ACTIVE) }, { status: error && !spoke ? 'failed' : 'ended', error });
+            await flushSqljs(this.db);
+          } finally {
+            this.bridges.delete(id);
+            this.streamSecrets.delete(id);
+          }
+        },
+        problem: (problem) => this.logs?.warn('Voice', 'Phone call event was rejected', { call: id, problem }),
+      },
+    });
+    this.bridges.set(id, bridge);
   }
 
   async cancel(accountId: string, userId: string, id: string) {
@@ -238,8 +375,14 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async terminate(row: VoicePhoneCall, cfg: VoiceConfig) {
+    // 중계 중인 통화는 소켓을 닫는 것으로도 끊긴다. KAT 에도 알려 두되 그 답을 기다리지 않는다.
+    const bridge = this.bridges.get(row.id);
+    if (bridge) {
+      void this.endKatCall(cfg, row).catch(() => undefined);
+      return bridge.hangUp();
+    }
     try {
-      await endPhoneCall(cfg, row);
+      await (row.transport === 'kat' ? this.endKatCall(cfg, row) : endPhoneCall(cfg, row));
     } catch (err) {
       // Preserve the live status and let the user retry termination without starting a new call.
       await this.calls.update({ id: row.id, status: 'canceling' }, { status: 'unknown', error: code(err) });
@@ -247,13 +390,19 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException(code(err));
     }
     // OpenAI's hangup endpoint acknowledges termination; other providers expose final status on poll.
-    if (row.provider === 'openai')
+    if (row.provider === 'openai' && !row.transport)
       await this.calls.update({ id: row.id, status: 'canceling' }, { status: 'canceled', error: '' });
     await flushSqljs(this.db);
   }
 
+  private async endKatCall(cfg: VoiceConfig, row: VoicePhoneCall) {
+    await endKatStreamCall(cfg, (await findKatProject(cfg)).groupId, row);
+  }
+
   private async refresh(row: VoicePhoneCall) {
     if (finalPhoneStatuses.includes(row.status)) return;
+    // 음성을 중계하는 동안의 상태는 소켓이 안다.
+    if (this.bridges.has(row.id)) return;
     if (!row.provider_ref) {
       if (row.status !== 'unknown' && Date.now() - row.created_at.getTime() > 60_000) {
         await this.calls.update(
@@ -264,6 +413,7 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const cfg = await loadVoiceConfig(this.db);
+    if (row.transport === 'kat') return this.refreshKat(row, cfg);
     if (row.provider === 'openai') {
       // OpenAI limits ringing to 3 minutes and the established call to 2 hours.
       if (Date.now() - row.created_at.getTime() > 125 * 60_000) {
@@ -290,6 +440,25 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
     if (row.status === 'canceling' && !terminal) status = 'canceling';
     if (row.status === 'connected' && status === 'dialing') status = 'connected';
     await this.calls.update({ id: row.id, status: row.status }, { status, error: '', ...progress.result });
+    if (terminal) await flushSqljs(this.db);
+  }
+
+  private async refreshKat(row: VoicePhoneCall, cfg: VoiceConfig) {
+    let progress;
+    try {
+      progress = await readKatStreamCall(cfg, (await findKatProject(cfg)).groupId, row);
+    } catch {
+      return;
+    }
+    // 묻는 사이에 접속이 들어왔으면 소켓이 아는 상태가 더 새롭다.
+    if (!progress || this.bridges.has(row.id)) return;
+    const terminal = finalPhoneStatuses.includes(progress.status);
+    if (row.status === 'canceling') {
+      if (!terminal) return;
+      progress = { status: 'canceled' as const, error: '' };
+    }
+    if (terminal) this.streamSecrets.delete(row.id);
+    await this.calls.update({ id: row.id, status: row.status }, progress);
     if (terminal) await flushSqljs(this.db);
   }
 
@@ -411,10 +580,12 @@ export class VoicePhoneService implements OnModuleInit, OnModuleDestroy {
     void reconcile().catch(() => undefined);
   }
 
-  onModuleDestroy() {
+  async onModuleDestroy() {
     this.destroyed = true;
     clearInterval(this.timer);
     for (const close of this.monitors.values()) close();
     this.monitors.clear();
+    // 재시작하면 중계를 이을 수 없다. 소켓을 닫아 전화를 끊고 그 사실을 통화에 남긴다.
+    await Promise.allSettled([...this.bridges.values()].map((bridge) => bridge?.destroy()));
   }
 }
