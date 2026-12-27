@@ -261,8 +261,7 @@ test('only the audio of a call AWB placed, signed by KAT, is accepted; other req
   await f.db.getRepository(VoicePhoneCall).update(call.id, { transport: '' });
   assert.equal(await f.answer(path), 403);
 
-  const [major, minor] = process.versions.node.split('.').map(Number);
-  if (major > 24 || (major === 24 && minor >= 9)) {
+  if ('shouldUpgradeCallback' in http.createServer()) {
     const reply = await new Promise((resolve, reject) => {
       http.get(f.origin.replace('ws:', 'http:') + '/api/health', { headers: { Connection: 'Upgrade', Upgrade: 'h2c' } }, (response) => {
         response.setEncoding('utf8').on('data', resolve);
