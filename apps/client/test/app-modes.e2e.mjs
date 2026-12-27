@@ -126,6 +126,7 @@ for (const width of [1280, 390]) {
       ['/business/mail', 'business', 'Business operations', 'Business'],
       ['/missions', 'automation', 'Automation & AI', 'Automation'],
       ['/sessions', 'dev', 'Dev', 'Dev'],
+      ['/dev/hosts', 'dev', 'Dev', 'Dev'],
       ['/assistant', 'assistant', 'Assistant', 'Assistant'],
     ]) {
       await page.goto(path);

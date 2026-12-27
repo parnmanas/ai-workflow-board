@@ -79,6 +79,8 @@ export const WORKSPACES: WorkspaceDefinition[] = [
       { key: 'projects', path: '/projects', label: () => t('Projects'), icon: 'P' },
       { key: 'tickets', path: '/tickets', label: () => t('Tickets'), icon: '#' },
       { key: 'terminals', path: '/terminals', label: () => t('Terminals'), icon: '>', anyPermission: ['terminals.use'] },
+      // The screen of Settings → Admin system → Host management, at an address Dev owns (docs/app-modes.md).
+      { key: 'hosts', path: '/dev/hosts', label: () => t('Hosts'), icon: 'H', anyPermission: ['admin.access'] },
       { key: 'qa', path: '/qa', label: () => t('QA'), icon: 'Q' },
       { key: 'security', path: '/security', label: () => t('Project security checks'), icon: '🛡' },
       { key: 'ontology-graph', path: '/ontology-graph', label: () => t('Code ontology'), icon: 'G' },
@@ -219,6 +221,7 @@ export const ROUTES: RouteEntry[] = [
 
   // Dev
   { path: 'dev', cls: ws('dev') },
+  { path: 'dev/hosts', cls: ws('dev') },
   { path: 'projects', cls: ws('dev') },
   { path: 'tickets', cls: ws('dev') },
   { path: 'sessions', cls: ws('dev') },

@@ -236,6 +236,7 @@ function AppContent() {
             <Route path="voice" element={<VoiceAssistantPage />} />
             {/* Dev (개발) */}
             <Route path="dev" element={<DevHome />} />
+            <Route path="dev/hosts" element={<HostsPage />} />
             <Route path="sessions" element={<SessionsPage />} />
             <Route path="sessions/:managerId" element={<SessionsPage />} />
             <Route path="sessions/:managerId/:cli/:sessionId" element={<SessionsPage />} />

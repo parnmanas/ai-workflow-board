@@ -7,7 +7,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 순서 | 작업 공간 | 홈 | 하는 일 | 전환기 표시 조건 |
 | --- | --- | --- | --- | --- |
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과. 주기 레포트([reports.md](reports.md)) | 모든 사용자 |
-| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석 | 모든 사용자 |
+| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석, 호스트 관리(관리자) | 모든 사용자 |
 | 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
@@ -40,6 +40,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/assistant` | 예전 Chat-first 첫 화면(→ `/sessions`) | **비서 홈** | 로그인. 생성은 대상 화면 권한 | 같은 URL을 비서 홈으로 사용 |
 | `/assistant/reports`, `/assistant/reports/new`, `/assistant/reports/:topicId` (`?report=&tab=`) | (신규) 레포트 주제 목록 · 새 주제 · 주제(레포트 · 설정 · 공유) | 비서 소유 | 로그인. 주제마다 소유자 · 편집 · 보기([reports.md](reports.md)) | 신규 |
 | `/dev` | (신규) | 개발 홈 | 로그인 | 신규 |
+| `/dev/hosts` (`?tab=cleanup`·`templates`) | Runtime Host 관리 — `/hosts` 와 같은 화면(`HostsPage`) | 개발 소유, “호스트” | `admin.access` | 신규. 개발 메뉴에서 여는 주소 |
 | `/projects` (`?project=<id>`, `?project=__new__`, `&tab=`) | 프로젝트 | 개발 소유 | 프로젝트 API 소유권 | 변경 없음 |
 | `/tickets` (`?ticket=`, `?comment=`, 필터) | 티켓 | 개발 소유 | 티켓 권한 | 변경 없음 |
 | `/sessions`, `/sessions/:managerId`, `/sessions/:managerId/:cli/:sessionId` | 세션·호스트별 세션 | 개발 소유 | `agent_sessions.use` | 변경 없음 |
@@ -81,7 +82,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/settings/mcp` | MCP 연결(ChatGPT·Claude) | 설정 › 연결 | 기존 | URL 유지. 서버 `resource_documentation` 링크 그대로 |
 | `/settings/claude-profiles` | Claude 백엔드 프로필 | 설정 › 연결 | 관리자 | URL·화면 변경 없음, 연결 묶음 |
 | `/settings/admin` | (신규) | 설정 › 관리 시스템 | `admin.access` 항목만 보임 | 신규 허브 |
-| `/hosts` (`?tab=templates`) | Runtime Host 관리 | 설정 › 관리 시스템 | `admin.access` | 변경 없음 |
+| `/hosts` (`?tab=cleanup`·`templates`) | Runtime Host 관리 | 설정 › 관리 시스템. 개발 메뉴에서는 `/dev/hosts` | `admin.access` | 변경 없음 |
 | `*` | (없음) | “화면 없음” + 현재 작업 공간 홈 링크 | — | 신규. 예전에는 빈 본문 |
 
 ### B. 관리 라우트 (`/admin/*`, `AdminPage.tsx`)
@@ -122,7 +123,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 머리 | 멘션 수신함, 알림 설정, 알림음, Artifact 패널 | 고정 헤더(공통) |
 | (맨 위) | OPERATORS · 웨이크 토글 | 사이드바 공통 영역(모든 작업 공간) |
 | (맨 위) | Voice assistant | 헤더 바로가기 + 사이드바 공통 |
-| (맨 위) | HOSTS | 설정 › 관리 시스템 |
+| (맨 위) | HOSTS | 개발(“호스트”, `/dev/hosts`) · 설정 › 관리 시스템(“호스트 관리”, `/hosts`) |
 | SESSIONS | 호스트·작업 폴더·세션 트리, 새 세션 | 개발(세션 트리 위젯) |
 | CHAT | 전체 채팅, 방 목록, 새 채팅 | 공통(모든 작업 공간) + 헤더 바로가기 |
 | WORK | Tickets(읽지 않음 배지·모두 읽음) | 개발 |
@@ -227,6 +228,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 - **데스크톱**: 헤더 + 왼쪽 메뉴 + 본문 + 필요할 때만 오른쪽 상세(Artifact) 패널.
 - **모바일(≤767px)**: 헤더 56px에 메뉴(☰)·전환기(짧은 이름)·검색·비서·채팅(431px 이상)·멘션·계정 메뉴. 430px 이하에서는 채팅이 계정 메뉴로 들어가고 전환기 글리프를 숨겨 이름에 자리를 준다(320–430px에서 헤더가 넘치지 않음을 e2e가 확인). 음성·알림음·Artifact·설정·보안은 계정 메뉴에 있다. 전환기·계정 메뉴는 전체 폭 목록으로 열리며 모든 터치 영역은 44px 이상이다.
 - **operator 세션은 지금 작업 공간 안에서 열린다**: `/sessions/...`는 개발 소유지만, operator 는 모든 작업 공간의 공통이라 비서의 Operators 목록·사이드바 OPERATORS·이름 부르기(웨이크)·알림 응답·음성 설정의 “열기”로 연 operator 세션은 틀을 바꾸지 않는다(라우터 state `KEEP_FRAME`, `src/modes/registry.ts`). 그 기록 항목에 틀이 남으므로 뒤로·앞으로·새로고침에도 같다. 같은 세션도 평범한 링크(세션 목록·딥링크)로 열면 개발이다.
+- **호스트 관리는 두 메뉴에서 연다**: 개발의 “호스트”(`/dev/hosts`)와 설정 › 관리 시스템의 “호스트 관리”(`/hosts`)는 같은 화면이고 권한도 같다(`admin.access`). 주소가 둘이라 연 쪽 메뉴만 강조되고, 설정으로 열면 있던 작업 공간이 그대로 남는다. 다른 화면·문서의 링크는 `/hosts` 를 쓴다.
 - **프로젝트별 보기(개발)**: 티켓·QA·프로젝트 보안 점검·코드 온톨로지는 한 번에 한 프로젝트만 보인다. 네 화면 위쪽의 같은 “프로젝트” 선택(모든 프로젝트 · 각 프로젝트 · 프로젝트 없음, 알 때는 개수)이 하나의 **현재 프로젝트**를 바꾸고, 그 값은 URL `?project=`와 브라우저 기억(`project-scope`)에 남아 메뉴로 다른 화면에 가도 같은 프로젝트가 열린다(`src/projects/projectScope.ts`, `useProjectScope.ts`). 기억이 없으면 최근에 연 프로젝트, 그것도 없으면 모든 프로젝트다. 지워진 프로젝트를 가리키면 모든 프로젝트로 돌아간다.
   - QA 시나리오의 프로젝트는 `project_id`, 없으면 체크아웃 저장소(`repo_ref.project_id`), 그리고 역할별 프로젝트다. 저장된 시나리오 대부분은 저장소만 적혀 있어 데이터를 바꾸지 않고 이렇게 묶는다.
   - 보안 점검은 검사할 저장소(`target_resource_id`)의 프로젝트다. 호스트·외부(URL) 점검과 AWB 자체 코드 점검은 “프로젝트 없음”이다. 스케줄은 그 프로젝트의 프로파일을 하나라도 돌리거나 전체를 돌리면 보인다.

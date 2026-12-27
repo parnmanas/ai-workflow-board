@@ -373,6 +373,38 @@ test('Settings → Admin system without admin shows a notice and no admin rows; 
   assert.equal(server.state.requests.some((r) => SECRET_ENDPOINT.test(r.path)), false, 'the hub lists screens; it does not load secrets');
 });
 
+// docs/app-modes.md — Host management is one screen with two addresses: /hosts (Settings) and /dev/hosts (Dev).
+const marked = (view) => [...view.container.querySelectorAll('nav [aria-current="page"]')].map((row) => row.textContent);
+const devRow = (view, text) => [...($(view, 'section[aria-labelledby="sidebar-workspace"]')?.querySelectorAll('button') ?? [])]
+  .find((row) => row.textContent.includes(text));
+
+test('Dev → Hosts opens in the Dev frame and marks only its own row; Settings → Host management keeps the frame it was opened from', async (t) => {
+  const { view } = await mountShell(t, { entry: '/dev', permissions: ['admin.access'] });
+  const row = devRow(view, ui('Hosts'));
+  assert.ok(row, 'an admin has Hosts in the Dev menu');
+  click(row);
+  await flush(3);
+  assert.equal(probe.pathname, '/dev/hosts');
+  assert.equal(menuWorkspace(view), 'dev');
+  let rows = marked(view);
+  assert.equal(rows.length, 1, `one marked row: ${rows.join(' | ')}`);
+  assert.ok(rows[0].includes(ui('Hosts')));
+
+  await chooseWorkspace(view, 'automation');
+  await go('/hosts');
+  assert.equal(menuWorkspace(view), 'automation', 'the settings address does not switch to Dev');
+  rows = marked(view);
+  assert.equal(rows.length, 1, `one marked row: ${rows.join(' | ')}`);
+  assert.ok(rows[0].includes(ui('Host management')));
+});
+
+test('without admin.access neither the Dev menu nor Settings offers the Hosts screen', async (t) => {
+  const { view } = await mountShell(t, { entry: '/dev', permissions: ['terminals.use'] });
+  assert.ok(devRow(view, ui('Terminals')), 'the Dev menu is there');
+  assert.equal(Boolean(devRow(view, ui('Hosts'))), false);
+  assert.equal([...view.container.querySelectorAll('nav button')].some((b) => b.textContent.includes(ui('Host management'))), false);
+});
+
 for (const [entry, testId] of [['/assistant', 'assistant-home'], ['/dev', 'dev-home'], ['/business/home', 'business-home'], ['/automation', 'automation-home']]) {
   test(`${entry} never calls a secret endpoint and never prints a secret field`, async (t) => {
     const { view, server } = await mountShell(t, {

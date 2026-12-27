@@ -70,6 +70,7 @@ test('every route and alias is listed in docs/app-modes.md', () => {
 test('the workspace is inferred from a direct URL; common, settings and alias URLs keep the frame', () => {
   const cases = {
     '/dev': 'dev',
+    '/dev/hosts': 'dev',
     '/projects': 'dev',
     '/tickets': 'dev',
     '/sessions/h1/claude/s1': 'dev',

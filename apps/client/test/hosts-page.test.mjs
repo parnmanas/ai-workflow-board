@@ -92,6 +92,20 @@ test('Hosts retains its admin permission boundary even on the template URL', asy
   assert.equal(list.mock.callCount(), 0);
 });
 
+test('the Dev address (/dev/hosts) shows the same tabs, keeps its address between them and has the same permission boundary', async (t) => {
+  const { list } = await renderHosts(t, { entry: '/dev/hosts' });
+  assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map(node => node.textContent), [ui('Runtime Hosts'), ui('Session cleanup'), ui('Agent 템플릿')]);
+  assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map(node => node.getAttribute('href')), ['/dev/hosts?tab=hosts', '/dev/hosts?tab=cleanup', '/dev/hosts?tab=templates']);
+  assert.ok(list.mock.callCount() > 0);
+});
+
+test('the Dev address refuses a user without admin.access', async (t) => {
+  const { list } = await renderHosts(t, { admin: false, entry: '/dev/hosts' });
+  assert.equal(document.querySelectorAll('[role="tab"]').length, 0);
+  assert.ok(document.body.textContent.includes(ui("관리자 권한이 필요합니다")));
+  assert.equal(list.mock.callCount(), 0);
+});
+
 test('template tab can be opened directly without mounting the Runtime Hosts console', async (t) => {
   const { list } = await renderHosts(t, { entry: '/hosts?tab=templates' });
   assert.equal(document.querySelector('[role="tab"][aria-selected="true"]').textContent, ui("Agent 템플릿"));
