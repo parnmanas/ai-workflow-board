@@ -11,14 +11,15 @@ import { tokens } from '../../tokens';
  * - count > max renders `${max}+` so a 247-notif inbox doesn't blow out
  *   the nav line height.
  * - `dot` forces a simple dot indicator regardless of count — useful when
- *   the exact number doesn't matter (e.g. "there's something here").
+ *   the exact number doesn't matter (e.g. "there's something here"). With a
+ *   `label` it is announced and explained in a tooltip.
  */
 export interface NavBadgeProps {
   count?: number;
   max?: number;
   dot?: boolean;
   // Override variant when we want non-red (e.g. admin-warn style).
-  variant?: 'danger' | 'warning' | 'info';
+  variant?: 'danger' | 'warning' | 'info' | 'update';
   // Inline-adjust size for tiny spots (nav icon corner vs. a wider row).
   size?: 'sm' | 'md';
   // Accessible description of what the number counts. Defaults to "N unread",
@@ -31,6 +32,7 @@ const variantStyles: Record<NonNullable<NavBadgeProps['variant']>, { bg: string;
   danger: { bg: tokens.colors.dangerMid, fg: '#fff' },
   warning: { bg: tokens.colors.warningLight, fg: '#000' },
   info: { bg: tokens.colors.accent, fg: '#fff' },
+  update: { bg: tokens.colors.update, fg: tokens.colors.surface },
 };
 
 export function NavBadge({
@@ -47,7 +49,7 @@ export function NavBadge({
   if (dot) {
     return (
       <span
-        aria-hidden
+        {...(label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': true })}
         style={{
           width: size === 'sm' ? 6 : 8,
           height: size === 'sm' ? 6 : 8,

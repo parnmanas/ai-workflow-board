@@ -51,6 +51,8 @@ export interface BaseColors {
   warningBg: string;
   info: string;
   infoLight: string;
+  /** A newer version is waiting. Apart from `warning` (trouble) and `success` (fine), also as a small dot. */
+  update: string;
   badgeSystemBg: string;
   badgeSystemBorder: string;
   badgeSystemSurface: string;
@@ -94,6 +96,7 @@ export const PALETTES: Record<ThemeName, BaseColors> = {
     warningBg: '#5c4d00',
     info: '#60a5fa',
     infoLight: '#7dd3fc',
+    update: '#fb923c',
     badgeSystemBg: '#1c1917',
     badgeSystemBorder: '#292524',
     badgeSystemSurface: '#0c0a09',
@@ -135,6 +138,7 @@ export const PALETTES: Record<ThemeName, BaseColors> = {
     warningBg: '#fef3c7',
     info: '#1d5fa8',
     infoLight: '#1d5fa8',
+    update: '#b83d0a',
     badgeSystemBg: '#e7e5e4',
     badgeSystemBorder: '#d6d3d1',
     badgeSystemSurface: '#f5f5f4',

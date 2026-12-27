@@ -18,8 +18,8 @@ export interface SettingsDestination {
   icon: string;
   /** Shown only with this permission (the screen still checks it itself). */
   permission?: string;
-  /** Badge source in the sidebar (counts from NotificationContext). */
-  badge?: 'pendingUsers' | 'agentErrors';
+  /** Badge source in the sidebar (counts from NotificationContext; `managerUpdates` is a dot, runtime/useOutdatedManagers.ts). */
+  badge?: 'pendingUsers' | 'agentErrors' | 'managerUpdates';
 }
 
 export interface SettingsGroup {
@@ -128,7 +128,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     icon: '⚙',
     permission: 'admin.access',
     items: [
-      { key: 'hosts', path: '/hosts', title: () => t('Host management'), description: () => t('Runtime hosts, their CLIs, updates and session checks.'), icon: 'H' },
+      { key: 'hosts', path: '/hosts', title: () => t('Host management'), description: () => t('Runtime hosts, their CLIs, updates and session checks.'), icon: 'H', badge: 'managerUpdates' },
       { key: 'admin-users', path: '/admin/users', title: () => t('User Administration'), description: () => t('Approve and manage user accounts across the instance.'), icon: 'U', badge: 'pendingUsers' },
       { key: 'system-settings', path: '/admin/settings', title: () => t('System Settings'), description: () => t('Embedding, MCP session, and self-improvement configuration.'), icon: 'S' },
       { key: 'voice', path: '/admin/voice', title: () => t('Voice settings'), description: () => t('Speech engines for voice input, spoken replies and announcements.'), icon: 'V' },

@@ -22,7 +22,7 @@ const host = {
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === ui(label));
 
-async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts' } = {}) {
+async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', rows = [host] } = {}) {
   const dom = setupDom({ width });
   const previousStorage = globalThis.localStorage;
   const previousAudio = globalThis.Audio;
@@ -32,7 +32,7 @@ async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts' } =
   const { uninstall } = installFakeEventSource();
   t.mock.method(api, 'getMe', async () => ({ id: 'u', status: 'active', resolved_permissions: admin ? ['admin.access'] : [], accounts: [{ id: 'w', name: 'Account' }] }));
   t.mock.method(api, 'getCliCatalog', async () => ({ clis: cliCatalog() }));
-  const list = t.mock.method(api, 'listAgentManagerInstances', async () => [host]);
+  const list = t.mock.method(api, 'listAgentManagerInstances', async () => rows);
   const legacy = t.mock.method(api, 'getAgentManagerInstanceSubagents', async () => []);
   t.mock.method(api, 'getAgentManagerInstanceLogs', async () => []);
   t.mock.method(api, 'listPrivilegedCommands', async () => []);
@@ -104,6 +104,42 @@ test('the Dev address refuses a user without admin.access', async (t) => {
   assert.equal(document.querySelectorAll('[role="tab"]').length, 0);
   assert.ok(document.body.textContent.includes(ui("관리자 권한이 필요합니다")));
   assert.equal(list.mock.callCount(), 0);
+});
+
+test('a host whose manager is not the newest version has its own colour in the list and in its details', async (t) => {
+  const row = (id, extra) => ({ ...host, instance_id: id, host_id: id, agent_id: id, agent_name: id, hostname: id, install_mode: 'npm-global', update_channel: 'latest', ...extra });
+  await renderHosts(t, { rows: [
+    row('current', { plugin_version: '1.6.402', latest_version: '1.6.402', update_available: false }),
+    row('behind', { plugin_version: '1.6.401', latest_version: '1.6.402', update_available: true }),
+    row('unchecked', { plugin_version: '1.6.400', latest_version: null, update_available: false, install_mode: 'unknown', update_last_error: 'npm is not reachable' }),
+    row('silent', { plugin_version: '1.6.401', latest_version: '1.6.402', update_available: true, last_seen_at: new Date(Date.now() - 70_000).toISOString() }),
+  ] });
+  const card = id => [...document.querySelectorAll('[data-testid="runtime-hosts-list"] button')].find(node => node.textContent.includes(id));
+  const dot = id => card(id).querySelector('[data-testid="host-status-dot"]');
+  const version = id => card(id).querySelector('[data-testid="host-manager-version"]');
+  assert.match(dot('current').style.background, /--awb-success/);
+  assert.match(dot('behind').style.background, /--awb-update/);
+  assert.equal(dot('behind').title, ui('Newer version available: v1.6.402'));
+  assert.match(dot('unchecked').style.background, /--awb-update/, 'its own check failed, another host knows the newest version');
+  assert.match(dot('silent').style.background, /--awb-warning/, 'a lost connection comes first');
+  assert.equal(version('current').textContent, 'v1.6.402');
+  assert.equal(version('current').style.color, '');
+  for (const [id, text] of [['behind', 'v1.6.401 → v1.6.402'], ['unchecked', 'v1.6.400 → v1.6.402'], ['silent', 'v1.6.401 → v1.6.402']]) {
+    assert.equal(version(id).textContent, text);
+    assert.match(version(id).style.color, /--awb-update/);
+  }
+  const available = () => document.querySelector('[data-testid="manager-version-available"]');
+  click(card('behind'));
+  await flush();
+  assert.match(available().style.color, /--awb-update/);
+  assert.equal(Boolean(button('Update → v1.6.402')), true);
+  click(card('unchecked'));
+  await flush();
+  assert.match(available().textContent, /1\.6\.402/);
+  assert.equal(Boolean(button('Try update')), true);
+  click(card('current'));
+  await flush();
+  assert.equal(Boolean(available()), false);
 });
 
 test('template tab can be opened directly without mounting the Runtime Hosts console', async (t) => {

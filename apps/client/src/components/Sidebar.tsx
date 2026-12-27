@@ -27,6 +27,7 @@ import {
 } from './workNavigation';
 import { useWorkNavLists } from '../hooks/useWorkNavLists';
 import { useAgentSessionsNav } from '../hooks/useAgentSessionsNav';
+import { useOutdatedManagers } from '../runtime/useOutdatedManagers';
 import { useMarketingInbox } from '../hooks/useMarketingInbox';
 import { useReportTopics } from '../reports/useReportTopics';
 import { buildReportNavGroup, NEW_REPORT_TOPIC_PATH } from '../reports/logic';
@@ -44,7 +45,7 @@ import { loadSidebarFold, saveSidebarFold } from './sidebarFold';
 import { CompanyPicker, companyPath, useBusinessCompany } from './business/CompanyContext';
 import { useWorkspace } from '../modes/WorkspaceContext';
 import { KEEP_FRAME, navItemVisible } from '../modes/registry';
-import { settingsGroupForPath, visibleSettingsGroups } from '../modes/settingsMap';
+import { settingsGroupForPath, visibleSettingsGroups, type SettingsDestination } from '../modes/settingsMap';
 
 /** 호스트 세션 목록이 실패했을 때 다시 묻는 간격·횟수 — 매니저가 서버 재시작 뒤 다시 붙는 데 걸리는 시간을 덮는다. */
 const SESSION_LIST_RETRY_MS = 5_000;
@@ -77,6 +78,8 @@ interface NavItem {
   badge?: number;
   /** What the badge number means, for the tooltip / screen reader. */
   badgeLabel?: string;
+  /** A dot instead of a number: managers with a newer version waiting. The text says which. */
+  updateHint?: string;
   exact?: boolean;
   /** 경로 접두사 규칙으로 판정할 수 없을 때 모델이 계산한 active 를 그대로 쓴다. */
   active?: boolean;
@@ -240,9 +243,14 @@ export default function Sidebar({
   // 공통 설정 — 어느 작업 공간에서나 같은 자리. 지금 보고 있는 묶음만 하위 화면을 편다.
   const settingsGroups = visibleSettingsGroups(hasPermission);
   const activeSettingsGroup = settingsGroupForPath(location.pathname);
-  const settingsBadge = (badge?: 'pendingUsers' | 'agentErrors') => {
+  const outdatedManagers = useOutdatedManagers(hasPermission('admin.access'), accountId);
+  const managerUpdateHint = outdatedManagers.length > 0
+    ? { updateHint: translate('Manager update available: {0}', { 0: outdatedManagers.join(', ') }) }
+    : {};
+  const settingsBadge = (badge?: SettingsDestination['badge']): Pick<NavItem, 'badge' | 'badgeLabel' | 'updateHint'> => {
     if (badge === 'pendingUsers') return { badge: counts.pendingUsers, badgeLabel: translate('승인 대기 중인 가입 요청 {0}건', { 0: counts.pendingUsers }) };
     if (badge === 'agentErrors') return { badge: counts.agentErrors, badgeLabel: translate('마지막 확인 이후 새 에러 로그 {0}건', { 0: counts.agentErrors }) };
+    if (badge === 'managerUpdates') return managerUpdateHint;
     return {};
   };
 
@@ -544,6 +552,7 @@ export default function Sidebar({
         )}
         {item.activity && <ActivityDot view={item.activity} size={6} />}
         {!!item.badge && item.badge > 0 && <NavBadge count={item.badge} label={item.badgeLabel} />}
+        {item.updateHint && <NavBadge dot variant="update" label={item.updateHint} />}
       </button>
     );
   };
@@ -937,6 +946,7 @@ export default function Sidebar({
               ...(item.key === 'marketing'
                 ? { badge: marketingPending, badgeLabel: translate('승인 대기 {0}건', { 0: marketingPending }) }
                 : {}),
+              ...(workspace.id === 'dev' && item.key === 'hosts' ? managerUpdateHint : {}),
             });
           })}
           {workspaceItems.length === 0 && (

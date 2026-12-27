@@ -26,6 +26,8 @@ import { INSTANCE_OP, finishInstanceOp, pendingAdapterClis, pendingInstallKeys, 
 import { cliUpdateState, compareCliVersionStrings } from '../../utils/cliVersions';
 import { AGENT_SESSIONS_CHANGED_EVENT } from '../../hooks/useAgentSessionsNav';
 import { invalidateHostNames } from '../../runtime/useHostNames';
+import { newerManagerVersion, newestManagerVersion } from '../../runtime/managerVersions';
+import { setManagerVersions } from '../../runtime/useOutdatedManagers';
 
 /**
  * Runtime Host administration and observability.
@@ -99,15 +101,19 @@ function formatDuration(startIso: string): string {
 
 interface InstanceRowProps {
   inst: AgentManagerInstance;
+  /** Newest published manager version any connected host knows. */
+  newest: string | null;
   selected: boolean;
   onSelect(): void;
 }
 
-function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
+function InstanceRow({ inst, newest, selected, onSelect }: InstanceRowProps) {
   useLocale();
   const stale = Date.now() - new Date(inst.last_seen_at).getTime() > 60_000;
   const degraded = degradedReason(inst);
   const updateNotice = useManagerUpdateNotice(inst);
+  const newer = newerManagerVersion(inst, newest);
+  const newerLabel = newer ? translate('Newer version available: v{0}', { 0: newer }) : undefined;
   return (
     <button
       onClick={onSelect}
@@ -160,14 +166,22 @@ function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
             width: 8,
             height: 8,
             borderRadius: '50%',
-            background: stale || degraded ? tokens.colors.warning : tokens.colors.success,
+            background: stale || degraded ? tokens.colors.warning : newer ? tokens.colors.update : tokens.colors.success,
             flexShrink: 0,
           }}
-          title={stale ? translate('Heartbeat stale') : degraded || translate('Heartbeating')}
+          data-testid="host-status-dot"
+          title={stale ? translate('Heartbeat stale') : degraded || newerLabel || translate('Heartbeating')}
         />
       </div>
       <div style={{ marginTop: 4, fontSize: 11, color: tokens.colors.textMuted }}>
-        {translate('v')}{inst.plugin_version} · {inst.cli_adapters.join(', ') || translate('CLI 정보 없음')}
+        <span
+          data-testid="host-manager-version"
+          title={newerLabel}
+          style={newer ? { color: tokens.colors.update, fontWeight: 600 } : undefined}
+        >
+          {translate('v')}{inst.plugin_version}{newer && ` → v${newer}`}
+        </span>{' '}
+        · {inst.cli_adapters.join(', ') || translate('CLI 정보 없음')}
       </div>
       <div style={{ marginTop: 2, fontSize: 11, color: tokens.colors.textMuted }}>
         {translate('last seen')} {formatRelative(inst.last_seen_at)} {translate('· up')} {formatDuration(inst.started_at)}
@@ -182,8 +196,10 @@ function InstanceRow({ inst, selected, onSelect }: InstanceRowProps) {
 /** 회귀 테스트가 Details 진입 경로를 실제로 마운트해 검증할 수 있도록 노출한다
  *  (ticket 20fff298). 페이지 전체를 띄우지 않고 이 컴포넌트만 렌더하면 되므로,
  *  버튼 렌더 조건을 소스 정규식이 아니라 실제 DOM 으로 단언할 수 있다. */
-export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance; onRenamed?: (hostId: string, name: string) => void }) {
+export function InstanceDetail({ inst, newest = null, onRenamed }: { inst: AgentManagerInstance; newest?: string | null; onRenamed?: (hostId: string, name: string) => void }) {
   useLocale();
+  const newer = newerManagerVersion(inst, newest);
+  const versionAction = managerUpdateAction(inst, newest);
   const { showToast } = useToast();
   const confirm = useConfirm();
   const degraded = degradedReason(inst);
@@ -256,7 +272,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
   const handleUpdate = async () => {
     const id = inst.instance_id;
     if (updatePending) return;
-    const action = managerUpdateAction(inst);
+    const action = versionAction;
     const ok = await confirm({
       title: action.kind === 'restart' ? translate('Restart manager') : translate('Update manager'),
       message:
@@ -611,7 +627,7 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
             <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: tokens.colors.textMuted, marginBottom: 8 }}>
               {translate('Agent Manager')}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: tokens.colors.textStrong, fontFamily: 'monospace' }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: newer ? tokens.colors.update : tokens.colors.textStrong, fontFamily: 'monospace' }}>
                 {translate('v')}{inst.plugin_version}
               </span>
               <span style={{ fontSize: 11, color: tokens.colors.textMuted }}>
@@ -626,10 +642,10 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
                   ({installedVersionBadge(inst)})
                 </span>
               )}
-              <ManagerVersionBadge inst={inst} />
+              <ManagerVersionBadge inst={inst} newer={newer} />
               <UpdateFailureBadge inst={inst} />
               <div style={{ flex: 1 }} />
-              {managerUpdateAction(inst).kind === 'restart' || managerUpdateAction(inst).kind === 'update' ? (
+              {versionAction.kind === 'restart' || versionAction.kind === 'update' ? (
                 <button
                   onClick={handleUpdate}
                   disabled={updatePending}
@@ -644,9 +660,9 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
                     cursor: updatePending ? 'wait' : 'pointer',
                     fontFamily: 'inherit',
                   }}
-                  title={managerUpdateAction(inst).title}
+                  title={versionAction.title}
                 >
-                  {updatePending ? (managerUpdateAction(inst).kind === 'restart' ? translate('Restarting…') : translate('Updating…')) : managerUpdateAction(inst).label}
+                  {updatePending ? (versionAction.kind === 'restart' ? translate('Restarting…') : translate('Updating…')) : versionAction.label}
                 </button>
               ) : (
                 // 버튼을 숨기지 않고 비활성으로 남긴다 — "여기가 매니저를 올리는
@@ -664,9 +680,9 @@ export function InstanceDetail({ inst, onRenamed }: { inst: AgentManagerInstance
                     cursor: 'default',
                     fontFamily: 'inherit',
                   }}
-                  title={managerUpdateAction(inst).title}
+                  title={versionAction.title}
                 >
-                  {managerUpdateAction(inst).label}
+                  {versionAction.label}
                 </button>
               )}
             </div>
@@ -896,6 +912,7 @@ export default function AgentManagerPage() {
     try {
       const data = await api.listAgentManagerInstances();
       setInstances(data);
+      setManagerVersions(data);
       setLoadError(null);
     } catch (err: any) {
       setLoadError(err?.message || translate('Runtime Host 목록을 불러오지 못했습니다.'));
@@ -949,6 +966,7 @@ export default function AgentManagerPage() {
   }, [instances, isMobile, selectedId, loading, loadError, setSelectedId]);
 
   const selected = instances.find((i) => i.instance_id === selectedId) || null;
+  const newest = useMemo(() => newestManagerVersion(instances), [instances]);
   return (
     <div style={{ display: 'flex', gap: 16, height: '100%', minHeight: 0, overflow: 'hidden' }}>
       {/* Master pane */}
@@ -1019,6 +1037,7 @@ export default function AgentManagerPage() {
                 <InstanceRow
                   key={inst.instance_id}
                   inst={inst}
+                  newest={newest}
                   selected={inst.instance_id === selectedId}
                   onSelect={() => setSelectedId(inst.instance_id)}
                 />
@@ -1055,6 +1074,7 @@ export default function AgentManagerPage() {
           {selected ? (
             <InstanceDetail
               inst={selected}
+              newest={newest}
               onRenamed={(hostId, name) => setInstances((current) => current.map((inst) =>
                 (inst.host_id || inst.agent_id) === hostId ? { ...inst, agent_name: name } : inst))}
             />
@@ -1932,17 +1952,13 @@ function UpdateFailureBadge({ inst }: { inst: AgentManagerInstance }) {
   );
 }
 
-// ─── ManagerVersionBadge — render `(→ vX.Y.Z available)` next to the manager version
-// when the manager's UpdateChecker says a newer build is on origin/<branch>. A
-// pre-update manager (no UpdateChecker fields in the heartbeat) renders nothing
-// so we don't gaslight operators on instances that genuinely don't ship the
-// self-update path.
-function ManagerVersionBadge({ inst }: { inst: AgentManagerInstance }) {
+// ─── ManagerVersionBadge — `→ vX.Y.Z available` next to the manager version when a newer build is
+// published (`newer`, runtime/managerVersions.ts — the same answer as the host list and the menu dot),
+// and why the version is unknown or fixed otherwise. A pre-update manager (no UpdateChecker fields in
+// the heartbeat) shows only what another host knows, so we don't gaslight operators on instances that
+// genuinely don't ship the self-update path.
+function ManagerVersionBadge({ inst, newer }: { inst: AgentManagerInstance; newer: string | null }) {
   useLocale();
-  // Field absence vs `false` matters here: undefined === pre-update manager
-  // (silent fallback), false === checker ran and there's no update, true ===
-  // checker ran and an update is on origin.
-  if (inst.update_available === undefined) return null;
   // Operator pinned this build (AWB_AGENT_MANAGER_UPDATE_CHANNEL=off) — the
   // checker is deliberately idle and never asks npm, so no other badge would be honest.
   if (inst.update_channel === 'off') {
@@ -1954,60 +1970,67 @@ function ManagerVersionBadge({ inst }: { inst: AgentManagerInstance }) {
         {translate('(pinned)')}</span>
     );
   }
+  const canUpdate = inst.install_mode === 'npm-global' && newer !== inst.update_skipped_version;
+  const available = newer && (
+    <span
+      data-testid="manager-version-available"
+      style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: tokens.colors.update }}
+      title={
+        translate('Latest on the {0} npm channel: v{1}. ', { 0: inst.update_channel || 'latest', 1: newer }) +
+        (canUpdate ? translate('Use the Update button to reinstall (npm i -g) + restart.') : '')
+      }
+    >
+      {translate('→ v')}{newer} {translate('available')}</span>
+  );
+  // undefined === pre-update manager: it reports nothing else to explain.
+  if (inst.update_available === undefined) return available || null;
   // The host could not read the newest version: npm is missing or did not answer
   // ('unknown', null with an error), or the registry failed. The button beside
   // this badge still lets the user try.
   if (!inst.latest_version && (inst.install_mode === 'unknown' || inst.update_last_error)) {
     return (
-      <span
-        style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.warning }}
-        title={
-          inst.update_last_error
-            ? translate('Self-update checker error: {0}', { 0: inst.update_last_error })
-            : translate('This host could not check for updates. You can still try.')
-        }
-      >
-        {translate('(update check failed)')}</span>
+      <>
+        {available}
+        <span
+          style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.warning }}
+          title={
+            inst.update_last_error
+              ? translate('Self-update checker error: {0}', { 0: inst.update_last_error })
+              : translate('This host could not check for updates. You can still try.')
+          }
+        >
+          {translate('(update check failed)')}</span>
+      </>
     );
   }
   // The first check has not finished; the button says "checking".
-  if (!inst.latest_version && (inst.install_mode === 'npm-global' || inst.install_mode === null)) return null;
+  if (!inst.latest_version && (inst.install_mode === 'npm-global' || inst.install_mode === null)) return available || null;
   // npm-global is the only auto-updatable install (the Update button runs
   // `npm i -g`). The retired 'git' mode from a manager that hasn't updated yet, or
   // a manager too old to report install_mode at all, gets the "manual updates only"
   // hint instead.
   if (inst.install_mode !== 'npm-global') {
     return (
-      <span
-        style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
-        title={translate('This manager can\'t auto-update — upgrade it manually with npm i -g --ignore-scripts awb-agent-manager@latest.')}
-      >
-        {translate('(manual updates only)')}</span>
+      <>
+        {available}
+        <span
+          style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
+          title={translate('This manager can\'t auto-update — upgrade it manually with npm i -g --ignore-scripts awb-agent-manager@latest.')}
+        >
+          {translate('(manual updates only)')}</span>
+      </>
     );
   }
-  if (!inst.update_available) {
-    return (
-      <span
-        style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
-        title={
-          inst.update_skipped_version
-            ? translate('v{0} was skipped (failed before) — newer versions are still offered. Up to date otherwise{1}', { 0: inst.update_skipped_version, 1: inst.update_last_checked_at ? translate(' as of {0}', { 0: inst.update_last_checked_at }) : '' })
-            : inst.update_last_checked_at
-              ? translate('Up to date as of {0}', { 0: inst.update_last_checked_at })
-              : translate('Update checker has not yet completed its first poll')
-        }
-      >
-        {translate('(up to date)')}</span>
-    );
-  }
+  if (available) return available;
   return (
     <span
-      style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: tokens.colors.success }}
+      style={{ marginLeft: 8, fontSize: 11, color: tokens.colors.textMuted }}
       title={
-        translate('Latest on the {0} npm channel: v{1}. ', { 0: inst.update_channel || 'latest', 1: inst.latest_version }) +
-        translate('Use the Update button to reinstall (npm i -g) + restart.')
+        inst.update_last_checked_at
+          ? translate('Up to date as of {0}', { 0: inst.update_last_checked_at })
+          : translate('Update checker has not yet completed its first poll')
       }
     >
-      {translate('→ v')}{inst.latest_version} {translate('available')}</span>
+      {translate('(up to date)')}</span>
   );
 }

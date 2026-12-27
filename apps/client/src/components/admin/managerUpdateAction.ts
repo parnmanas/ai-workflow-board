@@ -1,4 +1,5 @@
 import { t as translate } from '../../i18n/core';
+import { newerManagerVersion } from '../../runtime/managerVersions';
 /**
  * Agent Manager 카드의 "버전 액션" 순수 로직 — 어떤 버튼을 어떤 문구로 보여줄지.
  * 컴포넌트에서 분리해 node:test 로 직접 구동한다(viewMode.ts 선례).
@@ -36,7 +37,8 @@ export type ManagerUpdateAction =
 const INTERRUPTED_WORK_NOTE =
   'Running work is not waited for: after the restart AWB re-sends interrupted tickets and asks the host\'s operator to continue interrupted sessions.';
 
-export function managerUpdateAction(inst: ManagerUpdateActionInput): ManagerUpdateAction {
+/** `newest` — 연결된 다른 호스트가 npm 에서 읽은 가장 새 버전(runtime/managerVersions.ts). */
+export function managerUpdateAction(inst: ManagerUpdateActionInput, newest: string | null = null): ManagerUpdateAction {
   if (inst.restart_required && inst.installed_version) {
     return {
       kind: 'restart',
@@ -49,8 +51,11 @@ export function managerUpdateAction(inst: ManagerUpdateActionInput): ManagerUpda
         translate('Restart the manager now to load it? ') + translate(INTERRUPTED_WORK_NOTE),
     };
   }
-  if (inst.update_available) {
-    const target = inst.latest_version || '?';
+  // 이 호스트의 확인 주기(5분)가 아직 돌지 않았어도 다른 호스트가 새 버전을 봤으면 올릴 수 있다 —
+  // 매니저는 누를 때 npm 을 다시 확인한다.
+  const newer = inst.latest_version ? newerManagerVersion(inst, newest) : null;
+  if (inst.update_available || (newer && newer !== inst.update_skipped_version)) {
+    const target = newer || inst.latest_version || '?';
     return {
       kind: 'update',
       label: translate('Update → v{0}', { 0: target }),
@@ -81,6 +86,8 @@ export function managerUpdateAction(inst: ManagerUpdateActionInput): ManagerUpda
     }
     return { kind: 'unknown', label: translate('Checking for updates…'), title: translate('Update checker has not yet completed its first poll') };
   }
+  // 새 버전이 있지만 이 호스트에서 실패해 건너뛰는 중이다 — "최신" 이 아니다.
+  if (newer) return { kind: 'unknown', label: translate('Update → v{0}', { 0: newer }), title: updateFailureBadge(inst)?.title ?? '' };
   return { kind: 'latest', label: translate('최신'), title: translate('올릴 것이 없다.') };
 }
 

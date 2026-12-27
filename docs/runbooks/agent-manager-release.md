@@ -73,7 +73,7 @@ The same rule covers payload fields of existing events — notably `agent_trigge
 
 ## Deployment reality check
 
-- Runtime Host 관리 진입점은 개발 메뉴의 **호스트**(`/dev/hosts`)와 설정 › 관리 시스템의 **호스트 관리**(`/hosts`)다. 둘은 같은 화면이고 `admin.access`가 필요하다. 매니저 버전 업데이트·재시작, 설치된 CLI 버전·업데이트, ACP 어댑터, 모델 갱신과 페어링을 여기서 관리한다. 기존 `/admin/agent-manager` 주소도 HOSTS로 이동한다. Sessions는 CLI 세션 작업 표면이다.
+- Runtime Host 관리 진입점은 개발 메뉴의 **호스트**(`/dev/hosts`)와 설정 › 관리 시스템의 **호스트 관리**(`/hosts`)다. 둘은 같은 화면이고 `admin.access`가 필요하다. 매니저 버전 업데이트·재시작, 설치된 CLI 버전·업데이트, ACP 어댑터, 모델 갱신과 페어링을 여기서 관리한다. 최신 버전이 아닌 매니저가 있으면 두 메뉴에 주황 점이 붙고 그 호스트가 목록에서 같은 색으로 보인다. 발행 뒤 호스트의 다음 확인(5분 간격)까지는 표시되지 않는다. 기존 `/admin/agent-manager` 주소도 HOSTS로 이동한다. Sessions는 CLI 세션 작업 표면이다.
 - P4c-4 업그레이드에서 `runtime_host_identity_required` / `manager_identity_required`가 발생하면 매니저 버전뿐 아니라 **기존 키의 `host_id` 바인딩**도 확인한다. `preSyncAgentCleanup`와 현재 `AgentTemplates1760000000090` 마이그레이션은 Agent 테이블을 삭제하기 전에 legacy manager 행과 키를 Host로 보존한다(이전 0089 이관을 대체한 현행 경로). 이미 이전 코드로 이관이 끝나 Agent 행·키 연결이 사라진 인스턴스는 이 마이그레이션을 다시 실행해도 복원할 정보가 없다. 운영자가 해당 호스트의 `agent.json` 식별자와 `config.json` 키의 SHA-256 해시로 정확한 키를 대조해 기존 식별자의 Host 행과 키 바인딩을 복원하거나 HOSTS에서 재페어링해야 한다. 기존 식별자로 복원하면 저장된 RuntimeSpec 참조를 유지할 수 있다. 설정 파일을 백업하고 `config.json`과 `agent.json`의 `host_id`/`agent_id`를 Host 식별자로 맞춘 뒤 매니저를 재시작한다. 원문 키는 로그나 커밋에 남기지 않는다.
 
 - The maintainer's deployment host updates its own checkout from `origin/main`, rebuilds and restarts. That host-specific automation is not a repository-wide deployment service: other installations must pull an image or update/build/restart their own deployment. See [README → Updates and backups](../../README.md#updates-and-backups).

@@ -75,10 +75,10 @@ test('본문 텍스트(primary/strong/secondary/muted/disabled)는 모든 서피
 });
 
 // ─── 상태 강조 텍스트색은 서피스 위 AA 일반 ──────────────────────────────────
-test('상태 강조 텍스트색(success/danger/warning/info)은 서피스 위 AA 일반', () => {
+test('상태 강조 텍스트색(success/danger/warning/info/update)은 서피스 위 AA 일반', () => {
   for (const { tag, c } of palettes()) {
     for (const bg of SURFACES) {
-      for (const fg of ['success', 'successLight', 'danger', 'dangerMid', 'dangerLight', 'warning', 'warningLight', 'info', 'infoLight']) {
+      for (const fg of ['success', 'successLight', 'danger', 'dangerMid', 'dangerLight', 'warning', 'warningLight', 'info', 'infoLight', 'update']) {
         assert.ok(meetsAA(c[fg], c[bg]), `${tag} ${fg}/${bg} = ${ratio(c[fg], c[bg])}`);
       }
     }

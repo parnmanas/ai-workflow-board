@@ -89,6 +89,7 @@ function installServer(options) {
     operators: options.operators ?? [],
     scenarios: options.scenarios ?? [],
     securityProfiles: options.securityProfiles ?? [],
+    managers: options.managers ?? [],
     reservations: [],
     reservationFailures: options.reservationFailures ?? 0,
     tasks: [],
@@ -144,6 +145,7 @@ function installServer(options) {
       if (state.reservationFailures > 0) { state.reservationFailures -= 1; return json({ error: 'Bad gateway' }, 502); }
       return json(view(reservation, false), 201);
     }
+    if (path.startsWith('/admin/agent-manager/instances')) return state.permissions.includes('admin.access') ? json(state.managers) : json({ error: 'Forbidden' }, 403);
     if (path === '/voice/operators') return json({ operators: state.operators });
     if (path === '/voice/config') return json({ stt: { ready: false, error: null }, tts: { ready: false, error: null, voice: '' }, wake: { ready: false, error: null } });
     if (path === '/business/companies') return json(state.companies);
@@ -175,17 +177,17 @@ function installServer(options) {
   return { state, restore: () => { globalThis.fetch = previous; } };
 }
 
-async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles, seed } = {}) {
+async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [], lastUser = null, userId = 'u1', projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles, managers, seed } = {}) {
   const dom = setupDom({ width });
   const previousAudio = globalThis.Audio;
   globalThis.Audio = class { constructor() { this.volume = 0; this.currentTime = 0; } play() { return Promise.resolve(); } pause() {} };
-  const { uninstall } = installFakeEventSource();
+  const { uninstall, FakeEventSource } = installFakeEventSource();
   globalThis.localStorage = dom.window.localStorage;
   globalThis.sessionStorage = dom.window.sessionStorage;
   localStorage.setItem('auth_token', 'test-token');
   if (lastUser) sessionStorage.setItem('awb.ws.lastUser', lastUser);
   seed?.();
-  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles });
+  const server = installServer({ permissions, userId, projects, companies, ticketFailures, stock, reservationFailures, operators, scenarios, securityProfiles, managers });
   probe.pathname = null;
   probe.search = null;
 
@@ -222,7 +224,11 @@ async function mountShell(t, { entry = '/tickets', width = 1280, permissions = [
     globalThis.Audio = previousAudio;
     dom.cleanup();
   });
-  return { view, server, dom };
+  const heartbeat = async (action, instance) => {
+    act(() => { FakeEventSource.instances.at(-1).emit('agent_instance_update', { event_type: 'agent_instance_update', action, instance }); });
+    await flush(1);
+  };
+  return { view, server, dom, heartbeat };
 }
 
 const $ = (view, selector) => view.container.querySelector(selector);
@@ -403,6 +409,52 @@ test('without admin.access neither the Dev menu nor Settings offers the Hosts sc
   assert.ok(devRow(view, ui('Terminals')), 'the Dev menu is there');
   assert.equal(Boolean(devRow(view, ui('Hosts'))), false);
   assert.equal([...view.container.querySelectorAll('nav button')].some((b) => b.textContent.includes(ui('Host management'))), false);
+});
+
+const manager = (name, version, latest = '1.6.402', extra = {}) => ({
+  instance_id: `i-${name}`, agent_id: `m-${name}`, account_id: 'acc-1', mode: 'manager', hostname: name.toLowerCase(), agent_name: name,
+  plugin_version: version, latest_version: latest, update_available: version !== latest, update_channel: 'latest', ...extra,
+});
+const updateDot = (row) => row?.querySelector('[role="img"]')?.getAttribute('aria-label') ?? null;
+
+test('a manager that is not the newest version puts a dot beside Hosts, and heartbeats alone keep it right', async (t) => {
+  const { view, server, heartbeat } = await mountShell(t, {
+    entry: '/dev', permissions: ['admin.access'],
+    managers: [manager('Rolf', '1.6.402'), manager('Ralf', '1.6.401'), manager('Nas', '1.6.400', null)],
+  });
+  const dot = () => updateDot(devRow(view, ui('Hosts')));
+  assert.equal(dot(), ui('Manager update available: {0}', { 0: 'Ralf, Nas' }));
+  const loads = () => server.state.requests.filter((r) => r.path.startsWith('/admin/agent-manager/instances')).length;
+  assert.equal(loads(), 1);
+
+  // Ralf updates: the old process goes, the new one registers under a new instance id.
+  const { agent_name: _name, ...ralf } = manager('Ralf', '1.6.402', '1.6.402', { instance_id: 'i-Ralf-2' });
+  await heartbeat('removed', manager('Ralf', '1.6.401'));
+  assert.equal(dot(), ui('Manager update available: {0}', { 0: 'Nas' }));
+  await heartbeat('registered', ralf);
+  await heartbeat('updated', manager('Nas', '1.6.402'));
+  assert.equal(dot(), null, 'everything is current');
+
+  // A release: the first host that sees it is enough for all of them.
+  await heartbeat('updated', manager('Rolf', '1.6.402', '1.6.403'));
+  assert.equal(dot(), ui('Manager update available: {0}', { 0: 'Rolf, Nas, Ralf' }), 'Ralf keeps its name after the restart');
+  // Another account's host is not this menu's business.
+  await heartbeat('updated', manager('Rolf', '1.6.402'));
+  await heartbeat('registered', manager('Foreign', '1.0.0', '1.6.402', { account_id: 'acc-2' }));
+  assert.equal(dot(), null);
+  assert.equal(loads(), 1, 'heartbeats do not reload the list');
+});
+
+test('Settings → Host management carries the same dot', async (t) => {
+  const managers = [manager('Ralf', '1.6.401')];
+  const { view } = await mountShell(t, { entry: '/hosts', permissions: ['admin.access'], managers });
+  const row = [...view.container.querySelectorAll('nav button')].find((b) => b.textContent.includes(ui('Host management')));
+  assert.equal(updateDot(row), ui('Manager update available: {0}', { 0: 'Ralf' }));
+});
+
+test('without admin.access the manager list is never requested', async (t) => {
+  const { server } = await mountShell(t, { entry: '/dev', permissions: ['terminals.use'], managers: [manager('Ralf', '1.6.401')] });
+  assert.equal(server.state.requests.some((r) => r.path.startsWith('/admin/agent-manager/instances')), false);
 });
 
 for (const [entry, testId] of [['/assistant', 'assistant-home'], ['/dev', 'dev-home'], ['/business/home', 'business-home'], ['/automation', 'automation-home']]) {
