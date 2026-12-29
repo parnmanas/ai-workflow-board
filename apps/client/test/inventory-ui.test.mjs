@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setupDom, mount, click, typeInto, React, act } from './helpers/jsdom.mjs';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, Routes, Route } from 'react-router-dom';
 import { api } from '../src/api.ts';
 import { AuthProvider } from '../src/contexts/AuthContext.tsx';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
@@ -36,8 +36,8 @@ const scope = item({ id: 'item-2', sku: 'SCOPE', name: 'Bench oscilloscope', mod
 const list = (items = [item(), scope]) => ({ account_id: 'account-1', items, locations: [shelf], summary: { items: items.length, low_stock: items.filter(i => i.low_stock).length, active_reservations: 1, lent_units: 1 }, truncated: false });
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
-async function render(t, { entry = '/inventory', permissions = [], stubs = {} } = {}) {
-  const dom = setupDom();
+async function render(t, { entry = '/inventory', permissions = [], stubs = {}, inBrowser = false } = {}) {
+  const dom = setupDom({ url: `http://localhost${entry}` });
   globalThis.localStorage = dom.window.localStorage;
   globalThis.sessionStorage = dom.window.sessionStorage;
   globalThis.MutationObserver = dom.window.MutationObserver;
@@ -54,7 +54,7 @@ async function render(t, { entry = '/inventory', permissions = [], stubs = {} } 
     originals.inventory[key] = inventoryApi[key];
     inventoryApi[key] = async (...args) => { calls.push([key, ...args]); return fn(...args); };
   }
-  const view = mount(h(MemoryRouter, { initialEntries: [entry] }, h(ToastProvider, null, h(AuthProvider, null,
+  const view = mount(h(inBrowser ? BrowserRouter : MemoryRouter, inBrowser ? null : { initialEntries: [entry] }, h(ToastProvider, null, h(AuthProvider, null,
     h(Routes, null, h(Route, { path: '/inventory/*', element: h(InventoryApp) }))))));
   t.after(() => { view.unmount(); Object.assign(api, originals.api); Object.assign(inventoryApi, originals.inventory); dom.cleanup(); });
   await flush(); await flush(); await flush();
@@ -267,6 +267,27 @@ test('typing in search asks the server after a short pause', async t => {
   assert.equal(calls.filter(([name, , params]) => name === 'list' && params.q === 'bolt').length, 0);
   await wait(300); await flush();
   assert.equal(calls.filter(([name, , params]) => name === 'list' && params.q === 'bolt').length, 1);
+});
+
+// A tapped item is in the address at once and drawn a moment later. In `act` the drawing waits, so the pause of the search
+// ends in between here every time.
+for (const [when, prepare] of [
+  ['the list opened', () => {}],
+  ['typing in search', container => typeInto(container.querySelector('input[type="search"]'), 'bolt')],
+]) test(`an item tapped just after ${when} is opened`, async t => {
+  const { container } = await render(t, { inBrowser: true });
+  prepare(container);
+  await act(async () => { container.querySelector('a.inv-row-title').click(); await new Promise(resolve => setTimeout(resolve, 300)); });
+  assert.equal(window.location.pathname, '/inventory/items/item-1');
+  assert.equal(Boolean(container.querySelector('input[type="search"]')), false, 'the list is gone');
+});
+
+test('a filter chosen just after typing in search stays chosen', async t => {
+  const { container } = await render(t, { inBrowser: true });
+  typeInto(container.querySelector('input[type="search"]'), 'bolt');
+  click(button(container, 'Parts'));
+  await wait(300);
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(window.location.search)), { kind: 'quantity', q: 'bolt' });
 });
 
 test('another account\'s inventory is refused with a denied state and no retry', async t => {

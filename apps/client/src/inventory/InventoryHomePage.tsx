@@ -51,9 +51,16 @@ export default function InventoryHomePage() {
   const location = params.get('location') ?? '';
   const [sheet, setSheet] = useState<SheetState>(null);
   useEffect(() => {
+    if (q === debounced) return; // Nothing was typed: the list has just opened.
+    const page = window.location.pathname;
     const timer = setTimeout(() => {
       setDebounced(q);
-      setParams(current => { const next = new URLSearchParams(current); if (q.trim()) next.set('q', q.trim()); else next.delete('q'); return next; }, { replace: true });
+      // An item or a filter tapped a moment ago is in the address already, but maybe not on the screen yet.
+      const { pathname, search } = window.location;
+      if (pathname !== page) return;
+      const next = new URLSearchParams(search);
+      if (q.trim()) next.set('q', q.trim()); else next.delete('q');
+      setParams(next, { replace: true });
     }, 250);
     return () => clearTimeout(timer);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
