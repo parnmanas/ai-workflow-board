@@ -180,9 +180,11 @@ async function connected(t, live) {
   const ended = once(line, 'close');
   line.say({ event: 'connected', protocol: 'Call', version: '1.0.0' });
   line.say(startMessage);
+  line.say({ event: 'media', media: { payload: frame('여보세요') } });
   const session = await until(() => live.sessions[0], 'the voice session');
   await until(async () => (await f.row(call.id)).status === 'connected', 'connected');
-  await until(() => of(session, 'session.start').length, 'session.start');
+  // AWB passes the line on only when it knows that the voice session has started; until then a call that ends has failed.
+  await until(() => of(session, 'session.input_audio.append').length, 'the voice session to listen');
   return { ...f, call, line, session, ended };
 }
 
