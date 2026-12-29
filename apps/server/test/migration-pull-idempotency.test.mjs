@@ -31,6 +31,9 @@ process.env.NODE_ENV = 'test';
 const { buildDataSourceOptions } = await import('file://' + path.join(DIST, 'db.js'));
 const { MigrationRun } = await import('file://' + path.join(DIST, 'entities', 'MigrationRun.js'));
 const { Ticket } = await import('file://' + path.join(DIST, 'entities', 'Ticket.js'));
+const { ActivityLog } = await import('file://' + path.join(DIST, 'entities', 'ActivityLog.js'));
+const { ActivityService } = await import('file://' + path.join(DIST, 'services', 'activity.service.js'));
+const { MigrationExportController } = await import('file://' + path.join(DIST, 'modules', 'migration', 'migration-export.controller.js'));
 const { MigrationRunService } = await import('file://' + path.join(DIST, 'modules', 'migration', 'migration-run.service.js'));
 const { DataSource, In } = await import('typeorm');
 
@@ -139,4 +142,19 @@ test('3. Ticket.parent_id self-FK: inserted NULLed-out first (so the real FK con
   await assert.doesNotReject(() => svc._backfillSelfFk(run.id, client, 'Ticket', 'parent_id', 'Ticket.parent_id_backfill', null, progress));
   const childRowRerun = await ds.getRepository(Ticket).findOne({ where: { id: 'tk-child' } });
   assert.equal(childRowRerun.parent_id, 'tk-parent');
+});
+
+test('4. a user signs in with the same password after the move', async () => {
+  const users = ds.getRepository('User');
+  const { id } = await users.save(users.create({ name: 'u3', email: 'u3@x.test', password_hash: 'hash of u3' }));
+
+  // What the old server really sends, as JSON.
+  let sent;
+  const source = new MigrationExportController(ds, { getLatest: async () => null }, new ActivityService(ds.getRepository(ActivityLog), ds, logStub));
+  await source.table('User', undefined, undefined, undefined, { apiKey: { id: 'key', name: 'mover' } }, { json: (body) => { sent = JSON.parse(JSON.stringify(body)); } });
+
+  await users.delete(id);
+  await svc._pullEntity((await newRun()).id, { getTablePage: async () => sent }, 'User', null, {});
+  const moved = await users.createQueryBuilder('u').addSelect('u.password_hash').where({ id }).getOne();
+  assert.equal(moved.password_hash, 'hash of u3');
 });

@@ -101,6 +101,8 @@ export class MigrationExportController {
     const limit = Math.min(Math.max(parseInt(limitRaw || String(DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE, 1), MIGRATION_PAGE_ROWS[entityName] ?? MAX_PAGE_SIZE);
 
     const qb = repo.createQueryBuilder('e');
+    // Columns that ordinary queries leave out go along too: without `User.password_hash` nobody could sign in with a password after the move.
+    for (const column of repo.metadata.columns) if (!column.isSelect) qb.addSelect(`e.${column.propertyName}`);
     pkNames.forEach((name) => qb.addOrderBy(`e.${name}`, 'ASC'));
     qb.take(limit);
     applyKeysetCursor(qb, pkNames, after);
