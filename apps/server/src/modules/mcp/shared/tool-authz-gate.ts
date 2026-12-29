@@ -249,7 +249,9 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   // 있는가(없으면 실행될 곳이 없다), (2) 결과는 요청을 만든 agent 만 읽는다.
   // 둘 다 호출마다 달라지는 리소스 컨텍스트라 게이트가 표현할 수 없다(런북 (d)).
   // 'full' 로 올리지 않는 이유: 요청 자체는 아무것도 실행하지 않는다 — 실행은
-  // 운영자가 화면에서 승인할 때만 일어나고, 그 경로는 ADMIN_ACCESS 가 지킨다.
+  // 운영자가 화면에서 승인하거나(ADMIN_ACCESS), 소유자가 비밀번호 관리자에서 이
+  // 호스트의 에이전트에게 미리 허용했을 때만 일어난다. 뒤쪽은 HostSudoService 가
+  // 그 호스트에 묶인 write/full 키인지 DB 에서 매번 확인한다.
   request_privileged_command: 'caller',
   get_privileged_command_result: 'caller',
 

@@ -19,6 +19,7 @@ import { PairingService } from './pairing.service';
 import { CommandLedgerService } from './command-ledger.service';
 import { SudoTicketService } from './sudo-ticket.service';
 import { PrivilegedCommandService } from './privileged-command.service';
+import { HostSudoService } from './host-sudo.service';
 import { AgentManagerCommandService } from './agent-manager-command.service';
 import { ManagerDriftMonitorService } from './manager-drift-monitor.service';
 import { HostModelsService } from './host-models.service';
@@ -58,6 +59,8 @@ import { SkillsModule } from '../skills/skills.module';
     CommandLedgerService,
     SudoTicketService,
     PrivilegedCommandService,
+    // root 명령의 단일 실행 경로 — 입력한 비밀번호, 저장된 비밀번호, 허용된 에이전트.
+    HostSudoService,
     AgentManagerCommandService,
     // Runtime Host 별 모델 목록의 단일 출처(읽기 + 재열거). 모든 모델 화면이 쓴다.
     HostModelsService,
@@ -76,6 +79,8 @@ import { SkillsModule } from '../skills/skills.module';
     // MCP 툴(`request_privileged_command`)이 승인 대기를 만들고 조회한다.
     // InstanceRegistryService 는 @Global() 이라 여기서 다시 내보낼 필요가 없다.
     PrivilegedCommandService,
+    // 같은 MCP 툴의 저장된 비밀번호 실행과, 비밀번호 관리자의 확인 버튼이 쓴다.
+    HostSudoService,
     // 오케스트레이션 로스터가 커맨드 ack 를 **서버측에서** 기다리는 데 쓴다. 그쪽
     // 모델 재열거는 MANAGE_ACTIONS 이라 admin 전용 outcome 엔드포인트를 폴링할 수
     // 없다 — 원장을 직접 읽는 편이 권한 이야기를 하나로 유지한다.

@@ -93,6 +93,8 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
   ];
   await owner('/logins', { entries });
   for (const login of (await owner('')).logins) await owner('/logins/' + login.id + '/host', { revision: login.revision, hostIds: [runtime.allowed.id] });
+  // One host has its admin password saved, the other has none.
+  await owner('/logins', { entries: [{ id: runtime.allowed.id, kind: 'host', username: 'ops', password: 'fake-password-4' }], hostIds: [runtime.allowed.id] });
   const target = (await owner('')).logins.find(login => login.origin === 'https://dash.cloudflare.test');
 
   // The agent on the allowed host proposes from the picture; a sibling host is refused.
@@ -177,16 +179,21 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
         }).length;
         const buttons = [...document.querySelectorAll('.personal-vault-card button')].map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
         const overlapping = buttons.some((a, i) => buttons.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
-        // Saved logins are a table on the wide card: every row's cells start under their column heading.
-        // On the narrow card each login is a card that labels its own values.
-        const head = document.querySelector('.personal-vault-table-head');
-        const table = getComputedStyle(head).display !== 'none';
-        const columns = table ? [...head.children].map(cell => cell.getBoundingClientRect().left) : [];
-        const rows = [...document.querySelectorAll('.personal-vault-login')];
-        const aligned = rows.every(row => [...row.children].slice(0, columns.length).every((cell, i) => Math.abs(cell.getBoundingClientRect().left - columns[i]) <= 1));
+        // Saved logins and host passwords are tables on the wide card: every row's cells start under their
+        // column heading. On the narrow card each row is a card that labels its own values.
+        const tables = [...document.querySelectorAll('.personal-vault-table')].map(table => {
+          const head = table.querySelector('.personal-vault-table-head');
+          const wide = getComputedStyle(head).display !== 'none';
+          const columns = wide ? [...head.children].map(cell => cell.getBoundingClientRect().left) : [];
+          // A host without a password is one line, its name and a button, and has no columns.
+          const rows = [...table.querySelectorAll('.personal-vault-login:not([data-empty])')];
+          return { wide, rows: rows.length, empty: table.querySelectorAll('.personal-vault-login[data-empty]').length,
+            aligned: rows.every(row => [...row.children].slice(0, columns.length).every((cell, i) => Math.abs(cell.getBoundingClientRect().left - columns[i]) <= 1)) };
+        });
         const labelled = [...document.querySelectorAll('.personal-vault-field dt')].every(label => label.getBoundingClientRect().width > 1);
-        return { overflow, overlapping, sideways: document.documentElement.scrollWidth > window.innerWidth + 1, rows: rows.length, table, aligned, labelled };
-      }), { message: name }).toEqual({ overflow: 0, overlapping: false, sideways: false, rows: 4, table: width > 1000, aligned: true, labelled: width < 1000 });
+        return { overflow, overlapping, sideways: document.documentElement.scrollWidth > window.innerWidth + 1, tables, labelled };
+      }), { message: name }).toEqual({ overflow: 0, overlapping: false, sideways: false, labelled: width < 1000,
+        tables: [[4, 0], [1, 1]].map(([rows, empty]) => ({ wide: width > 1000, rows, empty, aligned: true })) });
       if (shots) {
         // The page scrolls inside the app shell, so a tall window shows all of it.
         await page.setViewportSize({ width, height: 2200 });
@@ -248,7 +255,7 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
     await expect(google.getByText('Remove this saved login?')).toBeVisible();
     await google.getByRole('button', { name: 'Cancel' }).click();
     await expect(google.getByText('Remove this saved login?')).toHaveCount(0);
-    expect((await owner('')).logins).toHaveLength(4);
+    expect((await owner('')).logins).toHaveLength(entries.length + 1); // with the host password
     expect(leaked).toBe(false);
   } finally {
     await context.close();

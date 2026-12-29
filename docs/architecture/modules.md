@@ -192,8 +192,8 @@ with the Agent table, P4c-4.)
 ### `AgentManagerModule`
 - Imports: `forwardRef(AgentsModule)`, `InstanceRegistryModule`, `SkillsModule`, `TypeOrmModule.forFeature([AgentTemplate, RuntimeHost, AgentSessionCliSetting, ApiKey, Credential, Ticket, Account])`
 - Controllers: `AgentTemplatesController`, `AgentManagerController`, `HostModelsController`, `RuntimeSpecController`
-- Providers: `PairingService`, `CommandLedgerService`, `SudoTicketService`, `PrivilegedCommandService`, `AgentManagerCommandService`, `HostModelsService`, `ManagerDriftMonitorService`, guards
-- Exports: `PairingService`, `AgentManagerCommandService`, `PrivilegedCommandService`, `CommandLedgerService`, `HostModelsService`
+- Providers: `PairingService`, `CommandLedgerService`, `SudoTicketService`, `PrivilegedCommandService`, `HostSudoService`, `AgentManagerCommandService`, `HostModelsService`, `ManagerDriftMonitorService`, guards
+- Exports: `PairingService`, `AgentManagerCommandService`, `PrivilegedCommandService`, `HostSudoService`, `CommandLedgerService`, `HostModelsService`
 - Architectural name: **Runtime Host**. The module and route names remain
   compatibility aliases. Serves the project git credential to managers
   (`GET /api/agent-manager/projects/:projectId/git-credential`).

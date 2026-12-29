@@ -47,6 +47,7 @@ import {
 import { SudoTicketService, type SudoTicketScope } from './sudo-ticket.service';
 import { sanitizeModelEfforts } from './host-effort-options';
 import { PrivilegedCommandService } from './privileged-command.service';
+import { HostSudoService } from './host-sudo.service';
 import { PairingService } from './pairing.service';
 import { CommandLedgerService } from './command-ledger.service';
 import { AgentManagerCommandService } from './agent-manager-command.service';
@@ -343,6 +344,7 @@ export class AgentManagerController {
     @InjectRepository(Ticket) private readonly ticketRepo: Repository<Ticket>,
     @InjectRepository(Account) private readonly accountRepo: Repository<Account>,
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly hostSudo: HostSudoService,
   ) {}
 
   /**
@@ -1518,10 +1520,11 @@ export class AgentManagerController {
 
   // ─── 권한 상승 명령 승인 (세션/채팅 경로) ──────────────────────────────
   //
-  // agent 는 `request_privileged_command` MCP 툴로 요청만 할 수 있고, 실행은
-  // **운영자가 화면에서 명령을 읽고 승인하면서 비밀번호를 칠 때만** 일어난다.
-  // agent 에게 상시 sudo 를 주면 그 agent 는 root 이고, 프롬프트 인젝션 한 번이
-  // 곧 루트 권한 탈취가 된다. 기본값은 거부다 — 승인 없이 창이 지나면 만료된다.
+  // agent 는 `request_privileged_command` MCP 툴로 요청한다. 소유자가 비밀번호
+  // 관리자에서 그 호스트의 sudo 비밀번호를 에이전트에게 허용했으면 바로 돌고
+  // (HostSudoService), 아니면 **운영자가 화면에서 명령을 읽고 승인할 때만** 돈다.
+  // 승인에는 직접 입력한 비밀번호나 저장된 비밀번호를 쓴다. 기본값은 거부다 —
+  // 승인 없이 창이 지나면 만료된다.
 
   @ApiBearerAuth('user-session')
   @Get('api/admin/agent-manager/privileged-commands')
@@ -1535,14 +1538,26 @@ export class AgentManagerController {
     @Req() req: Request,
   ) {
     if (!user) return res.status(401).json({ error: 'unauthenticated' });
-    return res.json(this.privileged.listPending((req as any).requestedAccountId).filter(p => p.account_id && (req as any).accessibleAccountIds?.includes(p.account_id)));
+    const pending = this.privileged.listPending((req as any).requestedAccountId).filter(p => p.account_id && (req as any).accessibleAccountIds?.includes(p.account_id));
+    const saved = await this.hostSudo.savedHosts(user.id, [...new Set(pending.flatMap(p => p.account_id ?? []))]);
+    return res.json(pending.map(({ saved_login, ...request }) => ({ ...request, saved_password: !!request.host_id && saved.has(request.host_id) })));
+  }
+
+  @ApiBearerAuth('user-session')
+  @Get('api/admin/agent-manager/saved-sudo-hosts')
+  @UseGuards(PermissionGuard)
+  @RequirePermission(PERMISSIONS.ADMIN_ACCESS)
+  @ApiOperation({ summary: '내가 비밀번호 관리자에 sudo 비밀번호를 저장해 둔 호스트 (값은 없다)' })
+  async savedSudoHosts(@CurrentUser() user: CurrentUserData | undefined, @Req() req: Request, @Res() res: Response) {
+    if (!user) return res.status(401).json({ error: 'unauthenticated' });
+    return res.json({ host_ids: [...await this.hostSudo.savedHosts(user.id, (req as any).accessibleAccountIds ?? [])] });
   }
 
   @ApiBearerAuth('user-session')
   @Post('api/admin/agent-manager/privileged-commands/:id/approve')
   @UseGuards(PermissionGuard)
   @RequirePermission(PERMISSIONS.ADMIN_ACCESS)
-  @ApiOperation({ summary: '권한 상승 명령을 승인하고 sudo 비밀번호를 1회용 티켓으로 건넨다' })
+  @ApiOperation({ summary: '권한 상승 명령을 승인한다 — 입력한 비밀번호(password)나 저장된 비밀번호(use_saved_password)로' })
   async approvePrivilegedCommand(
     @Param('id') id: string,
     @Body() body: any,
@@ -1551,8 +1566,9 @@ export class AgentManagerController {
     @Req() req: Request,
   ) {
     if (!user) return res.status(401).json({ error: 'unauthenticated' });
+    const useSaved = body?.use_saved_password === true;
     const password = typeof body?.password === 'string' ? body.password : '';
-    if (!password) return res.status(400).json({ error: 'password is required' });
+    if (!password && !useSaved) return res.status(400).json({ error: 'password is required' });
 
     const pending = this.privileged.get(String(id || ''));
     if (!pending) return res.status(404).json({ error: 'request not found or expired' });
@@ -1563,38 +1579,11 @@ export class AgentManagerController {
     const inst = this.registry.get(pending.instance_id);
     if (!inst) return res.status(410).json({ error: 'the requesting manager is no longer online' });
 
-    const approved = this.privileged.approve(pending.request_id, user.id);
-    if (!approved) return res.status(409).json({ error: 'request is no longer pending' });
-
-    // 티켓 scope 를 이 요청에 못 박는다 — 티켓 id 가 새도 다른 명령에 못 쓴다.
-    const ticket = this.sudoTickets.mint({
-      instance_id: inst.instance_id,
-      agent_id: inst.agent_id,
-      scope: { kind: 'privileged_command', request_id: approved.request_id },
-      password,
-      issued_by: user.id,
-    });
-
-    // args 에 명령을 싣지 않는다. 매니저는 승인된 정본을 다시 받아 간다.
-    const { command_id, issued_at } = await this.commands.issue(
-      inst,
-      'run_privileged_command' as AgentManagerCommand,
-      { request_id: approved.request_id, sudo_ticket: ticket.ticket_id },
-      user.id,
-    );
-    this.logService.info(
-      'AgentManager',
-      `Privileged command approved — ${approved.command} (agent=${approved.agent_name}, host=${approved.hostname})`,
-      {
-        request_id: approved.request_id,
-        command: approved.command,
-        args: approved.args,
-        agent_id: approved.agent_id,
-        instance_id: approved.instance_id,
-        approved_by: user.id,
-      },
-    );
-    return res.status(202).json({ ok: true, command_id, issued_at, request_id: approved.request_id });
+    const issued = useSaved
+      ? await this.hostSudo.approveWithSaved({ userId: user.id, accountId: pending.account_id }, inst, pending)
+      : await this.hostSudo.dispatch(inst, pending, password, user.id);
+    if (!issued) return res.status(409).json({ error: 'request is no longer pending' });
+    return res.status(202).json({ ok: true, ...issued, request_id: pending.request_id });
   }
 
   @ApiBearerAuth('user-session')
@@ -1662,7 +1651,7 @@ export class AgentManagerController {
     const guard = this.requireManagerInstance(req, instanceId);
     if ('error' in guard) return res.status(guard.status).json({ error: guard.error });
 
-    const done = this.privileged.complete(String(id || ''), guard.instance_id, {
+    const done = await this.hostSudo.finish(String(id || ''), guard.instance_id, {
       ok: body?.ok === true,
       output: typeof body?.output === 'string' ? body.output : '',
       failure: typeof body?.failure === 'string' ? body.failure : null,
@@ -1689,9 +1678,9 @@ export class AgentManagerController {
 
   // ─── 일회용 sudo 티켓 ───────────────────────────────────────────────────
   //
-  // 운영자가 방금 입력한 비밀번호를, 저장하지 않고 매니저에게 한 번만 건넨다.
-  // 비밀번호는 **이 요청의 바디** 와 **매니저가 직접 당겨 가는 응답** 두 곳에만
-  // 존재하고, SSE 페이로드·커맨드 원장·활동 로그·ack 어디에도 들어가지 않는다.
+  // 운영자가 방금 입력한 비밀번호나 비밀번호 관리자에 저장된 비밀번호를 매니저에게
+  // 한 번만 건넨다. 입력한 비밀번호는 저장하지 않는다. 비밀번호는 **이 요청의 바디**
+  // 와 **매니저가 직접 당겨 가는 응답** 두 곳에만 존재하고, SSE 페이로드·커맨드 원장·활동 로그·ack 어디에도 들어가지 않는다.
   // 자세한 근거는 SudoTicketService 의 docstring 참고.
 
   @ApiBearerAuth('user-session')
@@ -1713,20 +1702,19 @@ export class AgentManagerController {
     if (!inst) return res.status(404).json({ error: 'Instance not found or expired' });
     if (!inst.account_id || !(req as any).accessibleAccountIds?.includes(inst.account_id)) return res.status(403).json({ error: 'account_access_denied' });
 
+    const useSaved = body?.use_saved_password === true;
     const password = typeof body?.password === 'string' ? body.password : '';
-    if (!password) return res.status(400).json({ error: 'password is required' });
+    if (!password && !useSaved) return res.status(400).json({ error: 'password is required' });
 
     // scope 는 발급 시점에 고정된다 — 티켓 id 가 새더라도 다른 대상에 쓸 수 없다.
     const scope = this.parseSudoScope(body?.scope);
     if (!scope) return res.status(400).json({ error: 'scope is required and must name what the ticket may do' });
+    // agent 의 명령은 approve 로만 저장된 비밀번호를 쓴다 — 명령 전체가 기록되는 경로가 하나여야 한다.
+    if (useSaved && scope.kind !== 'cli_update') return res.status(400).json({ error: 'approve the request to run it with the saved password' });
 
-    const minted = this.sudoTickets.mint({
-      instance_id: inst.instance_id,
-      agent_id: inst.agent_id,
-      scope,
-      password,
-      issued_by: user.id,
-    });
+    const minted = useSaved && scope.kind === 'cli_update'
+      ? await this.hostSudo.mintWithSaved({ userId: user.id, accountId: inst.account_id }, inst, scope)
+      : this.sudoTickets.mint({ instance_id: inst.instance_id, agent_id: inst.agent_id, scope, password, issued_by: user.id });
     // 응답에 비밀번호를 되돌려주지 않는다 — 브라우저는 자기가 보낸 값을 이미 안다.
     return res.status(201).json(minted);
   }

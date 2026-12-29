@@ -3,8 +3,9 @@ import { ApiOperation, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
-import { PersonalVaultService, VAULT_HANDOFF_MAX_SECONDS, VAULT_REQUEST_LOGIN_LIMIT, vaultBrowserUrl, type VaultCaller } from './personal-vault.service';
+import { PersonalVaultService, VAULT_HANDOFF_MAX_SECONDS, VAULT_REQUEST_LOGIN_LIMIT, vaultBrowserUrl } from './personal-vault.service';
 import { totpInput } from './totp';
+import type { VaultCaller } from './vault-login';
 
 const label = (max: number) => z.string().max(max).optional();
 const issueInput = z.object({

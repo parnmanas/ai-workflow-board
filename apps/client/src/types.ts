@@ -2001,17 +2001,24 @@ export interface AcpAdapterReport {
 /**
  * 세션/채팅의 agent 가 요청하고 운영자 승인을 기다리는 권한 상승 명령 하나.
  *
- * agent 는 요청만 할 수 있고 실행은 운영자가 이 명령을 읽고 승인하면서 비밀번호를
- * 칠 때만 일어난다 — agent 에게 상시 sudo 를 주면 그 agent 가 곧 root 이기 때문이다.
- * 기본값은 거부다: 승인 없이 창이 지나면 만료된다.
+ * 소유자가 비밀번호 관리자에서 그 호스트의 비밀번호를 에이전트에게 허용하지 않았으면,
+ * 운영자가 이 명령을 읽고 승인할 때만 실행된다 — agent 에게 상시 sudo 를 주면 그 agent 가
+ * 곧 root 이기 때문이다. 기본값은 거부다: 승인 없이 창이 지나면 만료된다.
  */
 export interface PrivilegedCommandRequest {
   request_id: string;
   account_id: string | null;
   agent_id: string;
+  /** 런타임 이름이나 세션 제목. 서버가 세션의 제목을 모르면 비어 있다. */
   agent_name: string;
+  /** 요청한 AWB 세션과 그 CLI, 그리고 Runtime Host. */
+  session_id?: string | null;
+  cli?: string | null;
   instance_id: string;
+  host_id?: string | null;
   hostname: string;
+  /** 내가 비밀번호 관리자에 저장해 둔 이 호스트의 비밀번호로 승인할 수 있다. */
+  saved_password?: boolean;
   /** 승인하면 **이대로** 실행된다. 매니저가 서버에서 이 정본을 다시 받아 간다. */
   command: string;
   args: string[];
@@ -2026,6 +2033,9 @@ export interface PrivilegedCommandRequest {
   output: string;
   failure: string | null;
 }
+
+/** root 단계에 쓸 비밀번호: 방금 입력한 것, 또는 비밀번호 관리자에 저장된 것. */
+export type SudoPassword = { password: string } | { use_saved_password: true };
 
 export interface CliInstallEntry {
   cli: string;

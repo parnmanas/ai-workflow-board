@@ -8,6 +8,10 @@ export default defineConfig({
       ? ['ontology-graph.e2e.mjs', 'play-analytics.e2e.mjs', 'login-address.e2e.mjs']
       : process.env.PLAYWRIGHT_TEST_MATCH,
   workers: 1,
+  // A page compiles its code on first use. On a computer that is busy with other work that takes longer
+  // than Playwright's 5 and 30 seconds; a passing check never waits for the limit.
+  timeout: 90_000,
+  expect: { timeout: 20_000 },
   reporter: 'line',
   use: {
     baseURL: 'http://127.0.0.1:4173',

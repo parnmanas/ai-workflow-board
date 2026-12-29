@@ -172,6 +172,8 @@ test('Live voice settings survive reload and a one-conversation change never edi
   await start.click();
   await expect(stop).toBeVisible();
   await expect(voice).toBeDisabled();
+  // The button is there before the microphone is; stopping earlier would end a conversation that never asked for its session.
+  await expect.poll(() => sessions.length).toBe(1);
   await stop.click();
   await expect(voice.locator('option:checked')).toContainText('Cedar');
   await start.click();

@@ -2,7 +2,9 @@ import { BadRequestException, Body, Controller, Get, Headers, Param, Post, Query
 import { z } from 'zod';
 import { CurrentUser, type CurrentUserData } from '../../common/decorators/current-user.decorator';
 import { AuthGuard } from '../../common/guards/auth.guard';
-import { PersonalVaultService, VAULT_LOGIN_HOST_LIMIT, vaultLoginInput } from './personal-vault.service';
+import { HostSudoService } from '../agent-manager/host-sudo.service';
+import { PersonalVaultService, VAULT_LOGIN_HOST_LIMIT } from './personal-vault.service';
+import { vaultLoginInput } from './vault-login';
 
 const uuid = z.string().uuid();
 const revision = z.object({ revision: uuid }).strict();
@@ -16,7 +18,7 @@ const owner = (user: CurrentUserData, id: string) => ({ userId: user.id, account
 @Controller('api/site-access/vault')
 @UseGuards(AuthGuard)
 export class PersonalVaultController {
-  constructor(private readonly vault: PersonalVaultService) {}
+  constructor(private readonly vault: PersonalVaultService, private readonly hostSudo: HostSudoService) {}
 
   @Get()
   list(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
@@ -29,10 +31,13 @@ export class PersonalVaultController {
     return this.vault.logs(owner(user, id), login === undefined ? undefined : checked(uuid, login));
   }
 
+  // `hostIds` comes only with one Runtime Host's sudo password: whose agents may use it.
   @Post('logins')
   add(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Body() input: unknown) {
-    const { entries } = checked(z.object({ entries: z.array(vaultLoginInput).min(1).max(1000) }).strict(), input);
-    return this.vault.add(owner(user, id), entries);
+    const { entries, hostIds } = checked(z.object({
+      entries: z.array(vaultLoginInput).min(1).max(1000), hostIds: z.array(uuid).max(VAULT_LOGIN_HOST_LIMIT).optional(),
+    }).strict(), input);
+    return this.vault.add(owner(user, id), entries, hostIds);
   }
 
   @Post('logins/:login/reveal')
@@ -63,6 +68,13 @@ export class PersonalVaultController {
   openBrowser(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
     const data = checked(revision.extend({ hostId: uuid }), input);
     return this.vault.openBrowser(owner(user, id), checked(uuid, login), data.revision, data.hostId);
+  }
+
+  // Tries a Runtime Host's saved sudo password there with a command that does
+  // nothing, and waits briefly for sudo's answer.
+  @Post('logins/:login/check-sudo')
+  checkSudo(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string, @Param('login') login: string, @Body() input: unknown) {
+    return this.hostSudo.check(owner(user, id), checked(uuid, login), checked(revision, input).revision);
   }
 
   // Sign-in help that login programs are waiting for.

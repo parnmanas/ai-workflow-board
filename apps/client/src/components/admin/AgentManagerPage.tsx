@@ -1,6 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { usePageQuery } from '../../hooks/usePageQuery';
 import { api } from '../../api';
 import { tokens, alpha } from '../../tokens';
@@ -24,9 +25,11 @@ import { refreshHostModels, summarizeHostModels } from '../../cli/hostModels';
 import { reloadInstance, waitForCommandAck } from './agentManagerModelRefresh';
 import { INSTANCE_OP, finishInstanceOp, pendingAdapterClis, pendingInstallKeys, startInstanceOp, useInstanceOps } from './instanceOps';
 import { cliUpdateState, compareCliVersionStrings } from '../../utils/cliVersions';
+import { posixCommandLine } from '../../utils/shellQuote';
 import { AGENT_SESSIONS_CHANGED_EVENT } from '../../hooks/useAgentSessionsNav';
 import { invalidateHostNames } from '../../runtime/useHostNames';
 import { newerManagerVersion, newestManagerVersion } from '../../runtime/managerVersions';
+import { sessionPath } from '../sessions/sessionList.logic';
 import { setManagerVersions } from '../../runtime/useOutdatedManagers';
 
 /**
@@ -454,7 +457,8 @@ export function InstanceDetail({ inst, newest = null, onRenamed }: { inst: Agent
   const sudoModal = sudoPrompt ? (
     <SudoPasswordModal
       instanceId={inst.instance_id}
-      hostname={inst.hostname}
+      hostId={inst.host_id || inst.agent_id}
+      hostname={inst.agent_name || inst.hostname}
       target={sudoPrompt}
       onClose={() => setSudoPrompt(null)}
       onTicket={(ticketId) => {
@@ -967,6 +971,10 @@ export default function AgentManagerPage() {
 
   const selected = instances.find((i) => i.instance_id === selectedId) || null;
   const newest = useMemo(() => newestManagerVersion(instances), [instances]);
+  // 루트 권한 요청은 사람이 기다리는 상태라 어느 호스트를 보고 있든 먼저 눈에 들어와야 한다.
+  // 좁은 화면은 목록과 상세 중 하나만 보이므로 보이는 쪽에 둔다. 대기 중인 것이 없으면 비어 있다.
+  const listOnly = isMobile && !selected;
+  const approvals = <PrivilegedCommandApprovals instances={instances} />;
   return (
     <div style={{ display: 'flex', gap: 16, height: '100%', minHeight: 0, overflow: 'hidden' }}>
       {/* Master pane */}
@@ -1004,6 +1012,7 @@ export default function AgentManagerPage() {
           data-testid="runtime-hosts-list"
           style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
         >
+          {listOnly && <div style={{ marginBottom: 8 }}>{approvals}</div>}
           {grouped.length === 0 && !loading && !loadError && (
             <div
               style={{
@@ -1050,7 +1059,7 @@ export default function AgentManagerPage() {
       {/* Detail pane */}
       <div
         style={{
-          display: isMobile && !selected ? 'none' : 'flex',
+          display: listOnly ? 'none' : 'flex',
           flex: 1,
           minWidth: 0,
           minHeight: 0,
@@ -1066,11 +1075,7 @@ export default function AgentManagerPage() {
           data-testid="mainframe-detail-scroll"
           style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
         >
-          {/* 루트 권한 요청은 사람이 기다리는 상태라 어느 호스트를 보고 있든
-              먼저 눈에 들어와야 한다. 대기 중인 것이 없으면 아무것도 그리지 않는다. */}
-          <div style={{ marginBottom: 8 }}>
-            <PrivilegedCommandApprovals />
-          </div>
+          {!listOnly && <div style={{ marginBottom: 8 }}>{approvals}</div>}
           {selected ? (
             <InstanceDetail
               inst={selected}
@@ -1327,16 +1332,17 @@ function MintedTokenPanel({ rec, onDismiss }: MintedTokenPanelProps) {
 
 // ─── PrivilegedCommandApprovals — agent 가 요청한 root 명령의 승인 대기열 ───────
 //
-// agent 는 요청만 할 수 있고, 실행은 운영자가 **명령을 읽고** 승인하면서 비밀번호를
-// 칠 때만 일어난다. agent 에게 상시 sudo 를 주면 그 agent 가 곧 root 이고, 프롬프트
-// 인젝션 한 번이 루트 권한 탈취가 된다.
+// 소유자가 비밀번호 관리자에서 그 호스트의 비밀번호를 에이전트에게 허용하지 않았으면,
+// 실행은 운영자가 **명령을 읽고** 승인할 때만 일어난다. agent 에게 상시 sudo 를 주면 그
+// agent 가 곧 root 이고, 프롬프트 인젝션 한 번이 루트 권한 탈취가 된다. 승인에는 저장된
+// 비밀번호를 쓰고, 저장된 것이 없으면 그 자리에서 입력한다.
 //
 // 화면이 보여주는 argv 가 곧 실행되는 argv 다 — 매니저는 서버가 보관한 정본을 다시
 // 받아 가서 돌린다. 그래서 여기서 읽은 것과 도는 것이 갈라질 수 없다.
 //
 // 기본값은 거부다: 아무도 결정하지 않으면 창이 지나며 만료된다. 그래서 이 패널은
 // "대기 중일 때만" 나타나고, 평소에는 아무것도 그리지 않는다.
-function PrivilegedCommandApprovals() {
+function PrivilegedCommandApprovals({ instances }: { instances: AgentManagerInstance[] }) {
   useLocale();
   const { showToast } = useToast();
   const [requests, setRequests] = useState<PrivilegedCommandRequest[]>([]);
@@ -1362,15 +1368,17 @@ function PrivilegedCommandApprovals() {
   if (requests.length === 0) return null;
 
   const deciding = requests.find((r) => r.request_id === decidingId) ?? null;
+  const whoOf = (req: PrivilegedCommandRequest) => req.agent_name || translate('session {id}', { id: (req.session_id ?? '').slice(0, 8) });
+  const hostOf = (req: PrivilegedCommandRequest) => instances.find((i) => i.instance_id === req.instance_id)?.agent_name || req.hostname;
 
-  const approve = async () => {
-    if (!deciding || !password || busy) return;
+  const approve = async (req: PrivilegedCommandRequest) => {
+    if (busy || (!req.saved_password && !password)) return;
     setBusy(true);
     try {
-      await api.approvePrivilegedCommand(deciding.request_id, password);
+      await api.approvePrivilegedCommand(req.request_id, req.saved_password ? { use_saved_password: true } : { password });
       setPassword('');
       setDecidingId(null);
-      showToast(translate('승인됨 — {0} 에서 실행 중입니다.', { 0: deciding.hostname }), 'success');
+      showToast(translate('승인됨 — {0} 에서 실행 중입니다.', { 0: hostOf(req) }), 'success');
       await refresh();
     } catch (err: any) {
       setPassword('');
@@ -1400,9 +1408,12 @@ function PrivilegedCommandApprovals() {
       }}
     >
       <div style={{ fontSize: 13, fontWeight: 700, color: tokens.colors.textStrong, marginBottom: 4 }}>
-        {translate('루트 권한 요청')} {requests.length}{translate('건 — 승인 대기')}</div>
+        {translate('Root commands waiting for your approval: {0}', { 0: requests.length })}</div>
       <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginBottom: 12, lineHeight: 1.6 }}>
-        {translate('아래 명령은')} <strong>{translate('그대로')}</strong> {translate('root 로 실행됩니다. 승인할 때 입력하는 비밀번호는 저장되지 않으며, 일회용 티켓으로 해당 호스트의 매니저에게 한 번만 전달됩니다. 결정하지 않으면 만료되어 아무 일도 일어나지 않습니다.')}</div>
+        {translate('Each command runs as root exactly as shown. Without a decision it expires and nothing runs.')}
+        {requests.some((req) => !req.saved_password) && <>
+          {' '}<Link to="/settings/password-manager" style={{ color: tokens.colors.accentLight }}>{translate('Save host passwords in the password manager')}</Link></>}
+      </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {requests.map((req) => (
@@ -1417,18 +1428,21 @@ function PrivilegedCommandApprovals() {
               gap: 6,
             }}
           >
-            <div style={{ fontSize: 12, color: tokens.colors.textSecondary }}>
-              <strong>{req.agent_name}</strong> → <code>{req.hostname}</code>
+            <div style={{ fontSize: 12, color: tokens.colors.textSecondary, overflowWrap: 'anywhere' }}>
+              {req.host_id && req.cli && req.session_id
+                ? <Link to={sessionPath('', req.host_id, req.cli, req.session_id)} style={{ color: tokens.colors.accentLight, fontWeight: 700 }}>{whoOf(req)}</Link>
+                : <strong>{whoOf(req)}</strong>} → <code>{hostOf(req)}</code>
             </div>
             <code
               style={{
                 fontSize: 12,
                 fontFamily: 'monospace',
                 color: tokens.colors.textStrong,
-                wordBreak: 'break-all',
+                overflowWrap: 'anywhere',
+                whiteSpace: 'pre-wrap',
               }}
             >
-              sudo {req.command} {req.args.join(' ')}
+              sudo {posixCommandLine(req.command, req.args)}
             </code>
             <div style={{ fontSize: 11, color: tokens.colors.textSecondary, lineHeight: 1.5 }}>
               {req.reason}
@@ -1440,14 +1454,14 @@ function PrivilegedCommandApprovals() {
                     type="password"
                     autoFocus
                     value={password}
-                    placeholder={translate('{0} 의 sudo 비밀번호', { 0: req.hostname })}
+                    placeholder={translate('{0} 의 sudo 비밀번호', { 0: hostOf(req) })}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
                     onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                      if (e.key === 'Enter') void approve();
+                      if (e.key === 'Enter') void approve(req);
                     }}
                   />
                 </div>
-                <Button size="sm" variant="primary" onClick={approve} disabled={!password || busy}>
+                <Button size="sm" variant="primary" onClick={() => void approve(req)} disabled={!password || busy}>
                   {busy ? translate('실행 중…') : translate('승인하고 실행')}
                 </Button>
                 <Button
@@ -1462,9 +1476,14 @@ function PrivilegedCommandApprovals() {
                   {translate('취소')}</Button>
               </div>
             ) : (
-              <div style={{ display: 'flex', gap: 6 }}>
-                <Button size="sm" variant="primary" onClick={() => setDecidingId(req.request_id)}>
-                  {translate('승인…')}</Button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {req.saved_password ? (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void approve(req)}>
+                    {translate('Approve with the saved password')}</Button>
+                ) : (
+                  <Button size="sm" variant="primary" onClick={() => setDecidingId(req.request_id)}>
+                    {translate('승인…')}</Button>
+                )}
                 <Button size="sm" variant="danger" onClick={() => deny(req)}>
                   {translate('거부')}</Button>
               </div>
@@ -1478,21 +1497,24 @@ function PrivilegedCommandApprovals() {
 
 // ─── SudoPasswordModal — 일회용 sudo 비밀번호 입력 ────────────────────────────
 //
-// 비밀번호는 여기서만 존재한다. 제출하면 곧바로 **일회용 티켓**으로 바뀌고(서버
+// 입력한 비밀번호는 여기서만 존재한다. 제출하면 곧바로 **일회용 티켓**으로 바뀌고(서버
 // 메모리, TTL 120초, 1회용) 이 컴포넌트의 상태는 비워진다. AWB 는 이 값을 어디에도
-// 저장하지 않는다 — DB 에도, 브라우저에도, 로그에도.
+// 저장하지 않는다 — DB 에도, 브라우저에도, 로그에도. 소유자가 비밀번호 관리자에 이
+// 호스트의 비밀번호를 저장해 두었으면 비워 두고 그것을 쓸 수 있다.
 //
 // 커맨드에 실려 나가는 것은 티켓 id 뿐이라, SSE 페이로드·커맨드 원장·활동 로그에
 // 비밀번호가 남지 않는다. 매니저는 권한 상승이 실제로 필요한 순간에 그 id 로
 // 서버에서 한 번만 당겨 간다.
 function SudoPasswordModal({
   instanceId,
+  hostId,
   hostname,
   target,
   onClose,
   onTicket,
 }: {
   instanceId: string;
+  hostId: string;
   hostname: string;
   target: { cli: string; bin: string; method: string };
   onClose: () => void;
@@ -1502,13 +1524,20 @@ function SudoPasswordModal({
   const { showToast } = useToast();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let live = true;
+    // 조회가 실패하면 저장된 것이 없는 것처럼 비밀번호를 묻는다.
+    api.listSavedSudoHosts().then(({ host_ids }) => { if (live) setSaved(host_ids.includes(hostId)); }).catch(() => {});
+    return () => { live = false; };
+  }, [hostId]);
 
   const submit = async () => {
-    if (!password || busy) return;
+    if ((!password && !saved) || busy) return;
     setBusy(true);
     try {
       const { ticket_id } = await api.mintSudoTicket(instanceId, {
-        password,
+        ...(password ? { password } : { use_saved_password: true as const }),
         // scope 를 발급 시점에 못 박는다 — 티켓 id 가 새더라도 다른 설치본에
         // 쓸 수 없다.
         scope: { kind: 'cli_update', cli: target.cli, bin: target.bin },
@@ -1534,22 +1563,23 @@ function SudoPasswordModal({
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             {translate('취소')}</Button>
-          <Button variant="primary" onClick={submit} disabled={!password || busy}>
+          <Button variant="primary" onClick={submit} disabled={(!password && !saved) || busy}>
             {busy ? translate('확인 중…') : translate('업데이트')}
           </Button>
         </>
       }
     >
-      <p style={{ margin: '0 0 10px 0', fontSize: 12, color: tokens.colors.textSecondary, lineHeight: 1.6 }}>
-        <code>{target.bin}</code> {translate('는 root 소유라 현재 권한으로는 올릴 수 없습니다.')}{target.method ? <> {translate('올리는 방법:')} <code>{target.method}</code>.</> : null}
+      <p style={{ margin: '0 0 10px 0', fontSize: 12, color: tokens.colors.textSecondary, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+        {translate('{0} belongs to root, so updating it needs the sudo password.', { 0: target.bin })}
+        {target.method && <><br />{translate('How it is updated: {0}', { 0: target.method })}</>}
       </p>
       <p style={{ margin: '0 0 12px 0', fontSize: 11, color: tokens.colors.textMuted, lineHeight: 1.6 }}>
-        {translate('입력한 비밀번호는')} <strong>{translate('저장되지 않습니다')}</strong>{translate('. 서버 메모리에서 120초만 유지되는 일회용 티켓으로 바뀌고, 그 호스트의 매니저가')} <strong>{translate('한 번만')}</strong> {translate('받아 가')} <code>sudo</code> {translate('의 stdin 으로 전달합니다. 실행되는 명령은 매니저가 그 설치본의 설치 방식에서 직접 만든 것이며, 이 화면이 명령 문자열을 보내지는 않습니다.')}</p>
+        {translate('A password you type here is not saved. The host takes it once, and it expires after 120 seconds.')}</p>
       <Input
         type="password"
         autoFocus
         value={password}
-        placeholder={translate('{0} 의 sudo 비밀번호', { 0: hostname })}
+        placeholder={saved ? translate('Leave empty to use the saved password') : translate('{0} 의 sudo 비밀번호', { 0: hostname })}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
         onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
           if (e.key === 'Enter') void submit();

@@ -3,7 +3,7 @@ import { t } from '../i18n/core';
 import { Button } from './common/Button';
 
 export interface VaultActivityEntry {
-  id: string; at: string; actor: 'agent' | 'owner' | string; action: string; fields: string[];
+  id: string; at: string; actor: 'agent' | 'owner' | 'system' | string; action: string; fields: string[];
   login_id: string | null; request_id: string | null;
   host: { id: string; name: string | null } | null; agent: string | null;
   session_id: string | null; cli: string | null; command: string | null; detail: string | null;
@@ -22,7 +22,7 @@ const REFUSALS: Record<string, () => string> = {
   grant_expired: () => t('the login program’s permission expired'),
   no_otp: () => t('no one-time codes are set'),
   too_many_pending: () => t('too many sign-in requests are waiting'),
-  no_otp_field: () => t('a linked sign-in keeps no one-time codes'),
+  no_otp_field: () => t('this kind of login keeps no one-time codes'),
   too_many_requests: () => t('too many proposals from this host in the last hour'),
 };
 // Why a one-time code key proposal ended without the owner's answer.
@@ -63,6 +63,10 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
       if (entry.actor === 'owner') return t('You declined an agent’s sign-in request');
       return entry.detail === 'replaced' ? t('A newer sign-in request replaced this one') : t('The agent stopped waiting for the sign-in');
     case 'handoff_expired': return t('Nobody answered the sign-in request in time');
+    case 'sudo': return entry.actor === 'agent' ? t('An agent ran a root command')
+      : t('You ran a root command on {host} with this password', { host: entry.host?.name ?? t('Unavailable host') });
+    case 'sudo_check': return t('You checked this password on {host}', { host: entry.host?.name ?? t('Unavailable host') });
+    case 'sudo_rejected': return t('sudo on {host} refused this password', { host: entry.host?.name ?? t('Unavailable host') });
     case 'open_browser': return t('You opened the sign-in window on {host}', { host: entry.host?.name ?? t('Unavailable host') });
     case 'reveal': return t('You opened this login');
     case 'create': return t('You saved this login');
@@ -86,7 +90,7 @@ export function describeVaultActivity(entry: VaultActivityEntry): string {
 function who(entry: VaultActivityEntry): string {
   if (entry.actor !== 'agent') return '';
   const parts = [entry.agent, entry.host?.name ?? (entry.host ? t('Unavailable host') : null), entry.cli,
-    entry.session_id ? t('session {id}', { id: entry.session_id.slice(0, 8) }) : null, entry.command].filter(Boolean);
+    entry.session_id ? t('session {id}', { id: entry.session_id.slice(0, 8) }) : null, entry.action === 'sudo' ? null : entry.command].filter(Boolean);
   return parts.join(' · ');
 }
 
@@ -110,15 +114,17 @@ export function VaultActivity({ load, loginId, labels, onClose }: {
       <h3>{loginId ? t('Activity for this login') : t('Login activity')}</h3>
       <Button type="button" variant="secondary" onClick={onClose}>{t('Close')}</Button>
     </div>
-    <p>{t('Every login and one-time code an agent receives, every refused request and your own changes are recorded here. Values are never recorded.')}</p>
+    <p>{t('Every login, one-time code and root command an agent uses, every refused request and your own changes are recorded here. Values are never recorded.')}</p>
     {failed && <p role="alert">{t('Could not load the activity.')}</p>}
     {entries && !entries.length && <p>{t('No activity yet.')}</p>}
     {entries && entries.length > 0 && <ol className="personal-vault-activity-list">{entries.map(entry => <li key={entry.id} data-action={entry.action}>
       <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
       {!loginId && <strong>{entry.login_id ? labels.get(entry.login_id) ?? t('Removed login') : t('Unknown login')}</strong>}
       <span>{describeVaultActivity(entry)}</span>
+      {/* What ran as root is the point of the entry, so it is shown whole. */}
+      {entry.action === 'sudo' && entry.command && <code>{entry.command}</code>}
       {who(entry) && <span className="personal-vault-activity-who">{who(entry)}</span>}
-      {entry.action === 'issue' && entry.detail && <span className="personal-vault-activity-who">{t('Reason: {reason}', { reason: entry.detail })}</span>}
+      {['issue', 'sudo'].includes(entry.action) && entry.detail && <span className="personal-vault-activity-who">{t('Reason: {reason}', { reason: entry.detail })}</span>}
     </li>)}</ol>}
   </section>;
 }

@@ -60,6 +60,7 @@ import type {
   AgentLiveSession,
   AgentManagerInstance,
   PrivilegedCommandRequest,
+  SudoPassword,
   PairingTokenMint,
   PairingTokenSafe,
   AgentManagerCommandKind,
@@ -1564,8 +1565,9 @@ export const api = {
   /**
    * 권한 상승이 필요한 작업 하나에 쓸 **일회용** sudo 티켓을 발급받는다.
    *
-   * 비밀번호는 이 요청 바디에만 실린다 — 돌아오는 것은 티켓 id 뿐이고, 그 id 를
-   * 커맨드 args 에 실어 보낸다. 매니저는 권한 상승이 실제로 필요한 순간에 그 id
+   * 직접 입력한 비밀번호(`password`)나, 비밀번호 관리자에 저장된 그 호스트의
+   * 비밀번호(`use_saved_password`)로 만든다. 입력한 비밀번호는 이 요청 바디에만
+   * 실린다 — 돌아오는 것은 티켓 id 뿐이고, 그 id 를 커맨드 args 에 실어 보낸다. 매니저는 권한 상승이 실제로 필요한 순간에 그 id
    * 로 서버에서 비밀번호를 1회 당겨 간다. 그래서 SSE 페이로드·커맨드 원장·활동
    * 로그 어디에도 비밀번호가 남지 않는다.
    *
@@ -1574,7 +1576,7 @@ export const api = {
    */
   mintSudoTicket: (
     instanceId: string,
-    body: { password: string; scope: { kind: 'cli_update'; cli: string; bin: string } | { kind: 'privileged_command'; request_id: string } },
+    body: SudoPassword & { scope: { kind: 'cli_update'; cli: string; bin: string } | { kind: 'privileged_command'; request_id: string } },
   ) =>
     request<{ ticket_id: string; expires_at: string }>(
       `/admin/agent-manager/instances/${encodeURIComponent(instanceId)}/sudo-ticket`,
@@ -1585,14 +1587,18 @@ export const api = {
   listPrivilegedCommands: () =>
     request<PrivilegedCommandRequest[]>('/admin/agent-manager/privileged-commands'),
 
+  /** 내가 비밀번호 관리자에 sudo 비밀번호를 저장해 둔 호스트. 값은 오지 않는다. */
+  listSavedSudoHosts: () =>
+    request<{ host_ids: string[] }>('/admin/agent-manager/saved-sudo-hosts'),
+
   /**
-   * 권한 상승 명령을 승인한다. 비밀번호는 이 요청 바디에만 실리고, 서버가 즉시
+   * 권한 상승 명령을 승인한다. 입력한 비밀번호는 이 요청 바디에만 실리고, 서버가 즉시
    * 일회용 티켓으로 바꿔 매니저에게 디스패치한다 — 저장되지 않는다.
    */
-  approvePrivilegedCommand: (requestId: string, password: string) =>
+  approvePrivilegedCommand: (requestId: string, sudo: SudoPassword) =>
     request<{ ok: boolean; command_id: string; request_id: string }>(
       `/admin/agent-manager/privileged-commands/${encodeURIComponent(requestId)}/approve`,
-      { method: 'POST', body: JSON.stringify({ password }) },
+      { method: 'POST', body: JSON.stringify(sudo) },
     ),
 
   denyPrivilegedCommand: (requestId: string) =>

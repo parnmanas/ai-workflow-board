@@ -59,6 +59,7 @@ import { TicketService } from '../tickets/ticket.service';
 import { TicketDispatchService } from '../agents/ticket-dispatch.service';
 import { ProjectsService } from '../projects/projects.service';
 import { PrivilegedCommandService } from '../agent-manager/privileged-command.service';
+import { HostSudoService } from '../agent-manager/host-sudo.service';
 import { InstanceRegistryService } from '../agent-manager/instance-registry.service';
 import { MentionService } from '../../services/mention.service';
 import { ActivityService } from '../../services/activity.service';
@@ -186,6 +187,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     private readonly ticketDispatchService: TicketDispatchService,
     private readonly projectsService: ProjectsService,
     private readonly privilegedCommandService: PrivilegedCommandService,
+    private readonly hostSudoService: HostSudoService,
     private readonly instanceRegistry: InstanceRegistryService,
     private readonly workflowFunctionsService: WorkflowFunctionsService,
     private readonly artifactRefsService: ArtifactRefsService,
@@ -326,6 +328,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       ticketPrerequisitesService: this.ticketPrerequisitesService,
       ciWaitService: this.ciWaitService,
       privilegedCommandService: this.privilegedCommandService,
+      hostSudoService: this.hostSudoService,
       instanceRegistryService: this.instanceRegistry,
       workflowFunctionsService: this.workflowFunctionsService,
       classificationBridgeService: this.classificationBridgeService,

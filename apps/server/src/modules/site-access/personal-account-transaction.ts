@@ -7,6 +7,11 @@ import { Account, User } from '../../entities';
 const uuid = z.string().uuid();
 export interface VaultOwner { userId: string; accountId: string }
 
+/** What was just written is on disk before anything leaves because of it (sql.js keeps the database in memory). */
+export async function persistVault(ds: DataSource): Promise<void> {
+  if (ds.options.type === 'sqljs' && !await flushSqljs(ds, true)) throw new ServiceUnavailableException('site_state_not_persisted');
+}
+
 export async function withPersonalAccount<T>(
   ds: DataSource, owner: VaultOwner, callback: (em: EntityManager) => Promise<T>, write = true,
 ): Promise<T> {
@@ -25,8 +30,6 @@ export async function withPersonalAccount<T>(
     if (!active) throw new ForbiddenException('site_owner_required');
     return callback(em);
   });
-  if (write && ds.options.type === 'sqljs' && !await flushSqljs(ds, true)) {
-    throw new ServiceUnavailableException('site_state_not_persisted');
-  }
+  if (write) await persistVault(ds);
   return result;
 }

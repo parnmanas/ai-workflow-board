@@ -66,44 +66,48 @@ async function runAgent(identity, origin, names, loginId) {
   } finally { await runner.stopAll('fixture-complete'); }
 }
 
+// A new browser of the owner. `inspect` sees every request before it leaves the page.
+async function newDevice(browser, inspect) {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.addInitScript(token => {
+    localStorage.setItem('auth_token', token);
+    window.EventSource = class extends EventTarget { close() {} };
+  }, runtime.token);
+  await context.route('**/*', async route => {
+    const req = route.request(), { origin, pathname } = new URL(req.url());
+    inspect(req, origin, pathname);
+    if (origin !== appOrigin) return route.abort();
+    if (pathname.startsWith('/api/site-access/vault')) {
+      const res = await fetch(runtime.address + pathname, {
+        method: req.method(), headers: { authorization: req.headers().authorization, 'x-account-id': req.headers()['x-account-id'], 'content-type': 'application/json' },
+        ...(req.postData() ? { body: req.postData() } : {}),
+      });
+      return route.fulfill({ status: res.status, json: await res.json() });
+    }
+    if (pathname.startsWith('/api/')) {
+      const data = { '/api/auth/me': runtime.profile, '/api/cli-catalog': { clis: cliCatalog() }, '/api/voice/config': { stt: {}, tts: {}, wake: {} } };
+      return route.fulfill({ json: data[pathname] ?? (/(counts|unread|mentions)/.test(pathname) ? { count: 0, items: [], perRoom: {}, perTicket: {} } : []) });
+    }
+    if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: await readFile(join(directory, 'client/index.html')) });
+    if (pathname.startsWith('/assets/') && /^[-\w.]+$/.test(basename(pathname))) return route.fulfill({
+      contentType: pathname.endsWith('.css') ? 'text/css' : 'application/javascript', body: await readFile(join(directory, 'client/assets', basename(pathname))),
+    });
+    return route.fulfill({ status: 404 });
+  });
+  return context;
+}
+
 test('after the owner browser exits a new granted agent signs in and a sibling host receives no credentials', async ({ browser }) => {
   const localPhrase = randomUUID();
   const login = 'synthetic central login';
   const secret = randomUUID();
   const site = await startLoginSite(directory, login, secret);
   let leaked = false;
-  async function newDevice() {
-    const context = await browser.newContext({ serviceWorkers: 'block' });
-    await context.addInitScript(token => {
-      localStorage.setItem('auth_token', token);
-      window.EventSource = class extends EventTarget { close() {} };
-    }, runtime.token);
-    await context.route('**/*', async route => {
-      const req = route.request(), { origin, pathname } = new URL(req.url());
-      if (req.postData()?.includes(localPhrase)) leaked = true;
-      if (req.postData()?.includes(secret) && (origin !== appOrigin || pathname !== '/api/site-access/vault/logins')) leaked = true;
-      if (origin !== appOrigin) return route.abort();
-      if (pathname.startsWith('/api/site-access/vault')) {
-        const res = await fetch(runtime.address + pathname, {
-          method: req.method(), headers: { authorization: req.headers().authorization, 'x-account-id': req.headers()['x-account-id'], 'content-type': 'application/json' },
-          ...(req.postData() ? { body: req.postData() } : {}),
-        });
-        return route.fulfill({ status: res.status, json: await res.json() });
-      }
-      if (pathname.startsWith('/api/')) {
-        const data = { '/api/auth/me': runtime.profile, '/api/cli-catalog': { clis: cliCatalog() }, '/api/voice/config': { stt: {}, tts: {}, wake: {} } };
-        return route.fulfill({ json: data[pathname] ?? (/(counts|unread|mentions)/.test(pathname) ? { count: 0, items: [], perRoom: {}, perTicket: {} } : []) });
-      }
-      if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: await readFile(join(directory, 'client/index.html')) });
-      if (pathname.startsWith('/assets/') && /^[-\w.]+$/.test(basename(pathname))) return route.fulfill({
-        contentType: pathname.endsWith('.css') ? 'text/css' : 'application/javascript', body: await readFile(join(directory, 'client/assets', basename(pathname))),
-      });
-      return route.fulfill({ status: 404 });
-    });
-    return context;
-  }
-
-  const first = await newDevice(), second = await newDevice();
+  const inspect = (req, origin, pathname) => {
+    if (req.postData()?.includes(localPhrase)) leaked = true;
+    if (req.postData()?.includes(secret) && (origin !== appOrigin || pathname !== '/api/site-access/vault/logins')) leaked = true;
+  };
+  const first = await newDevice(browser, inspect), second = await newDevice(browser, inspect);
   try {
     const page = await first.newPage();
     await page.goto(appOrigin + '/settings/password-manager');
@@ -187,4 +191,41 @@ test('after the owner browser exits a new granted agent signs in and a sibling h
   } finally {
     await first.close(); await second.close(); await site.close();
   }
+});
+
+test('the owner saves a host’s sudo password and its agents learn of it without the value', async ({ playwright }) => {
+  const secret = 'sudo ' + randomUUID();
+  let leaked = false;
+  // The test above closes the shared browser.
+  const browser = await playwright.chromium.launch({ args: ['--proxy-server=http://127.0.0.1:9', '--host-resolver-rules=MAP * ~NOTFOUND'],
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+  try {
+    const device = await newDevice(browser, (req, origin, pathname) => {
+      if (req.postData()?.includes(secret) && (origin !== appOrigin || pathname !== '/api/site-access/vault/logins')) leaked = true;
+    });
+    const page = await device.newPage();
+    await page.goto(appOrigin + '/settings/password-manager');
+    const hosts = page.getByRole('list', { name: 'Host admin passwords (sudo)' });
+    await expect(hosts.getByRole('listitem')).toHaveCount(2);
+    const row = hosts.getByRole('listitem').filter({ has: page.getByText('Synthetic runtime', { exact: true }) }).first();
+    await page.getByRole('button', { name: 'Add password for Synthetic runtime' }).click();
+    await expect(row.getByLabel('Let agents on this host run root commands without asking')).toBeChecked();
+    await row.getByLabel('Password', { exact: true }).fill(secret);
+    await row.getByRole('button', { name: 'Save', exact: true }).click();
+    // Saved at once; no manager is connected here to try it.
+    await expect(row.getByRole('alert')).toHaveText('Agent Manager on Synthetic runtime is not connected, so the saved password was not checked.');
+    await expect(row.locator('dl', { hasText: 'Agent access' }).locator('dd')).toHaveText('Synthetic runtime');
+    const offered = (await runtime.allowedLogins()).find(login => login.kind === 'host');
+    expect(offered).toMatchObject({ name: 'Synthetic runtime', this_host: true });
+    expect(offered.use).toContain('request_privileged_command');
+    expect(JSON.stringify(offered).includes(secret)).toBe(false);
+    expect((await runtime.deniedLogins()).some(login => login.kind === 'host')).toBe(false);
+    // Owner only again: its agents no longer see it.
+    await row.getByRole('button', { name: 'Agent access', exact: true }).click();
+    await row.getByRole('group', { name: 'Allow agents on these Runtime Hosts' }).getByLabel('Synthetic runtime', { exact: true }).uncheck();
+    await row.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(row.locator('dl', { hasText: 'Agent access' }).locator('dd')).toHaveText('Owner only');
+    expect((await runtime.allowedLogins()).some(login => login.kind === 'host')).toBe(false);
+    expect(leaked).toBe(false);
+  } finally { await browser.close(); }
 });

@@ -87,6 +87,7 @@
 .personal-vault-avatar[data-kind="vpn"] { --vault-kind: var(--awb-cat-5); }
 .personal-vault-avatar[data-kind="app"] { --vault-kind: var(--awb-cat-2); }
 .personal-vault-avatar[data-kind="directory"] { --vault-kind: var(--awb-cat-4); }
+.personal-vault-avatar[data-kind="host"] { --vault-kind: var(--awb-cat-7); }
 .personal-vault-field {
   position: relative; margin: 0; min-width: 0;
   display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 8px; align-items: baseline;
@@ -101,11 +102,26 @@
 }
 .personal-vault-badge[data-tone="ok"] { border-color: transparent; background: var(--awb-success-bg); color: var(--awb-success-light); }
 .personal-vault-badge[data-tone="ok"]::before { content: "✓ "; content: "✓ " / ""; }
+.personal-vault-badge[data-tone="bad"] { border-color: transparent; background: var(--awb-danger-bg); color: var(--awb-danger-light); }
+.personal-vault-badge[data-tone="bad"]::before { content: "! "; content: "! " / ""; }
 .personal-vault-muted { color: var(--awb-text-muted); }
 .personal-vault-login-actions button { min-height: 40px; }
 .personal-vault-login-panel { grid-column: 1 / -1; min-width: 0; }
+.personal-vault-card .personal-vault-login-panel > p:only-child { margin: 0; }
 .personal-vault-login-panel.personal-vault-form, .personal-vault-login-panel > .personal-vault-form,
 .personal-vault-card .personal-vault-login-panel > section { margin-top: 0; }
+
+/* Host admin passwords share the login table. A host without one is a single line: its name and one button. */
+.personal-vault-title { display: flex; align-items: center; gap: 8px; }
+.personal-vault-help {
+  position: relative; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--vault-control-border); border-radius: 50%;
+  background: none; color: var(--awb-text-secondary); font-family: inherit; font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+/* A finger needs more room than the circle shows. */
+.personal-vault-help::after { content: ""; position: absolute; inset: -10px; }
+.personal-vault-help:hover, .personal-vault-help[aria-expanded="true"] { background: var(--awb-surface-hover); color: var(--awb-text-primary); }
+.personal-vault-help:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 2px; }
+.personal-vault-login[data-empty] { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 
 @container (min-width: 760px) {
   .personal-vault-table {
@@ -124,6 +140,7 @@
     padding: 10px 12px; border-radius: 0; background: none; border-bottom: 1px solid var(--awb-border);
   }
   .personal-vault-login:last-child { border-bottom: 0; }
+  .personal-vault-login[data-empty] > .personal-vault-login-name { grid-column: 1 / -2; }
   .personal-vault-login:hover, .personal-vault-login.is-open { background: color-mix(in srgb, var(--awb-surface-hover) 60%, transparent); }
   .personal-vault-field { display: block; }
   .personal-vault-field dt {
@@ -148,6 +165,8 @@
 .personal-vault-activity-list li:last-child { padding-bottom: 0; border-bottom: 0; }
 .personal-vault-activity-list li[data-action="denied"] > span:first-of-type { color: var(--awb-danger-light); }
 .personal-vault-activity-list time, .personal-vault-activity-who { color: var(--awb-text-muted); font-size: 12px; }
+.personal-vault-activity-list code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; }
+.personal-vault-activity-list li[data-action="sudo_rejected"] > span:first-of-type { color: var(--awb-danger-light); }
 
 /* Requests waiting for the owner: sign-in help, then a one-time code key an agent proposed. */
 .personal-vault-handoffs ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
@@ -184,5 +203,6 @@
   .personal-vault-handoffs .personal-vault-actions button,
   .personal-vault-proposals .personal-vault-actions button { width: 100%; white-space: normal; }
   .personal-vault-login-actions button[aria-haspopup] { width: auto; }
+  .personal-vault-login[data-empty] .personal-vault-login-actions { display: flex; }
   .personal-vault-proposals .personal-vault-actions span { grid-column: 1 / -1; }
 }

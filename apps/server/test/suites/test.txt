@@ -126,6 +126,7 @@ test/host-models-session-options.test.mjs
 test/host-models-single-source.test.mjs
 test/host-models.test.mjs
 test/host-session-check-configuration.test.mjs
+test/host-sudo.test.mjs
 test/inflight-strand-output-liveness.test.mjs
 test/instance-registry-list-for-agent.test.mjs
 test/instant-data-source.test.mjs

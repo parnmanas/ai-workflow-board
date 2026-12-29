@@ -628,17 +628,20 @@ server ↔ agent-manager heartbeat contract (`instance-registry.service.ts`,
 
 Two surfaces need root on a Runtime Host: a CLI install under a root-owned npm
 prefix or snap (`update_cli`), and the occasional package install an agent asks
-for during a session or chat. Both use the same primitive and neither stores a
-password.
+for during a session or chat. Both use the same primitive: a one-shot ticket made
+from a password the operator types, or from the one the owner saved for that host in
+the password manager ([host admin passwords](site-access-security.md#호스트-관리자-비밀번호-sudo)).
+A typed password is never stored.
 
 ### The one-shot sudo ticket
 
 ```
 browser ──(HTTPS, admin session)──▶ server   password → ticket (memory, TTL 120s, single use)
+  or the saved password ──────────▶ server   same ticket; the use is logged first
 server  ──(SSE: ticket id only)───▶ manager
 manager ──(HTTPS, X-Agent-Key)────▶ GET /api/agent/sudo-ticket/:id
                                    ◀── password once, then deleted server-side
-manager: sudo -S -k -p '' -- <argv>          password on stdin only
+manager: sudo -S -k -p <mark> -- <argv>      password on stdin, when sudo asks
 ```
 
 Same shape as `GET /api/agent/sessions/credential/:id`, and for the same reason:
@@ -646,8 +649,8 @@ a secret must not ride an SSE payload that flows through the event registry, the
 command ledger, and the activity log. The SSE carries a ticket id, which is
 worthless on its own.
 
-`SudoTicketService` invariants: memory only (a password that survives a restart
-is a *stored* password), single use, TTL 120s, bound to the minting
+`SudoTicketService` invariants: memory only (the encrypted password manager is the
+only place that keeps a password), single use, TTL 120s, bound to the minting
 instance/agent/scope, and a consume attempt by the wrong manager **burns** the
 ticket — at that point the id has leaked, so keeping it alive for the legitimate
 manager is the worse option.
@@ -678,28 +681,47 @@ succeed, which would make "is this password correct?" unanswerable. Failures are
 classified four ways — `bad_password` / `not_permitted` / `no_sudo` /
 `command_failed` — because the operator's next move differs for each.
 
-### Session / chat: approval, not a standing capability
+The password is written only when sudo asks for it. `-p` carries a random mark, and
+the runner waits for that mark on stderr. Under a NOPASSWD rule sudo asks nothing, so
+a password written ahead of time lands on the command's own stdin, where `cat` prints
+it and `tee` saves it (measured with sudo 1.9.15 and sudo-rs 0.2.13). If nothing asks
+within 45 s the runner closes stdin. The mark also tells a refusal apart from the
+command's own output: a **second** prompt means the password was wrong, whatever
+language sudo speaks. sudo-rs (Ubuntu 25.10 and later) words its refusal differently
+from sudo 1.9, so managers up to 1.6.402 report it as `command_failed`; the server
+still recognises it (`sudoStateOf`).
 
-Agents never hold sudo. Giving an agent a stored password or a NOPASSWD entry
-makes that agent root, and one prompt injection becomes a root compromise.
-Instead:
+### Session / chat: the owner decides, per host or per command
 
-1. The agent calls `request_privileged_command({ command, args, cwd?, reason })`.
-   It returns immediately — the call is not held open (same posture as
-   `await_ci_run`).
-2. An operator reads the exact argv and the stated reason in the Runtime Hosts
-   admin page, then either denies it or approves it by typing the host password.
-3. Approval mints a ticket scoped to that request and dispatches
+An agent holding a sudo password or a NOPASSWD entry is root, and one prompt injection
+becomes a root compromise. So a command waits for approval by default, and the
+password itself never reaches the agent on this path:
+
+1. The agent calls `request_privileged_command({ command, args, cwd?, reason })`. The
+   command runs on the host its API key is bound to, where the session runs
+   (`resolveLiveManagerInstance`).
+2. **When the owner has allowed agents on that host to use its saved password**
+   (password manager → Agent access), the request is approved at once. The whole
+   command line is logged before the password leaves. The call waits up to 20 s and
+   returns the result, so a quick command needs no second call. `HostSudoService`
+   checks the caller's key and the permission in the database every time.
+3. **Otherwise** the call returns `pending` and says why: nothing is saved, agents are
+   not allowed, or sudo refused the saved password. An operator reads the exact argv
+   and the stated reason on the Runtime Hosts page, then denies it, or approves it with
+   the saved password or a typed one. A request from a native session shows that
+   session's title and links to it (`SessionDirectoryService.callingSession`).
+4. Approval mints a ticket scoped to that request and dispatches
    `run_privileged_command`.
-4. The manager claims the canonical argv, pulls the password once, runs it, and
+5. The manager claims the canonical argv, pulls the password once, runs it, and
    posts the result back.
-5. The agent collects it with `get_privileged_command_result` (short long-poll;
-   call again while `pending`).
+6. The agent collects it with `get_privileged_command_result` (short long-poll;
+   call again while `pending` or `running`).
 
 **Denial is the default** — an undecided request expires unexecuted. Each agent
 is capped at `MAX_PENDING_PER_AGENT` outstanding requests so one agent cannot
 bury the operator in approvals until a habitual click gets through. The
-approval service never sees the password; it lives only in the sudo ticket.
+approval service never sees the password; it lives only in the sudo ticket. A saved
+password that sudo refused is not used again until the owner changes it.
 
 The cheaper fix is usually not sudo at all: hand the operator's account
 ownership of the prefix (`chown -R you /usr/local/lib/node_modules`) and the

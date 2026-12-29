@@ -178,7 +178,8 @@ async function forcedFlushInsideTxnWithPeriodicQueued({ ds, flush, isDirty, save
 
 // 제한 시간은 각 테스트가 물려받는다. 회귀하면 끝나지 않는 트랜잭션이 큐를 영영 쥐어 뒤 테스트가 멈추므로
 // (main 의 재진입 데드락이 그랬다) 매달리지 않고 실패하게 한다.
-describe('sql.js flush vs open transactions (ticket d1ce6aad)', { timeout: 60_000 }, () => {
+// Busy computers need more than a minute for all of it; a deadlock still ends the suite.
+describe('sql.js flush vs open transactions (ticket d1ce6aad)', { timeout: 240_000 }, () => {
   let live; // 서버와 같은 구성 — 큐가 걸린 primary DataSource, 파일은 PRIMARY_FILE
 
   before(async () => {

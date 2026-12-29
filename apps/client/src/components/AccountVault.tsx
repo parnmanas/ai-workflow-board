@@ -8,6 +8,7 @@ import { getApiBase, SERVER_URL_CHANGED_EVENT, SERVER_URL_KEY } from '../serverC
 import { Button } from './common/Button';
 import { ComposerAddMenu } from './common/ComposerAddMenu';
 import { kindLabel, LoginForm, providerLabel } from './VaultLoginForm';
+import { hostPasswordLabel, sudoCheckText, VaultHostPasswords, type HostPasswordEditor, type SavedHostPassword, type SudoCheck, type VaultHost, type VaultHostEntry } from './VaultHostPasswords';
 import { VaultActivity, type VaultActivityEntry } from './VaultActivity';
 import { VaultOtpProposals, type VaultOtpProposal } from './VaultOtpProposals';
 import { vaultLoginLabel, type VaultAccountEntry, type VaultEntry, type VaultFederatedEntry, type VaultScope, type VaultTotp, type VaultWebsiteEntry } from './personalVaultLogin';
@@ -16,8 +17,9 @@ import { triggerBlobDownload } from './chat/utils/attachments';
 
 type SavedLogin = (Omit<VaultWebsiteEntry, 'password' | 'totp'> | Omit<VaultAccountEntry, 'password' | 'totp'> | VaultFederatedEntry)
   & { revision: string; hostIds: string[]; otp?: boolean };
-interface VaultView { logins: SavedLogin[]; hosts: { id: string; name: string }[] }
-type Editor = { mode: 'new'; id: string } | { mode: 'edit'; entry: VaultEntry; revision: string };
+type SavedRow = SavedLogin | SavedHostPassword;
+interface VaultView { logins: SavedLogin[]; hostPasswords: SavedHostPassword[]; hosts: VaultHost[] }
+type Editor = { mode: 'new'; id: string } | { mode: 'edit'; entry: VaultEntry; revision: string } | HostPasswordEditor;
 // A login program waiting for the owner to finish a sign-in on a Runtime Host.
 interface Handoff {
   id: string; login_id: string; host: { id: string; name: string | null }; agent: string | null;
@@ -30,7 +32,7 @@ class VaultResponseError extends Error {
 
 // Names follow the host list's order. Grants to hosts that are no longer active
 // stay on the server but are shown once as unavailable.
-function grantedHostNames(row: SavedLogin, hosts: VaultView['hosts']) {
+function grantedHostNames(row: SavedRow, hosts: VaultHost[]) {
   const names = hosts.filter(h => row.hostIds.includes(h.id)).map(h => h.name);
   if (names.length < row.hostIds.length) names.push(t('Unavailable host'));
   return names.join(', ');
@@ -76,7 +78,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const [view, setView] = useState<VaultView | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [remove, setRemove] = useState<string | null>(null);
-  const [access, setAccess] = useState<SavedLogin | null>(null);
+  const [access, setAccess] = useState<SavedRow | null>(null);
   // undefined: closed; '': every login; an ID: that login.
   const [activity, setActivity] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -86,8 +88,12 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   const loadingProposals = useRef(false);
   // The login whose sign-in window the owner is about to open, and on which host.
   const [opening, setOpening] = useState<SavedLogin | null>(null);
+  // The host password being tried on its host now.
+  const [checking, setChecking] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
+  // The host whose row shows the outcome; every other outcome shows below the logins.
+  const [aboutHost, setAboutHost] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
   const running = useRef(false);
@@ -113,9 +119,12 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   }, [token, accountId, base]);
 
   const refresh = useCallback(async () => {
-    const next = await request<Omit<VaultView, 'logins'> & { logins: (SavedLogin & { hostId?: string | null })[] }>('');
+    const next = await request<{ logins: (SavedRow & { hostId?: string | null })[]; hosts: VaultHost[] }>('');
     // A server from before multi-host grants reports a single `hostId`.
-    setView({ ...next, logins: next.logins.map(({ hostId, ...row }) => ({ ...row, hostIds: row.hostIds ?? (hostId ? [hostId] : []) })) });
+    const rows = next.logins.map(({ hostId, ...row }) => ({ ...row, hostIds: row.hostIds ?? (hostId ? [hostId] : []) }) as SavedRow);
+    const hostPasswords = rows.filter((row): row is SavedHostPassword => row.kind === 'host');
+    setView({ hosts: next.hosts, hostPasswords, logins: rows.filter((row): row is SavedLogin => row.kind !== 'host') });
+    return hostPasswords;
   }, [request]);
   const loadHandoffs = useCallback(async () => {
     // A server without sign-in help answers 404; there is nothing to show then.
@@ -151,7 +160,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     running.current = false;
     setChanged(false); setBusy(false); setView(null); setEditor(null); setAccess(null); setRemove(null); setActivity(undefined);
     setHandoffs([]); setOpening(null); setProposals({ rows: [], skew: 0 }); loadingProposals.current = false;
-    setProblem(''); setNotice('');
+    setProblem(''); setNotice(''); setAboutHost(null); setChecking(null);
     const clearSecret = () => { setEditor(null); if (phrase.current) phrase.current.value = ''; };
     const invalidate = () => { controller.abort(); clearSecret(); setChanged(true); setView(null); };
     const storage = (event: StorageEvent) => {
@@ -174,10 +183,10 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     };
   }, [refresh, loadHandoffs, loadProposals]);
 
-  async function act(operation: () => Promise<void>) {
+  async function act(operation: () => Promise<unknown>, hostId: string | null = null) {
     const signal = lifetime.current?.signal;
     if (running.current || !signal || signal.aborted) return;
-    running.current = true; setBusy(true); setProblem(''); setNotice('');
+    running.current = true; setBusy(true); setProblem(''); setNotice(''); setAboutHost(hostId);
     try { await operation(); }
     catch (error) {
       if (signal.aborted) return;
@@ -201,9 +210,35 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
     const { hostIds, revision, otp, ...fields } = row;
     if (!document.hidden) setEditor({ mode: 'edit', entry: { ...fields, password, ...(totp ? { totp } : {}) } as VaultEntry, revision });
   }
+  async function editHost(host: VaultHost, row: SavedHostPassword) {
+    const { password } = await request<{ password: string }>('/logins/' + row.id + '/reveal', { revision: row.revision });
+    if (!document.hidden) setEditor({ mode: 'host', host, saved: { id: row.id, revision: row.revision, username: row.username, password } });
+  }
+  /** Has sudo on the host try the saved password, and says what it answered. */
+  async function checkHost(row: SavedHostPassword) {
+    setChecking(row.id);
+    try {
+      const result = await request<SudoCheck>('/logins/' + row.id + '/check-sudo', { revision: row.revision });
+      await refresh();
+      (result.status === 'ok' ? setNotice : setProblem)(sudoCheckText(hostName(row.host), result, row.hostIds.includes(row.host)));
+    } finally { setChecking(null); }
+  }
+  async function saveHost({ host, saved }: HostPasswordEditor, entry: VaultHostEntry, allowAgents: boolean) {
+    if (saved) await request('/logins/' + saved.id + '/edit', { entry, revision: saved.revision });
+    else {
+      const { added } = await request<{ added: number }>('/logins', { entries: [entry], ...(allowAgents ? { hostIds: [host.id] } : {}) });
+      // Saved in another tab meanwhile: show that one instead of guessing which is right.
+      if (!added) throw new VaultResponseError(409);
+    }
+    setEditor(null);
+    const row = (await refresh()).find(row => row.host === host.id);
+    if (row && host.platform !== 'win32') await checkHost(row);
+    else setNotice(t('Saved.'));
+  }
   const loadActivity = useCallback((loginId?: string) =>
     request<{ entries: VaultActivityEntry[] }>('/logs' + (loginId ? '?login=' + encodeURIComponent(loginId) : '')), [request]);
-  const labels = new Map((view?.logins ?? []).map(row => [row.id, vaultLoginLabel(row)] as [string, string]));
+  const labels = new Map([...(view?.logins ?? []).map(row => [row.id, vaultLoginLabel(row)] as [string, string]),
+    ...(view?.hostPasswords ?? []).map(row => [row.id, hostPasswordLabel(row)] as [string, string])]);
   const hostName = (id: string) => view?.hosts.find(h => h.id === id)?.name ?? t('Unavailable host');
   async function openBrowser(row: SavedLogin, hostId: string) {
     const result = await request<{ status: 'opened' | 'sent' | 'failed' | 'offline'; detail?: string }>('/logins/' + row.id + '/open-browser', { revision: row.revision, hostId });
@@ -264,13 +299,60 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
   // An edited login opens inside its own row. A new login, or one that left the list while
   // it was open, opens above the list.
   const editingId = editor?.mode === 'edit' && view?.logins.some(row => row.id === editor.entry.id) ? editor.entry.id : null;
-  const editorForm = view && editor && <>
+  const editorForm = view && editor && editor.mode !== 'host' && <>
     {editor.mode === 'edit' && !!view.logins.find(r => r.id === editor.entry.id)?.hostIds.length && <p>{t('Saving changes keeps this login’s agent access.')}</p>}
     <LoginForm key={editor.mode === 'edit' ? editor.entry.id : editor.id} entry={editor.mode === 'edit' ? editor.entry : undefined} busy={busy}
       providerLogins={view.logins.filter(r => r.kind === 'website' && r.id !== (editor.mode === 'edit' ? editor.entry.id : '')).map(r => ({ id: r.id, label: vaultLoginLabel(r) + (r.kind === 'website' && r.username ? ' · ' + r.username : '') }))}
       onSave={entry => void act(() => save(entry))} onCancel={() => setEditor(null)} />
   </>;
-  return <section className="personal-vault-card" aria-labelledby="account-vault-heading">
+  // The outcome of a host password's action shows in that host's row while it is listed.
+  const hostRow = aboutHost && (view?.hosts.some(h => h.id === aboutHost) || view?.hostPasswords.some(row => row.host === aboutHost)) ? aboutHost : null;
+  const messages = <>
+    {problem && <p role="alert">{problem} {!view && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(refresh)}>{t('Refresh')}</Button>}</p>}
+    {notice && <p role="status">{notice}</p>}
+  </>;
+  const isOpen = (row: SavedRow) => activity === row.id || remove === row.id || opening?.id === row.id || access?.id === row.id;
+  // What opens under any saved login: its activity, its removal and the hosts whose agents may use it.
+  const rowPanels = (row: SavedRow) => {
+    const host = row.kind === 'host' ? row.host : null;
+    return <>
+      {activity === row.id && <div className="personal-vault-login-panel">
+        <VaultActivity load={loadActivity} loginId={row.id} labels={labels} onClose={() => setActivity(undefined)} />
+      </div>}
+      {remove === row.id && <div className="personal-vault-login-panel personal-vault-actions">
+        <span>{host ? t('Remove this saved password?') : t('Remove this saved login?')}</span>
+        <Button type="button" variant="danger" disabled={busy} onClick={() => void act(async () => {
+          await request('/logins/' + row.id + '/remove', { revision: row.revision }); setRemove(null); await refresh();
+        }, host)}>{t('Delete')}</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => setRemove(null)}>{t('Cancel')}</Button>
+      </div>}
+      {access?.id === row.id && <form method="dialog" className="personal-vault-form personal-vault-login-panel" onSubmit={event => {
+        event.preventDefault();
+        const hostIds = new FormData(event.currentTarget).getAll('host').map(String);
+        void act(async () => {
+          await request('/logins/' + row.id + '/host', { revision: access.revision, hostIds });
+          setAccess(null); await refresh();
+        }, host);
+      }}>
+        <fieldset disabled={busy}>
+          <fieldset className="personal-vault-hosts">
+            <legend>{t('Allow agents on these Runtime Hosts')}</legend>
+            {view?.hosts.map(h => <label key={h.id} className="personal-vault-host">
+              <input type="checkbox" name="host" value={h.id} defaultChecked={row.hostIds.includes(h.id)} />{h.name}
+            </label>)}
+            {!view?.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
+          </fieldset>
+          <p>{host ? t('With no host selected, you approve each root command yourself.') : t('With no host selected, only the owner can use this login.')}</p>
+          <p>{host
+            ? t('Agents on {host} run root commands there without asking. Agents on any other host you select receive the password itself, to use sudo on {host} over ssh.', { host: hostName(host) })
+            : t('Agents on the selected hosts request this login each time a login program needs it, including running sessions. Each login, one-time code and refused request is recorded in Login activity.')}</p>
+          <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
+            <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
+        </fieldset>
+      </form>}
+    </>;
+  };
+  return <><section className="personal-vault-card" aria-labelledby="account-vault-heading">
     <div className="personal-vault-bar">
       <h2 id="account-vault-heading">{t('AWB account vault')}</h2>
       {view && !editor && <div className="personal-vault-actions">
@@ -312,7 +394,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
             <span>{t('Login')}</span><span>{t('Username')}</span><span>{t('Sign-in')}</span><span>{t('Agent access')}</span><span />
           </div>
           <ul className="personal-vault-list" aria-label={t('Saved logins')}>{view.logins.map(row => {
-            const open = editingId === row.id || activity === row.id || remove === row.id || opening?.id === row.id || access?.id === row.id;
+            const open = editingId === row.id || isOpen(row);
             const account = row.kind === 'federated' ? row.account : row.username;
             return <li key={row.id} className={open ? 'personal-vault-login is-open' : 'personal-vault-login'}>
               <div className="personal-vault-login-name">
@@ -345,16 +427,6 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
                 ]} />
               </div>
               {editingId === row.id && <div className="personal-vault-login-panel">{editorForm}</div>}
-              {activity === row.id && <div className="personal-vault-login-panel">
-                <VaultActivity load={loadActivity} loginId={row.id} labels={labels} onClose={() => setActivity(undefined)} />
-              </div>}
-              {remove === row.id && <div className="personal-vault-login-panel personal-vault-actions">
-                <span>{t('Remove this saved login?')}</span>
-                <Button type="button" variant="danger" disabled={busy} onClick={() => void act(async () => {
-                  await request('/logins/' + row.id + '/remove', { revision: row.revision }); setRemove(null); await refresh();
-                })}>{t('Delete')}</Button>
-                <Button type="button" variant="secondary" disabled={busy} onClick={() => setRemove(null)}>{t('Cancel')}</Button>
-              </div>}
               {opening?.id === row.id && <form method="dialog" className="personal-vault-form personal-vault-login-panel" onSubmit={event => {
                 event.preventDefault();
                 const hostId = String(new FormData(event.currentTarget).get('host') || '');
@@ -374,28 +446,7 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
                     <Button type="button" variant="secondary" onClick={() => setOpening(null)}>{t('Cancel')}</Button></div>
                 </fieldset>
               </form>}
-              {access?.id === row.id && <form method="dialog" className="personal-vault-form personal-vault-login-panel" onSubmit={event => {
-                event.preventDefault();
-                const hostIds = new FormData(event.currentTarget).getAll('host').map(String);
-                void act(async () => {
-                  await request('/logins/' + row.id + '/host', { revision: access.revision, hostIds });
-                  setAccess(null); await refresh();
-                });
-              }}>
-                <fieldset disabled={busy}>
-                  <fieldset className="personal-vault-hosts">
-                    <legend>{t('Allow agents on these Runtime Hosts')}</legend>
-                    {view.hosts.map(h => <label key={h.id} className="personal-vault-host">
-                      <input type="checkbox" name="host" value={h.id} defaultChecked={row.hostIds.includes(h.id)} />{h.name}
-                    </label>)}
-                    {!view.hosts.length && <p>{t('This personal account has no active Runtime Host.')}</p>}
-                  </fieldset>
-                  <p>{t('With no host selected, only the owner can use this login.')}</p>
-                  <p>{t('Agents on the selected hosts request this login each time a login program needs it, including running sessions. Each login, one-time code and refused request is recorded in Login activity.')}</p>
-                  <div className="personal-vault-actions"><Button type="submit">{t('Save')}</Button>
-                    <Button type="button" variant="secondary" onClick={() => setAccess(null)}>{t('Cancel')}</Button></div>
-                </fieldset>
-              </form>}
+              {rowPanels(row)}
             </li>;
           })}</ul>
         </div></div>}
@@ -413,8 +464,17 @@ export default function AccountVault({ userId, accountId }: VaultScope) {
           </fieldset>
         </form>}
       </details>}
-      {problem && <p role="alert">{problem} {!view && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(refresh)}>{t('Refresh')}</Button>}</p>}
-      {notice && <p role="status">{notice}</p>}
+      {!hostRow && messages}
     </>}
-  </section>;
+  </section>
+  {!changed && view && (view.hosts.length > 0 || view.hostPasswords.length > 0) && <VaultHostPasswords
+    hosts={view.hosts} saved={view.hostPasswords} editor={editor?.mode === 'host' ? editor : null} checking={checking} busy={busy} disabled={active}
+    accessNames={row => grantedHostNames(row, view.hosts)} isOpen={isOpen} panels={rowPanels}
+    messages={id => hostRow === id && (problem || notice) ? <div className="personal-vault-login-panel">{messages}</div> : null}
+    onAdd={host => { setEditor({ mode: 'host', host }); setProblem(''); setNotice(''); }}
+    onEdit={(host, row) => void act(() => editHost(host, row), row.host)}
+    onSave={(entry, allowAgents) => { if (editor?.mode === 'host') void act(() => saveHost(editor, entry, allowAgents), entry.id); }}
+    onCancel={() => setEditor(null)} onAccess={setAccess} onCheck={row => void act(() => checkHost(row), row.host)}
+    onActivity={row => setActivity(row.id)} onRemove={row => setRemove(row.id)} />}
+  </>;
 }

@@ -50,6 +50,7 @@ export async function startSiteRuntime(directory) {
   const { PersonalVaultController } = load('modules/site-access/personal-vault.controller.js');
   const { PersonalVaultAgentController } = load('modules/site-access/personal-vault-agent.controller.js');
   const { PersonalVaultService } = load('modules/site-access/personal-vault.service.js');
+  const { HostSudoService } = load('modules/agent-manager/host-sudo.service.js');
   const { AccountAccessService } = load('services/account-access.service.js');
   const { AuthService } = load('services/auth.service.js');
   const { AuthGuard } = load('common/guards/auth.guard.js');
@@ -82,6 +83,8 @@ export async function startSiteRuntime(directory) {
     AgentAuthGuard, { provide: getRepositoryToken(Credential), useValue: db.getRepository(Credential) },
     { provide: LogService, useValue: { warn() {} } }, { provide: ApiKeyService, useValue: keys },
     AuthGuard, AccountAccessService, PersonalVaultService, { provide: DataSource, useValue: db },
+    // No Runtime Host manager is connected here, so a saved sudo password is stored but never tried.
+    { provide: HostSudoService, useValue: new HostSudoService(db, { resolveLiveManagerInstance: () => null }) },
     { provide: AuthService, useValue: { getSessionUser: value => value === token ? profile : null } },
   ] })(FixtureModule);
   const app = await NestFactory.create(FixtureModule, { logger: false, abortOnError: false });

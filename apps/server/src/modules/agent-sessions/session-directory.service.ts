@@ -242,6 +242,15 @@ export class SessionDirectoryService {
     })) throw new AgentSessionError(403, 'native_session_required', 'Open this native session in AWB first.');
   }
 
+  /** 도구를 부른 네이티브 세션. 소유자 화면에서 누구의 요청인지 보이고 그 세션을 여는 데 쓴다. 세션 연결이 아니면 null. */
+  callingSession(caller: McpAgentContext | undefined): { session_id: string; cli: string | null; title: string } | null {
+    const ref = caller?.agentSessionId;
+    if (!ref || !caller.agentId || caller.runtimeKey) return null;
+    const session_id = this.sessions.resolveMcpSessionRef(caller.agentId, ref) ?? ref;
+    const live = this.sessions.liveSnapshotsById(session_id).find((s) => s.manager_id === caller.agentId);
+    return { session_id, cli: live?.cli ?? null, title: live?.title ?? '' };
+  }
+
   // ─── Hosts ──────────────────────────────────────────────────────────────
 
   async listHosts(caller: McpAgentContext | undefined) {

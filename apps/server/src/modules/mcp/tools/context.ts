@@ -74,6 +74,7 @@ import { TicketDuplicateService } from '../../tickets/ticket-duplicate.service';
 import type { TicketDispatchService } from '../../agents/ticket-dispatch.service';
 import { ProjectsService } from '../../projects/projects.service';
 import type { PrivilegedCommandService } from '../../agent-manager/privileged-command.service';
+import type { HostSudoService } from '../../agent-manager/host-sudo.service';
 import type { InstanceRegistryService } from '../../agent-manager/instance-registry.service';
 import type { PendingTicketRefAccumulator } from './ticket-ref-session';
 import type { WorkflowFunctionsService } from '../../workflow-functions/workflow-functions.service';
@@ -209,11 +210,12 @@ export interface ToolContext {
   // standalone-instantiation shape as ticketPrerequisitesService above. Used
   // by ci-wait-tools (await_ci_run / cancel_ci_wait).
   ciWaitService?: CiWaitService;
-  // 권한 상승 승인 대기(세션/채팅). `request_privileged_command` /
+  // 권한 상승 요청과 실행(세션/채팅). `request_privileged_command` /
   // `get_privileged_command_result` 가 쓴다. standalone(stdio) 모드에는 매니저
-  // 인스턴스 레지스트리 자체가 없으므로 둘 다 optional 이고, 없으면 그 툴은
+  // 인스턴스 레지스트리 자체가 없으므로 모두 optional 이고, 없으면 그 툴은
   // "이 서버에서는 쓸 수 없다" 로 명확히 실패한다(조용히 성공하지 않는다).
   privilegedCommandService?: PrivilegedCommandService;
+  hostSudoService?: HostSudoService;
   instanceRegistryService?: InstanceRegistryService;
   workflowFunctionsService?: WorkflowFunctionsService;
   // Ticket 20fa0197: AgentDispatchClassifier's in-process wait bridge.

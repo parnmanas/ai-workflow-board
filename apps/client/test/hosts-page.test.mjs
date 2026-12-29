@@ -22,7 +22,7 @@ const host = {
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === ui(label));
 
-async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', rows = [host] } = {}) {
+async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', rows = [host], requests = [] } = {}) {
   const dom = setupDom({ width });
   const previousStorage = globalThis.localStorage;
   const previousAudio = globalThis.Audio;
@@ -35,7 +35,7 @@ async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', ro
   const list = t.mock.method(api, 'listAgentManagerInstances', async () => rows);
   const legacy = t.mock.method(api, 'getAgentManagerInstanceSubagents', async () => []);
   t.mock.method(api, 'getAgentManagerInstanceLogs', async () => []);
-  t.mock.method(api, 'listPrivilegedCommands', async () => []);
+  t.mock.method(api, 'listPrivilegedCommands', async () => requests);
   t.mock.method(api, 'listAgentTemplates', async () => []);
   t.mock.method(api, 'listTemplateHosts', async () => [{ id: host.host_id, name: host.agent_name, clis: ['codex'] }]);
   t.mock.method(api, 'listAgentManagerPairings', async () => []);
@@ -192,4 +192,51 @@ test('Host rename can be cancelled and keeps the draft visible when saving fails
   assert.equal(document.querySelector(`input[aria-label="${ui("Host 이름")}"]`).value, 'retry me');
   assert.ok(document.querySelector('[role="alert"]').textContent.includes('Host rename failed'));
   assert.equal(document.querySelector('h2').textContent, 'Build host');
+});
+
+const rootCommand = (over = {}) => ({
+  request_id: 'r1', account_id: 'w', agent_id: 'k', agent_name: 'Claude Code', session_id: null, cli: null, instance_id: 'instance-host', host_id: 'runtime-host', hostname: 'machine',
+  command: 'bash', args: ['-c', 'systemctl restart nginx && true'], cwd: null, reason: 'nginx must read its settings', status: 'pending',
+  created_at: new Date().toISOString(), decided_by: null, decided_at: null, ok: null, output: '', failure: null, saved_password: false, ...over });
+
+for (const width of [390, 1280]) {
+test(`root commands wait for the owner in view at ${width}px, and a saved password approves in one press`, async (t) => {
+  const session = { cli: 'claude', session_id: '599f56f9-506c' };
+  const requests = [rootCommand({ ...session, agent_name: 'Set up nginx', saved_password: true }), rootCommand({ request_id: 'r2', command: 'apt-get', args: ['update'] }),
+    rootCommand({ request_id: 'r3', ...session, agent_name: '', command: 'id', args: [] })];
+  const approve = t.mock.method(api, 'approvePrivilegedCommand', async id => { requests.splice(requests.findIndex(r => r.request_id === id), 1); return { ok: true }; });
+  await renderHosts(t, { width, requests });
+  const shown = [...document.querySelectorAll('code')].filter(node => node.textContent.startsWith('sudo '));
+  // Quoted, so the owner sees where each argument ends.
+  assert.deepEqual(shown.map(node => node.textContent), ["sudo bash -c 'systemctl restart nginx && true'", 'sudo apt-get update', 'sudo id']);
+  // Who asks, by the names the owner knows: the session's title (or its id), a link to it, and the host's name.
+  assert.deepEqual(shown.map(node => node.previousElementSibling.textContent),
+    ['Set up nginx → Build host', 'Claude Code → Build host', ui('session {id}').replace('{id}', '599f56f9') + ' → Build host']);
+  assert.deepEqual(shown.map(node => node.previousElementSibling.querySelector('a')?.getAttribute('href')),
+    ['/sessions/runtime-host/claude/599f56f9-506c', undefined, '/sessions/runtime-host/claude/599f56f9-506c']);
+  const hidden = node => { for (let at = node; at; at = at.parentElement) if (at.style?.display === 'none') return true; return false; };
+  assert.equal(hidden(shown[0]), false, 'on a phone the list shows first, and the request with it');
+  click(button('Approve with the saved password'));
+  await flush();
+  assert.deepEqual(approve.mock.calls[0].arguments, ['r1', { use_saved_password: true }]);
+  click(button('승인…'));
+  typeInto(document.querySelector('input[type="password"]'), 'typed-once');
+  click(button('승인하고 실행'));
+  await flush();
+  assert.deepEqual(approve.mock.calls[1].arguments, ['r2', { password: 'typed-once' }]);
+});
+}
+
+test('a CLI update that needs root takes the saved password when the field is left empty', async (t) => {
+  t.mock.method(api, 'listSavedSudoHosts', async () => ({ host_ids: ['runtime-host'] }));
+  const mint = t.mock.method(api, 'mintSudoTicket', async () => ({ ticket_id: 'ticket', expires_at: '' }));
+  t.mock.method(api, 'sendAgentManagerCommand', async () => ({ command_id: 'c' }));
+  await renderHosts(t, { rows: [{ ...host, cli_installs: [{ cli: 'codex', path: '/usr/local/bin/codex', version: '1.0.0', method: 'npm', updatable: true, latest_version: '1.0.1', needs_sudo: true, active: true }] }] });
+  click([...document.querySelectorAll('button')].filter(node => node.textContent.trim() === ui('업데이트')).at(-1));
+  await flush();
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector('input').placeholder, ui('Leave empty to use the saved password'));
+  click([...dialog.querySelectorAll('button')].find(node => node.textContent.trim() === ui('업데이트')));
+  await flush();
+  assert.deepEqual(mint.mock.calls[0].arguments, ['instance-host', { use_saved_password: true, scope: { kind: 'cli_update', cli: 'codex', bin: '/usr/local/bin/codex' } }]);
 });

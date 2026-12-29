@@ -3,14 +3,17 @@ import { randomUUID } from 'crypto';
 import { MemoryMetricsRegistry } from '../../services/memory-metrics.registry';
 
 /**
- * 세션/채팅에서 agent 가 요청한 **권한 상승 명령 하나**의 승인 상태.
+ * 세션/채팅에서 agent 가 요청한 **권한 상승 명령 하나**의 상태.
  *
- * ## 왜 "agent 가 sudo 를 쓴다" 가 아니라 "운영자가 매번 승인한다" 인가
+ * ## 누가 승인하는가
  *
  * agent 에게 상시 sudo 권한을 주면 그 agent 는 root 다 — 프롬프트 인젝션 한 번이
- * 곧 루트 권한 탈취가 된다. 그래서 이 표면에는 저장된 비밀번호가 없고, **운영자가
- * 그때그때 화면에서 명령을 읽고 승인하면서 비밀번호를 친다**. 승인이 없으면 아무
- * 일도 일어나지 않고, 기본값은 거부다(TTL 만료 = 거부).
+ * 곧 루트 권한 탈취가 된다. 그래서 기본값은 거부다: **소유자가 화면에서 명령을 읽고
+ * 승인할 때만** 실행되고, 승인이 없으면 아무 일도 일어나지 않는다(TTL 만료 = 거부).
+ *
+ * 예외는 하나다. 소유자가 비밀번호 관리자에 그 호스트의 sudo 비밀번호를 저장하고
+ * 그 호스트의 에이전트에게 **직접 허용**했으면, 그 허용이 승인이다. 이 판단과 기록은
+ * HostSudoService 가 한다 — 여기는 상태만 갖는다.
  *
  * ## 불변식
  *
@@ -23,7 +26,8 @@ import { MemoryMetricsRegistry } from '../../services/memory-metrics.registry';
  * - **agent 당 동시 대기 수를 막는다.** 안 그러면 한 agent 가 운영자에게 승인
  *   요청을 무한히 쏟아 붓고, 그중 하나만 습관적으로 눌려도 끝이다.
  * - 이 서비스는 비밀번호를 **모른다**. 비밀번호는 SudoTicketService 의 일회용
- *   티켓에만 존재하고, 승인 시점에 그쪽으로 들어간다.
+ *   티켓에만 존재하고, 승인 시점에 그쪽으로 들어간다. 저장된 비밀번호를 썼으면 어느
+ *   항목인지(`saved_login`)만 기억한다.
  */
 
 export type PrivilegedCommandStatus =
@@ -45,9 +49,15 @@ export interface PrivilegedCommandRequest {
   account_id: string | null;
   /** 요청한 agent. 결과를 받아 갈 수 있는 유일한 주체이기도 하다. */
   agent_id: string;
+  /** 화면에 보이는 요청자: 런타임 이름이나 세션 제목. 세션의 제목을 모르면 비어 있다. */
   agent_name: string;
+  /** 요청한 AWB 세션과 그 CLI(있으면). 소유자가 어느 대화의 요청인지 알아보고 여는 데만 쓴다. */
+  session_id?: string | null;
+  cli?: string | null;
   /** 그 agent 를 감독하는 매니저 인스턴스 — 실행이 일어날 곳. */
   instance_id: string;
+  /** 그 매니저가 도는 Runtime Host. */
+  host_id?: string | null;
   hostname: string;
   /** 운영자가 화면에서 읽는, 그리고 매니저가 그대로 실행할 정본. */
   command: string;
@@ -64,6 +74,14 @@ export interface PrivilegedCommandRequest {
   ok: boolean | null;
   output: string;
   failure: string | null;
+  /** 비밀번호 관리자의 항목으로 실행했으면 그 항목과, 그때 저장돼 있던 암호문. 화면·도구에 내보내지 않는다. */
+  saved_login: SavedSudoLogin | null;
+}
+
+/** 실행에 쓴 저장된 sudo 비밀번호. `encrypted_data` 로 그 사이 비밀번호가 바뀌었는지 안다. */
+export interface SavedSudoLogin {
+  id: string;
+  encrypted_data: string;
 }
 
 /** 운영자가 승인하지 않은 채 이만큼 지나면 거부로 굳는다. */
@@ -78,6 +96,13 @@ export const RESULT_RETENTION_MS = 10 * 60 * 1000;
 export const MAX_OUTPUT_CHARS = 20_000;
 
 const SWEEP_INTERVAL_MS = 30 * 1000;
+
+/** 긴 출력은 앞뒤만 남긴다. 명령이 왜 실패했는지는 보통 끝에 있다. */
+export function clipOutput(output: string): string {
+  if (output.length <= MAX_OUTPUT_CHARS) return output;
+  const half = Math.floor(MAX_OUTPUT_CHARS / 2) - 50;
+  return `${output.slice(0, half)}\n[… ${output.length - 2 * half} characters left out …]\n${output.slice(-half)}`;
+}
 
 export type CreateResult =
   | { ok: true; request: PrivilegedCommandRequest }
@@ -109,7 +134,10 @@ export class PrivilegedCommandService implements OnModuleDestroy {
     account_id: string | null;
     agent_id: string;
     agent_name: string;
+    session_id?: string | null;
+    cli?: string | null;
     instance_id: string;
+    host_id?: string | null;
     hostname: string;
     command: string;
     args: string[];
@@ -132,6 +160,7 @@ export class PrivilegedCommandService implements OnModuleDestroy {
       ok: null,
       output: '',
       failure: null,
+      saved_login: null,
     };
     this.requests.set(request.request_id, request);
     return { ok: true, request };
@@ -160,9 +189,10 @@ export class PrivilegedCommandService implements OnModuleDestroy {
     return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
   }
 
-  approve(request_id: string, userId: string): PrivilegedCommandRequest | null {
+  approve(request_id: string, userId: string, savedLogin: SavedSudoLogin | null = null): PrivilegedCommandRequest | null {
     const req = this.get(request_id);
     if (!req || req.status !== 'pending') return null;
+    req.saved_login = savedLogin;
     req.decided_by = userId;
     req.decided_at = new Date().toISOString();
     req.expires_at = Date.now() + EXECUTION_TTL_MS;
@@ -206,7 +236,7 @@ export class PrivilegedCommandService implements OnModuleDestroy {
     if (!req || req.instance_id !== instance_id) return null;
     if (req.status !== 'approved' && req.status !== 'running') return null;
     req.ok = result.ok;
-    req.output = (result.output || '').slice(0, MAX_OUTPUT_CHARS);
+    req.output = clipOutput(result.output || '');
     req.failure = result.failure ?? null;
     req.expires_at = Date.now() + RESULT_RETENTION_MS;
     this.transition(req, 'done');
@@ -243,6 +273,17 @@ export class PrivilegedCommandService implements OnModuleDestroy {
     });
   }
 
+  /** 끝나거나(실행 결과·거부·만료) `timeoutMs` 가 지날 때까지 기다린다. 아직 진행 중이면 그 상태 그대로 돌아온다. */
+  async waitForEnd(request_id: string, timeoutMs: number): Promise<PrivilegedCommandRequest | null> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const req = this.get(request_id);
+      const left = deadline - Date.now();
+      if (!req || left <= 0 || !['pending', 'approved', 'running'].includes(req.status)) return req;
+      await this.waitForChange(request_id, left);
+    }
+  }
+
   private transition(
     req: PrivilegedCommandRequest,
     status: PrivilegedCommandStatus,
@@ -251,7 +292,8 @@ export class PrivilegedCommandService implements OnModuleDestroy {
     if (req.status === status && !extra.failure) return;
     req.status = status;
     if (extra.failure) req.failure = extra.failure;
-    for (const notify of this.waiters.get(req.request_id) ?? []) notify();
+    // 깨어난 쪽이 자기 자신을 목록에서 빼므로 복사본을 돈다 — 안 그러면 다음 대기자를 건너뛴다.
+    for (const notify of [...this.waiters.get(req.request_id) ?? []]) notify();
   }
 
   private sweep(): void {

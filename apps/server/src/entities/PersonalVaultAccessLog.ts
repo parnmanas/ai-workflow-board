@@ -16,9 +16,9 @@ export class PersonalVaultAccessLog {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column('varchar') account_id: string;
   @Column({ type: 'varchar', nullable: true }) login_id: string | null;
-  /** agent | owner */
+  /** agent | owner | system */
   @Column('varchar') actor: string;
-  /** issue | otp | denied | reveal | create | edit | access | remove */
+  /** issue | otp | sudo | denied | reveal | create | edit | access | remove | … */
   @Column('varchar') action: string;
   /** What was handed out or changed, e.g. "username,password" or "otp". */
   @Column({ type: 'varchar', default: '' }) fields: string;
