@@ -298,7 +298,8 @@ export function EvidenceLightbox({
       aria-modal="true"
       aria-label={video ? translate('Video preview') : translate('Image preview')}
       data-testid="evidence-lightbox"
-      onClick={onClose}
+      // 두 번 눌러 연 그림이 둘째 클릭에 도로 닫히지 않게(MediaLightbox 와 같다).
+      onClick={(e) => { if (e.detail < 2) onClose(); }}
       style={{
         position: 'fixed',
         inset: 0,

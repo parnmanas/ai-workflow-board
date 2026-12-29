@@ -53,8 +53,10 @@ async function begin(page) {
 }
 const idOf = page => new URL(page.url()).pathname.split('/').pop();
 const saved = paper => expect(paper.locator('.memo-saved')).toHaveText(/^Edited|edited this/);
-async function newMemo(page) {
-  await page.getByRole('button', { name: 'New memo' }).dblclick();
+/** Some people click twice on everything; the second click lands on what the first one opened. */
+const twice = { delay: 60 };
+async function newMemo(page, clicks) {
+  await page.getByRole('button', { name: 'New memo' }).dblclick(clicks);
   await expect(page.locator('.memo-editor textarea[aria-label="Text"]')).toBeFocused();
 }
 
@@ -120,7 +122,7 @@ test('a memo is written, becomes a list, gets a color and a tag, and is found ag
   await expect.poll(async () => (await memo()).checks).toEqual({ done: 2, total: 3 });
 
   // The next memo has the color picked last. One without a word is not kept.
-  await newMemo(page);
+  await newMemo(page, twice);
   await expect(paper).toHaveAttribute('data-color', 'green');
   await page.goBack();
   await expect(paper).toHaveCount(0);
@@ -262,7 +264,7 @@ test('pictures, a PDF, a film, sound and any other file are shown in the memo', 
   await expect.poll(ink).toBe(true);
   await page.keyboard.press('Escape');
   await expect(reader).toHaveCount(0);
-  await paper.getByRole('button', { name: 'Open beach.png' }).click();
+  await paper.getByRole('button', { name: 'Open beach.png' }).dblclick(twice);
   await expect(page.locator('.memo-editor')).toBeVisible();
   await expect(page.getByRole('dialog').filter({ hasNot: page.locator('.memo-editor-top') }).last()).toBeVisible();
   await page.keyboard.press('Escape');

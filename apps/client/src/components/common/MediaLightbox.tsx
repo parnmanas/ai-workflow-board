@@ -85,7 +85,8 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
       aria-modal="true"
       aria-label={label}
       data-testid="media-lightbox"
-      onClick={onClose}
+      // 두 번 눌러 연 그림이 둘째 클릭에 도로 닫히지 않게.
+      onClick={(e) => { if (e.detail < 2) onClose(); }}
       style={{
         position: 'fixed',
         inset: 0,

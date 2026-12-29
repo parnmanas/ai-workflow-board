@@ -19,6 +19,7 @@ import { isDone } from './memoText';
 import { fit } from './MemoWords';
 
 const IDLE_CHECK_MS = 15_000;
+const DOUBLE_CLICK_MS = 500;
 /** A toast that takes something back stays long enough to be read and reached. */
 export const UNDO_MS = 8000;
 
@@ -127,8 +128,15 @@ export function MemoEditor({ editing, card, lock, onLock, tags, onMoved, onDelet
     try { await memoApi.remove(id); onDeleted(id); onClose(); } catch (error) { failed(error); }
   }
 
+  // The second half of a double click that opened the memo lands on it, or beside it. It presses nothing and leaves the caret alone.
+  const opened = useRef(Date.now());
+  const skipSecond = (event: React.MouseEvent) => {
+    if (event.detail < 2 || Date.now() - opened.current > DOUBLE_CLICK_MS) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   const note = (text: string, actions?: React.ReactNode) => <div className="memo-note" role="status"><p>{text}</p>{actions}</div>;
-  return createPortal(<div className="memo-layer" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div className="memo-layer" onMouseDownCapture={skipSecond} onClickCapture={skipSecond} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={dialog} className="memo-paper memo-editor" data-color={color} role="dialog" aria-modal="true" aria-label={title || t('Memo')} tabIndex={-1}
       onPointerDownCapture={() => editing.touch()} onWheelCapture={() => editing.touch()} onKeyDownCapture={() => editing.touch()}
       onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); onClose(); } }}

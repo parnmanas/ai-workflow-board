@@ -324,6 +324,17 @@ test('개발 모드에서 브라우저가 타이머를 늦게 돌려도 한 번�
   assert.equal(back.mock.callCount(), 1);
 });
 
+test('두 번 눌러 연 그림은 둘째 클릭에 닫히지 않는다', (t) => {
+  const { view } = setup(t);
+  const press = (detail) => act(() => {
+    view.container.querySelector('[data-testid="media-lightbox"]').dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+  });
+  press(2);
+  assert.ok(view.container.querySelector('[data-testid="media-lightbox"]'), '여는 클릭의 나머지 반쪽이다');
+  press(1);
+  assert.ok(view.container.querySelector('[data-testid="closed"]'));
+});
+
 test('Esc 는 라이트박스만 닫는다 — 아래 화면(티켓 패널 등)의 Esc 닫기로 번지지 않는다', (t) => {
   let closed = 0;
   let underneath = 0;

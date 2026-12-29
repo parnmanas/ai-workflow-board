@@ -40,7 +40,9 @@ export const MemoCard = React.memo(function MemoCard({ card, onCheck, onPin, onM
     { id: 'trash', icon: '🗑', label: t('Move to trash'), danger: true, onSelect: () => onMove(card, 'trash') },
   ];
   return <article className="memo-paper memo-card" data-color={color} data-memo={id} aria-label={name}>
-    <Link className="memo-card-open" to={`/memo/${id}`} state={FROM_BOARD} aria-label={t('Open {name}', { name })} draggable={false} />
+    <Link className="memo-card-open" to={`/memo/${id}`} state={FROM_BOARD} aria-label={t('Open {name}', { name })} draggable={false}
+      // The address is there before the memo is. A second click in between would open it twice, to be closed twice.
+      onClick={event => { if (window.location.pathname === `/memo/${id}`) event.preventDefault(); }} />
     {pictures.length > 0 && <div className="memo-card-pictures" data-count={Math.min(pictures.length, PICTURES)}>{pictures.slice(0, PICTURES).map((file, at) =>
       <MemoThumb key={file.id} file={file} alone={pictures.length === 1} more={at === PICTURES - 1 ? pictures.length - PICTURES : 0} />)}</div>}
     {(title || locked) && <h3 className="memo-card-title">{locked && <span aria-label={t('Locked')} title={t('Locked')}>🔒</span>} {title || (locked && t('Locked memo'))}</h3>}
