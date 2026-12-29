@@ -306,6 +306,24 @@ test('버튼으로 닫으면 얹었던 history 항목을 걷어낸다', async (t
   assert.equal(dom.window.history.state?.awbOverlay, undefined, '다음 뒤로 가기가 헛돌지 않는다');
 });
 
+test('개발 모드에서 브라우저가 타이머를 늦게 돌려도 한 번만 물러난다 — 아래 화면까지 닫히지 않는다', async (t) => {
+  const dom = setupDom({ width: 400 });
+  globalThis.PointerEvent = dom.window.PointerEvent;
+  const back = t.mock.method(dom.window.history, 'back', () => {});
+  // 크롬은 클릭 뒤 다음 화면을 그릴 때까지 타이머를 붙잡아 둔다. 그 안에 닫으면 StrictMode 의 연습용 정리와 진짜 정리가 함께 돈다.
+  const held = [];
+  const timers = t.mock.method(globalThis, 'setTimeout', (fn) => { held.push(fn); return 0; });
+  const view = mount(React.createElement(React.StrictMode, null, React.createElement(Harness)));
+  t.after(() => { view.unmount(); dom.cleanup(); });
+  await Promise.resolve();
+  click([...view.container.querySelectorAll('button')].find((b) => /Close/.test(b.textContent)));
+  await Promise.resolve();
+  timers.mock.restore();
+  for (const fn of held) fn();
+  assert.ok(view.container.querySelector('[data-testid="closed"]'));
+  assert.equal(back.mock.callCount(), 1);
+});
+
 test('Esc 는 라이트박스만 닫는다 — 아래 화면(티켓 패널 등)의 Esc 닫기로 번지지 않는다', (t) => {
   let closed = 0;
   let underneath = 0;

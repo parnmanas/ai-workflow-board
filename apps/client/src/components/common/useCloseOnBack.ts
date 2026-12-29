@@ -37,14 +37,16 @@ export function useCloseOnBack(onClose: () => void): void {
     return () => {
       aliveRef.current = false;
       window.removeEventListener('popstate', onPop);
-      setTimeout(() => {
+      // 타이머로 미루지 않는다. 크롬은 클릭 뒤의 타이머를 다음 화면까지 붙잡아 두어, 그 안에 닫으면 StrictMode 의 정리와 진짜
+      // 정리가 함께 돌아 두 번 물러난다 — 아래 화면까지 닫힌다. StrictMode 는 같은 호출 안에서 effect 를 다시 돌리므로 이걸로 충분하다.
+      queueMicrotask(() => {
         if (aliveRef.current) return;
         try {
           if (history.state?.[STATE_KEY] === token) history.back();
         } catch {
           // 창이 이미 닫혔다(테스트 정리 등) — 걷어낼 history 가 없다.
         }
-      }, 0);
+      });
     };
   }, []);
 }
