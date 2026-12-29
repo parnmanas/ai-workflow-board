@@ -26,8 +26,9 @@ export default function SessionLastInput({ input, inputRef, scrollRef, follow, h
       setOffscreenKey(inputKey);
       return;
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      setOffscreenKey(entry.intersectionRatio < 0.99 ? inputKey : null);
+    const observer = new IntersectionObserver((entries) => {
+      // A busy browser hands over several entries at once; only the last one says how it is now.
+      setOffscreenKey(entries[entries.length - 1].intersectionRatio < 0.99 ? inputKey : null);
     }, { root: scrollRef.current, threshold: 0.99 });
     observer.observe(bubble);
     return () => observer.disconnect();
