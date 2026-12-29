@@ -11,6 +11,8 @@ import { ensurePersonalAccount } from '../common/personal-account';
 interface Session {
   userId: string;
   expiresAt: Date;
+  /** When the person signed in with a password or Google. A device that signs in by itself has none. */
+  signedInAt?: number;
 }
 
 // 로그인 브루트포스 방어(M2) — IP와 이메일 각각을 키로 실패 횟수를 추적한다.
@@ -121,13 +123,20 @@ export class AuthService {
     return randomBytes(32).toString('hex');
   }
 
-  createSession(userId: string): string {
+  createSession(userId: string, byPerson = true): string {
     const token = this.generateSessionToken();
     this.sessions.set(token, {
       userId,
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      ...(byPerson ? { signedInAt: Date.now() } : {}),
     });
     return token;
+  }
+
+  /** The person behind this login proved who they are a moment ago, so they may replace a forgotten second password. */
+  signedInWithin(token: string, ms: number): boolean {
+    const at = this.validateSession(token)?.signedInAt;
+    return at !== undefined && Date.now() - at <= ms;
   }
 
   validateSession(token: string): Session | null {

@@ -10,7 +10,7 @@ import { getAppVersion, checkSourceForeignKeys } from './migration-preflight';
 import { DeploymentService } from '../deployments/deployment.service';
 import { ActivityService } from '../../services/activity.service';
 import { SELF_DEPLOY_ENV_DEFAULT } from '../../common/deployment-options';
-import { listMigratableEntityMetadata, resolveMigrationEntity } from './migration-entity-registry';
+import { listMigratableEntityMetadata, MIGRATION_PAGE_ROWS, resolveMigrationEntity } from './migration-entity-registry';
 
 const DEFAULT_PAGE_SIZE = 500;
 const MAX_PAGE_SIZE = 2000;
@@ -98,7 +98,7 @@ export class MigrationExportController {
         error: `Entity ${entityName} has ${pkNames.length} primary-key columns — generic export supports 1 or 2`,
       });
     }
-    const limit = Math.min(Math.max(parseInt(limitRaw || String(DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    const limit = Math.min(Math.max(parseInt(limitRaw || String(DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE, 1), MIGRATION_PAGE_ROWS[entityName] ?? MAX_PAGE_SIZE);
 
     const qb = repo.createQueryBuilder('e');
     pkNames.forEach((name) => qb.addOrderBy(`e.${name}`, 'ASC'));

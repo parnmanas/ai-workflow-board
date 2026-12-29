@@ -61,6 +61,7 @@ type StreamNamedEventType =
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed (owner only).
   | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed (owner only).
   | 'marketing_update'      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
+  | 'memo_update'           // Memos — one of the user's memos was written elsewhere, or by an agent (names the memo only).
   | 'report_update';        // Reports — 읽을 수 있는 주제나 그 실행이 바뀌었다(사용자마다, 성공 · 실패는 알림 문구를 싣는다)
 
 interface BoardStreamContextValue {
@@ -306,6 +307,10 @@ export function BoardStreamProvider({ children }: ProviderProps) {
       // Reports(docs/reports.md): the Assistant menu re-reads its topics; a finished run raises a notification.
       eventSource.addEventListener('report_update', (event: MessageEvent) => {
         dispatch('report_update', event.data);
+      });
+      // Memos(docs/memos.md): the memo page reads again what changed on another screen or by an agent.
+      eventSource.addEventListener('memo_update', (event: MessageEvent) => {
+        dispatch('memo_update', event.data);
       });
 
       eventSource.onerror = () => {

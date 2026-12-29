@@ -98,6 +98,9 @@ export default function AppHeader({
         <button type="button" className="awb-hbtn awb-hide-xs" aria-current={current('/chat')} onClick={() => navigate('/chat')} title={translate('Chat')} aria-label={translate('Chat')}>
           <span aria-hidden="true" className="awb-hbtn-icon">💬</span>
         </button>
+        <button type="button" className="awb-hbtn awb-hide-xs" aria-current={current('/memo')} onClick={() => navigate('/memo')} title={translate('Memo')} aria-label={translate('Memo')}>
+          <span aria-hidden="true" className="awb-hbtn-icon">📝</span>
+        </button>
         {canVoice && (
           <button type="button" className="awb-hbtn awb-desktop-only" aria-current={current('/voice')} onClick={() => navigate('/voice')} title={translate('Voice assistant')} aria-label={translate('Voice assistant')}>
             <span aria-hidden="true" className="awb-hbtn-icon">☎</span>

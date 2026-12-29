@@ -351,6 +351,13 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   download_library_file: 'read',
   create_library_item: 'non-ticket',
   delete_library_item: 'non-ticket',
+  // Memos (docs/memos.md) — the owner's notes and their files; never a Ticket.
+  list_memos: 'read',
+  get_memo: 'read',
+  get_memo_file: 'read',
+  save_memo: 'non-ticket',
+  delete_memo: 'non-ticket',
+  add_memo_file: 'non-ticket',
   // Health (docs/wellness.md) — read-only summaries of connected health apps; never a Ticket.
   get_wellness_summary: 'read',
   get_wellness_trends: 'read',

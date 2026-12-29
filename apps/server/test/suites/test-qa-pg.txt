@@ -35,6 +35,7 @@ test/marketing-feedback.test.mjs
 test/marketing-spend-direct.test.mjs
 test/marketing-spend-stripe.test.mjs
 test/marketing-spend.test.mjs
+test/memos.test.mjs
 test/ontology-graph-build-lease.test.mjs
 test/play-analytics-tools.test.mjs
 test/play-ingest-http.test.mjs

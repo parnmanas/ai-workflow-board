@@ -4,7 +4,7 @@
  * cookie carries it, and that cookie goes to these addresses only. The server reads it in common/login-token.ts.
  */
 const NAME = 'awb_login';
-const PATHS = ['/api/events', '/api/resources'];
+const PATHS = ['/api/events', '/api/resources', '/api/memos/files'];
 const REWRITE_MS = 5_000;
 
 let written = { token: '', at: 0 };

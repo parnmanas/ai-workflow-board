@@ -66,7 +66,7 @@ export class DeviceAuthService {
     const version = clip(appVersion, 32);
     if (version) device.app_version = version;
     await this.deviceRepo.save(device);
-    return { token: this.authService.createSession(user.id), device_id: device.id };
+    return { token: this.authService.createSession(user.id, false), device_id: device.id };
   }
 
   async revokeToken(deviceToken: unknown): Promise<boolean> {

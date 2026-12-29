@@ -419,6 +419,13 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   download_library_file: 'caller',
   create_library_item: 'full',
   delete_library_item: 'full',
+  // Memos (docs/memos.md) — ownerAccess binds every call to the key's account and its active owner; writes need full scope there.
+  list_memos: 'caller',
+  get_memo: 'caller',
+  get_memo_file: 'caller',
+  save_memo: 'full',
+  delete_memo: 'full',
+  add_memo_file: 'full',
   // Health(docs/wellness.md) — 읽기 도구뿐이다. 핸들러(shared/wellness-access.ts)가 DB-backed 키 · 키의 계정 ·
   // 활성 소유자를 직접 확인하고, 외부 앱 연결(OAuth)은 account-app-access.ts 의 기본 거부로 닿지 못한다.
   get_wellness_summary: 'caller',

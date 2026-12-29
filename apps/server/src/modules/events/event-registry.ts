@@ -37,6 +37,7 @@ import {
   OrchestrationUpdatePayload,
   MarketingUpdatePayload,
   ReportUpdatePayload,
+  MemoUpdatePayload,
   BusinessMailUpdatePayload,
   VaultHandoffPayload,
   VaultOtpProposalPayload,
@@ -1727,6 +1728,19 @@ export const EVENT_TYPES: EventDefinition[] = [
     },
     filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
     flatten: (env) => ({ event_type: 'report_update', ...(env.payload as object), timestamp: env.timestamp }),
+  },
+
+  // ───────── memo_update ─────────
+  // Memos (docs/memos.md) — tells the owner's screens to read again. It names the memo only, never its title or text.
+  {
+    eventType: 'memo_update',
+    emitterEvent: 'memo_update',
+    map(event: any) {
+      const payload: MemoUpdatePayload = { memo_id: event.memo_id || '', action: event.action || '', revision: event.revision || 0 };
+      return { payload, scope: { user_id: event.user_id }, timestamp: event.timestamp };
+    },
+    filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
+    flatten: (env) => ({ event_type: 'memo_update', ...(env.payload as object), timestamp: env.timestamp }),
   },
 
 ];

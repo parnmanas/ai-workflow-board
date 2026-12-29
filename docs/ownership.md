@@ -50,6 +50,10 @@ bound. MCP runtime keys cannot create, alter or delete login users; the human
 user-administration UI manages those identities. Disabling a user preserves
 its work; deleting a user that owns an Account is rejected.
 
+Memos are read and written only by the owner of their Account and by agents
+that use that Account's keys. A locked memo asks for a second password on the
+screen, not over MCP. See [Memos](memos.md).
+
 ## 비밀번호 관리자
 
 **설정 → 비밀번호 관리자**(`/settings/password-manager`)는 AWB 서버에 로그인 정보를 암호화해 저장합니다. 같은 개인 계정의 소유자는 다른 브라우저에서도 항목을 관리할 수 있습니다. 소유권은 로그인 사용자와 `accounts.owner_user_id`로 확인합니다.

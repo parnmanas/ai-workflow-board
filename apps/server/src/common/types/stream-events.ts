@@ -60,7 +60,8 @@ export type StreamEventType =
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed — owner only.
   | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed — owner only.
   | 'marketing_update'      // Marketing: 캠페인이나 그 하위 객체(채널·게시물·지출 …)가 바뀌었다 — UI 전용, 계정 스코프
-  | 'report_update';        // Reports: 주제 · 공유 · 실행이 바뀌었거나 레포트가 끝났다 — UI 전용, 읽을 수 있는 사용자마다(account_id 없음)
+  | 'report_update'         // Reports: 주제 · 공유 · 실행이 바뀌었거나 레포트가 끝났다 — UI 전용, 읽을 수 있는 사용자마다(account_id 없음)
+  | 'memo_update';          // Memos: a memo was written on another screen or by an agent — owner only, ids only.
 
 export interface StreamEventScope {
   /** Legacy scope key — only `__trigger__`-style sentinels on flattened events still carry it. */
@@ -1322,4 +1323,12 @@ export interface ReportUpdatePayload {
   title?: string;
   body?: string;
   notification_id?: string;
+}
+
+export interface MemoUpdatePayload {
+  memo_id: string;
+  /** created | updated | deleted */
+  action: string;
+  /** Of its title and text, so that a screen which has them already does not read them again. */
+  revision: number;
 }

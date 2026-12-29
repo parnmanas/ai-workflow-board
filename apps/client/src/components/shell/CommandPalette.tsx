@@ -41,6 +41,8 @@ export function useCommands(): Command[] {
       }
     }
     list.push({ key: 'chat', group: translate('Common'), label: translate('Chat'), path: '/chat' });
+    list.push({ key: 'memo', group: translate('Common'), label: translate('Memo'), path: '/memo' });
+    list.push({ key: 'memo-new', group: translate('Common'), label: translate('New memo'), path: '/memo/new' });
     if (hasPermission('voice.use') || hasPermission('voice.call')) list.push({ key: 'voice', group: translate('Common'), label: translate('Voice assistant'), path: '/voice' });
     list.push({ key: 'library', group: translate('Common'), label: translate('Docs & library'), path: '/library' });
     list.push({ key: 'resources', group: translate('Common'), label: translate('Resources'), path: '/resources' });

@@ -85,6 +85,12 @@ test('headings, nested lists, tables, tasks, quotes, strike and named links have
   assert.equal(doc.querySelector('a').rel, 'noopener noreferrer');
 });
 
+test('one tilde is a range, as in Korean times; only two strike words out', t => {
+  const doc = render(t, '오전 9~10시, 오후 3~4시에 만납니다. ~~취소~~');
+  assert.deepEqual([...doc.querySelectorAll('del')].map(node => node.textContent), ['취소']);
+  assert.match(doc.body.textContent, /오전 9~10시, 오후 3~4시에/);
+});
+
 test('raw HTML, unsafe links and untrusted TeX cannot introduce active elements', t => {
   const doc = render(t, String.raw`<script>alert(1)</script>
 

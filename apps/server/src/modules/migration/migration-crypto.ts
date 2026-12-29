@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { DataSource } from 'typeorm';
 import { decryptStrict, encrypt } from '../../services/encryption.service';
+import { packBytes, unpackBytes } from '../memos/memo-file-bytes';
 
 /**
  * 행 단위로 암호화된 필드를 갖는 엔티티. Credential과 BusinessMcpConnection,
@@ -10,6 +11,7 @@ import { decryptStrict, encrypt } from '../../services/encryption.service';
  */
 const ENCRYPTED_FIELD_BY_ENTITY: Record<string, string> = {
   Credential: 'encrypted_data',
+  Memo: 'encrypted_body',
   PersonalVaultLogin: 'encrypted_data',
   BusinessMailConnection: 'encrypted_data',
   BusinessMailMessage: 'encrypted_data',
@@ -22,6 +24,12 @@ const ENCRYPTED_FIELD_BY_ENTITY: Record<string, string> = {
   BusinessTrademarkAction: 'encrypted_data',
   SystemSetting: 'value',
 };
+
+/**
+ * Bytes of memo files (docs/memos.md), encrypted when the memo is locked. They leave in the clear like the fields above; the
+ * hourly pass of the destination (MemoFilesService.reseal) encrypts those of locked memos with its own key.
+ */
+const MEMO_BYTES_BY_ENTITY: Record<string, string> = { MemoFile: 'thumb', MemoFileChunk: 'data' };
 
 /**
  * 이 서버의 암호화 키로 만든 지문(keyedDigest) 칼럼. 도착지 키로는 맞지 않으므로 import 때 비우고,
@@ -44,6 +52,8 @@ function isSecretSettingRow(entityName: string, row: Record<string, any>): boole
  * 절대 쓰지 않는다.
  */
 export function decryptRowForExport(entityName: string, row: Record<string, any>): Record<string, any> {
+  const bytes = MEMO_BYTES_BY_ENTITY[entityName];
+  if (bytes) return { ...row, [bytes]: packBytes(unpackBytes(row[bytes]), false), ...('sealed' in row ? { sealed: false } : {}) };
   const field = ENCRYPTED_FIELD_BY_ENTITY[entityName];
   if (!field || !row[field] || !isSecretSettingRow(entityName, row)) return row;
   return { ...row, [field]: decryptStrict(row[field]) };

@@ -68,7 +68,7 @@ export function formatBytes(bytes: number): string {
 // Read a File into a base64 string (no data: prefix). Used by both the
 // paperclip picker and the drag/drop & paste paths so the server upload
 // payload format stays uniform.
-export function readFileAsBase64(file: File): Promise<string> {
+export function readFileAsBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

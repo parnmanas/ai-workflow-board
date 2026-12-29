@@ -186,7 +186,7 @@ export function navItemVisible(item: WorkspaceNavItem, can: (perm: string) => bo
 // ─── Route classification ──────────────────────────────────────────────────
 
 export type SettingsArea = 'overview' | 'account' | 'security' | 'connections' | 'admin';
-export type CommonArea = 'chat' | 'voice' | 'docs';
+export type CommonArea = 'chat' | 'memo' | 'voice' | 'docs';
 
 export type RouteClass =
   | { kind: 'workspace'; workspace: WorkspaceId }
@@ -270,6 +270,8 @@ export const ROUTES: RouteEntry[] = [
   // Common in every workspace
   { path: 'chat', cls: common('chat') },
   { path: 'chat/:roomId', cls: common('chat') },
+  { path: 'memo', cls: common('memo') },
+  { path: 'memo/:memoId', cls: common('memo') },
   { path: 'voice', cls: common('voice') },
   { path: 'library', cls: common('docs') },
   { path: 'resources', cls: common('docs') },

@@ -62,35 +62,37 @@ function getEncryptionKey(): Buffer {
   }
 }
 
+/** AES-256-GCM: iv, tag, ciphertext. */
+export function encryptBytes(plain: Buffer): Buffer {
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv(ALGORITHM, getEncryptionKey(), iv, { authTagLength: AUTH_TAG_LENGTH });
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
+}
+
+/** Throws when the bytes were changed or belong to another key. */
+export function decryptBytes(sealed: Buffer): Buffer {
+  const decipher = createDecipheriv(ALGORITHM, getEncryptionKey(), sealed.subarray(0, IV_LENGTH), { authTagLength: AUTH_TAG_LENGTH });
+  decipher.setAuthTag(sealed.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH));
+  return Buffer.concat([decipher.update(sealed.subarray(IV_LENGTH + AUTH_TAG_LENGTH)), decipher.final()]);
+}
+
 export function encrypt(plaintext: string): string {
   if (!plaintext) return '';
-  const key = getEncryptionKey();
-  const iv = randomBytes(IV_LENGTH);
-  const cipher = createCipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  const combined = Buffer.concat([iv, authTag, encrypted]);
-  return 'enc:' + combined.toString('base64');
+  return 'enc:' + encryptBytes(Buffer.from(plaintext, 'utf8')).toString('base64');
 }
 
 export function decryptStrict(ciphertext: string): string {
   if (!ciphertext) return '';
   if (!ciphertext.startsWith('enc:')) return ciphertext;
 
-  const key = getEncryptionKey();
   const combined = Buffer.from(ciphertext.slice(4), 'base64');
   if (combined.length <= IV_LENGTH + AUTH_TAG_LENGTH) {
     throw new Error('Encrypted credential payload is truncated or corrupted');
   }
-  const iv = combined.subarray(0, IV_LENGTH);
-  const authTag = combined.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
-  const encrypted = combined.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
 
   try {
-    const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-    decipher.setAuthTag(authTag);
-    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-    return decrypted.toString('utf8');
+    return decryptBytes(combined).toString('utf8');
   } catch {
     throw new Error(
       'Credential cannot be decrypted with the current encryption key. ' +

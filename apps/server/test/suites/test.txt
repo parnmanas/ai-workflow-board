@@ -182,6 +182,7 @@ test/mcp-work-ownership.test.mjs
 test/memory-format.test.mjs
 test/memory-metrics-observability.test.mjs
 test/memory-sync.test.mjs
+test/memos.test.mjs
 test/mention-dispatch-profile.test.mjs
 test/mention-viewport-read.test.mjs
 test/migration-comment-mention-quiesce.test.mjs

@@ -227,6 +227,11 @@ export { ReportTopic } from './ReportTopic';
 export { ReportTopicShare } from './ReportTopicShare';
 export { Report } from './Report';
 export { ReportConversation } from './ReportConversation';
+// Memos(docs/memos.md) — 메모 · 메모 파일과 그 조각 · 사용자의 메모 비밀번호.
+export { Memo } from './Memo';
+export { MemoFile } from './MemoFile';
+export { MemoFileChunk } from './MemoFileChunk';
+export { MemoLock } from './MemoLock';
 // Play analytics(플레이 분석, docs/play-analytics.md) — 게임이 보낸 세션 · 구간 이벤트와 그 집계.
 // Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
 export { PlayApp } from './PlayApp';

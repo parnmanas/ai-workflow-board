@@ -25,6 +25,9 @@ export { handleMentionAwareCopy, type MentionParticipant } from './markdownRefs'
  */
 export type MarkdownLinkRenderer = (href: string, children: React.ReactNode) => React.ReactNode | undefined;
 
+/** "오전 9~10시, 오후 3~4시" holds two ranges, so one tilde is only a tilde; `~~two~~` strike the words out. */
+const GFM = { singleTilde: false };
+
 function markdownComponents(participants?: MentionParticipant[], renderLink?: MarkdownLinkRenderer): Components {
   return {
     a: ({ href, children }) => {
@@ -152,7 +155,7 @@ export interface MarkdownReadingUnit {
 export function markdownReadingUnits(text: string): MarkdownReadingUnit[] {
   if (!text) return [];
   const { source, restoreLiteral } = prepareMarkdown(text);
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(source);
+  const tree = unified().use(remarkParse).use(remarkGfm, GFM).parse(source);
   return readingNodes(tree).map(({ kind, node }, index) => {
     const start = node.position?.start.offset ?? 0;
     const end = node.position?.end.offset ?? start;
@@ -174,7 +177,7 @@ export default function Markdown({ text, participants, renderLink, readingUnits 
   const { source, remarkContent } = useMemo(() => prepareMarkdown(text), [text, getLocale()]);
   const components = useMemo(() => markdownComponents(participants, renderLink), [participants, renderLink, getLocale()]);
   return <div className="awb-markdown">
-    <ReactMarkdown remarkPlugins={readingUnits ? [remarkGfm, remarkContent, remarkReadingUnits] : [remarkGfm, remarkContent]}
+    <ReactMarkdown remarkPlugins={[[remarkGfm, GFM], remarkContent, ...(readingUnits ? [remarkReadingUnits] : [])]}
       rehypePlugins={[[rehypeKatex, { trust: false, strict: false, maxExpand: 1000, maxSize: 20 }]]}
       components={components}>{source}</ReactMarkdown>
   </div>;

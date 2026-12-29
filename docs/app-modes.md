@@ -13,7 +13,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
 | 5 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
 
-**공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
+**공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 메모, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
 **설정(공통)**: 계정·기본값 / 보안(개인 비밀번호 · 계정·팀·프로젝트 자격 증명 · API 키) / 연결(채널 · MCP · Claude 프로필) / 관리 시스템.
 
 구현: 작업 공간 정의와 모든 라우트의 분류는 [`apps/client/src/modes/registry.ts`](../apps/client/src/modes/registry.ts) 한 곳에 있다.
@@ -68,6 +68,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/skills` | Skills(범위별 배정) | 자동화·AI 소유 | `admin.agents` | 변경 없음. 서버 관리용 Skill Registry 와 분리 |
 | `/memory`, `/memory/:managerId` (`?tab=shared|projects|hosts|review`) | Memory | 자동화·AI 소유 | `cli_memory.use`, `admin.agents` | 변경 없음 |
 | `/chat`, `/chat/:roomId` (`?new=1`, `?message=`) | 채팅 | **공통** | 기존 | 변경 없음 |
+| `/memo`, `/memo/:memoId` (`/memo/new`) | 메모 — 카드 보기, 메모 하나 열기, 새 메모([memos.md](memos.md)) | **공통** | 로그인. 메모가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
 | `/voice` (`?account=&operator=`) | 음성 지원 | **공통** | `voice.use`, `voice.call` | 변경 없음 |
 | `/library`, `/resources` | 자료실·리소스 | **공통**(자료는 한 곳, 각 작업 공간은 링크) | 기존 | 변경 없음 |
 | `/settings` | 설정 개요 | 설정 | 로그인 | 그룹을 계정·보안·연결·관리 시스템으로 재구성 |

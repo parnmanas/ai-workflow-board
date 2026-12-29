@@ -55,6 +55,9 @@ apps/client/playwright-report/
 # Voice-activity-detection runtime, copied from node_modules at build time (apps/client/scripts/copy-vad-assets.mjs).
 apps/client/public/vad/
 
+# What PDF.js reads next to its own code, copied from node_modules at build time (apps/client/scripts/copy-pdf-assets.mjs).
+apps/client/public/pdfjs/
+
 # Android 앱 (apps/android) — 빌드 산출물과 머신별 SDK·키스토어 경로는 제외한다.
 apps/android/.gradle/
 apps/android/build/

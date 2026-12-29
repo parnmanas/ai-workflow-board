@@ -1233,6 +1233,7 @@ export default function Sidebar({
         {(hasPermission('voice.use') || hasPermission('voice.call')) && renderNavItem({
           key: 'voice-assistant', path: '/voice', label: translate('Voice assistant'), icon: '☎',
         })}
+        {renderNavItem({ key: 'memo', path: '/memo', label: translate('Memo'), icon: '📝' })}
 
         {/* Chat — a group row like Operators above it (and Teams/Missions): the row folds the rooms, "+" starts
             a chat, and "All chats" is the first row under it. */}

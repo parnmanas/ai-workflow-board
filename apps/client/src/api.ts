@@ -228,7 +228,7 @@ export function apiErrorMessage(status: number, body: any): string {
     : translate('요청에 실패했습니다 (HTTP {0}). 잠시 후 다시 시도해 주세요.', { 0: status });
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${apiBase()}${path}`, {
     headers: getAuthHeaders(),
     ...options,
@@ -309,7 +309,7 @@ const LOCAL_VIDEO_PREVIEW_BYTES = 4 * 1024 * 1024;
  * JSON 이 아닌 본문(오디오)을 주고받는 요청. 실패는 `request` 와 같은 모양(message · code · status)으로 던진다.
  * `contentType` 을 주면 그 형식의 바이트를 그대로 보낸다.
  */
-async function fetchOk(path: string, init: RequestInit & { contentType?: string } = {}): Promise<Response> {
+export async function fetchOk(path: string, init: RequestInit & { contentType?: string } = {}): Promise<Response> {
   const { contentType, ...rest } = init;
   const headers = getAuthHeaders();
   if (contentType) headers['Content-Type'] = contentType;

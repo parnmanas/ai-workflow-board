@@ -7,17 +7,20 @@ function blobFrom(canvas: HTMLCanvasElement, quality: number): Promise<Blob | nu
   return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
 }
 
-export async function toJpeg(source: CanvasImageSource, width: number, height: number, maxBytes: number): Promise<Blob> {
+export async function toJpeg(source: CanvasImageSource, width: number, height: number, maxBytes: number, longEdge = PHOTO_LONG_EDGE): Promise<Blob> {
   if (!width || !height) throw new Error('empty image');
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('canvas unavailable');
-  let edge = Math.min(PHOTO_LONG_EDGE, Math.max(width, height));
+  let edge = Math.min(longEdge, Math.max(width, height));
   try {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const scale = edge / Math.max(width, height);
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
+      // JPEG has no transparency; without paper under it, a transparent picture turns black.
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
       for (const quality of [0.85, 0.7]) {
         const blob = await blobFrom(canvas, quality);

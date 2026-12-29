@@ -86,8 +86,9 @@ export default function AccountMenu() {
           <div className="awb-menu-sep" aria-hidden="true" />
           <button type="button" className="awb-menu-item" onClick={() => go('/settings')}><span aria-hidden="true">⚙</span>{translate('Settings')}</button>
           <button type="button" className="awb-menu-item" onClick={() => go('/settings/security')}><span aria-hidden="true">🔒</span>{translate('Security')}</button>
-          {/* Chat leaves the header below 431px so every header target stays 44px wide. */}
+          {/* Chat and memos leave the header below 431px so every header target stays 44px wide. */}
           <button type="button" className="awb-menu-item awb-xs-only" onClick={() => go('/chat')}><span aria-hidden="true">💬</span>{translate('Chat')}</button>
+          <button type="button" className="awb-menu-item awb-xs-only" onClick={() => go('/memo')}><span aria-hidden="true">📝</span>{translate('Memo')}</button>
           {(hasPermission('voice.use') || hasPermission('voice.call')) && (
             <button type="button" className="awb-menu-item awb-mobile-only" onClick={() => go('/voice')}><span aria-hidden="true">☎</span>{translate('Voice assistant')}</button>
           )}

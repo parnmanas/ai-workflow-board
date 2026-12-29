@@ -193,7 +193,7 @@ test.describe('Password manager', () => {
       await expect(page.getByRole('heading', { name: 'Bitwarden', exact: true })).toHaveCount(0);
       await expect(page.locator('a[href*="bitwarden."]')).toHaveCount(0);
       if (mobile) {
-        await expect(page.getByRole('button', { name: '개방형 탐색' })).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByRole('button', { name: '메뉴 열기' })).toHaveAttribute('aria-expanded', 'false');
       } else {
         await expect(menuItem).toHaveAttribute('aria-current', 'page');
         await settings.getByRole('button', { name: '설정 개요', exact: true }).click();

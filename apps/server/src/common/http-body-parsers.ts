@@ -1,5 +1,7 @@
 import { json, urlencoded, raw, type Request, type Response, type NextFunction } from 'express';
 import type { INestApplication } from '@nestjs/common';
+import { MEMO_CHUNK_BYTES, MEMO_FILE_MAX_BYTES } from '../modules/memos/memo-files.service';
+import { memoTicket } from '../modules/memos/memo-tickets';
 import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES, AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES, AGENT_SESSION_PROMPT_MAX_CHARS } from './types/agent-sessions';
 
 // Shared HTTP body-parser wiring for the Express adapter.
@@ -31,6 +33,12 @@ export function applyHttpBodyParsers(app: INestApplication): void {
   // generous for real attachments, still a bound. Overflow surfaces a clear
   // 413 (see AllExceptionsFilter's entity.too.large handling).
   app.use('/api/resources/upload', raw({ type: () => true, limit: '200mb' }));
+
+  // Files of memos (docs/memos.md): the browser sends parts; an agent sends one whole file, and only one it has a ticket for.
+  app.use('/api/memos/files/:file/chunks', raw({ type: () => true, limit: MEMO_CHUNK_BYTES }));
+  const parseMemoUpload = raw({ type: () => true, limit: MEMO_FILE_MAX_BYTES });
+  app.use('/api/memos/files/upload', (req: Request, res: Response, next: NextFunction) =>
+    memoTicket(req.headers['x-memo-ticket'], 'add') ? parseMemoUpload(req, res, next) : res.status(401).json({ error: 'memo_ticket_invalid' }));
 
   // 음성 발화 업로드(docs/voice-operator.md) — 같은 이유로 raw 로 잡는다. 녹음 한 건의 상한은
   // 2분이라(webm/opus ≈ 1MB/분) 25MB 면 넉넉하다.

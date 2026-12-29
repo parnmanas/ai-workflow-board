@@ -46,6 +46,7 @@ AppModule
 ├── CliCatalogModule            /api/cli-catalog
 ├── VoiceModule                 /api/voice/*
 ├── ResourcesModule             /api/resources/*
+├── MemoModule                  /api/memos/*   (docs/memos.md)
 ├── ActionsModule               /api/actions/*
 ├── CredentialsModule           /api/credentials/*, /api/agent-manager/cli-login/*
 ├── AgentLogsModule             /api/agent/error-logs, /api/admin/agent-logs
@@ -255,6 +256,12 @@ with the Agent table, P4c-4.)
 
 ### `HealthModule`
 - Controllers: `HealthController`
+
+### `MemoModule`
+- Imports: `SharedServicesModule`
+- Controllers: `MemoMediaController` (`/api/memos/files/*` — file bytes for media tags, download links and agent tickets), `MemoController` (`/api/memos/*`)
+- Providers: `MemoService`, `MemoFilesService`, `MemoLockService`, `AuthGuard`
+- The MCP tools (`memo-tools.ts`) build their own `MemoService` over `ctx.dataSource`. Contract: [`docs/memos.md`](../memos.md).
 
 ### `MentionsModule`
 - Imports: `TypeOrmModule.forFeature([UserMention])`
