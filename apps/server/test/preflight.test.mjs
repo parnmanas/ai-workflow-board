@@ -36,6 +36,7 @@ import {
   postgresEnv,
   relevantPaths,
   stampCovers,
+  tmpTooLongForBrowser,
 } from '../../../scripts/preflight.mjs';
 import { decideInstall, strandedHooks } from '../../../scripts/install-git-hooks.mjs';
 import { jobConditions } from '../../../scripts/audit-cron-coverage.mjs';
@@ -437,6 +438,15 @@ test('checkEnv gives a check what CI has: no session identity, its own temp dire
   assert.equal(env.AWB_AGENT_MANAGER_HOME, '/scratch/run/home');
   assert.equal(env.PATH, '/bin');
   assert.equal(env.DB_TYPE, undefined, 'postgres settings are added only to the postgres step');
+});
+
+test('a temporary folder below which a browser cannot open its socket is told apart', () => {
+  // Tried with Chromium: a browser starts with a TMPDIR of 62 characters and not with 63.
+  const below = tmp => `${tmp}/awb-site-browser-XXXXXX`;
+  const longest = '/'.padEnd(62 - below('').length, 'x');
+  assert.equal(below(longest).length, 62);
+  assert.equal(tmpTooLongForBrowser(longest), false);
+  assert.equal(tmpTooLongForBrowser(longest + 'x'), true);
 });
 
 test('a suite lock left by a process that is gone, or by a previous boot, does not block the next run', () => {

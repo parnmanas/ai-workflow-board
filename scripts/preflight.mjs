@@ -786,9 +786,21 @@ function freeMegabytes(dir) {
   }
 }
 
+/**
+ * The password manager's browser test starts a browser that keeps a Unix socket
+ * this far below the temporary folder. The path of such a socket has at most
+ * 107 characters; with a longer one the browser does not start, and the test
+ * only says that the sign-in failed.
+ */
+const BROWSER_SOCKET = '/awb-site-browser-XXXXXX/org.chromium.Chromium.XXXXXX/SingletonSocket';
+export const tmpTooLongForBrowser = (tmp) => tmp.length + BROWSER_SOCKET.length > 107;
+
 async function runPlan(checks, { changed, blobs, quiet, record = true }) {
   const dir = stateDir();
-  const tmp = join(os.tmpdir(), `awb-preflight-${process.pid}`);
+  const tmp = join(os.tmpdir(), `awb-pf-${process.pid}`);
+  if (process.platform === 'linux' && tmpTooLongForBrowser(tmp) && checks.some((check) => check.id === 'client-browser' && !check.unavailable)) {
+    throw new Error(`the folder for temporary files (${os.tmpdir()}) has too long a path for the browser tests — set TMPDIR to a shorter one, such as /tmp`);
+  }
   mkdirSync(tmp, { recursive: true });
   const cleanup = () => rmSync(tmp, { recursive: true, force: true });
   process.once('exit', cleanup);
