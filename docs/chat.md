@@ -118,8 +118,10 @@ delivery connection. While busy, the recipient's CLI receives steering or
 queues the message until the current turn ends, depending on adapter support.
 
 The recipient sees `[AWB session message]`, the authenticated sender's full
-session address, and instructions for replying with the same tool. The message
-is recorded in the recipient's native transcript and shown live in AWB.
+session address with its title if AWB knows it, and instructions for replying
+with the same tool. The message is recorded in the recipient's native transcript
+and shown live in AWB, as a card naming the sending session rather than as the
+user's own message.
 `status: "submitted"` means the request entered the Host delivery path, not that
 the recipient read it or completed work; later native delivery errors appear in
 the target session. Text is limited to 20,000 characters. Self-messages are

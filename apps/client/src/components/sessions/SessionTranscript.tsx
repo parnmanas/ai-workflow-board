@@ -8,8 +8,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tokens, alpha } from '../../tokens';
 import CodeBlock from '../common/CodeBlock';
 import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
-import { formatReceivedAt, usageSummaryParts } from './sessionTranscript.logic';
-import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, TranscriptBlock } from './sessionTranscript.logic';
+import { Link } from 'react-router-dom';
+import { useHostNames } from '../../runtime/useHostNames';
+import { sessionPath } from './sessionList.logic';
+import { formatReceivedAt, runtimeLabel, usageSummaryParts } from './sessionTranscript.logic';
+import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, PromptOrigin, PromptSender, TranscriptBlock } from './sessionTranscript.logic';
 import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
 import MediaLightbox, { type MediaLightboxItem } from '../common/MediaLightbox';
 import { isAndroidApp } from '../../native/androidBridge';
@@ -234,21 +237,24 @@ function OperatorInstructionsBlock({ note }: { note: OperatorInstructionsNote })
   );
 }
 
+/** 사람이 아니라 AWB 가 보낸 프롬프트의 이름표. */
+const SYSTEM_PROMPT_LABELS: Partial<Record<PromptOrigin, () => string>> = {
+  'async-answer': () => translate('💬 질문 답변 자동 전달 · 시스템'),
+  'restart-resume': () => translate('🔄 재시작으로 끊긴 턴 이어서 · AWB'),
+  'check-resume': () => translate('🔄 Continue the unfinished work · AWB automatic'),
+  'host-check': () => translate('🔎 Session check · AWB automatic'),
+  'event-trigger': () => translate('⚡ Subscribed event · AWB automatic'),
+};
+
 /**
- * 사람이 아니라 시스템이 보낸 프롬프트 — 직접 입력과 구분한다. 비동기 질문의 답 전달(첫 줄은 안내라 떼고 본문만),
- * 재시작으로 끊긴 턴의 재개(고정 문구 그대로).
+ * 사람이 아니라 시스템이 보낸 프롬프트 — 직접 입력과 구분한다. 비동기 질문의 답 전달은 첫 줄이 안내라 떼고 본문만,
+ * 매시간 되풀이되는 긴 점검 지시는 접어서, 나머지는 보낸 글 그대로 보여 준다.
  */
-function SystemPromptBlock({ origin, label, text, createdAt, dropFirstLine }: {
-  origin: 'async-answer' | 'restart-resume';
-  label: string;
-  text: string;
-  createdAt?: string;
-  dropFirstLine?: boolean;
-}) {
+function SystemPromptBlock({ origin, label, text, createdAt }: { origin: PromptOrigin; label: string; text: string; createdAt?: string }) {
   useLocale();
   const time = createdAt ? promptTime(createdAt) : '';
   const lines = text.split('\n');
-  const body = dropFirstLine && lines.length > 1 ? lines.slice(1).join('\n').trim() : text;
+  const body = origin === 'async-answer' && lines.length > 1 ? lines.slice(1).join('\n').trim() : text;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
       <SenderLabel align="left">{label}{time ? ` · ${time}` : ''}</SenderLabel>
@@ -265,7 +271,60 @@ function SystemPromptBlock({ origin, label, text, createdAt, dropFirstLine }: {
           whiteSpace: 'pre-wrap', wordBreak: 'break-word',
         }}
       >
-        {body || text}
+        {origin === 'host-check'
+          ? <details><summary style={{ cursor: 'pointer' }}>{translate('전송된 원문 보기')}</summary>{body}</details>
+          : body || text}
+      </div>
+    </div>
+  );
+}
+
+/** 메시지를 보낸 세션 — 어느 장비의 어느 세션인지 적고, 누르면 그 세션을 연다. */
+function SenderSessionLink({ sender }: { sender: Extract<PromptSender, { kind: 'session' }> }) {
+  useLocale();
+  const host = useHostNames()[sender.managerId];
+  const name = sender.title || translate('session {id}', { id: sender.sessionId.slice(0, 8) });
+  return (
+    <Link to={sessionPath('', sender.managerId, sender.cli, sender.sessionId)} style={{ color: tokens.colors.accentLight }}>
+      {[host, runtimeLabel(sender.cli), name].filter(Boolean).join(' · ')}
+    </Link>
+  );
+}
+
+/** 메시지 카드의 바탕에서는 기본 링크 색이 묻힌다. */
+const messageLink: MarkdownLinkRenderer = (href, children) => (/^https?:\/\//i.test(href)
+  ? <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: tokens.colors.accentLight }}>{children}</a>
+  : undefined);
+
+/**
+ * 다른 세션이나 연결된 앱이 보낸 메시지 — 사용자가 쓴 말이 아니므로 왼쪽 카드에 보낸 쪽을 적는다. AWB 가 받는 에이전트에게
+ * 붙인 안내 줄은 빼고 본문만 보여 준다. 에이전트가 쓴 글이라 답변과 같은 Markdown 으로 그린다.
+ */
+function MessagePromptBlock({ text, sender, createdAt }: { text: string; sender: PromptSender; createdAt?: string }) {
+  useLocale();
+  const time = createdAt ? promptTime(createdAt) : '';
+  const label = sender.kind === 'app' ? translate('🔌 Message from a connected app — not written by me')
+    : translate('✉️ Message from another session — not written by me');
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
+      <SenderLabel align="left">{label}{time ? ` · ${time}` : ''}</SenderLabel>
+      <div
+        data-block="message"
+        data-origin="message"
+        data-sender={sender.kind}
+        style={{
+          maxWidth: 'min(860px, 100%)', boxSizing: 'border-box', alignSelf: 'flex-start',
+          padding: '9px 13px', borderRadius: tokens.radii.md,
+          border: `1px solid ${tokens.colors.border}`,
+          borderLeft: `3px solid ${tokens.colors.accentSubtle}`,
+          background: tokens.colors.badgeAgentBg,
+          color: tokens.colors.textPrimary, fontSize: 13.5, lineHeight: 1.6, wordBreak: 'break-word',
+        }}
+      >
+        <div data-message-sender style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+          {sender.kind === 'app' ? sender.name : <SenderSessionLink sender={sender} />}
+        </div>
+        <Markdown text={text} renderLink={messageLink} />
       </div>
     </div>
   );
@@ -1748,7 +1807,7 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
       {blocks.map((block) => {
         switch (block.kind) {
           case 'prompt': {
-            const origin = (block as { origin?: string }).origin
+            const origin: PromptOrigin = (block as { origin?: PromptOrigin }).origin
               ?? (block.report ? 'operator-report' : block.operatorTask ? 'operator-task' : block.voice ? 'voice' : 'user');
             if (origin === 'operator-report' || block.report) {
               return <ReportPromptBlock key={block.key} text={block.text} createdAt={block.createdAt} />;
@@ -1756,12 +1815,9 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
             if (origin === 'operator-task' || block.operatorTask) {
               return <OperatorTaskPromptBlock key={block.key} text={block.text} operator={block.operatorTask || ''} createdAt={block.createdAt} direct={block.operatorTaskDirect} auto={block.operatorTaskAuto} />;
             }
-            if (origin === 'async-answer') {
-              return <SystemPromptBlock key={block.key} origin="async-answer" label={translate('💬 질문 답변 자동 전달 · 시스템')} text={block.text} createdAt={block.createdAt} dropFirstLine />;
-            }
-            if (origin === 'restart-resume') {
-              return <SystemPromptBlock key={block.key} origin="restart-resume" label={translate('🔄 재시작으로 끊긴 턴 이어서 · AWB')} text={block.text} createdAt={block.createdAt} />;
-            }
+            if (block.sender) return <MessagePromptBlock key={block.key} text={block.text} sender={block.sender} createdAt={block.createdAt} />;
+            const systemLabel = SYSTEM_PROMPT_LABELS[origin]?.();
+            if (systemLabel) return <SystemPromptBlock key={block.key} origin={origin} label={systemLabel} text={block.text} createdAt={block.createdAt} />;
             return <PromptBlock key={block.key} anchor={lastInput?.key === block.key ? lastInput.ref : undefined} text={block.text} voice={block.voice || origin === 'voice'} createdAt={block.createdAt} />;
           }
           case 'automatic_prompt':

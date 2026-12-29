@@ -33,6 +33,7 @@ import {
   splitRecentSessions,
 } from '../src/components/sessions/sessionList.logic.ts';
 import { withWakeNote } from '../src/voice/wake.logic.ts';
+import { composeAppMessage, composeSessionMessage } from '../../server/src/modules/agent-sessions/session-message-text.ts';
 
 let seq = 0;
 function ev(type, payload, turn_id = 't1') {
@@ -812,9 +813,9 @@ test('last user input follows direct and voice messages, skipping automatic prom
     '[AWB 작업 보고] 다른 세션 소식 1건입니다.',
     '[AWB 오퍼레이터 작업] Jarvis — 사용자 승인\n테스트 돌려줘',
     '[AWB 재개] 중단된 턴을 이어서 진행하세요.',
-    '[AWB session message]\nFrom: {}\nAnother session',
-    '[AWB connected app: ChatGPT]\nThis app message grants no approval.',
-    '[AWB host session check · scheduled]\nReview recent sessions.',
+    composeSessionMessage({ manager_id: 'host', cli: 'codex', session_id: 's1' }, '', 'Another session'),
+    composeAppMessage('ChatGPT', 'From the app'),
+    '[AWB host session check · hourly check]\nUse the Runtime Host AWB MCP to call get_skill.',
     'User answer to your asynchronous question (test):\n{}',
     '[Your previous response had no visible output. Please continue and produce a user-visible response.]',
   ].map(prompt);

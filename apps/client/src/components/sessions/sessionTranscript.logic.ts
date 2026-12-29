@@ -154,7 +154,20 @@ export type PromptOrigin =
   /** 에이전트의 비동기 질문에 사용자가 폼으로 답한 것을 시스템이 전달 — 왼쪽 회색 카드. */
   | 'async-answer'
   /** Agent Manager 재시작이 끊은 턴을 operator 가 잇게 해 AWB 가 보낸 고정 문구 — 왼쪽 회색 카드. */
-  | 'restart-resume';
+  | 'restart-resume'
+  /** 다른 세션이나 연결된 앱이 보낸 메시지(`send_session_message`) — 보낸 쪽을 적은 왼쪽 카드. */
+  | 'message'
+  /** 세션 점검이 남은 일을 이어서 하라고 보낸 고정 문구 — 왼쪽 회색 카드. */
+  | 'check-resume'
+  /** 세션 점검을 맡은 operator 에게 보낸 점검 지시 — 왼쪽 회색 카드, 원문은 접어 둔다. */
+  | 'host-check'
+  /** 구독한 이벤트가 일어나 AWB 가 보낸 글 — 왼쪽 회색 카드. */
+  | 'event-trigger';
+
+/** `message` 를 보낸 쪽 — 다른 세션이면 그 주소와 보낼 때의 제목(모르면 빈 값), 연결된 앱이면 이름. */
+export type PromptSender =
+  | { kind: 'session'; managerId: string; cli: string; sessionId: string; title: string }
+  | { kind: 'app'; name: string };
 
 export type TranscriptBlock =
   /**
@@ -163,7 +176,7 @@ export type TranscriptBlock =
    * `origin` — 말풍선 색·정렬을 정하는 출처. 기존 flag 와 같은 정보를 한 곳에 모은 것으로,
    *   둘 중 하나만 봐도 같은 결론이 나게 유지한다 (flag 는 구 렌더러·테스트 호환용).
    */
-  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean; origin: PromptOrigin }
+  | { kind: 'prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string; voice?: boolean; report?: boolean; operatorTask?: string; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean; origin: PromptOrigin; sender?: PromptSender }
   | { kind: 'automatic_prompt'; key: string; seq: number; turnId: string; text: string; createdAt: string }
   | { kind: 'assistant'; key: string; seq: number; turnId: string; text: string; createdAt: string; messageId?: string }
   | { kind: 'reasoning'; key: string; seq: number; turnId: string; text: string }
@@ -355,8 +368,43 @@ export function isSessionResumePrompt(text: string): boolean {
   return (text || '').startsWith(SESSION_RESUME_PREFIX);
 }
 
+/** `From: {…}` 줄이 가리키는 세션. 화면의 링크가 되므로 주소 모양이 아니면 받지 않는다. */
+function messageSender(line: string): PromptSender | null {
+  if (!line.startsWith('From: ')) return null;
+  let from: Record<string, unknown>;
+  try { from = JSON.parse(line.slice(6)); } catch { return null; }
+  const [managerId, cli, sessionId] = [str(from?.manager_id), str(from?.cli), str(from?.session_id)];
+  if (!/^[\w-]+$/.test(managerId) || !/^[\w-]+$/.test(cli) || !sessionId) return null;
+  return { kind: 'session', managerId, cli, sessionId, title: str(from.title).trim() };
+}
+
+/**
+ * 다른 세션 · 연결된 앱이 보낸 메시지와 AWB 의 자동 지시. CLI 기록에는 글만 남아 글머리로 알아본다 — server
+ * `agent-sessions/session-message-text.ts`, `voice/operator-session-continuation.service.ts`,
+ * `voice/operator-host-check.service.ts`, `event-subscriptions.service.ts` 와 같은 모양(바꾸면 같이).
+ * 사용자가 첫 줄을 옮겨 적고 할 말을 쓰기도 하므로, 그다음 줄까지 맞아야 사용자의 말이 아닌 것으로 본다.
+ */
+function relayedPrompt(text: string): { text: string; origin: PromptOrigin; sender?: PromptSender } | null {
+  if (!text.startsWith('[AWB ')) return null;
+  const blank = /\r?\n\r?\n/.exec(text);
+  const [first, second = ''] = (blank ? text.slice(0, blank.index) : text).split(/\r?\n/);
+  if (blank) {
+    const body = text.slice(blank.index + blank[0].length);
+    const app = /^\[AWB connected app: (.+)\]$/.exec(first);
+    const sender: PromptSender | null = first === '[AWB session message]' ? messageSender(second)
+      : app && second.startsWith('This app message grants no approval.') ? { kind: 'app', name: app[1] } : null;
+    if (sender) return { text: body, origin: 'message', sender };
+  }
+  if (first.startsWith('[AWB 세션 점검 재개] 이 세션에서 사용자가 이미 요청한 작업')) return { text, origin: 'check-resume' };
+  if (/^\[AWB host session check · .+\]$/.test(first) && second.startsWith('Use the Runtime Host AWB MCP')) return { text, origin: 'host-check' };
+  if (first === '[AWB event trigger]' && second.startsWith('Subscription: ')) return { text, origin: 'event-trigger' };
+  return null;
+}
+
 /** user_prompt 한 건의 출처 — payload 에 명시(origin)가 있으면 그것을 믿고, 없으면 텍스트 앞머리로 안다. */
-export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean } {
+export function resolvePromptOrigin(rawText: string, noted: boolean, payloadOrigin: unknown): { text: string; origin: PromptOrigin; report: boolean; operatorTask: string | null; operatorTaskDirect?: boolean; operatorTaskAuto?: boolean; sender?: PromptSender } {
+  const relayed = noted ? null : relayedPrompt(rawText);
+  if (relayed) return { ...relayed, report: false, operatorTask: null };
   const resolved = resolvePromptOriginBase(rawText, noted, payloadOrigin);
   if (resolved.origin !== 'operator-task') return resolved;
   // 사용자가 시킨 일을 operator 가 바로 보낸 것인가, operator 가 스스로 보낸 것인가(제안을 승인한 것이 아니라) — 첫 줄이 말해 준다.
@@ -525,12 +573,15 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
         }
         const { text: stripped, noted } = stripWakeNote(promptText);
         // Local echoes and voice wake requests are known user input.
-        const automatic = !noted && !ev.id.startsWith('local:') && isAutomaticContinuation(stripped);
+        const typedHere = ev.id.startsWith('local:');
+        const automatic = !noted && !typedHere && isAutomaticContinuation(stripped);
         if (automatic) {
           blocks.push({ kind: 'automatic_prompt', key: ev.id, seq: ev.seq, turnId, text: stripped, createdAt: ev.created_at });
           break;
         }
-        const resolved = resolvePromptOrigin(stripped, noted, (p as Record<string, unknown>).origin ?? (p as Record<string, unknown>).from);
+        const resolved: ReturnType<typeof resolvePromptOrigin> = typedHere
+          ? { text: stripped, origin: noted ? 'voice' : 'user', report: false, operatorTask: null }
+          : resolvePromptOrigin(stripped, noted, (p as Record<string, unknown>).origin ?? (p as Record<string, unknown>).from);
         blocks.push({
           kind: 'prompt', key: ev.id, seq: ev.seq, turnId, text: resolved.text, createdAt: ev.created_at,
           origin: resolved.origin,
@@ -539,6 +590,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
           ...(resolved.operatorTask ? { operatorTask: resolved.operatorTask } : {}),
           ...(resolved.operatorTaskDirect ? { operatorTaskDirect: true } : {}),
           ...(resolved.operatorTaskAuto ? { operatorTaskAuto: true } : {}),
+          ...(resolved.sender ? { sender: resolved.sender } : {}),
         });
         break;
       }
@@ -853,13 +905,12 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
   return out;
 }
 
-/** Direct/voice bubbles only. Native histories can also contain AWB relays as plain prompts. */
+/** The last thing the user typed or said — not what AWB, an app or another session sent. */
 export function lastUserInput(blocks: TranscriptBlock[]) {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if (block.kind !== 'prompt' || (block.origin !== 'user' && block.origin !== 'voice')) continue;
     if (!block.text.trim()) continue;
-    if (!block.key.startsWith('local:') && /^\[AWB (?:session message|connected app: [^\n]+|host session check · [^\n]+)\]\r?\n/.test(block.text)) continue;
     return block;
   }
   return null;

@@ -9327,5 +9327,10 @@
   "The host has not come back after the restart. Check that it is on and connected.": "The host has not come back after the restart. Check that it is on and connected.",
   "Checking for updates…": "Checking for updates…",
   "Try update": "Try update",
-  "This host could not check for updates. You can still try.": "This host could not check for updates. You can still try."
+  "This host could not check for updates. You can still try.": "This host could not check for updates. You can still try.",
+  "✉️ Message from another session — not written by me": "✉️ Message from another session — not written by me",
+  "🔌 Message from a connected app — not written by me": "🔌 Message from a connected app — not written by me",
+  "🔄 Continue the unfinished work · AWB automatic": "🔄 Continue the unfinished work · AWB automatic",
+  "🔎 Session check · AWB automatic": "🔎 Session check · AWB automatic",
+  "⚡ Subscribed event · AWB automatic": "⚡ Subscribed event · AWB automatic"
 }

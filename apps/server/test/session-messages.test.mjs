@@ -127,12 +127,21 @@ test('native session DMs route by session ID with account isolation and no human
     assert.equal(frame.data.payload.session_id, to.session_id);
     assert.equal(frame.data.payload.account_id, account.id);
     assert.match(frame.data.payload.text, /^\[AWB session message\]/);
-    assert.ok(frame.data.payload.text.includes(JSON.stringify(from)));
+    assert.ok(frame.data.payload.text.includes(`\nFrom: ${JSON.stringify(from)}\n`), 'no title is known yet');
+    assert.ok(frame.data.payload.text.includes(`send_session_message with ${JSON.stringify(from)} and content`));
     assert.ok(frame.data.payload.text.endsWith('검증 결과를 확인해 줘.'));
     const transcript = await userStream.waitFor('agent_session_event', p => p.event?.turn_id === result.turn_id);
     assert.equal(transcript.data.event.type, 'user_prompt');
     assert.equal(transcript.data.event.payload.text, frame.data.payload.text);
     assert.equal(requests.length, 1, 'no new session/open request');
+  });
+
+  await t.test('the recipient sees which session wrote, by its title', async () => {
+    sessions.applyState(from.manager_id, from.cli, from.session_id, { title: '빌드 "야간" 담당' });
+    const result = await send(sender, { session_id: to.session_id }, '제목을 확인해 줘.');
+    const { payload } = (await second.stream.waitFor('agent_session_request', p => p.payload?.turn_id === result.turn_id)).data;
+    assert.deepEqual(JSON.parse(/\nFrom: (.+)\n/.exec(payload.text)[1]), { ...from, title: '빌드 "야간" 담당' });
+    assert.ok(payload.text.includes(`send_session_message with ${JSON.stringify(from)} and content`), 'the reply address stays an address');
   });
 
   await t.test('replies use the exact source session and automatic chains terminate', async () => {
