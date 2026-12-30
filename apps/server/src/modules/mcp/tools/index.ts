@@ -66,6 +66,18 @@ function discoverToolModules(): DiscoveredModule[] {
   return modules;
 }
 
+let toolModules: DiscoveredModule[] | null = null;
+
+/**
+ * The tool modules, read once and kept. A deploy empties dist while the old
+ * server still answers, and a session that opens in that minute would
+ * otherwise start, and stay, without any AWB tool. McpController calls this
+ * when the server starts.
+ */
+export function loadToolModules(): DiscoveredModule[] {
+  return (toolModules ??= discoverToolModules());
+}
+
 function findRegisterFn(mod: Record<string, unknown>, base: string): RegisterFn | null {
   // Convention: exactly one export matching /^register[A-Z].*Tools$/.
   for (const [name, value] of Object.entries(mod)) {
@@ -90,7 +102,7 @@ export function registerAllTools(server: McpServer, ctx: ToolContext, profile: T
   // alone) is checked against the destructive-tool table before its own
   // handler runs. See shared/tool-authz-gate.ts for the rationale.
   const registerTool = server.tool;
-  for (const mod of discoverToolModules()) {
+  for (const mod of loadToolModules()) {
     if (profile === 'account-app' && ACCOUNT_APP_HIDDEN_DOMAINS.has(mod.domain)) continue;
     server.tool = registerTool;
     installToolAuthzGate(server, ctx.dataSource, mod.domain, profile);

@@ -6,9 +6,11 @@
 //   - every tool in EXPECTED_TOOLS is registered (drift-detection canary)
 //   - no tool in REMOVED_TOOLS is registered — the board-less model
 //     (docs/tickets.md → MCP) dropped them and they must not come back
+//   - a session that opens while a deploy has emptied dist gets the tools too
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { bootApp, exitAfterTests, step } from '../helpers/boot.mjs';
 import {
   createAccount,
@@ -168,6 +170,16 @@ test('MCP initialize + tools/list returns expected AWB tool surface', async (t) 
   const key = await createApiKey(app, getDataSourceToken, agent.id, {
     accountId: ws.id,
     label: 'inspector',
+  });
+
+  // A deploy rebuilds dist while the old server still answers, so the tools are read when the server starts: a session
+  // that opened in that minute would be without them for good, and nobody watches an automatic run.
+  step('Empty the folder of the tools under the running server, as a deploy does');
+  const fs = createRequire(import.meta.url)('node:fs');
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (path, ...rest) => {
+    if (/[\\/]mcp[\\/]tools$/.test(String(path))) throw Object.assign(new Error(`ENOENT: no such file or directory, scandir '${path}'`), { code: 'ENOENT' });
+    return readdir(path, ...rest);
   });
 
   step('MCP initialize with awb/schemaVersion:2');

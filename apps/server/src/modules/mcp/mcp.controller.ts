@@ -8,7 +8,7 @@ import { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { type ToolContext, type ToolProfile } from './tools';
+import { loadToolModules, type ToolContext, type ToolProfile } from './tools';
 import { OrchestrationRunnerService } from '../orchestration/orchestration-runner.service';
 import { OrchestrationMissionService } from '../orchestration/orchestration-mission.service';
 import { OrchestrationTeamService } from '../orchestration/orchestration-team.service';
@@ -239,6 +239,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     logService = this._logService;
+    loadToolModules();
 
     // Memory observability: expose the MCP session store's live size. Since
     // the leaking agentId→McpServer map and MCP execution-push path were
