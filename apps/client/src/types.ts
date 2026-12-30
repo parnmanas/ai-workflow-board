@@ -1348,6 +1348,10 @@ export interface Project {
   clone_policy: ClonePolicy | null;
   use_pr: boolean;
   completion_default: ProjectCompletion;
+  // Auto improvement and auto QA of this project (docs/auto-runs.md). Interval null = the account's.
+  auto_improve?: boolean;
+  auto_qa?: boolean;
+  auto_min_interval_hours?: number | null;
   instructions: string;
   // Applied to new tickets of this project that name no assignee.
   default_assignee: RuntimeSpecDraft | null;
@@ -1366,6 +1370,9 @@ export interface ProjectInput {
   clone_policy?: ClonePolicy | null;
   use_pr?: boolean;
   completion_default?: ProjectCompletion;
+  auto_improve?: boolean;
+  auto_qa?: boolean;
+  auto_min_interval_hours?: number | null;
   instructions?: string;
   default_assignee?: RuntimeSpecDraft | Record<string, any> | null;
 }

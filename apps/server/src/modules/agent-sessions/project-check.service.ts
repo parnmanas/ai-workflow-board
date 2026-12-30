@@ -75,6 +75,7 @@ export class ProjectCheckService {
         remote_requested: false,
         truncated: false,
         scope: null,
+        disks: [],
         repositories: [],
         skipped: [],
       };

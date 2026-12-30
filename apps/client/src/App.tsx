@@ -20,6 +20,7 @@ import { WorkspaceHomeRedirect } from './modes/WorkspaceContext';
 const TicketsPage = lazy(() => import('./components/tickets/TicketsPage'));
 // Projects — 저장소 + Host 별 메인 클론 폴더(repository Resource 를 대체).
 const ProjectsPage = lazy(() => import('./components/projects/ProjectsPage'));
+const AutoRunsPage = lazy(() => import('./auto-runs/AutoRunsPage'));
 const LibraryPage = lazy(() => import('./components/LibraryPage'));const AdminPage = lazy(() => import('./components/admin/AdminPage'));
 const ChatPage = lazy(() => import('./components/ChatPage'));
 const UsersPage = lazy(() => import('./components/UsersPage'));
@@ -252,6 +253,7 @@ function AppContent() {
             <Route path="boards/*" element={<LegacyBoardsRedirect />} />
             <Route path="board/settings" element={<LegacyBoardsRedirect />} />
             <Route path="projects" element={<ProjectsPage />} />
+            <Route path="auto-runs" element={<AutoRunsPage />} />
             <Route path="qa" element={<AccountManagementPage kind="qa" />} />
             <Route path="security" element={<AccountManagementPage kind="security" />} />
             <Route path="ontology-graph" element={<OntologyGraphPage />} />

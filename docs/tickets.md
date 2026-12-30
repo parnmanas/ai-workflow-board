@@ -82,6 +82,7 @@ id**, so stored references keep resolving).
 | `clone_policy` | JSON (`common/clone-policy.ts`), project ⊕ account default. |
 | `use_pr` | Land through a pull request instead of a direct fast-forward merge. |
 | `completion_default` | `'commit' \| 'push' \| 'deploy'`, default `commit`. How far work goes by default when an operator hands it to a native CLI session in this project's folder: commit locally without pushing, commit and push, or commit, push and deploy. The operator puts it into the prompt it sends. Writes accept only these three values (400 otherwise); a stored value outside them reads as `commit` (`common/project-completion.ts`). Ticket landing is not affected — that follows `use_pr`. |
+| `auto_improve`, `auto_qa`, `auto_min_interval_hours` | Auto improvement and auto QA, both off by default, and the least number of hours (1–8760) between two runs; `null` follows the account's value. See [auto-runs.md](auto-runs.md). |
 | `instructions` | Free text shown to every agent that works on the project (build/test commands, conventions). |
 | `default_assignee` | `RuntimeSpec \| null`. Applied to new tickets of this project that neither name an assignee nor inherit one from the current MCP ticket session (UI, MCP, QA/Security failure tickets, CI-red tickets, outreach). |
 | `host_folders` | `[{ host_id, path }]` — the **main clone folder** of this project on each Runtime Host. |
@@ -154,10 +155,10 @@ created_at, updated_at, parent_id`) + `comments` (projection
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | GET | `/projects` | | `Project[]` across accessible accounts (with `host_folders`) |
-| POST | `/projects` | `{ name, repo_url, description?, default_branch?, credential_id?, clone_policy?, use_pr?, completion_default?, instructions?, default_assignee? }` | Project |
+| POST | `/projects` | `{ name, repo_url, description?, default_branch?, credential_id?, clone_policy?, use_pr?, completion_default?, instructions?, default_assignee?, auto_improve?, auto_qa?, auto_min_interval_hours? }` | Project |
 | GET | `/projects/:id` | | Project |
 | PATCH | `/projects/:id` | same fields as POST | Project |
-| DELETE | `/projects/:id` | | `{ ok }` (409 `project_in_use` with counts unless `?force=1`) |
+| DELETE | `/projects/:id` | | `{ ok }` (409 `project_in_use` with counts unless `?force=1`; 409 `auto_run_active` while an [auto run](auto-runs.md) works in it, `force` or not) |
 | PUT | `/projects/:id/host-folders/:hostId` | `{ path }` | Project |
 | DELETE | `/projects/:id/host-folders/:hostId` | | Project |
 | GET | `/projects/:id/branches` | | `{ branches, default_branch }` |

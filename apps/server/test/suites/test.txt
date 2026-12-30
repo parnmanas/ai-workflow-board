@@ -41,6 +41,12 @@ test/agent-templates.test.mjs
 test/api-key-usage.test.mjs
 test/archive-exclusion-guard.test.mjs
 test/attachment-truncation-guard.test.mjs
+test/auto-run-reports.test.mjs
+test/auto-run-rules.test.mjs
+test/auto-runs-ends.test.mjs
+test/auto-runs-mcp.test.mjs
+test/auto-runs-restart.test.mjs
+test/auto-runs.test.mjs
 test/automation-schedule-action-dispatch.test.mjs
 test/automation-schedule-behavior.test.mjs
 test/automation-schedule-scope.test.mjs

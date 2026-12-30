@@ -13,9 +13,22 @@ import { z } from 'zod';
 import { ok, err } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import { callerCanAccessAccount } from '../shared/authz';
+import type { Project } from '../../../entities/Project';
 import { ProjectInputError } from '../../projects/projects.service';
 import { PROJECT_COMPLETION_VALUES } from '../../../common/project-completion';
+import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS } from '../../../common/auto-run-options';
+import { AgentSessionError } from '../../agent-sessions/agent-sessions.service';
+import { AutoRunError } from '../../auto-runs/auto-run-error';
 import type { ToolContext } from './context';
+
+const AUTO_OPTIONS = ['auto_improve', 'auto_qa', 'auto_min_interval_hours'] as const;
+
+/** Who may change the auto-run options is decided with live session state, which only the integrated server has. */
+async function guardAutoOptions(ctx: ToolContext, caller: ReturnType<typeof getCallerAgent>, accountId: string, args: Record<string, unknown>, existing: Project | null): Promise<void> {
+  if (!AUTO_OPTIONS.some((key) => args[key] !== undefined)) return;
+  if (!ctx.autoRunsService) throw new AutoRunError(409, 'unavailable', 'The auto-run options need the NestJS-integrated AWB server.');
+  await ctx.autoRunsService.guardProjectOptions(caller, accountId, args, existing);
+}
 
 export function registerProjectTools(server: McpServer, ctx: ToolContext): void {
   const { dataSource, projectsService } = ctx;
@@ -36,7 +49,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
   server.tool(
     'get_project',
     'Get one project: repository url, default branch, use_pr, completion_default (how far work handed to a session goes: commit, push or deploy), ' +
-    'instructions, default assignee and `host_folders` — the main clone folder on each Runtime Host. ' +
+    'instructions, default assignee, the auto-run options (auto_improve, auto_qa, auto_min_interval_hours; state in get_auto_runs) and `host_folders` — the main clone folder on each Runtime Host. ' +
     'When you work on this project on a host that has a folder, that folder is the project\'s canonical checkout there.',
     { project_id: z.string().describe('Project ID') },
     async ({ project_id }, extra: { sessionId?: string }) => {
@@ -52,7 +65,9 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
   server.tool(
     'save_project',
     'Create (omit project_id) or update a project. `host_folders` sets the main clone folder per Runtime Host ' +
-    '(absolute path on that host; an empty path removes the entry). Requires access to the project\'s account.',
+    '(absolute path on that host; an empty path removes the entry). Requires access to the project\'s account. ' +
+    'auto_improve and auto_qa let the agents designated with save_auto_agent work on the project by themselves (docs: get_auto_runs). ' +
+    'A registered operator may turn them on or change the interval only in a turn the user started; an auto run may not change them.',
     {
       project_id: z.string().optional().describe('Omit to create'),
       account_id: z.string().optional().describe('Account for a new project (defaults to the caller\'s account)'),
@@ -69,6 +84,10 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
       ),
       instructions: z.string().optional().describe('Shown to every agent working on the project (build/test commands, conventions)'),
       default_assignee: z.record(z.string(), z.any()).nullable().optional().describe('RuntimeSpec applied to new tickets of this project that name no assignee'),
+      auto_improve: z.boolean().optional().describe('Auto improvement: AWB regularly opens a session that finds and makes an improvement'),
+      auto_qa: z.boolean().optional().describe('Auto QA: AWB regularly opens a session that tests the project and fixes defects'),
+      auto_min_interval_hours: z.number().int().min(AUTO_INTERVAL_MIN_HOURS).max(AUTO_INTERVAL_MAX_HOURS).nullable().optional()
+        .describe('Minimum hours since the last commit and the last auto run; null = the account setting (72)'),
       host_folders: z.array(z.object({ host_id: z.string(), path: z.string() })).optional(),
     },
     async (args, extra: { sessionId?: string }) => {
@@ -81,11 +100,13 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
           if (!existing) return err('Project not found');
           accountId = existing.account_id;
           if (!(await callerCanAccessAccount(dataSource, caller, accountId))) return err('Project not found');
+          await guardAutoOptions(ctx, caller, accountId, args, existing);
           projectId = (await projectsService.update(args.project_id, accountId, args)).id;
         } else {
           accountId = args.account_id || caller?.accountId || '';
           if (!accountId) return err('account_id is required');
           if (!(await callerCanAccessAccount(dataSource, caller, accountId))) return err('Unauthorized: caller does not belong to this account');
+          await guardAutoOptions(ctx, caller, accountId, args, null);
           projectId = (await projectsService.create(accountId, args)).id;
         }
         for (const folder of args.host_folders || []) {
@@ -95,7 +116,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
         const project = await projectsService.get(projectId);
         return ok(project ? await projectsService.view(project) : null);
       } catch (e: any) {
-        if (e instanceof ProjectInputError) return err(e.message);
+        if (e instanceof ProjectInputError || e instanceof AutoRunError || e instanceof AgentSessionError) return err(e.message, { code: e.code });
         throw e;
       }
     },

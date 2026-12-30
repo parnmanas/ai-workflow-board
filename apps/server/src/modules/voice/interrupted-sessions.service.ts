@@ -1,9 +1,10 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, IsNull, Not } from 'typeorm';
 import { cliDescriptor } from '../../common/cli-catalog';
 import { AgentSessionExecution } from '../../entities/AgentSessionExecution';
 import { AgentSessionPromptProposal } from '../../entities/AgentSessionPromptProposal';
+import { AutoRun } from '../../entities/AutoRun';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { activityEvents } from '../../services/activity.service';
 import { LogService } from '../../services/log.service';
@@ -119,6 +120,8 @@ export class InterruptedSessionsService implements OnModuleInit, OnModuleDestroy
         this.logService.warn('Voice', `interrupted session ${e.manager_id.slice(0, 8)}/${s.cli}/${s.session_id.slice(0, 8)} has no AWB execution — not reported`);
         continue;
       }
+      // 자동 실행의 세션은 AutoRunRunnerService 가 스스로 이어서 시킨다(docs/auto-runs.md).
+      if (await this.dataSource.getRepository(AutoRun).exists({ where: { manager_id: e.manager_id, cli: s.cli, session_id: s.session_id, project_lock: Not(IsNull()) } })) continue;
       const task = await this.openTask(e.manager_id, s.cli, s.session_id);
       // 맡긴 operator 가 이 호스트에 있으면 그에게 "네가 시킨 작업" 으로 보고한다. 다른 호스트에 있으면 보고는 평소처럼 이
       // 호스트의 operator 에게 가고(2026-10-22 사용자 결정), 맡긴 쪽은 이어진 턴의 결과를 받는다.

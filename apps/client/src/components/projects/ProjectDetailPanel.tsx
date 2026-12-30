@@ -11,15 +11,19 @@ import ProjectHostFolders from './ProjectHostFolders';
 import ProjectRepoTabs, { type ProjectRepoTab } from './ProjectRepoTabs';
 import AppsPage from '../../play/AppsPage';
 import ProjectInventoryTab from '../../inventory/ProjectInventoryTab';
+import ProjectAutoTab from '../../auto-runs/ProjectAutoTab';
+import { useAuth } from '../../contexts/AuthContext';
 
 // 우측 detail 패널 — 선택된 프로젝트(또는 새 프로젝트 초안)를 탭으로 보여준다.
 // 호출 측(ProjectsPage)이 project id 를 key 로 넘겨 선택이 바뀌면 remount 되므로
 // 폼 초안·브랜치 조회 같은 in-flight 상태가 다른 프로젝트로 새지 않는다.
 
-type DetailTab = 'settings' | 'folders' | ProjectRepoTab | 'inventory' | 'play';
+type DetailTab = 'settings' | 'auto' | 'folders' | ProjectRepoTab | 'inventory' | 'play';
 
-const TABS: Array<{ key: DetailTab; label: string; needsSaved: boolean }> = [
+const TABS: Array<{ key: DetailTab; label: string; needsSaved: boolean; permission?: string }> = [
   { key: 'settings', get label() { return translate('설정'); }, needsSaved: false },
+  // 에이전트가 이 프로젝트를 스스로 개선하고 QA 한다(docs/auto-runs.md).
+  { key: 'auto', get label() { return translate('Auto runs'); }, needsSaved: true, permission: 'agent_sessions.use' },
   { key: 'folders', get label() { return translate('Host 폴더'); }, needsSaved: true },
   { key: 'branches', get label() { return translate('Branches'); }, needsSaved: true },
   { key: 'history', get label() { return translate('History'); }, needsSaved: true },
@@ -57,7 +61,9 @@ export default function ProjectDetailPanel({
   showToast,
 }: ProjectDetailPanelProps) {
   useLocale();
-  const [tab, setTab] = usePageTab<DetailTab>(project ? TABS.map(item => item.key) : ['settings'], 'settings');
+  const { hasPermission } = useAuth();
+  const tabs = TABS.filter((item) => (project || !item.needsSaved) && (!item.permission || hasPermission(item.permission)));
+  const [tab, setTab] = usePageTab<DetailTab>(tabs.map((item) => item.key), 'settings');
   const folderCount = (project?.host_folders || []).filter((f) => (f.path || '').trim()).length;
 
   return (
@@ -86,7 +92,7 @@ export default function ProjectDetailPanel({
           )}
           {project && (
             <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 4 }}>
-              {translate('수정')} {relativeTime(project.updated_at || project.created_at)}
+              {translate('Updated {0}', { 0: relativeTime(project.updated_at || project.created_at) })}
             </div>
           )}
         </div>
@@ -97,7 +103,7 @@ export default function ProjectDetailPanel({
       </div>
 
       <div role="tablist" style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${tokens.colors.border}`, marginBottom: 14, flexWrap: 'wrap' }}>
-        {TABS.filter((t) => project || !t.needsSaved).map((t) => {
+        {tabs.map((t) => {
           const active = tab === t.key;
           return (
             <button
@@ -140,6 +146,7 @@ export default function ProjectDetailPanel({
         <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 12 }}>
           {translate('Host 폴더와 브랜치/히스토리/파일 탭은 프로젝트를 만든 뒤 쓸 수 있습니다.')}</div>
       )}
+      {project && tab === 'auto' && <ProjectAutoTab project={project} onSaved={(saved) => onSaved(saved, false)} />}
       {project && tab === 'folders' && (
         <ProjectHostFolders
           project={project}

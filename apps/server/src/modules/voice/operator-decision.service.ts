@@ -113,6 +113,22 @@ export class OperatorDecisionService {
     return turnId;
   }
 
+  /**
+   * 호출자가 operator 세션이면 지금 턴이 그 계정의 사용자가 시작한 것이어야 한다 — 보고 턴에는 다른 세션이 쓴 글(믿을 수 없는 입력)이
+   * 실려 온다. operator 가 아닌 세션과 앱은 그대로 지나간다. `refusal` 은 사용자 턴에서만 할 수 있는 일을 알리는 문장이다.
+   */
+  async requireUserTurnIfOperator(caller: DecisionCaller | undefined, userId: string, refusal: string): Promise<void> {
+    if (!caller?.agentSessionId) return;
+    try {
+      const operator = await this.operatorFor(caller);
+      this.requireUserTurn(operator);
+      if (this.userOf(operator) !== userId) throw new OperatorDecisionError('session_driver_mismatch', refusal);
+    } catch (error) {
+      if (!(error instanceof OperatorDecisionError)) throw error;
+      if (error.code !== 'not_an_operator') throw new OperatorDecisionError(error.code, refusal);
+    }
+  }
+
   private sessionView(live: { manager_id: string; manager_name?: string; cli: string; session_id: string; title?: string; cwd?: string }, requests: PendingSessionInteraction[]): PendingSessionView {
     return {
       manager_id: live.manager_id,

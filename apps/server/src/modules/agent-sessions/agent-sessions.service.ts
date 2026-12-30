@@ -772,6 +772,11 @@ export class AgentSessionsService implements OnModuleDestroy {
     if (changed) await flushSqljs(this.dataSource, true);
   }
 
+  /** 남은 일을 찾는 세션 점검에서 뺀다 — AWB 가 스스로 끝까지 살피는 세션. 사용자가 그 세션에 직접 쓰면 다시 들어온다. */
+  leaveOutOfSessionChecks(accountId: string, managerId: string, cli: string, sessionId: string): Promise<void> {
+    return this.setSessionCheckPaused(accountId, managerId, cli, sessionId, true);
+  }
+
   private async pinExecution(managerId: string, cli: string, sessionId: string, execution: {
     account_id: string; credential_id: string | null; credential_override: boolean; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null;
   }): Promise<void> {
@@ -946,6 +951,11 @@ export class AgentSessionsService implements OnModuleDestroy {
 
   private launchOptions(managerId: string, cli: string): AgentSessionConfigOption[] {
     return this.managerRecords().find((r) => r.agent_id === managerId)?.session_launch_options?.[cli] ?? [];
+  }
+
+  /** 이 호스트가 새 세션을 그 권한 모드로 열 수 있나 — 모드를 고를 수 없는 예전 매니저면 false. */
+  offersPermissionMode(managerId: string, cli: string, mode: string): boolean {
+    return this.launchOptions(managerId, cli).some((o) => o.config_id === '__permission_mode' && o.options.some((v) => v.value === mode));
   }
 
   private executionRevision(execution: { credential_id: string | null; credential_override: boolean; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null }): string {
@@ -2244,6 +2254,25 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   /**
+   * 앞으로 열 세션의 모델 · effort 를 지금 확인해 선택지의 값으로 바꾼다 — 사람이 없을 때 여는 세션이 그제야 거절되지 않게.
+   * 선택지를 아직 모르는 호스트 · CLI 면 적은 그대로 둔다(세션을 열 때 확인된다).
+   */
+  async newSessionSettings(accountId: string, managerId: string, cli: string, input: { model?: string | null; effort?: string | null }): Promise<{ model: string; effort: string }> {
+    const settings = { model: input.model?.trim() ?? '', effort: input.effort?.trim() ?? '' };
+    if (!settings.model && !settings.effort) return settings;
+    const { known_config_options: options } = await this.getCliSettings(accountId, managerId, cli);
+    const offered = (choices: AgentSessionConfigOption[], setting: 'model' | 'effort') =>
+      choices.some((o) => o.category === SESSION_SETTING_CATEGORY[setting] && o.type === 'select');
+    if (settings.model && offered(options, 'model')) settings.model = resolveSessionSetting(options, 'model', settings.model).value;
+    if (settings.effort) {
+      const forModel = await this.effortChoicesForSession(accountId, managerId, cli, '', options, settings.model || null, false);
+      const choices = forModel ? [forModel.option] : options;
+      if (offered(choices, 'effort')) settings.effort = resolveSessionSetting(choices, 'effort', settings.effort).value;
+    }
+    return settings;
+  }
+
+  /**
    * 이 세션이 effort 를 바꿀 때의 선택지 — 세션이 그때 쓰는 모델의 것이다(모델마다 다르다). 같은 요청이 모델을 바꿨으면 그
    * 모델, 살아 있는 세션이면 null(그 세션의 선택지가 정확하다), 아니면 이 세션이 고정해 둔 모델 → 새 세션 기본 모델.
    * 목록은 effort 피커와 같은 출처(HostModelsService.effortsFor)다. 그 출처가 그 모델을 모르면 null — 예전처럼 세션·저장된
@@ -2598,6 +2627,17 @@ export class AgentSessionsService implements OnModuleDestroy {
     for (const state of this.live.values()) {
       if (state.manager_id !== managerId || !WORKING_STATUSES.has(state.status)) continue;
       out.push({ cli: state.cli, session_id: state.session_id, cwd: state.cwd, title: state.title, status: state.status });
+    }
+    return out;
+  }
+
+  /** 턴 중인 세션에, 턴은 끝났지만 사용자의 답을 기다리는 질문이 남은 세션을 더한 것 — 아직 끝나지 않은 일이다. */
+  sessionsInUse(managerId: string): Array<{ cli: string; session_id: string; cwd: string; title: string }> {
+    const out: Array<{ cli: string; session_id: string; cwd: string; title: string }> = this.workingSessions(managerId);
+    for (const [key, requests] of this.awaiting) {
+      const state = this.live.get(key);
+      if (!requests.size || state?.manager_id !== managerId || WORKING_STATUSES.has(state.status)) continue;
+      out.push({ cli: state.cli, session_id: state.session_id, cwd: state.cwd, title: state.title });
     }
     return out;
   }

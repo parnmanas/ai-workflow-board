@@ -2,13 +2,14 @@
 
 Project check 는 Runtime Host 의 프로젝트 저장소에 **끝나지 않은 채 남은 git 상태**를 찾는다. 세션에 맡긴 작업이 끝난 뒤에도 커밋만 하고 푸시하지 않았거나, stash·worktree 가 남았거나, 여러 호스트의 clone 이 뒤처진 것을 사람이 저장소마다 열어 보지 않고 알기 위한 기능이다.
 
-세 곳에서 같은 검사를 쓴다.
+네 곳에서 같은 검사를 쓴다.
 
 | 쓰는 곳 | 방법 |
 | --- | --- |
 | 호스트에서 직접 | `awb-agent-manager project-check` |
 | operator · MCP 클라이언트 | MCP 도구 `check_host_projects` |
 | 정기 보고 | operator 설정의 **프로젝트 점검 전담** |
+| 자동 개선 · 자동 QA | 켜진 프로젝트를 시작하기 전에 AWB 가 모든 호스트에 묻는다([auto-runs.md](auto-runs.md)). 원격에는 묻지 않는다 |
 
 ## 검사 대상
 
@@ -36,8 +37,11 @@ Project check 는 Runtime Host 의 프로젝트 저장소에 **끝나지 않은 
 | detached HEAD | 주 worktree 가 브랜치에 붙어 있지 않음. 어느 브랜치·원격·태그에도 없는 커밋 수 |
 | 진행 중인 작업 | merge · rebase · cherry-pick · revert · bisect · am |
 | LFS | 푸시 안 된 커밋이 건드린 LFS 추적 파일 수 |
+| 마지막 커밋 시각 | `last_commit_at` — 체크아웃된 커밋(주 worktree 와 다른 worktree)과 푸시 안 된 로컬 브랜치의 끝. 푸시했는지와 상관없다 |
 
 결과의 `leftovers` 가 저장소에 남은 것을 코드로 요약한다: `uncommitted` · `untracked` · `unpushed` · `behind` · `stash` · `worktree` · `detached` · `operation` · `branch` · `unreadable`.
+
+저장소와 따로, 답에는 `disks` 가 있다: 등록된 프로젝트 폴더와 홈 폴더가 있는 디스크마다 폴더 하나(`path`), 그 디스크에 있는 프로젝트 폴더(`folders`), 홈 폴더가 있는지(`home`), 이 사용자가 쓸 수 있는 빈 공간과 전체 크기다. 자동 실행이 공간이 모자란 호스트에서 시작하지 않는 데 쓴다. `disks` 와 체크아웃된 커밋의 `last_commit_at` 은 예전 매니저의 답에는 없다.
 
 판단 기준 몇 가지:
 

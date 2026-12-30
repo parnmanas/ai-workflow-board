@@ -121,6 +121,15 @@ const EXPECTED_TOOLS = [
   'get_report',
   'submit_report',
   'fail_report',
+  // Auto improvement and auto QA (docs/auto-runs.md).
+  'get_auto_runs',
+  'list_auto_runs',
+  'save_auto_agent',
+  'delete_auto_agent',
+  'set_auto_runs',
+  'run_project_auto_now',
+  'stop_auto_run',
+  'finish_auto_run',
 ];
 
 // Removed with boards (docs/tickets.md → MCP "Removed"): board / column /

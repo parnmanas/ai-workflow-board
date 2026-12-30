@@ -7,7 +7,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | 순서 | 작업 공간 | 홈 | 하는 일 | 전환기 표시 조건 |
 | --- | --- | --- | --- | --- |
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과. 주기 레포트([reports.md](reports.md)) | 모든 사용자 |
-| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석, 호스트 관리(관리자) | 모든 사용자 |
+| 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 자동 실행, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석, 호스트 관리(관리자) | 모든 사용자 |
 | 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
@@ -42,6 +42,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/dev` | (신규) | 개발 홈 | 로그인 | 신규 |
 | `/dev/hosts` (`?tab=cleanup`·`templates`) | Runtime Host 관리 — `/hosts` 와 같은 화면(`HostsPage`) | 개발 소유, “호스트” | `admin.access` | 신규. 개발 메뉴에서 여는 주소 |
 | `/projects` (`?project=<id>`, `?project=__new__`, `&tab=`) | 프로젝트 | 개발 소유 | 프로젝트 API 소유권 | 변경 없음 |
+| `/auto-runs` | 자동 실행 — 자동 개선·자동 QA 를 맡는 에이전트, 켜진 프로젝트의 상태, 지난 실행([auto-runs.md](auto-runs.md)) | 개발 소유 | `agent_sessions.use` | 신규 |
 | `/tickets` (`?ticket=`, `?comment=`, 필터) | 티켓 | 개발 소유 | 티켓 권한 | 변경 없음 |
 | `/sessions`, `/sessions/:managerId`, `/sessions/:managerId/:cli/:sessionId` | 세션·호스트별 세션 | 개발 소유 | `agent_sessions.use` | 변경 없음 |
 | `/sessions/:managerId/:cli/:sessionId/web-preview` | Web Preview | 개발 소유 | 세션 권한 | 변경 없음 |

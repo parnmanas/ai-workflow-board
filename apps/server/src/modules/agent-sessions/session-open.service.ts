@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
 import { OperatorDecisionError, OperatorDecisionService } from '../voice/operator-decision.service';
-import { AgentSessionError, AgentSessionsService } from './agent-sessions.service';
+import { AgentSessionError, AgentSessionsService, type AgentSessionCredentialRef } from './agent-sessions.service';
 import { resolveSessionCaller } from './session-caller';
 
 export interface SessionOpenInput {
@@ -26,6 +26,19 @@ export interface SessionSettingsInput {
   model?: string;
   effort?: string;
   credential?: string;
+}
+
+/** A login the caller named by credential ID or by its exact name. */
+export function chooseCredential(choices: readonly AgentSessionCredentialRef[], raw: string): AgentSessionCredentialRef {
+  const wanted = raw.trim();
+  const id = choices.find(c => c.id === wanted.toLowerCase());
+  if (id) return id;
+  const matches = choices.filter(c => c.name === wanted);
+  if (matches.length === 1) return matches[0];
+  const reason = matches.length ? 'That name is ambiguous. Use a credential ID.' : 'No available credential matches this CLI and account.';
+  const suggestions = (matches.length ? matches : choices).map(c => c.name + ' (' + c.id + ')');
+  throw new AgentSessionError(400, matches.length ? 'credential_ambiguous' : 'credential_invalid',
+    reason + (suggestions.length ? ' Available choices include ' + suggestions.join(', ') + '.' : ''));
 }
 
 /** MCP opens use the same owner, launch settings and native RPC as the web UI. */
@@ -54,28 +67,13 @@ export class SessionOpenService {
   private async login(caller: McpAgentContext | undefined, accountId: string, userId: string, cli: string, raw?: string) {
     if (raw === undefined) return null;
     // An operator may receive untrusted text in a report, even in unattended mode.
-    if (caller?.agentSessionId) {
-      try {
-        const operator = await this.decisions.operatorFor(caller);
-        this.decisions.requireUserTurn(operator);
-        if (this.decisions.userOf(operator) !== userId) throw new AgentSessionError(403, 'session_driver_mismatch');
-      } catch (error) {
-        if (!(error instanceof OperatorDecisionError)) throw error;
-        if (error.code !== 'not_an_operator') {
-          throw new AgentSessionError(403, error.code, 'An operator can select a session login only in a turn started by the user.');
-        }
-      }
+    try {
+      await this.decisions.requireUserTurnIfOperator(caller, userId, 'An operator can select a session login only in a turn started by the user.');
+    } catch (error) {
+      if (error instanceof OperatorDecisionError) throw new AgentSessionError(403, error.code, error.message);
+      throw error;
     }
-    const choices = await this.sessions.sessionCredentialChoices(accountId, cli);
-    const wanted = raw.trim();
-    const id = choices.find(c => c.id === wanted.toLowerCase());
-    if (id) return id;
-    const matches = choices.filter(c => c.name === wanted);
-    if (matches.length === 1) return matches[0];
-    const reason = matches.length ? 'That name is ambiguous. Use a credential ID.' : 'No available credential matches this CLI and account.';
-    const suggestions = (matches.length ? matches : choices).map(c => c.name + ' (' + c.id + ')');
-    throw new AgentSessionError(400, matches.length ? 'credential_ambiguous' : 'credential_invalid',
-      reason + (suggestions.length ? ' Available choices include ' + suggestions.join(', ') + '.' : ''));
+    return chooseCredential(await this.sessions.sessionCredentialChoices(accountId, cli), raw);
   }
 
   async open(caller: McpAgentContext | undefined, input: SessionOpenInput) {

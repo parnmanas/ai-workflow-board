@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { activityEvents } from '../../services/activity.service';
 import { LogService } from '../../services/log.service';
 import { cliDescriptor } from '../../common/cli-catalog';
+import { AUTO_RUN_TURN_PREFIX } from '../../common/types/agent-sessions';
 import type { VoiceAnnouncementPayload, VoiceAnnouncementTarget } from '../../common/types/stream-events';
 import {
   announcementLanguage,
@@ -18,10 +19,12 @@ import { VoiceError, VoiceService } from './voice.service';
 import { cachedOperators, type OperatorEntry } from './operator-config';
 import {
   elicitationDetail,
+  isDigestReport,
   isUrgentReport,
   routeOperators,
   permissionDetail,
   questionFields,
+  type DigestReportKind,
   type ReportedDecision,
   type ReportedDelegation,
   type ReportedRequest,
@@ -74,7 +77,7 @@ interface StoredAnnouncement extends VoiceAnnouncementPayload {
 
 const sessionKey = (managerId: string, cli: string, sessionId: string) => `${managerId}\u0000${cli}\u0000${sessionId}`;
 
-const DIRECT_KIND: Record<Exclude<SessionReportKind, 'project_check'>, Extract<AnnouncementKind, `session_${string}`>> = {
+const DIRECT_KIND: Record<Exclude<SessionReportKind, DigestReportKind>, Extract<AnnouncementKind, `session_${string}`>> = {
   finished: 'session_turn_finished',
   failed: 'session_turn_failed',
   needs_permission: 'session_needs_input',
@@ -228,6 +231,8 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
       if (!this.#turnStartedAt.has(key)) this.#turnStartedAt.set(key, now);
       return;
     }
+    // 자동 실행의 턴은 AutoRunRunnerService 가 끝까지 살피고, 알릴 것은 따로 묶어 알린다(docs/auto-runs.md "알림").
+    if (this.isAutoRunTurn(key, e)) return this.forget(key, reason);
     const operator = findOperator(await cachedOperators(this.dataSource), session);
     const viewing = () => !!userId && this.presence.isViewing(userId, session.manager_id, session.cli, session.session_id);
 
@@ -300,12 +305,7 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
         return;
       }
     } else if (reason === 'closed' || reason === 'process_exit' || reason === 'host_offline') {
-      this.#turnStartedAt.delete(key);
-      this.#turnIds.delete(key);
-      this.#lastNeedsInputAt.delete(key);
-      this.#pendingRequest.delete(key);
-      this.#requests.delete(key);
-      this.#decisions.delete(key);
+      this.forget(key, reason);
     }
 
     if (operator) {
@@ -346,6 +346,25 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     // 등록된 operator 가 없다 — 템플릿 문장으로 직접 알린다(보고 있는 것·짧은 턴은 말하지 않는다).
     if (report.viewed || (kind === 'finished' && durationMs !== null && durationMs < MIN_ANNOUNCED_TURN_MS)) return;
     await this.announceReportsDirectly([report]);
+  }
+
+  /** 지금 소식이 자동 실행이 보낸 턴의 것인가 — 사용자가 그 세션에 직접 쓴 턴은 평소처럼 알린다. */
+  private isAutoRunTurn(key: string, e: any): boolean {
+    const turnId = this.#finishedTurn.get(key)?.turnId ?? this.#turnIds.get(key) ?? e?.turn_id;
+    return typeof turnId === 'string' && turnId.startsWith(AUTO_RUN_TURN_PREFIX);
+  }
+
+  /** 끝난 턴이나 닫힌 세션에 대해 들고 있던 것을 지운다. */
+  private forget(key: string, reason: string): void {
+    const ended = reason === 'turn_finished' || reason === 'turn_failed';
+    if (!ended && reason !== 'closed' && reason !== 'process_exit' && reason !== 'host_offline') return;
+    if (ended) this.#finishedTurn.delete(key);
+    else this.#lastNeedsInputAt.delete(key);
+    this.#turnStartedAt.delete(key);
+    this.#turnIds.delete(key);
+    this.#pendingRequest.delete(key);
+    this.#requests.delete(key);
+    this.#decisions.delete(key);
   }
 
   /**
@@ -410,9 +429,9 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     const lang = announcementLanguage((await loadVoiceConfig(this.dataSource)).stt.languages);
     for (const report of reports) {
       const s = report.session;
-      if (report.kind === 'project_check') {
-        // 세션 템플릿에 맞지 않는다 — 점검이 만든 한 줄 요약을 그대로 알리고, 누르면 점검 전담 operator 의 세션으로 간다.
-        if (report.headline) this.announce([report.user_id], 'project_check', report.headline, { type: 'session', manager_id: s.manager_id, cli: s.cli, session_id: s.session_id });
+      if (isDigestReport(report.kind)) {
+        // 세션 템플릿에 맞지 않는다 — 점검이나 자동 실행이 만든 한 줄 요약을 그대로 알리고, 누르면 보고에 적힌 세션으로 간다.
+        if (report.headline) this.announce([report.user_id], report.kind, report.headline, { type: 'session', manager_id: s.manager_id, cli: s.cli, session_id: s.session_id });
         continue;
       }
       const kind = DIRECT_KIND[report.kind];

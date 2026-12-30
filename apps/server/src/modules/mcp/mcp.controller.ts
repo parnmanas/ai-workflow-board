@@ -31,6 +31,7 @@ import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
 import { SkillsService } from '../skills/skills.service';
 import { MemoryService } from '../memory/memory.service';
 import { MemorySyncService } from '../memory/memory-sync.service';
+import { AutoRunsService } from '../auto-runs/auto-runs.service';
 import { ActionsService } from '../actions/actions.service';
 import { QaService } from '../qa/qa.service';
 import { QaRunService } from '../qa/qa-run.service';
@@ -232,6 +233,8 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
     // 실행 승인(docs/orchestration.md) — 신뢰된 오케스트레이터가 멤버의 도구 사용 요청에 답한다.
     private readonly orchestrationApprovalService: OrchestrationApprovalService,
     private readonly voicePhoneService: VoicePhoneService,
+    // 자동 개선 · 자동 QA(docs/auto-runs.md) — auto-run-tools.ts, project-tools.ts.
+    private readonly autoRunsService: AutoRunsService,
   ) {}
 
   onModuleInit() {
@@ -361,6 +364,7 @@ export class McpController implements OnModuleInit, OnModuleDestroy {
       marketingAgentService: this.marketingAgentService,
       marketingCycleService: this.marketingCycleService,
       reportService: this.reportService,
+      autoRunsService: this.autoRunsService,
     };
   }
 

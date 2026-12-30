@@ -29,6 +29,12 @@ export type AgentSessionStatus = (typeof AGENT_SESSION_STATUSES)[number];
 /** Server-issued automatic checks remain distinguishable after a server restart. */
 export const HOST_CHECK_TURN_PREFIX = 'awb-host-check-';
 
+/**
+ * 자동 개선 · 자동 QA(docs/auto-runs.md)가 연 턴. 결과는 실행 기록에 남고, 밤에도 도는 일이라 작업 보고나 알림음으로 하나씩
+ * 나가지 않는다. 접두어라 서버가 다시 떠도 알아본다.
+ */
+export const AUTO_RUN_TURN_PREFIX = 'awb-auto-run-';
+
 /** 사용자 결정을 기다리는 상태 — 카드(permission / elicitation)에 답해야 턴이 이어진다. */
 export const AGENT_SESSION_WAITING_STATUSES: ReadonlySet<string> = new Set(['awaiting_permission', 'awaiting_input']);
 

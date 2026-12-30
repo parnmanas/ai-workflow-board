@@ -59,7 +59,7 @@ const host = (id, name, repositories, working = [], over = {}) => ({
 });
 const offline = (id, name, status = 'offline') => ({
   manager_id: id, host: name, status, error: 'not connected', agent_manager_version: null, last_seen_at: null, checked_at: null,
-  duration_ms: null, git_version: null, remote_requested: false, truncated: false, scope: null, repositories: [], skipped: [],
+  duration_ms: null, git_version: null, remote_requested: false, truncated: false, scope: null, disks: [], repositories: [], skipped: [],
 });
 
 test('a manager result is reshaped: control characters, lengths and unknown codes do not pass through', () => {
@@ -87,6 +87,22 @@ test('a manager result is reshaped: control characters, lengths and unknown code
   assert.deepEqual(result.skipped, [{ path: '/missing', project: 'Gone', reason: 'missing' }]);
   assert.deepEqual(normalizeHostResult(null).repositories, [], 'an empty answer is an empty result, not a crash');
   assert.equal(hasUnfinishedWork(['behind']), false, 'a clone that only needs a pull is not unfinished work');
+});
+
+test('commit times and free disk space pass through; a manager that does not send them is not guessed for', () => {
+  const at = '2026-12-13T08:00:00.000Z';
+  const result = normalizeHostResult(rawResult([rawRepo('/repo', { main: tree({ last_commit_at: at }) }), rawRepo('/old')], {
+    disks: [
+      { path: '/home/me', home: true, folders: ['/repo', 7], free_bytes: 30 * 1024 ** 3 + 5, total_bytes: 2 * 1024 ** 4 },
+      { path: '/broken', free_bytes: 'x', total_bytes: 1 }, 'garbage',
+    ],
+  }));
+  assert.deepEqual(result.repositories.map((repo) => repo.main.last_commit_at), [at, null]);
+  assert.deepEqual(result.disks, [{ path: '/home/me', home: true, folders: ['/repo'], free_bytes: 30 * 1024 ** 3 + 5, total_bytes: 2 * 1024 ** 4 }]);
+  assert.deepEqual(normalizeHostResult(rawResult([])).disks, [], 'unknown, not full or empty');
+
+  const view = accountCheckView({ checked_at: 'now', hosts: [{ ...host('m', 'Host', []), disks: result.disks }] }).hosts[0];
+  assert.deepEqual(view.disks, [{ path: '/home/me', home: true, free_gb: 30, total_gb: 2048 }]);
 });
 
 test('a repository is in use when a session mid-turn works in it, in a subfolder, or in one of its worktrees', () => {

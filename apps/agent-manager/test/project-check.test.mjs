@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BRANCH_REF_FORMAT,
+  diskSpace,
   formatProjectCheck,
   hasUnfinishedWork,
   hostPath,
@@ -375,6 +376,27 @@ test('a detached HEAD in the main worktree is reported, with commits that are on
   assert.ok(repo.leftovers.includes('unpushed'));
 });
 
+test('each checked-out commit says when it was made: pushed or not, on a branch or detached, in a worktree', async () => {
+  const { root, clone } = await makeClone();
+  const at = (date) => ({ ...GIT_ENV, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: date });
+  const commitAt = (cwd, date) => execFileSync('git', ['-C', cwd, 'commit', '-q', '--allow-empty', '-m', date], { env: at(date) });
+  const side = join(root, 'side');
+  git(clone, ['worktree', 'add', '-q', '-b', 'side', side]);
+  commitAt(side, '2026-05-02T03:04:05Z');
+  commitAt(clone, '2026-05-01T00:00:00Z');
+  const repo = only(await runProjectCheck({ folders: [{ path: clone }], remote: false }), clone);
+  assert.equal(repo.main.last_commit_at, '2026-05-01T00:00:00.000Z', 'the committer date of a commit that was never pushed');
+  assert.equal(repo.worktrees.find((tree) => tree.path === side).last_commit_at, '2026-05-02T03:04:05.000Z');
+
+  git(clone, ['checkout', '-q', '--detach', 'side']);
+  assert.equal(only(await runProjectCheck({ folders: [{ path: clone }], remote: false }), clone).main.last_commit_at, '2026-05-02T03:04:05.000Z', 'a detached commit');
+
+  const empty = join(root, 'empty');
+  await fsp.mkdir(empty);
+  git(empty, ['init', '-q', '-b', 'main']);
+  assert.equal(only(await runProjectCheck({ folders: [{ path: empty }], remote: false }), empty).main.last_commit_at ?? null, null, 'no commit yet');
+});
+
 test('the remote is asked for its tips: a stale clone is found without fetching, and nothing is written', async () => {
   const { clone, seed } = await makeClone();
   await commit(seed, 'new.txt', 'n\n', 'pushed from elsewhere');
@@ -541,6 +563,21 @@ test('bounds: the repository cap and the time budget leave the rest out and say 
   assert.ok(calls > 1);
   assert.equal(result.repositories.length, 0);
   assert.deepEqual(result.skipped.map((s) => s.reason), ['time_budget', 'time_budget']);
+});
+
+test('free disk space: one entry per disk with the project folders on it, a missing folder is left out', async () => {
+  const { root, clone } = await makeClone();
+  const missing = join(root, 'not-here');
+  const disks = await diskSpace([clone, root, missing], root);
+  assert.equal(disks.length, 1, 'both folders and the home folder are on the same disk');
+  const [disk] = disks;
+  assert.deepEqual([disk.home, disk.folders], [true, [clone, root]]);
+  assert.ok(disk.free_bytes > 0 && disk.free_bytes <= disk.total_bytes, JSON.stringify(disk));
+  assert.deepEqual((await diskSpace([clone], missing)).map((item) => [item.home, item.folders]), [[false, [clone]]], 'without a home folder');
+
+  const result = await runProjectCheck({ folders: [{ path: clone }], remote: false });
+  assert.ok(result.disks.some((item) => item.folders.includes(clone)));
+  assert.ok(result.disks.some((item) => item.home), 'the disk of the home folder is always there');
 });
 
 test('no git on the host is a result, not a crash', async () => {

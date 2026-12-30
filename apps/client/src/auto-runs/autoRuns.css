@@ -1,0 +1,130 @@
+/*
+ * Auto improvement and auto QA (docs/auto-runs.md) — the /auto-runs page and the tab of a project. Built on design/ui.css;
+ * only what these screens add. Widths follow the container, so the tab in the narrow project panel and the page beside an
+ * open sidebar lay out by the room they really have.
+ */
+
+.ar-root { container-type: inline-size; display: grid; gap: 12px; min-width: 0; color: var(--awb-text-primary); font-size: 13px; line-height: 1.5; }
+.ar-tab { gap: 16px; }
+.ar-root :is(ul, dl, dd, p, h3, h4) { margin: 0; padding: 0; }
+.ar-root ul { list-style: none; }
+.ar-root small { display: block; color: var(--awb-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.ar-root time { white-space: nowrap; }
+.ar-dim { color: var(--awb-text-muted); }
+.ar-heading { font-size: 13px; font-weight: 700; }
+.ar-small { min-height: 32px; padding: 0 10px; font-size: 12px; }
+
+/* Switch */
+.ar-switch {
+  appearance: none; flex: none; position: relative; width: 40px; height: 24px; margin: 0; border: 1px solid var(--awb-text-muted); border-radius: 12px;
+  background: var(--awb-surface-subtle); cursor: pointer; transition: background 120ms ease;
+}
+.ar-switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--awb-text-muted); transition: transform 120ms ease; }
+/* A finger needs more room than the switch shows; to the right it would reach past the edge of the page. */
+.ar-switch::after { content: ""; position: absolute; inset: -11px 0 -11px -6px; }
+.ar-switch:checked { border-color: var(--awb-accent); background: var(--awb-accent); }
+.ar-switch:checked::before { transform: translateX(16px); background: #fff; }
+.ar-switch:disabled { opacity: .55; cursor: not-allowed; }
+.ar-switch:focus-visible, .ar-help:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .ar-switch, .ar-switch::before { transition: none; } }
+
+/* One setting per line: name, "?", control. */
+.ar-settings { display: grid; }
+.ar-setting { padding: 8px 0; border-top: 1px solid var(--awb-border); }
+.ar-setting:first-child { border-top: 0; }
+.ar-setting-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.ar-setting-row label { font-weight: 600; }
+.ar-setting-control { display: flex; align-items: center; margin-left: auto; }
+.ar-help {
+  position: relative; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--awb-text-muted); border-radius: 50%; background: none;
+  color: var(--awb-text-secondary); font: inherit; font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.ar-help::after { content: ""; position: absolute; inset: -10px; }
+.ar-help:hover, .ar-help[aria-expanded="true"] { background: var(--awb-surface-hover); color: var(--awb-text-primary); }
+.ar-root .ar-help-text { max-width: 640px; padding: 2px 0 4px; color: var(--awb-text-secondary); font-size: 12.5px; }
+.ar-help-text[hidden], .ar-run-notes[hidden] { display: none; }
+.ar-problem, .ar-run-problem { color: var(--awb-danger); overflow-wrap: anywhere; }
+.ar-run-problem[data-tone="plan"] { color: var(--awb-text-secondary); }
+.ar-number { width: 88px; padding: 6px 10px; text-align: right; font-variant-numeric: tabular-nums; }
+.ar-number[aria-invalid="true"] { border-color: var(--awb-danger); }
+.ar-hour { width: auto; padding: 6px 10px; }
+.ui-section .ar-settings { padding: 0 16px; }
+
+/* State: glyph and words; colour only helps. */
+.ar-state { display: inline-flex; gap: 6px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ar-state small { font-weight: 400; }
+.ar-state a { color: inherit; }
+.ar-state[data-tone="plan"], .ar-state[data-tone="info"] { color: var(--awb-text-secondary); font-weight: 400; }
+.ar-state[data-tone="run"] { color: var(--awb-info); }
+.ar-state[data-tone="wait"] { color: var(--awb-warning); }
+.ar-state:is([data-tone="fail"], [data-tone="alert"]) { color: var(--awb-danger); }
+.ar-state[data-tone="done"] { color: var(--awb-success); }
+.ar-last-run { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+/* Agents */
+.ar-agent { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--awb-border); }
+.ar-agent:first-child { border-top: 0; }
+.ar-agent-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.ar-agent-text > * { overflow-wrap: anywhere; }
+
+/* Projects: a table with room, one card per project without. */
+.ar-projects-head { display: none; }
+.ar-project { display: grid; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--awb-border); }
+.ar-project:first-child { border-top: 0; }
+.ar-project-name { min-width: 0; }
+.ar-project-name a, .ar-run-project { color: var(--awb-text-primary); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.ar-project-name a:hover, .ar-run-project:hover { text-decoration: underline; }
+.ar-cell { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
+.ar-cell > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.ar-cell-label { color: var(--awb-text-muted); font-size: 12px; line-height: 20px; }
+@container (min-width: 760px) {
+  .ar-projects-head, .ar-project { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(0, 1.7fr) minmax(0, .9fr) minmax(0, 1.3fr); gap: 16px; align-items: start; }
+  .ar-projects-head { padding: 8px 16px; border-bottom: 1px solid var(--awb-border); color: var(--awb-text-muted); font-size: 12px; font-weight: 600; }
+  .ar-cell { display: block; }
+  /* The column heading says it; each cell still reads its own name. */
+  .ar-cell-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+
+/* Facts of one project */
+.ar-facts { display: grid; gap: 8px; }
+.ar-facts > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.ar-facts dt { color: var(--awb-text-muted); }
+.ar-facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.ar-run-now { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ar-run-now > span { font-weight: 600; }
+.ar-run-now-result { flex-basis: 100%; }
+
+/* Runs */
+.ar-run { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--awb-border); }
+.ar-run:first-child { border-top: 0; }
+.ui-section .ar-run { padding: 10px 16px; }
+.ar-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.ar-run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--awb-text-muted); font-size: 12px; }
+.ar-run-meta > .ui-link { margin-left: auto; }
+.ar-run-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ar-run-summary[data-open="false"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; }
+.ar-run-more { justify-self: start; text-align: left; }
+.ar-run-notes { display: grid; gap: 8px; }
+.ar-run-notes h4 { font-size: 12px; font-weight: 700; }
+.ar-run-notes li { padding-left: 12px; text-indent: -12px; overflow-wrap: anywhere; }
+.ar-run-notes li::before { content: "· "; }
+.ar-more { padding: 8px 16px 12px; }
+
+/* Dialogs */
+.ar-form { display: grid; gap: 12px; }
+.ar-dialog-delete { margin-right: auto; }
+.ar-dialog-text { margin: 0; color: var(--awb-text-secondary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.ar-picker { --ar-picker-columns: minmax(0, 1fr) 80px 48px; color: var(--awb-text-primary); font-size: 13px; }
+.ar-picker ul { margin: 0; padding: 0; list-style: none; }
+.ar-picker-head, .ar-picker li { display: grid; grid-template-columns: var(--ar-picker-columns); align-items: center; gap: 8px; }
+.ar-picker-head { position: sticky; top: 0; z-index: 1; padding-bottom: 8px; background: var(--awb-surface-card); color: var(--awb-text-muted); font-size: 12px; }
+.ar-picker-head > span { text-align: center; }
+.ar-picker li { min-height: 44px; padding: 6px 0; border-top: 1px solid var(--awb-border); }
+.ar-picker li > span { overflow-wrap: anywhere; }
+.ar-picker .ar-switch { justify-self: center; }
+
+@media (max-width: 767px) {
+  .ar-small { min-height: 40px; }
+  .ar-agent, .ar-project, .ui-section .ar-run { padding-left: 12px; padding-right: 12px; }
+  .ui-section .ar-settings { padding: 0 12px; }
+}

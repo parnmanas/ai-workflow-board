@@ -17,6 +17,7 @@ import {
   projectInUseCounts,
   type ProjectUsageCount,
 } from '../../projects/projectForm.logic';
+import { optionsLabel } from '../../auto-runs/autoRuns.logic';
 import ProjectDetailPanel from './ProjectDetailPanel';
 
 /**
@@ -275,7 +276,7 @@ function ProjectRow({ project, selected, onSelect }: { project: Project; selecte
         {project.repo_url || translate('(URL 없음)')}
       </div>
       <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 2 }}>
-        {project.default_branch ? `${project.default_branch} · ` : ''}{translate('Host 폴더')} {folderCount}
+        {project.default_branch ? `${project.default_branch} · ` : ''}{translate('Host 폴더')} {folderCount}{optionsLabel(project) && ` · ↻ ${optionsLabel(project)}`}
       </div>
     </div>
   );

@@ -517,6 +517,9 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   set_session_cleanup: 'non-ticket', run_session_cleanup: 'non-ticket', restore_session: 'non-ticket',
   // Project check (docs/project-check.md): reads git state on the account's hosts; changes nothing.
   check_host_projects: 'read',
+  // Auto runs (docs/auto-runs.md): agents, settings and runs of auto improvement and auto QA; no ticket is touched.
+  get_auto_runs: 'read', list_auto_runs: 'read', save_auto_agent: 'non-ticket', delete_auto_agent: 'non-ticket',
+  set_auto_runs: 'non-ticket', run_project_auto_now: 'non-ticket', stop_auto_run: 'non-ticket', finish_auto_run: 'non-ticket',
   get_session_messages: 'read',
   // agent-state (2)
   clear_current_task: 'agent-state', set_current_task: 'agent-state',

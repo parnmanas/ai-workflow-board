@@ -72,6 +72,7 @@ test('the workspace is inferred from a direct URL; common, settings and alias UR
     '/dev': 'dev',
     '/dev/hosts': 'dev',
     '/projects': 'dev',
+    '/auto-runs': 'dev',
     '/tickets': 'dev',
     '/sessions/h1/claude/s1': 'dev',
     '/sessions/h1/claude/s1/web-preview': 'dev',

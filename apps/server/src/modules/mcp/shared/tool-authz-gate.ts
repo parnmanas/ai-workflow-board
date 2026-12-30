@@ -223,6 +223,16 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   set_memory_folder: 'full',
   // Project check (docs/project-check.md): resolveSessionCaller on every call, like the session directory.
   check_host_projects: 'full',
+  // Auto runs (docs/auto-runs.md): resolveSessionCaller on every call. Changes also refuse the auto runs themselves and
+  // operators outside a turn the user started; finish_auto_run accepts only the run's own Host and session.
+  get_auto_runs: 'full',
+  list_auto_runs: 'full',
+  save_auto_agent: 'full',
+  delete_auto_agent: 'full',
+  set_auto_runs: 'full',
+  run_project_auto_now: 'full',
+  stop_auto_run: 'full',
+  finish_auto_run: 'full',
   // Coordinated multi-role QA (docs/qa-multi-role.md). Same audience as the
   // other run tools (record_qa_step / complete_qa_run): any agent in the run's
   // account — the service scopes every read and write to that account.

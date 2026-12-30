@@ -46,6 +46,7 @@ export function Section({
   title,
   count,
   link,
+  action,
   children,
   testId,
   note,
@@ -53,6 +54,8 @@ export function Section({
   title: string;
   count?: number | null;
   link?: { to: string; label: string };
+  /** What the section offers to do, at the end of its heading (a `ui-link` button). */
+  action?: React.ReactNode;
   children: React.ReactNode;
   testId?: string;
   note?: React.ReactNode;
@@ -64,6 +67,7 @@ export function Section({
         <h2 id={id}>{title}</h2>
         {typeof count === 'number' && <span className="ui-count">{count}</span>}
         {link && <Link className="ui-link" to={link.to}>{link.label}</Link>}
+        {action}
       </div>
       {note && <div className="ui-section-note">{note}</div>}
       <div className="ui-section-body">{children}</div>

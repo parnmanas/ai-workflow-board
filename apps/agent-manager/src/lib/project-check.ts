@@ -18,7 +18,8 @@
 // per git call, a deadline for the whole run, and caps on every list.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, stat, statfs, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { AGENT_MANAGER_HOME } from './constants.js';
 
@@ -40,6 +41,7 @@ const RESOLVE_CONCURRENCY = 8;
 const STATUS_TIMEOUT_MS = 20_000;
 const REMOTE_TIMEOUT_MS = 15_000;
 const QUICK_TIMEOUT_MS = 8_000;
+const DISK_TIMEOUT_MS = 3_000;
 const STATUS_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 
@@ -105,6 +107,8 @@ export interface WorktreeState {
   branch: string | null;
   detached: boolean;
   head: string;
+  /** When the checked-out commit was made (committer date), pushed or not. */
+  last_commit_at?: string | null;
   upstream: string | null;
   /** The upstream is configured but its remote-tracking ref no longer exists. */
   upstream_gone: boolean;
@@ -205,6 +209,19 @@ export interface RepoCheck {
   duration_ms: number;
 }
 
+/** Free space of one disk that holds a registered project folder or the home folder. */
+export interface DiskSpace {
+  /** One folder on it. */
+  path: string;
+  /** The home folder is on this disk — sessions keep their caches and work copies there. */
+  home: boolean;
+  /** The registered project folders on it. */
+  folders: string[];
+  /** Available to this user. */
+  free_bytes: number;
+  total_bytes: number;
+}
+
 export interface ProjectCheckSkipped {
   path: string;
   project_id?: string;
@@ -224,6 +241,7 @@ export interface ProjectCheckResult {
     session_folders: number;
     session_days: number;
   };
+  disks: DiskSpace[];
   repositories: RepoCheck[];
   skipped: ProjectCheckSkipped[];
   /** Some repositories were left out by the time budget or the repository cap. */
@@ -670,6 +688,39 @@ export async function operationInProgress(gitDir: string | null): Promise<GitOpe
   return null;
 }
 
+/**
+ * Free space of the disks behind these folders, one entry per disk. A folder that is missing or does
+ * not answer in time (a hung network mount) is left out.
+ */
+export async function diskSpace(folders: readonly string[], home: string = homedir()): Promise<DiskSpace[]> {
+  const within = async <T>(work: Promise<T>): Promise<T | null> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((done) => { timer = setTimeout(() => done(null), DISK_TIMEOUT_MS); });
+    try {
+      return await Promise.race([work, late]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const disks = new Map<number, DiskSpace>();
+  for (const [path, isHome] of [[home, true], ...folders.map((folder) => [folder, false])] as Array<[string, boolean]>) {
+    const info = await within(stat(path));
+    if (!info) continue;
+    let disk = disks.get(info.dev);
+    if (!disk) {
+      const space = await within(statfs(path));
+      if (!space) continue;
+      disk = { path, home: false, folders: [], free_bytes: space.bavail * space.bsize, total_bytes: space.blocks * space.bsize };
+      disks.set(info.dev, disk);
+    }
+    if (isHome) disk.home = true;
+    else disk.folders.push(path);
+  }
+  return [...disks.values()];
+}
+
 async function pool<T, R>(items: readonly T[], size: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
@@ -903,7 +954,9 @@ class Check {
     const checkedOut = new Set([main.branch, ...worktrees.map((tree) => tree.branch), ...linked.map((tree) => tree.branch)].filter(Boolean) as string[]);
     const refs = await this.run(mainPath, ['for-each-ref', `--format=${BRANCH_REF_FORMAT}`, 'refs/heads']);
     if (!refs.ok) note(gitError(refs, 'branch list'));
-    const others = parseBranchRefs(refs.stdout)
+    const local = parseBranchRefs(refs.stdout);
+    await this.commitTimes([main, ...worktrees], local);
+    const others = local
       .filter((branch) => !checkedOut.has(branch.name))
       .sort((a, b) => (b.committed_at ?? 0) - (a.committed_at ?? 0));
     const branches: BranchLeftover[] = [];
@@ -962,6 +1015,20 @@ class Check {
     repo.leftovers = leftoversOf({ ...repo, branches });
     repo.duration_ms = Date.now() - started;
     return repo;
+  }
+
+  /** When each checked-out commit was made: a branch's date is already in the ref list, a detached HEAD is asked for. */
+  private async commitTimes(trees: readonly WorktreeState[], branches: readonly ParsedBranch[]): Promise<void> {
+    const dates = new Map(branches.map((branch) => [branch.name, branch.committed_at]));
+    for (const tree of trees) {
+      if (!tree.head || tree.prunable) continue;
+      let at = tree.branch ? dates.get(tree.branch) ?? null : null;
+      if (tree.detached) {
+        const seconds = Number((await this.run(tree.path, ['log', '-1', '--format=%ct', 'HEAD'])).stdout.trim());
+        at = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+      }
+      tree.last_commit_at = at === null ? null : new Date(at).toISOString();
+    }
   }
 
   /**
@@ -1050,6 +1117,7 @@ export async function runProjectCheck(options: ProjectCheckOptions = {}): Promis
     git_version: gitVersion,
     remote_requested: askRemote,
     scope: { project_folders: folders.length, session_folders: sessionFolders, session_days: sessionDays },
+    disks: await diskSpace(folders.map((folder) => folder.path.trim())),
     repositories: [],
     skipped: [],
     truncated: false,

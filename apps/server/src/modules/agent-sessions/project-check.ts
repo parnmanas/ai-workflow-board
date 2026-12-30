@@ -17,6 +17,8 @@ export interface CheckedWorktree {
   branch: string | null;
   detached: boolean;
   head: string;
+  /** 체크아웃된 커밋을 만든 때. 알려 주지 않는 매니저면 null. */
+  last_commit_at: string | null;
   upstream: string | null;
   upstream_gone: boolean;
   ahead: number | null;
@@ -96,6 +98,17 @@ export interface SkippedFolder {
   reason: string;
 }
 
+/** 프로젝트 폴더나 홈 폴더가 있는 디스크 하나. */
+export interface CheckedDisk {
+  path: string;
+  /** 홈 폴더가 여기 있다 — 세션의 캐시와 작업 사본이 쌓이는 곳. */
+  home: boolean;
+  /** 여기에 있는, 등록된 프로젝트 폴더. */
+  folders: string[];
+  free_bytes: number;
+  total_bytes: number;
+}
+
 /** `checked` 가 아니면 그 Host 는 "확인 못 함" 이다. */
 export type HostCheckStatus = 'checked' | 'offline' | 'unsupported' | 'timeout' | 'failed';
 
@@ -115,6 +128,8 @@ export interface HostProjectCheck {
   /** 시간·개수 한도로 일부 저장소를 검사하지 못했다. */
   truncated: boolean;
   scope: { project_folders: number; session_folders: number; session_days: number } | null;
+  /** 비어 있으면 모른다(디스크를 알려 주지 않는 매니저). */
+  disks: CheckedDisk[];
   repositories: CheckedRepository[];
   skipped: SkippedFolder[];
 }
@@ -138,6 +153,7 @@ const MAX_BRANCHES = 12;
 const MAX_FILES = 6;
 const MAX_SESSIONS = 8;
 const MAX_SKIPPED = 60;
+const MAX_DISKS = 8;
 
 function text(value: unknown, max = 300): string {
   if (typeof value !== 'string') return '';
@@ -180,6 +196,7 @@ function worktree(raw: any): CheckedWorktree | null {
     branch: textOrNull(raw.branch, 200),
     detached: raw.detached === true,
     head: text(raw.head, 64),
+    last_commit_at: textOrNull(raw.last_commit_at, 64),
     upstream: textOrNull(raw.upstream, 200),
     upstream_gone: raw.upstream_gone === true,
     ahead: countOrNull(raw.ahead),
@@ -284,7 +301,13 @@ function repository(raw: any, working: readonly WorkingSession[]): CheckedReposi
   };
 }
 
-type HostResult = Pick<HostProjectCheck, 'checked_at' | 'duration_ms' | 'git_version' | 'remote_requested' | 'truncated' | 'scope' | 'repositories' | 'skipped'>;
+type HostResult = Pick<HostProjectCheck, 'checked_at' | 'duration_ms' | 'git_version' | 'remote_requested' | 'truncated' | 'scope' | 'disks' | 'repositories' | 'skipped'>;
+
+/** 디스크 크기는 `count` 의 상한보다 크다. */
+function bytes(value: unknown): number | null {
+  const n = Number(value);
+  return value !== null && Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
 
 /** 매니저의 답 → 서버가 내보내는 모양. `working` 은 그 Host 에서 서버가 아는, 지금 턴 중인 세션이다. */
 export function normalizeHostResult(raw: any, working: readonly WorkingSession[] = []): HostResult {
@@ -300,6 +323,16 @@ export function normalizeHostResult(raw: any, working: readonly WorkingSession[]
     remote_requested: raw?.remote_requested === true,
     truncated: raw?.truncated === true,
     scope,
+    disks: list(raw?.disks, MAX_DISKS, (item) => {
+      const path = text(item?.path, 1024);
+      const free = bytes(item?.free_bytes);
+      const total = bytes(item?.total_bytes);
+      if (!path || free === null || !total) return null;
+      return {
+        path, home: item.home === true, folders: list(item.folders, MAX_REPOSITORIES, (folder) => textOrNull(folder, 1024)),
+        free_bytes: free, total_bytes: total,
+      };
+    }),
     repositories: list(raw?.repositories, MAX_REPOSITORIES, (item) => repository(item, working)),
     skipped: list(raw?.skipped, MAX_SKIPPED, (item) => {
       const path = text(item?.path, 1024);
@@ -374,6 +407,9 @@ export function accountCheckView(check: AccountProjectCheck, options: ProjectChe
         remote_requested: host.status === 'checked' ? host.remote_requested : null,
         truncated: host.truncated,
         scope: host.scope,
+        disks: host.disks.map((disk) => ({
+          path: disk.path, ...(disk.home ? { home: true } : {}), free_gb: Math.floor(disk.free_bytes / 1024 ** 3), total_gb: Math.round(disk.total_bytes / 1024 ** 3),
+        })),
         repositories_checked: host.repositories.length,
         repositories_clean: host.repositories.filter((repo) => !repo.leftovers.length).length,
         repositories_unfinished: host.repositories.filter((repo) => repo.unfinished).length,

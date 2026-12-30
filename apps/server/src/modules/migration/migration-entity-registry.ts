@@ -96,6 +96,8 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   // (연성) Project·RuntimeHost 의존 — 호스트별 main clone 폴더.
   'ProjectHostFolder',
   'AgentTemplate',
+  // 자동 개선 · 자동 QA(docs/auto-runs.md) — (연성) Account·RuntimeHost·Credential·Project 의존, 실FK 없음.
+  'AutoAgent', 'AutoRunSetting', 'AutoRun', 'AutoProjectState',
   'ApiKey',
   'AgentErrorLog', 'AgentUsageDailyRollup',
 

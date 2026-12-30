@@ -8,9 +8,12 @@ import { RuntimeHost } from '../../entities/RuntimeHost';
 import { Ticket } from '../../entities/Ticket';
 import { OutreachChannel } from '../../entities/OutreachChannel';
 import { InventoryReservation } from '../../entities/InventoryReservation';
+import { AutoProjectState } from '../../entities/AutoProjectState';
+import { AutoRun } from '../../entities/AutoRun';
 import { parseClonePolicy, serializeClonePolicy, validateClonePolicyInput } from '../../common/clone-policy';
 import { normalizeRuntimeSpec, parseRuntimeSpec, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
+import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, autoIntervalHours } from '../../common/auto-run-options';
 import {
   DEFAULT_PROJECT_COMPLETION,
   PROJECT_COMPLETION_VALUES,
@@ -47,6 +50,11 @@ export interface ProjectView {
   completion_default: ProjectCompletion;
   instructions: string;
   default_assignee: RuntimeSpec | null;
+  /** AWB opens sessions here by itself (docs/auto-runs.md). */
+  auto_improve: boolean;
+  auto_qa: boolean;
+  /** Hours between auto runs; null = the account's setting. */
+  auto_min_interval_hours: number | null;
   host_folders: ProjectHostFolderView[];
   created_at: Date;
   updated_at: Date;
@@ -122,6 +130,9 @@ export class ProjectsService {
       completion_default: normalizeProjectCompletion(p.completion_default),
       instructions: p.instructions || '',
       default_assignee: parseRuntimeSpec(p.default_assignee),
+      auto_improve: !!p.auto_improve,
+      auto_qa: !!p.auto_qa,
+      auto_min_interval_hours: p.auto_min_interval_hours ?? null,
       host_folders: folders
         .filter((f) => f.project_id === p.id)
         .map((f) => ({ host_id: f.host_id, host_name: hostName.get(f.host_id) || '', path: f.path }))
@@ -151,6 +162,9 @@ export class ProjectsService {
       completion_default: DEFAULT_PROJECT_COMPLETION,
       instructions: '',
       default_assignee: null,
+      auto_improve: false,
+      auto_qa: false,
+      auto_min_interval_hours: null,
     });
     await this.applyFields(entity, body, true);
     const saved = await repo.save(entity);
@@ -183,6 +197,15 @@ export class ProjectsService {
       project.completion_default = body.completion_default;
     }
     if (body.instructions !== undefined) project.instructions = body.instructions == null ? '' : String(body.instructions);
+    if (body.auto_improve !== undefined) project.auto_improve = body.auto_improve === true || body.auto_improve === 'true';
+    if (body.auto_qa !== undefined) project.auto_qa = body.auto_qa === true || body.auto_qa === 'true';
+    if (body.auto_min_interval_hours !== undefined) {
+      const hours = body.auto_min_interval_hours === null ? null : autoIntervalHours(body.auto_min_interval_hours);
+      if (hours === null && body.auto_min_interval_hours !== null) {
+        throw new ProjectInputError(`auto_min_interval_hours must be a whole number from ${AUTO_INTERVAL_MIN_HOURS} to ${AUTO_INTERVAL_MAX_HOURS}, or null for the account's setting`);
+      }
+      project.auto_min_interval_hours = hours;
+    }
     if (body.credential_id !== undefined) {
       const credentialId = str(body.credential_id) || null;
       if (credentialId) await this.assertCredentialVisible(credentialId, project.account_id);
@@ -244,6 +267,10 @@ export class ProjectsService {
   async remove(id: string, accountId: string, force: boolean): Promise<void> {
     const project = await this.getInAccount(id, accountId);
     if (!project) throw new ProjectInputError('Project not found', 404, 'project_not_found');
+    // 강제로도 지우지 않는다 — 도는 세션이 끝나 결과를 적을 곳이 없어진다.
+    if (await this.dataSource.getRepository(AutoRun).existsBy({ project_lock: id })) {
+      throw new ProjectInputError('An auto run is working on this project. Stop it first.', 409, 'auto_run_active');
+    }
     if (!force) {
       const usage = await this.usage(id);
       if (usage.tickets + usage.references > 0) {
@@ -259,6 +286,8 @@ export class ProjectsService {
     }
     await this.dataSource.transaction(async (manager) => {
       await manager.getRepository(ProjectHostFolder).delete({ project_id: id });
+      await manager.getRepository(AutoProjectState).delete({ project_id: id });
+      await manager.getRepository(AutoRun).delete({ project_id: id });
       await manager.getRepository(Ticket).update({ project_id: id }, { project_id: null });
       await manager.getRepository(OutreachChannel).update({ target_project_id: id }, { target_project_id: null });
       await manager.getRepository(Project).delete({ id });

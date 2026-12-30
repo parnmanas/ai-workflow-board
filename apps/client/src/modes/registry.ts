@@ -77,6 +77,8 @@ export const WORKSPACES: WorkspaceDefinition[] = [
     nav: [
       { key: 'dev-home', path: '/dev', label: () => t('Dev home'), icon: '⌂', exact: true },
       { key: 'projects', path: '/projects', label: () => t('Projects'), icon: 'P' },
+      // docs/auto-runs.md — agents that improve and test the projects that are turned on, whether anyone is there or not.
+      { key: 'auto-runs', path: '/auto-runs', label: () => t('Auto runs'), icon: '↻', anyPermission: ['agent_sessions.use'] },
       { key: 'tickets', path: '/tickets', label: () => t('Tickets'), icon: '#' },
       { key: 'terminals', path: '/terminals', label: () => t('Terminals'), icon: '>', anyPermission: ['terminals.use'] },
       // The screen of Settings → Admin system → Host management, at an address Dev owns (docs/app-modes.md).
@@ -223,6 +225,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'dev', cls: ws('dev') },
   { path: 'dev/hosts', cls: ws('dev') },
   { path: 'projects', cls: ws('dev') },
+  { path: 'auto-runs', cls: ws('dev') },
   { path: 'tickets', cls: ws('dev') },
   { path: 'sessions', cls: ws('dev') },
   { path: 'sessions/:managerId', cls: ws('dev') },

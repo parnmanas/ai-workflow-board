@@ -157,6 +157,13 @@ export { SessionRetention } from './SessionRetention';
 export { AgentSessionPromptProposal } from './AgentSessionPromptProposal';
 
 export { AgentTemplate } from './AgentTemplate';
+// 자동 개선 · 자동 QA(docs/auto-runs.md) — 맡는 에이전트 · 계정 설정 · 실행 · 프로젝트를 마지막으로 본 상태.
+// Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
+export { AutoAgent } from './AutoAgent';
+export { AutoRunSetting } from './AutoRunSetting';
+export { AutoRun } from './AutoRun';
+export { AutoProjectState } from './AutoProjectState';
+export type { AutoHostSighting, AutoHostTip, AutoSkipReason } from './AutoProjectState';
 // Marketing(에이전트 기반 제품 마케팅 루프, docs/marketing.md). Auto-DDL'd by TypeORM
 // `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
 export { MarketingCampaign } from './MarketingCampaign';

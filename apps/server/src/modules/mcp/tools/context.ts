@@ -99,6 +99,7 @@ import type { SessionMessagesService } from '../../agent-sessions/session-messag
 import type { SkillsService } from '../../skills/skills.service';
 import type { MemoryService } from '../../memory/memory.service';
 import type { MemorySyncService } from '../../memory/memory-sync.service';
+import type { AutoRunsService } from '../../auto-runs/auto-runs.service';
 import type { SessionDirectoryService } from '../../agent-sessions/session-directory.service';
 import type { ProjectCheckService } from '../../agent-sessions/project-check.service';
 
@@ -291,6 +292,8 @@ export interface ToolContext {
   // Reports(docs/reports.md) — 주제 · 레포트 조회와 작성 에이전트의 제출(report-tools.ts). 스케줄러 · 알림이
   // NestJS 프로세스에 있으므로 standalone context 에는 없다 — 도구가 그 사유로 거절한다.
   reportService?: ReportService;
+  // 자동 개선 · 자동 QA(docs/auto-runs.md) — 호스트에 세션을 여는 일이라 standalone context 에는 없다.
+  autoRunsService?: AutoRunsService;
   // Session-scoped bridge from successful create/update tools to the final
   // send_chat_room_message call. Initialized by createMcpServerForContext.
   pendingTicketRefs?: PendingTicketRefAccumulator;

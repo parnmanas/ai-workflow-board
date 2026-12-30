@@ -13,6 +13,7 @@ import './components/sessions/sessionWorkspaceFiles.css';
 import 'katex/dist/katex.min.css';
 import './components/common/markdown.css';
 import './design/ui.css';
+import './auto-runs/autoRuns.css';
 import { tokens, alpha } from './tokens';
 import { initializeTheme } from './design/theme';
 import { shouldReloadForChunkError } from './utils/chunkReload';

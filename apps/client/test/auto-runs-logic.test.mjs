@@ -1,0 +1,155 @@
+// 자동 실행 화면의 문장과 계산(docs/auto-runs.md). 서버는 코드만 보내므로, 서버가 아는 코드마다 네 언어의 문장이 있어야 한다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { setLocale } from '../src/i18n/core.ts';
+import {
+  agentStateLine, clock, daysOf, enabledProjects, errorText, hoursOf, kindLabel, manualLine, mergeRuns, optionsLabel, projectState, runDuration, runErrorText, runProblem, runState, skipLine,
+} from '../src/auto-runs/autoRuns.logic.ts';
+
+const NOW = Date.parse('2026-05-10T03:00:00.000Z');
+const later = (hours) => new Date(NOW + hours * 3_600_000).toISOString();
+const run = (over = {}) => ({
+  id: 'r1', project_id: 'p1', project_name: 'Notes', agent_name: 'Night', kind: 'both', trigger: 'schedule', status: 'done', outcome: 'committed', summary: '', decisions: [], proposals: [],
+  error_code: null, error: null, session_path: null, resume_at: null, stopping: false, created_at: later(-2), started_at: later(-2), finished_at: later(-1), ...over,
+});
+const working = (over = {}) => run({ status: 'running', outcome: null, finished_at: null, ...over });
+const project = (over = {}) => ({
+  project_id: 'p1', name: 'Notes', auto_improve: true, auto_qa: false, min_interval_hours: 72, own_interval_hours: null, last_commit: null, last_run: null, running: null, skip: null, checked_at: null, manual: null, ...over,
+});
+
+/** `auto-run-text.ts` 의 영어 표에 있는 코드들 — 서버가 보낼 수 있는 것의 목록이다. */
+function serverCodes(table) {
+  const source = readFileSync(new URL('../../server/src/modules/auto-runs/auto-run-text.ts', import.meta.url), 'utf8');
+  const start = source.indexOf(`const ${table}:`);
+  const body = source.slice(source.indexOf('\n  en: {', start), source.indexOf('\n};', start));
+  return [...body.matchAll(/(?:\{|,|\n)\s*(\w+): (?:\(|['"])/g)].map((match) => match[1]);
+}
+
+const LOCALES = ['en', 'ko', 'ja', 'zh-CN'];
+
+/** 네 언어 모두에 문장이 있고, 채우지 못한 자리나 코드가 그대로 나오지 않는다. */
+async function eachLanguage(codes, write) {
+  try {
+    for (const code of codes) {
+      const seen = [];
+      for (const locale of LOCALES) {
+        await setLocale(locale, false);
+        const text = write(code);
+        assert.ok(text && text !== code, `${locale} has no text for ${code}`);
+        assert.doesNotMatch(text, /\{\d\}|undefined|null/, `${locale} ${code}: ${text}`);
+        seen.push(text);
+      }
+      assert.equal(new Set(seen).size, LOCALES.length, `${code} is not translated: ${seen.join(' | ')}`);
+    }
+  } finally { await setLocale('en', false); }
+}
+
+test('every reason the server can give for skipping has a sentence in the four languages', async () => {
+  const facts = { until: later(20), host: 'box', agent: 'Night', what: 'session', title: 'A title', branch: 'topic', count: 3, files: ['a.txt'], detail: 'missing' };
+  const codes = serverCodes('SKIP');
+  assert.ok(codes.length >= 18 && codes.includes('host_silent') && codes.includes('low_disk'), codes.join(' '));
+  await eachLanguage(codes, (code) => skipLine({ code, ...facts }, NOW).text);
+  await eachLanguage(['session', 'recent_session', ...serverCodes('IN_USE')], (what) => skipLine({ code: 'in_use', ...facts, what }, NOW).text);
+  await eachLanguage(serverCodes('REPO_STATE'), (detail) => skipLine({ code: 'repo_state', ...facts, detail }, NOW).text);
+  await eachLanguage(serverCodes('REST'), (what) => skipLine({ code: 'agent_resting', ...facts, what }, NOW).text);
+});
+
+test('every way a run can go wrong has a text in the four languages', async () => {
+  const codes = serverCodes('ERROR');
+  assert.ok(codes.length >= 21 && codes.includes('server_restarted'), codes.join(' '));
+  await eachLanguage(codes, runErrorText);
+});
+
+test('a reason for skipping says what to do next: where to look, which files, how long', () => {
+  assert.deepEqual(skipLine({ code: 'dirty', host: 'box', count: 2, files: ['a.txt', 'b.txt'] }, NOW), { tone: 'alert', text: 'Uncommitted changes on box: 2', hint: 'a.txt, b.txt' });
+  assert.deepEqual(skipLine({ code: 'in_use', what: 'ticket', title: 'Fix login', path: '/tickets?ticket=t1' }, NOW), { tone: 'wait', text: 'Ticket in progress: Fix login', path: '/tickets?ticket=t1' });
+  assert.equal(skipLine({ code: 'in_use', what: 'session', title: 'Draft', host: 'box' }, NOW).text, 'In use by a session: Draft · box');
+  assert.equal(skipLine({ code: 'remote_unreadable', detail: 'Permission denied' }, NOW).hint, 'Permission denied');
+  assert.equal(skipLine(null, NOW).text, 'Starts at the next check');
+  assert.match(skipLine({ code: 'recent_commit', until: later(30) }, NOW).text, /^Waiting after the last commit · until \w+ \d+, \d\d:\d\d$/);
+  assert.equal(skipLine({ code: 'something_new' }, NOW).text, 'something_new', 'a code from a newer server is shown rather than hidden');
+});
+
+test('today is shown as a time, other days with their date', () => {
+  const noon = new Date(2026, 4, 10, 12, 0).getTime();
+  assert.equal(clock(new Date(2026, 4, 10, 18, 5).toISOString(), noon), '18:05');
+  assert.equal(clock(new Date(2026, 4, 11, 18, 5).toISOString(), noon), 'May 11, 18:05');
+  assert.equal(clock(null, noon), '');
+  assert.equal(clock('not a time', noon), '');
+});
+
+test('the interval is written in days and kept in hours', () => {
+  assert.deepEqual(['3', '0.5', '0,5', ' 1 ', '365', '0.001'].map(hoursOf), [72, 12, 12, 24, 8760, 1]);
+  assert.deepEqual(['', ' ', '0', '-1', '366', 'three', '1 day'].map(hoursOf), Array(7).fill(null));
+  assert.deepEqual([72, 12, 1, 8760, 100].map(daysOf), ['3', '0.5', '0.04', '365', '4.17']);
+  for (const hours of [1, 5, 7, 12, 36, 72, 100, 8760]) assert.equal(hoursOf(daysOf(hours)), hours, `${hours} h survives being shown and saved again`);
+});
+
+test('the state of a run: working, waiting, stopping and how it ended', () => {
+  const text = (over) => runState(run(over)).text;
+  assert.deepEqual(['starting', 'running', 'waiting'].map((status) => runState(working({ status })).text), ['Starting', 'Running', 'Waiting']);
+  assert.equal(runState(working({ stopping: true })).text, 'Stopping');
+  assert.deepEqual([text({}), text({ outcome: 'no_change' }), text({ outcome: 'blocked' }), text({ status: 'failed', outcome: 'blocked' }), text({ status: 'stopped', outcome: null })],
+    ['Committed', 'Nothing to change', 'Blocked', 'Failed', 'Stopped']);
+  assert.equal(runDuration(run()), 3_600_000);
+  assert.equal(runDuration(working(), NOW), 7_200_000, 'a working run counts up to now');
+  assert.equal(runDuration(run({ started_at: null })), null, 'a run that never started took no time');
+  assert.equal(runProblem(run()), '');
+  assert.equal(runProblem(run({ error_code: 'login', error: 'token expired' })), 'Login problem: token expired');
+});
+
+test('now: the run comes before the reason to skip, and a project that is off says nothing', () => {
+  assert.equal(projectState(project({ running: working(), skip: { code: 'running' } }), NOW).text, 'Running');
+  const waiting = projectState(project({ running: working({ status: 'waiting', resume_at: later(48), error_code: 'limit', error: 'resets later' }) }), NOW);
+  assert.match(waiting.text, /^Waiting · goes on at May 1\d, \d\d:\d\d$/);
+  assert.equal(waiting.hint, 'Usage limit reached: resets later');
+  assert.equal(projectState(project({ skip: { code: 'no_agent' } }), NOW).text, 'No agent yet');
+  assert.equal(projectState(project({ auto_improve: false }), NOW), null);
+});
+
+test('the answer to "run now" stays until the run is there', () => {
+  const manual = { checking: false, run_id: null, skip: null, error: null, at: later(0) };
+  assert.equal(manualLine(project({ manual: { ...manual, checking: true } }), NOW).text, 'Checking the hosts');
+  assert.equal(manualLine(project({ manual: { ...manual, skip: { code: 'dirty', host: 'box', count: 1 } } }), NOW).text, 'Not started: Uncommitted changes on box: 1');
+  assert.deepEqual(manualLine(project({ manual: { ...manual, error: 'boom' } }), NOW), { tone: 'fail', text: 'Not started', hint: 'boom' });
+  assert.equal(manualLine(project({ manual: { ...manual, run_id: 'r1' }, running: working() }), NOW), null);
+  assert.equal(manualLine(project(), NOW), null);
+});
+
+test('enabled projects: working first, then the ones a person has to fix, then by name', () => {
+  const rows = [
+    project({ project_id: 'a', name: 'Alpha', skip: { code: 'recent_commit', until: later(5) } }),
+    project({ project_id: 'b', name: 'Beta', skip: { code: 'dirty', host: 'box', count: 1 } }),
+    project({ project_id: 'c', name: 'Gamma', auto_improve: false }),
+    project({ project_id: 'd', name: 'Delta', auto_improve: false, running: working() }),
+    project({ project_id: 'e', name: 'Aardvark', auto_improve: false, auto_qa: true, skip: { code: 'no_slot' } }),
+  ];
+  assert.deepEqual(enabledProjects(rows, NOW).map((row) => row.name), ['Delta', 'Beta', 'Aardvark', 'Alpha'], 'Delta was turned off but its run is still working');
+});
+
+test('an agent says whether it works, rests, or cannot be reached', () => {
+  const agent = { id: 'a1', name: 'Night', host_name: 'box', host_online: true, enabled: true, active: 0, max_concurrent: 2, rest: null };
+  assert.equal(agentStateLine(agent, NOW).text, 'Working on 0 of 2');
+  assert.equal(agentStateLine({ ...agent, active: 1 }, NOW).tone, 'run');
+  assert.equal(agentStateLine({ ...agent, enabled: false, rest: { until: later(1), code: 'limit', reason: '' } }, NOW).text, 'Off');
+  assert.equal(agentStateLine({ ...agent, host_online: false }, NOW).text, 'box is off');
+  assert.equal(agentStateLine({ ...agent, host_name: '', host_online: false }, NOW).text, 'Its host was removed');
+  const resting = agentStateLine({ ...agent, rest: { until: later(48), code: 'login', reason: 'token expired' } }, NOW);
+  assert.match(resting.text, /^Resting until May 1\d, \d\d:\d\d: login problem$/);
+  assert.equal(resting.hint, 'token expired');
+});
+
+test('newer answers replace older ones without losing what was already read', () => {
+  const fresh = [run({ id: 'r3' }), run({ id: 'r2', summary: 'new' })];
+  assert.deepEqual(mergeRuns(fresh, [run({ id: 'r2', summary: 'old' }), run({ id: 'r1' })]).map((item) => `${item.id}:${item.summary}`), ['r3:', 'r2:new', 'r1:']);
+});
+
+test('labels and errors', () => {
+  assert.deepEqual(['improve', 'qa', 'both'].map(kindLabel), ['Improvement', 'QA', 'QA and improvement']);
+  assert.deepEqual([optionsLabel({ auto_improve: true, auto_qa: true }), optionsLabel({ auto_improve: true }), optionsLabel({ auto_qa: true }), optionsLabel({})],
+    ['Auto improvement and QA', 'Auto improvement', 'Auto QA', '']);
+  assert.equal(errorText(Object.assign(new Error('agent busy (server text)'), { code: 'agent_busy' })), 'This agent is working. Stop its runs first.');
+  assert.equal(errorText(new Error('a sentence from the server')), 'a sentence from the server', 'an unknown error keeps the words of the server');
+  assert.equal(errorText(null), 'Something went wrong. Try again.');
+});

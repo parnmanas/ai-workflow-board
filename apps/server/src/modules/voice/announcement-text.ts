@@ -23,6 +23,8 @@ export type AnnouncementKind =
   | 'mission_needs_approval'
   /** 정기 프로젝트 점검의 한 줄 요약(docs/project-check.md) — operator 에게 닿지 못했을 때만 직접 나간다. */
   | 'project_check'
+  /** 자동 실행의 한 줄 요약(docs/auto-runs.md "알림") — operator 에게 닿지 못했을 때만 직접 나간다. */
+  | 'auto_runs'
   /** operator 가 작업 보고를 요약한 답(글은 operator 가 썼다 — 템플릿이 아니다). */
   | 'operator_report'
   /** 사용자가 operator 에게 물은 것의 답 — 그 화면을 떠나 있을 때. */

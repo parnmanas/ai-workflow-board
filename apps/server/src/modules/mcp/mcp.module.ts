@@ -25,6 +25,7 @@ import { AgentSessionsModule } from '../agent-sessions/agent-sessions.module';
 import { BusinessModule } from '../business/business.module';
 import { MarketingModule } from '../marketing/marketing.module';
 import { ReportsModule } from '../reports/reports.module';
+import { AutoRunsModule } from '../auto-runs/auto-runs.module';
 import { SessionOpenService } from '../agent-sessions/session-open.service';
 import { SessionMessagesService } from '../agent-sessions/session-messages.service';
 import { SessionDirectoryService } from '../agent-sessions/session-directory.service';
@@ -77,6 +78,8 @@ import { McpOAuthModule } from '../mcp-oauth/mcp-oauth.module';
     BusinessModule,
     // ReportService — report-tools.ts(docs/reports.md).
     ReportsModule,
+    // AutoRunsService — auto-run-tools.ts 와 save_project 의 자동 실행 옵션(docs/auto-runs.md).
+    AutoRunsModule,
   ],
   controllers: [McpController],
   providers: [EventSubscriptionsService, SessionMessagesService, SessionOpenService, SessionDirectoryService],

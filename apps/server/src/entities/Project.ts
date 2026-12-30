@@ -57,6 +57,19 @@ export class Project {
   @Column({ type: 'simple-json', nullable: true, default: null })
   default_assignee: Record<string, any> | null;
 
+  // Auto improvement / auto QA (docs/auto-runs.md): AWB opens a session in this
+  // project's folder by itself. Both are off until someone turns them on.
+  @Column({ type: 'boolean', default: false })
+  auto_improve: boolean;
+
+  @Column({ type: 'boolean', default: false })
+  auto_qa: boolean;
+
+  // Hours that must pass since the last commit and the last auto run before the
+  // next one. null = the account's setting (AutoRunSetting.min_interval_hours).
+  @Column({ type: 'int', nullable: true, default: null })
+  auto_min_interval_hours: number | null;
+
   @CreateDateColumn()
   created_at: Date;
 

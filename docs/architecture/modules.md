@@ -54,6 +54,7 @@ AppModule
 ├── AgentManagerModule          /api/agent-manager/*, /api/agent-templates, /api/runtime-specs   (+ @Global InstanceRegistryModule)
 ├── UserChannelsModule          /api/me/channels/*, /api/admin/users/:userId/channels
 ├── AutomationScheduleModule     /api/automation-schedules/*
+├── AutoRunsModule              /api/auto-runs/*   (docs/auto-runs.md)
 ├── WorkflowFunctionsModule     /api/functions/*
 ├── SkillsModule                /api/accounts/:accountId/skills/*, /api/admin/skill-registry/*
 ├── ArtifactRefsModule          /api/artifact-refs
@@ -123,7 +124,7 @@ and events reach it without an import edge.
 
 | Imports | Controllers | Notes |
 |---|---|---|
-| `TypeOrmModule.forFeature([ApiKey])`, `AgentsModule`, `McpServicesModule`, `ChatRoomsModule`, `ActionsModule`, `QaScenarioModule`, `BuildsModule`, `DeploymentsModule`, `SecurityProfileModule`, `AutomationScheduleModule`, `WorkflowFunctionsModule`, `ArtifactRefsModule`, `OutreachModule`, `OrchestrationModule`, `AgentManagerModule`, `OntologyModule`, `VoiceModule`, `AgentSessionsModule`, `MarketingModule`, `BusinessModule` | `McpController` | Streamable HTTP transport at `/mcp`. Builds `ToolContext` with DI-injected services and hands it to `registerAllTools(server, ctx)`. |
+| `TypeOrmModule.forFeature([ApiKey])`, `AgentsModule`, `McpServicesModule`, `ChatRoomsModule`, `ActionsModule`, `QaScenarioModule`, `BuildsModule`, `DeploymentsModule`, `SecurityProfileModule`, `AutomationScheduleModule`, `WorkflowFunctionsModule`, `ArtifactRefsModule`, `OutreachModule`, `OrchestrationModule`, `AgentManagerModule`, `OntologyModule`, `VoiceModule`, `AgentSessionsModule`, `AutoRunsModule`, `MarketingModule`, `BusinessModule` | `McpController` | Streamable HTTP transport at `/mcp`. Builds `ToolContext` with DI-injected services and hands it to `registerAllTools(server, ctx)`. |
 
 ### `McpServicesModule`
 
@@ -220,6 +221,12 @@ with the Agent table, P4c-4.)
 - Imports: `TypeOrmModule.forFeature([User, Account, SystemSetting])`
 - Controllers: `AuthController`; Providers: `GoogleOAuthService`
 - `AuthService` / `ApiKeyService` / `ReBACService` come from `SharedServicesModule`.
+
+### `AutoRunsModule`
+- Imports: `AgentSessionsModule`, `VoiceModule`
+- Controllers: `AutoRunsController` (`/api/auto-runs/*`)
+- Providers: `AutoRunObserverService` (facts), `AutoRunSchedulerService` (order and slots), `AutoRunRunnerService` (one run to its end), `AutoRunReportsService` (notices and the daily digest), `AutoRunsService`, guards
+- Exports: `AutoRunsService` (MCP tools and `save_project`) — [`docs/auto-runs.md`](../auto-runs.md).
 
 ### `ChannelsModule`
 - Imports: `TypeOrmModule.forFeature([Channel])`

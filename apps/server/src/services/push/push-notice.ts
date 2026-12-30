@@ -90,6 +90,7 @@ const VOICE_TITLES: Record<string, string> = {
   operator_report: '작업 보고',
   operator_reply: '답변',
   project_check: '프로젝트 점검',
+  auto_runs: '자동 실행',
 };
 
 export interface VoiceAnnouncementLike {

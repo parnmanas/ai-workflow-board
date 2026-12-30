@@ -8,6 +8,10 @@ test/account-ownership-access.test.mjs
 test/account-ownership-migration.test.mjs
 test/agent-session-execution-ownership.test.mjs
 test/agent-session-media-ownership.test.mjs
+test/auto-run-reports.test.mjs
+test/auto-runs-ends.test.mjs
+test/auto-runs-restart.test.mjs
+test/auto-runs.test.mjs
 test/business-http.test.mjs
 test/business-mail-threads.test.mjs
 test/business-mail-workflow.test.mjs

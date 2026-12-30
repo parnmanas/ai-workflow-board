@@ -1,0 +1,305 @@
+import React, { useCallback, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../api';
+import { cliLabel } from '../cli/catalog';
+import { Button, Input, Modal } from '../components/common';
+import { EmptyRows, ErrorRows, LoadingRows, NoPermissionRows, Section, WorkspacePage } from '../components/workspace/WorkspacePage';
+import { useAuth } from '../contexts/AuthContext';
+import { useConfirm } from '../contexts/ConfirmContext';
+import { useToast } from '../contexts/ToastContext';
+import { useMobileInput } from '../hooks/useMobileInput';
+import { t } from '../i18n/core';
+import { useLocale } from '../i18n/react';
+import { notifyProjectsChanged } from '../projects/useProjects';
+import AgentDialog from './AgentDialog';
+import { autoRunsApi } from './api';
+import { MAX_DAYS, activeRun, agentStateLine, daysOf, enabledProjects, errorText, hoursOf, isActive, mergeRuns, optionsLabel, projectState } from './autoRuns.logic';
+import { LastCommit, LastRun, RunRow, SessionLink, Setting, StateText, Switch, projectLink } from './parts';
+import type { AutoAgent, AutoOverview, AutoProject, AutoRun, AutoSettings } from './types';
+import { usePolled } from './usePolled';
+
+const PAGE = 20;
+type Option = 'auto_improve' | 'auto_qa';
+/** 하고 있는 일의 이름 — 그 줄의 버튼만 잠근다. */
+type Doing = string | null;
+
+const moving = (overview: AutoOverview) => overview.checking || overview.projects.some(({ running }) => running?.status === 'starting' || !!running?.stopping);
+
+/** 자동 개선 · 자동 QA 를 한곳에서 다룬다 — 에이전트, 켜진 프로젝트, 지난 실행, 공통 설정(docs/auto-runs.md). */
+export default function AutoRunsPage() {
+  useLocale();
+  const { currentAccountId, hasPermission } = useAuth();
+  if (!hasPermission('agent_sessions.use')) {
+    return <WorkspacePage workspace="dev" title={t('Auto runs')}><NoPermissionRows /></WorkspacePage>;
+  }
+  return <AutoRuns key={currentAccountId} />;
+}
+
+function AutoRuns() {
+  const { showToast } = useToast();
+  const confirm = useConfirm();
+  const { data, error, reload, put } = usePolled(autoRunsApi.overview, moving);
+  const [doing, setDoing] = useState<Doing>(null);
+  const [editing, setEditing] = useState<AutoAgent | 'new' | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [older, setOlder] = useState<{ runs: AutoRun[]; done: boolean }>({ runs: [], done: false });
+
+  /** 서버에 맡기고 화면을 새로 읽는다. 성공했으면 true. */
+  const act = useCallback(async (name: string, work: () => Promise<unknown>, done?: string) => {
+    setDoing(name);
+    try {
+      await work();
+      if (done) showToast(done, 'success');
+      return true;
+    } catch (err) {
+      showToast(errorText(err), 'error');
+      return false;
+    } finally {
+      await reload();
+      setDoing(null);
+    }
+  }, [reload, showToast]);
+
+  if (!data) {
+    return (
+      <WorkspacePage workspace="dev" title={t('Auto runs')}>
+        {error ? <ErrorRows message={errorText(error)} onRetry={() => void reload()} /> : <LoadingRows />}
+      </WorkspacePage>
+    );
+  }
+
+  const { settings, agents, projects } = data;
+  const on = enabledProjects(projects);
+  const active = projects.map(activeRun).filter((run): run is AutoRun => !!run);
+  const working = active.filter((run) => run.status !== 'waiting');
+  const runs = mergeRuns(data.runs, older.runs).filter((run) => !isActive(run));
+
+  const toggle = (project: AutoProject, option: Option, next: boolean) => act(`${project.project_id}:${option}`, async () => {
+    put({ ...data, projects: projects.map((item) => (item.project_id === project.project_id ? { ...item, [option]: next } : item)) });
+    await api.updateProject(project.project_id, { [option]: next });
+    notifyProjectsChanged();
+  });
+  const saveSettings = (patch: Partial<AutoSettings>, done?: string) => act('settings', () => autoRunsApi.saveSettings(patch), done);
+  const pause = async (stopRuns: boolean) => {
+    setStopping(false);
+    if (stopRuns) await act('pause', autoRunsApi.stopAll, t('Stopped. Nothing new starts.'));
+    else await saveSettings({ paused: true }, t('Stopped. Nothing new starts.'));
+  };
+  const removeAgent = async (agent: AutoAgent) => {
+    setEditing(null);
+    const yes = await confirm({ title: t('Delete this agent?'), message: t('{0} will take no more work. Its past runs stay in the list.', { 0: agent.name }), confirmLabel: t('Delete'), danger: true });
+    if (yes) await act(agent.id, () => autoRunsApi.deleteAgent(agent.id));
+  };
+  const showMore = async () => {
+    try {
+      const page = await autoRunsApi.history({ limit: PAGE, before: runs[runs.length - 1].created_at });
+      setOlder({ runs: mergeRuns(runs, page.runs), done: !page.next_before });
+    } catch (err) {
+      showToast(errorText(err), 'error');
+    }
+  };
+
+  return (
+    <WorkspacePage workspace="dev" title={t('Auto runs')} testId="auto-runs-page"
+      description={t('Agents go through the projects you turn on, look for something to improve or fix, and commit it.')}
+      actions={<>
+        <button type="button" className="ui-btn" disabled={data.checking || doing === 'check' || !on.length} onClick={() => void act('check', autoRunsApi.check)}>
+          {data.checking ? t('Checking the hosts') : t('Check now')}
+        </button>
+        {settings.paused
+          ? <button type="button" className="ui-btn ui-btn-primary" disabled={doing === 'settings'} onClick={() => void saveSettings({ paused: false })}>{t('Start again')}</button>
+          : <button type="button" className="ui-btn ar-stop-all" disabled={doing === 'pause' || doing === 'settings'} onClick={() => (active.length ? setStopping(true) : void pause(false))}>{t('Stop all')}</button>}
+      </>}>
+      <div className="ar-root">
+        {settings.paused && (
+          <div className="ui-callout" data-tone="warn" role="status">
+            {working.length ? t('All auto runs are stopped. Still finishing: {0}', { 0: working.map((run) => run.project_name).join(', ') }) : t('All auto runs are stopped.')}
+          </div>
+        )}
+
+        <Section title={t('Agents')} count={agents.length} testId="auto-agents"
+          action={<button type="button" className="ui-link" onClick={() => setEditing('new')}>{t('Add agent')}</button>}>
+          {agents.length ? (
+            <ul className="ar-agents">
+              {agents.map((agent) => (
+                <AgentRow key={agent.id} agent={agent} busy={doing === agent.id} onEdit={() => setEditing(agent)}
+                  onToggle={(enabled) => void act(agent.id, () => autoRunsApi.updateAgent(agent.id, { enabled }))}
+                  onWake={() => void act(agent.id, () => autoRunsApi.wakeAgent(agent.id))} />
+              ))}
+            </ul>
+          ) : <EmptyRows title={t('No agent yet. Choose the host, CLI and login that will do the work.')} action={<button type="button" className="ui-btn ui-btn-primary" onClick={() => setEditing('new')}>{t('Add agent')}</button>} />}
+        </Section>
+
+        <Section title={t('Projects')} count={on.length} testId="auto-projects"
+          action={<button type="button" className="ui-link" onClick={() => setChoosing(true)}>{t('Choose projects')}</button>}>
+          {on.length ? (
+            <>
+              <div className="ar-projects-head" aria-hidden="true">
+                <span>{t('Project')}</span><span>{t('Now')}</span><span>{t('Last commit')}</span><span>{t('Last run')}</span>
+              </div>
+              <ul className="ar-projects">
+                {on.map((project) => (
+                  <ProjectRow key={project.project_id} project={project} doing={doing} onStop={(run) => void act(run.id, () => autoRunsApi.stopRun(run.id))} />
+                ))}
+              </ul>
+            </>
+          ) : <EmptyRows title={t('No project is turned on yet.')} action={<button type="button" className="ui-btn" onClick={() => setChoosing(true)}>{t('Choose projects')}</button>} />}
+        </Section>
+
+        <Section title={t('Past runs')} testId="auto-history">
+          {runs.length ? <ul className="ar-runs">{runs.map((run) => <RunRow key={run.id} run={run} showProject />)}</ul> : <EmptyRows title={t('None yet')} />}
+          {data.runs.length >= PAGE && !older.done && <div className="ar-more"><button type="button" className="ui-btn ar-small" onClick={() => void showMore()}>{t('Show more')}</button></div>}
+        </Section>
+
+        <Section title={t('Settings')} testId="auto-settings">
+          <CommonSettings settings={settings} busy={doing === 'settings'} onSave={(patch) => void saveSettings(patch, t('Saved'))} />
+        </Section>
+      </div>
+
+      {editing && (
+        <AgentDialog agent={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDelete={(agent) => void removeAgent(agent)}
+          onSaved={() => { setEditing(null); showToast(t('Saved'), 'success'); void reload(); }} />
+      )}
+      {choosing && <ProjectPicker projects={projects} doing={doing} onToggle={toggle} onClose={() => setChoosing(false)} />}
+      <Modal isOpen={stopping} onClose={() => setStopping(false)} title={t('Stop all auto runs?')} maxWidth={440}
+        footer={<>
+          <Button variant="secondary" onClick={() => setStopping(false)}>{t('Cancel')}</Button>
+          <Button variant="secondary" onClick={() => void pause(false)}>{t('Let them finish')}</Button>
+          <Button variant="danger" onClick={() => void pause(true)}>{t('Stop now')}</Button>
+        </>}>
+        <p className="ar-dialog-text">{t('Nothing new starts. Working now: {0}', { 0: active.map((run) => run.project_name).join(', ') })}</p>
+      </Modal>
+    </WorkspacePage>
+  );
+}
+
+function AgentRow({ agent, busy, onEdit, onToggle, onWake }: { agent: AutoAgent; busy: boolean; onEdit(): void; onToggle(enabled: boolean): void; onWake(): void }) {
+  const login = agent.credential_name ?? (agent.credential_id ? t('A login that no longer exists') : '');
+  const place = `${cliLabel(agent.cli)} · ${agent.host_name}`;
+  // 이름을 적지 않은 에이전트는 이름이 곧 CLI 와 호스트다.
+  const facts = [agent.name === place ? '' : place, agent.model, agent.effort, login].filter(Boolean).join(' · ');
+  return (
+    <li className="ar-agent" data-testid="auto-agent">
+      <div className="ar-agent-text">
+        <strong>{agent.name}</strong>
+        {facts && <span className="ar-dim">{facts}</span>}
+        <StateText line={agentStateLine(agent)} />
+        {agent.enabled && agent.rest && <button type="button" className="ui-link" disabled={busy} onClick={onWake}>{t('Use it again now')}</button>}
+      </div>
+      <button type="button" className="ui-btn ar-small" onClick={onEdit}>{t('Edit')}</button>
+      <Switch checked={agent.enabled} disabled={busy} label={agent.name} onChange={onToggle} />
+    </li>
+  );
+}
+
+function ProjectRow({ project, doing, onStop }: { project: AutoProject; doing: Doing; onStop(run: AutoRun): void }) {
+  const state = projectState(project);
+  const running = activeRun(project);
+  const cells: Array<[string, React.ReactNode]> = [
+    [t('Now'), <>
+      {state ? <StateText line={state} /> : <span className="ar-dim">{t('Off')}</span>}
+      {running && <SessionLink run={running} />}
+      {running && <button type="button" className="ui-btn ar-small" disabled={running.stopping || doing === running.id} onClick={() => onStop(running)}>{t('Stop')}</button>}
+    </>],
+    [t('Last commit'), <LastCommit commit={project.last_commit} />],
+    [t('Last run'), <LastRun run={project.last_run} />],
+  ];
+  return (
+    <li className="ar-project" data-testid="auto-project">
+      <div className="ar-project-name">
+        <Link to={projectLink(project.project_id)}>{project.name}</Link>
+        <small>{[optionsLabel(project), project.own_interval_hours === null ? '' : t('every {0} days', { 0: daysOf(project.own_interval_hours) })].filter(Boolean).join(' · ')}</small>
+      </div>
+      {cells.map(([label, content]) => <div key={label} className="ar-cell"><span className="ar-cell-label">{label}</span><div>{content}</div></div>)}
+    </li>
+  );
+}
+
+/** 이름이 이보다 많으면 찾는 칸을 둔다. */
+const SEARCH_FROM = 9;
+
+/** 모든 프로젝트의 두 스위치. 누르는 대로 저장하고, 켜도 줄이 움직이지 않는다 — 여러 개를 이어서 고르는 자리다. */
+function ProjectPicker({ projects, doing, onToggle, onClose }: { projects: AutoProject[]; doing: Doing; onToggle(project: AutoProject, option: Option, next: boolean): void; onClose(): void }) {
+  const mobile = useMobileInput();
+  const [query, setQuery] = useState('');
+  const wanted = query.trim().toLocaleLowerCase();
+  const rows = [...projects].sort((a, b) => a.name.localeCompare(b.name)).filter((project) => project.name.toLocaleLowerCase().includes(wanted));
+  const options: Array<[Option, string]> = [['auto_improve', t('Improvement')], ['auto_qa', t('QA')]];
+  return (
+    <Modal isOpen onClose={onClose} title={t('Choose projects')} maxWidth={520} scrollBody footer={<Button variant="secondary" onClick={onClose}>{t('Close')}</Button>}>
+      <div className="ar-picker" data-testid="auto-picker">
+        <div className="ar-picker-head">
+          {/* 창은 첫 칸에 커서를 둔다. 휴대폰에서는 그러면 자판이 목록을 가리므로 건너뛰게 한다. */}
+          {projects.length >= SEARCH_FROM ? <Input type="search" tabIndex={mobile ? -1 : undefined} aria-label={t('Search')} placeholder={t('Search')} value={query} onChange={(event) => setQuery(event.target.value)} /> : <span />}
+          {options.map(([option, label]) => <span key={option} aria-hidden="true">{label}</span>)}
+        </div>
+        {projects.length ? (
+          <ul>
+            {rows.map((project) => (
+              <li key={project.project_id}>
+                <span>{project.name}</span>
+                {options.map(([option, label]) => (
+                  <Switch key={option} checked={project[option]} disabled={doing === `${project.project_id}:${option}`} label={`${project.name}: ${label}`} onChange={(next) => onToggle(project, option, next)} />
+                ))}
+              </li>
+            ))}
+          </ul>
+        ) : <EmptyRows title={t('No projects yet.')} action={<Link className="ui-link" to="/projects">{t('Projects')}</Link>} />}
+      </div>
+    </Modal>
+  );
+}
+
+/** 숫자를 적는 설정 — 칸을 떠나거나 Enter 를 누르면 저장한다. */
+function NumberSetting({ id, label, help, value, parse, problem, onSave, disabled }: {
+  id: string; label: string; help: string; value: string; disabled: boolean;
+  parse(text: string): number | null;
+  /** 쓸 수 없는 값일 때의 안내. */
+  problem: string;
+  onSave(next: number): void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? value;
+  const valid = draft === null || parse(draft) !== null;
+  const save = () => {
+    const next = draft === null ? null : parse(draft);
+    if (next === null) return;
+    setDraft(null);
+    if (draft !== value) onSave(next);
+  };
+  return (
+    <Setting label={label} help={help} htmlFor={id} problem={valid ? '' : problem}>
+      <input id={id} className="ui-input ar-number" inputMode="decimal" value={text} aria-invalid={!valid} disabled={disabled} onChange={(event) => setDraft(event.target.value)} onBlur={save}
+        onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setDraft(null); }} />
+    </Setting>
+  );
+}
+
+const whole = (min: number, max: number) => (text: string): number | null => {
+  const value = Number(text.trim());
+  return text.trim() && Number.isInteger(value) && value >= min && value <= max ? value : null;
+};
+/** 서버의 `AUTO_MIN_FREE_GB_MAX` 와 같다. */
+const MAX_FREE_GB = 10_000;
+const freeSpace = whole(0, MAX_FREE_GB);
+
+function CommonSettings({ settings, busy, onSave }: { settings: AutoSettings; busy: boolean; onSave(patch: Partial<AutoSettings>): void }) {
+  const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  return (
+    <div className="ar-settings">
+      <NumberSetting id="auto-days" label={t('Minimum interval (days)')} value={daysOf(settings.min_interval_hours)} parse={hoursOf} disabled={busy}
+        help={t('A project is skipped until this long has passed since its last commit and its last run. A project can have its own value.')}
+        problem={t('Enter a number of days up to {0}.', { 0: MAX_DAYS })} onSave={(next) => onSave({ min_interval_hours: next })} />
+      <NumberSetting id="auto-disk" label={t('Free disk space needed (GB)')} value={String(settings.min_free_gb)} parse={freeSpace} disabled={busy}
+        help={t('No run starts on a host that has less free space than this.')}
+        problem={t('Enter a whole number from {0} to {1}.', { 0: 0, 1: MAX_FREE_GB })} onSave={(next) => onSave({ min_free_gb: next })} />
+      <Setting label={t('Daily report')} htmlFor="auto-report"
+        help={t('Finished runs make no sound. The operator tells you about them once a day at this time ({0}). Decisions for you and repeated failures are told at once.', { 0: settings.digest_timezone })}>
+        <select id="auto-report" className="ui-select ar-hour" value={settings.digest_hour} disabled={busy} onChange={(event) => onSave({ digest_hour: Number(event.target.value) })}>
+          {hours.map((hour) => <option key={hour} value={hour}>{`${String(hour).padStart(2, '0')}:00`}</option>)}
+        </select>
+      </Setting>
+    </div>
+  );
+}

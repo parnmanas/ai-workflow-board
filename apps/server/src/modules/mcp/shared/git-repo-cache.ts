@@ -86,7 +86,7 @@ export function maskGitUrl(input: string): string {
 /** Inject username/token into an https URL (ssh/git@ untouched). Same contract
  *  as git-branches' private `applyCredential`, duplicated here to keep the two
  *  helpers independent. */
-function applyCredential(url: string, credential: GitCredential): string {
+export function applyCredential(url: string, credential: GitCredential): string {
   if (!credential) return url;
   const token = credential.token || '';
   if (!token) return url;
@@ -130,7 +130,7 @@ interface RunGitResult {
   truncated: boolean;
 }
 
-function runGit(args: string[], opts: RunGitOpts = {}): Promise<RunGitResult> {
+export function runGit(args: string[], opts: RunGitOpts = {}): Promise<RunGitResult> {
   const timeoutMs = opts.timeoutMs ?? READ_TIMEOUT_MS;
   const maxBytes = opts.maxBytes ?? Infinity;
   return new Promise<RunGitResult>((resolve, reject) => {

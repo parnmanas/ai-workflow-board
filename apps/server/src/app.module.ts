@@ -51,6 +51,7 @@ import { CliMemoryModule } from './modules/cli-memory/cli-memory.module';
 import { MemoryModule } from './modules/memory/memory.module';
 import { CliCatalogModule } from './modules/cli-catalog/cli-catalog.module';
 import { VoiceModule } from './modules/voice/voice.module';
+import { AutoRunsModule } from './modules/auto-runs/auto-runs.module';
 
 @Module({
   imports: [
@@ -111,6 +112,7 @@ import { VoiceModule } from './modules/voice/voice.module';
     MemoryModule,
     CliCatalogModule,
     VoiceModule,
+    AutoRunsModule,
     ResourcesModule,
     LibraryModule,
     ActionsModule,
