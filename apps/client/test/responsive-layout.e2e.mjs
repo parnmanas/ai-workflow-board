@@ -375,6 +375,52 @@ test('phone mission pending decisions leave room for conversation and remain act
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [1280, 390]) {
+  test(`Projects scroll the list and details independently at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    const { errors } = await fixture(page);
+    const projects = Array.from({ length: 30 }, (_, i) => ({ ...project, id: `p${i}`, name: `Project ${i}` }));
+    await page.route('**/api/projects', route => route.fulfill({ json: projects }));
+    await page.goto('/projects');
+    const list = page.getByTestId('project-list');
+    const search = page.getByRole('searchbox', { name: ui('프로젝트 검색') });
+    const first = page.getByTestId('project-row-p0');
+    const last = page.getByTestId('project-row-p29');
+    const mobile = width === 390;
+    const detail = mobile ? page.getByRole('dialog') : page.getByTestId('project-detail-scroll');
+    const top = locator => locator.evaluate(el => el.scrollTop);
+    await expect(first).toBeInViewport();
+    if (mobile) await expect(page.getByTestId('project-detail-scroll')).toHaveCount(0);
+    else await first.click();
+    const searchBox = await search.boundingBox();
+    await list.hover();
+    await page.mouse.wheel(0, 3000);
+    await expect(last).toBeInViewport();
+    const listTop = await top(list);
+    expect(listTop).toBeGreaterThan(0);
+    expect(await search.boundingBox()).toEqual(searchBox);
+    if (mobile) await last.click();
+    await expect(detail).toBeInViewport();
+    expect(await top(detail)).toBe(0);
+    await detail.hover({ position: { x: 10, y: 20 } });
+    await page.mouse.wheel(0, 2000);
+    await expect.poll(() => top(detail)).toBeGreaterThan(0);
+    await expect(page.getByTestId('project-form').getByRole('button', { name: ui('저장'), exact: true })).toBeInViewport();
+    if (mobile) {
+      await detail.getByRole('button', { name: ui('← 목록'), exact: true }).click();
+      await expect(detail).toBeHidden();
+    } else {
+      await last.click();
+      await expect(detail.getByRole('heading', { name: 'Project 29' })).toBeInViewport();
+      expect(await top(detail)).toBe(0);
+    }
+    expect(await top(list)).toBe(listTop);
+    expect(await search.boundingBox()).toEqual(searchBox);
+    await expectFits(page);
+    expect(errors).toEqual([]);
+  });
+}
+
 test('reload retains selected menus, details and mission steps', async ({ page }) => {
   const f = await fixture(page, { withStep: true });
   await page.setViewportSize({ width: 1280, height: 900 });

@@ -127,6 +127,7 @@ export default function ProjectsPage() {
     ? projects.filter((p) => p.name.toLocaleLowerCase().includes(q) || (p.repo_url || '').toLocaleLowerCase().includes(q))
     : projects;
   const showDetail = selectedId === NEW || !!selectedProject;
+  const detailLabel = selectedProject?.name || (selectedId === NEW ? translate('새 프로젝트') : translate('프로젝트를 선택하세요'));
 
   const detail = showDetail ? (
     <ProjectDetailPanel
@@ -156,16 +157,16 @@ export default function ProjectsPage() {
         description={translate('Git 저장소와 그 저장소를 작업하는 데 필요한 지식 — 티켓·QA·보안·Action·미션이 같은 프로젝트를 가리킵니다.')}
         actions={<Button variant="primary" size="md" onClick={() => setSelectedId(NEW)}>{translate('+ 새 프로젝트')}</Button>}
       />
-      <div ref={containerRef} style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 24 }}>
+      <div ref={containerRef} style={{ flex: 1, minHeight: 0, padding: 24, overflow: 'hidden' }}>
         {loading && projects.length === 0 ? (
           <div style={{ fontSize: 13, color: tokens.colors.textSecondary, padding: 24 }}>{translate('불러오는 중…')}</div>
         ) : error && projects.length === 0 ? (
-          <div style={{ fontSize: 13, color: tokens.colors.danger, padding: 24 }}>
+          <div style={{ fontSize: 13, color: tokens.colors.danger, padding: 24, maxHeight: '100%', overflow: 'auto' }}>
             {error}{' '}
             <Button variant="secondary" size="sm" onClick={() => void reload()}>{translate('다시 시도')}</Button>
           </div>
         ) : (
-          <div style={{ display: 'flex', gap: tokens.spacing.md, alignItems: 'flex-start' }}>
+          <div style={{ display: 'flex', gap: tokens.spacing.md, height: '100%' }}>
             <div style={{ width: isNarrow ? '100%' : 320, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Input
                 type="search"
@@ -176,7 +177,13 @@ export default function ProjectsPage() {
               />
               <div
                 data-testid="project-list"
-                style={{ border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md, overflow: 'hidden', background: tokens.colors.surface }}
+                role="region"
+                aria-label={translate('Projects')}
+                tabIndex={0}
+                style={{
+                  minHeight: 0, overflowY: 'auto', overscrollBehaviorY: 'contain', overflowWrap: 'anywhere',
+                  border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md, background: tokens.colors.surface,
+                }}
               >
                 {visible.length === 0 ? (
                   <div style={{ fontSize: 12, color: tokens.colors.textMuted, padding: 16, lineHeight: 1.5 }}>
@@ -191,7 +198,13 @@ export default function ProjectsPage() {
             </div>
             {!isNarrow && (
               <div
+                key={selectedId}
+                data-testid="project-detail-scroll"
+                role="region"
+                aria-label={detailLabel}
+                tabIndex={0}
                 style={{
+                  alignSelf: 'flex-start', maxHeight: '100%', overflow: 'auto', overscrollBehaviorY: 'contain',
                   flex: 1, minWidth: 0, border: `1px solid ${tokens.colors.border}`, borderRadius: tokens.radii.md,
                   background: tokens.colors.surfaceCard, padding: 20,
                 }}
@@ -207,8 +220,8 @@ export default function ProjectsPage() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={selectedProject?.name || translate('새 프로젝트')}
-          style={{ position: 'fixed', inset: 0, background: tokens.colors.surface, zIndex: 9000, overflow: 'auto', padding: 20 }}
+          aria-label={detailLabel}
+          style={{ position: 'fixed', inset: 0, background: tokens.colors.surface, zIndex: 9000, overflow: 'auto', overscrollBehaviorY: 'contain', padding: 20 }}
         >
           {detail}
         </div>

@@ -73,6 +73,11 @@ A project is one git repository plus the knowledge every feature needs to work
 on it. It replaces Resources of `type='repository'` (migrated with the **same
 id**, so stored references keep resolving).
 
+On `/projects`, the list and the selected project's details scroll independently.
+Search stays above the list. Selecting another project keeps the list in place
+and opens its details at the top. On narrow screens, closing the full-screen
+details returns to the same place in the list.
+
 | Field | Meaning |
 | --- | --- |
 | `id`, `account_id`, `name`, `description` | |
