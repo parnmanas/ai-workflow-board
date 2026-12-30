@@ -5151,3 +5151,18 @@ lockfile을 갱신했다. parse5가 요구하는 `entities`는 9.0.0으로 올�
 - `npm audit --audit-level=low`의 Low 항목은 2개에서 0개로, 전체 lockfile의
   `node scripts/audit-lockfile-advisories.mjs --audit-level=low` 결과는 1건에서 0건으로 줄었다.
   CI의 moderate 기준과 예외, 기존 overrides, parse5 8.1.1은 그대로 유지했다.
+
+## 2026-12-30 — minimatch의 패턴 컴파일과 Hono의 Lambda 어댑터
+
+- [정기 감사](https://github.com/parnmanas/ai-workflow-board/actions/runs/52745219533)에서
+  [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)가 검출됐다.
+  11.x의 첫 수정판은 11.0.25다. 루트 override와 로컬 어댑터의 요구 버전을 함께 올려
+  `glob`과 `tools/minimatch-compat`에 설치되던 11.0.10 두 사본을 11.0.31로 교체했다.
+  서버와 MCP가 시작할 때 TypeORM은 코드에 고정된 `*.{js,ts}`로 이관 파일을 찾는다.
+- npm 10.9.4의 `npm ls minimatch --all`은 변경 전후 모두 로컬 어댑터 링크를
+  `invalid`로 표시한다. `glob-dependency-compat.test.mjs`에서 두 소비자가 실제로 불러오는
+  버전, webpack 이슈 필터 호출과 TypeORM의 이관 파일 검색을 검증한다.
+- Low까지 확인해 [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m)의
+  Hono 4.13.22도 기존 MCP SDK 의존성 범위와 override 안에서 4.13.28로 갱신했다.
+  깨끗한 설치에서 `npm audit --audit-level=low`와 기준 커밋 없이 실행한
+  `node scripts/audit-lockfile-advisories.mjs --audit-level=low` 모두 0건이었다.

@@ -17,5 +17,6 @@ nor a tarball integrity hash for `tools/minimatch-compat`. The supply-chain guar
 checks its exact local metadata separately; its external minimatch dependency
 still requires the official registry URL and integrity hash.
 
-Security fixes: glob >=14.0.2 (GHSA-3g3m-2fjr-6pw4), minimatch >=11.0.1
-(GHSA-g3hv-75wg-m249). The override floors select subsequent patch releases.
+Security fixes include glob >=14.0.2 (GHSA-3g3m-2fjr-6pw4), minimatch >=11.0.1
+(GHSA-g3hv-75wg-m249) and minimatch >=11.0.25 (GHSA-p9q2-3w37-w9wr).
+Keep the adapter dependency and the root minimatch override on the same range.
