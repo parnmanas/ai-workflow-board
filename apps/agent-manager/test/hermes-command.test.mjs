@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -50,6 +51,12 @@ test('resolveHermesAcpCommand: explicit HERMES_ACP_COMMAND override wins without
   }
 });
 
+/** The folders of the path without those that hold a real Hermes: on a computer that has one, the tests would run it. */
+function pathWithoutHermes(path) {
+  const names = ['hermes', 'hermes-acp'].flatMap((name) => [name, `${name}.exe`, `${name}.cmd`]);
+  return (path ?? '').split(delimiter).filter((dir) => !names.some((name) => existsSync(join(dir, name)))).join(delimiter);
+}
+
 async function withFakeBin(scripts, run) {
   const binDir = await mkdtemp(join(tmpdir(), 'awb-hermes-bin-'));
   for (const [name, body] of Object.entries(scripts)) {
@@ -60,7 +67,7 @@ async function withFakeBin(scripts, run) {
   const previousPath = process.env.PATH;
   const previousOverride = process.env.HERMES_ACP_COMMAND;
   delete process.env.HERMES_ACP_COMMAND;
-  process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+  process.env.PATH = `${binDir}${delimiter}${pathWithoutHermes(previousPath)}`;
   resetHermesAcpCommandCache();
   try {
     await run(binDir);
