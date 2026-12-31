@@ -236,7 +236,8 @@ export default function ZoomStage({ kind, src, alt, onError, onPrev, onNext, onD
     } else if (g.mode === 'swipe') {
       if (!g.axis) g.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
       // 갈 곳이 없는 방향은 끝에 닿은 것처럼 조금만 따라온다.
-      const follow = g.axis === 'x' ? (onPrev && onNext ? 1 : 0.25) : (onDismiss ? 1 : 0.25);
+      const goes = g.axis === 'y' ? onDismiss : dx > 0 ? onPrev : onNext;
+      const follow = goes ? 1 : 0.25;
       commit({ scale: 1, x: g.axis === 'x' ? dx * follow : 0, y: g.axis === 'y' ? dy * follow : 0 }, false, true);
     }
   };
@@ -263,19 +264,11 @@ export default function ZoomStage({ kind, src, alt, onError, onPrev, onNext, onD
 
     if (g.mode === 'swipe' && g.moved) {
       const swiped = cancelled ? null : classifySwipe(p.x - g.start.x, p.y - g.start.y, sizes().stage);
-      const action = swiped === 'close' ? (onDismiss ? swiped : null) : swiped && onPrev && onNext ? swiped : null;
-      if (action === null) {
-        // 아무 일도 안 일어나면 제자리로 미끄러져 돌아간다.
-        commit(IDENTITY, true);
-      } else {
-        const run = () => {
-          if (action === 'prev') onPrev?.();
-          else if (action === 'next') onNext?.();
-          else onDismiss?.();
-        };
-        if (e.pointerType === 'touch') afterTouchEnds(run);
-        else setTimeout(run, 0);
-      }
+      const action = swiped === 'close' ? onDismiss : swiped === 'prev' ? onPrev : swiped === 'next' ? onNext : undefined;
+      // 아무 일도 안 일어나면 제자리로 미끄러져 돌아간다.
+      if (!action) commit(IDENTITY, true);
+      else if (e.pointerType === 'touch') afterTouchEnds(action);
+      else setTimeout(action, 0);
     } else if (!g.moved && !cancelled && !g.native) {
       tap(p, g.onContent);
     }

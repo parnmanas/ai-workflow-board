@@ -40,7 +40,7 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
   const [broken, setBroken] = useState(false);
   const [copy, setCopy] = useState<{ state: 'idle' | 'copying' | 'copied' } | { state: 'failed'; message: string }>({ state: 'idle' });
   const total = items.length;
-  const safeIndex = total === 0 ? 0 : ((index % total) + total) % total;
+  const safeIndex = Math.min(Math.max(index, 0), Math.max(total - 1, 0));
   const current = items[safeIndex];
 
   useEffect(() => {
@@ -48,15 +48,11 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
     setCopy({ state: 'idle' });
   }, [safeIndex, current?.src]);
 
-  const goPrev = useCallback(() => {
-    if (total <= 1) return;
-    onIndexChange((safeIndex + total - 1) % total);
-  }, [safeIndex, total, onIndexChange]);
-
-  const goNext = useCallback(() => {
-    if (total <= 1) return;
-    onIndexChange((safeIndex + 1) % total);
-  }, [safeIndex, total, onIndexChange]);
+  // 양 끝에서 멈춘다 — 마지막 다음에 첫 장이 나오면 순서가 뒤섞인 것으로 보인다.
+  const hasPrev = safeIndex > 0;
+  const hasNext = safeIndex < total - 1;
+  const goPrev = useCallback(() => { if (hasPrev) onIndexChange(safeIndex - 1); }, [hasPrev, safeIndex, onIndexChange]);
+  const goNext = useCallback(() => { if (hasNext) onIndexChange(safeIndex + 1); }, [hasNext, safeIndex, onIndexChange]);
 
   useCloseOnBack(onClose);
 
@@ -139,21 +135,23 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
             src={current.src}
             alt={label}
             onError={() => setBroken(true)}
-            onPrev={total > 1 ? goPrev : undefined}
-            onNext={total > 1 ? goNext : undefined}
+            onPrev={hasPrev ? goPrev : undefined}
+            onNext={hasNext ? goNext : undefined}
             onDismiss={onClose}
           />
         )}
+        {/* 끝에서도 버튼은 남는다 — 사라지면 이어 누른 손가락이 바탕에 닿아 뷰어가 닫힌다. */}
         {total > 1 && (
           <button
             type="button"
             aria-label={translate('Previous')}
+            aria-disabled={!hasPrev}
             data-testid="media-lightbox-prev"
             onClick={(e) => {
               e.stopPropagation();
               goPrev();
             }}
-            style={{ ...navButton, left: 8 }}
+            style={{ ...navButton, left: 8, ...(hasPrev ? null : navEnd) }}
           >
             ‹
           </button>
@@ -162,12 +160,13 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
           <button
             type="button"
             aria-label={translate('Next')}
+            aria-disabled={!hasNext}
             data-testid="media-lightbox-next"
             onClick={(e) => {
               e.stopPropagation();
               goNext();
             }}
-            style={{ ...navButton, right: 8 }}
+            style={{ ...navButton, right: 8, ...(hasNext ? null : navEnd) }}
           >
             ›
           </button>
@@ -294,3 +293,5 @@ const navButton: React.CSSProperties = {
   cursor: 'pointer',
   lineHeight: 1,
 };
+
+const navEnd: React.CSSProperties = { opacity: 0.35, cursor: 'default' };

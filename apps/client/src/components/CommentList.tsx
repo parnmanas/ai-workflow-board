@@ -59,39 +59,7 @@ export default function CommentList({ comments, onImagePreview, onSetCommentStat
   const lastReadMs = lastReadAt ? new Date(lastReadAt).getTime() : null;
   const { noteMentionsCleared } = useNotifications();
   const parentRef = useRef<HTMLDivElement>(null);
-  // 댓글 전체 미디어 갤러리 — 클릭은 다운로드가 아니라 팝업 + prev/next.
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-
-  const gallery = useMemo(() => {
-    const out: Array<{ key: string; src: string; kind: 'image' | 'video'; caption?: string; filename?: string }> = [];
-    for (const c of comments) {
-      for (const att of c.attachments || []) {
-        const mt = effectiveMime(att.file_mimetype, att.file_name);
-        if (!mt.startsWith('image/') && !mt.startsWith('video/')) continue;
-        out.push({
-          key: att.id,
-          src: rawResourceUrl(att.id),
-          kind: mt.startsWith('video/') ? 'video' : 'image',
-          caption: att.file_name,
-          filename: att.file_name,
-        });
-      }
-    }
-    return out;
-  }, [comments, getLocale()]);
-  const lightboxIndex = lightboxId ? gallery.findIndex((g) => g.key === lightboxId) : -1;
-  const openPreview = useCallback((src: string, mimetype?: string) => {
-    const found = gallery.find((g) => g.src === src);
-    if (found) {
-      setLightboxId(found.key);
-      return;
-    }
-    // 갤러리에 없는 src(레거시 경로) — 부모 폴백이 있으면 위임, 없으면 단건 팝업.
-    if (onImagePreview) {
-      onImagePreview(src, mimetype);
-      return;
-    }
-  }, [gallery, onImagePreview]);
 
   // Phase 2D — visual threading. Comments arrive newest-first from the server.
   // We split them into top-level (no parent_id) and replies (parent_id set),
@@ -141,6 +109,38 @@ export default function CommentList({ comments, onImagePreview, onSetCommentStat
     }
     return out;
   }, [comments, getLocale()]);
+
+  // 댓글 전체 미디어 갤러리, 화면에 보이는 순서대로 — 클릭은 다운로드가 아니라 팝업 + prev/next.
+  const gallery = useMemo(() => {
+    const out: Array<{ key: string; src: string; kind: 'image' | 'video'; caption?: string; filename?: string }> = [];
+    for (const { comment } of flatRows) {
+      for (const att of comment.attachments || []) {
+        const mt = effectiveMime(att.file_mimetype, att.file_name);
+        if (!mt.startsWith('image/') && !mt.startsWith('video/')) continue;
+        out.push({
+          key: att.id,
+          src: rawResourceUrl(att.id),
+          kind: mt.startsWith('video/') ? 'video' : 'image',
+          caption: att.file_name,
+          filename: att.file_name,
+        });
+      }
+    }
+    return out;
+  }, [flatRows, getLocale()]);
+  const lightboxIndex = lightboxId ? gallery.findIndex((g) => g.key === lightboxId) : -1;
+  const openPreview = useCallback((src: string, mimetype?: string) => {
+    const found = gallery.find((g) => g.src === src);
+    if (found) {
+      setLightboxId(found.key);
+      return;
+    }
+    // 갤러리에 없는 src(레거시 경로) — 부모 폴백이 있으면 위임, 없으면 단건 팝업.
+    if (onImagePreview) {
+      onImagePreview(src, mimetype);
+      return;
+    }
+  }, [gallery, onImagePreview]);
 
   const virtualizer = useVirtualizer({
     count: flatRows.length,

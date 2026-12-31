@@ -51,6 +51,68 @@ test('a Codex comparison shows the JPG inline and opens the linked original PNG'
   expect(reads.filter(path => path === full)).toHaveLength(2);
 });
 
+test('prev and next walk a session\'s pictures in the order they stand, whatever order they load in', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/test/fixtures/markdown-rendering.html?surface=session');
+  await page.waitForFunction(() => typeof window.renderTranscript === 'function');
+  // Six pictures that differ in width. The first ones answer last, and long texts keep the later ones away from the screen.
+  const widths = [40, 60, 80, 100, 120, 140];
+  const bytes = await page.evaluate(list => list.map((width) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = 30;
+    canvas.getContext('2d').fillRect(0, 0, width, 30);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), widths);
+  const reads = [];
+  await page.route('**/agent-sessions/hosts/test-host/codex/sessions/test-session/local-image?*', async route => {
+    const at = Number(/shot-(\d)/.exec(new URL(route.request().url()).searchParams.get('path'))[1]);
+    reads.push(at);
+    await new Promise(resolve => setTimeout(resolve, (5 - at) * 120));
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(bytes[at], 'base64') });
+  });
+  const filler = Array.from({ length: 60 }, (_, i) => `Line ${i} of a long answer.`).join('\n\n');
+  await page.evaluate(text => window.renderTranscript(text), widths
+    .map((_, i) => `![shot ${i}](F:/repo/shots/shot-${i}.png)${i % 2 ? `\n\n${filler}` : ''}`).join('\n\n'));
+  const pictures = page.locator('[data-session-media]');
+  await expect(pictures).toHaveCount(6);
+  await expect(pictures.nth(1).locator('img')).toHaveJSProperty('naturalWidth', widths[1]);
+  expect(reads).not.toContain(5);
+
+  await pictures.nth(1).locator('img').tap();
+  const viewer = page.getByTestId('media-lightbox');
+  const shows = async (at) => {
+    await expect(viewer.getByTestId('media-lightbox-counter')).toHaveText(`${at + 1} / 6`);
+    await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', widths[at]);
+  };
+  await shows(1);
+  const client = await context.newCDPSession(page);
+  const swipe = async (dx) => {
+    const box = await viewer.getByTestId('zoom-stage').boundingBox();
+    const y = box.y + box.height / 2;
+    const x = box.x + box.width / 2 - dx / 2;
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (const part of [0.25, 0.5, 0.75, 1]) await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * part, y }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  for (const at of [2, 3]) { await viewer.getByTestId('media-lightbox-next').tap(); await shows(at); }
+  for (const at of [4, 5]) { await swipe(-220); await shows(at); }
+  // The last one is the end: no way round to the first, by button, swipe or key — and the viewer stays open.
+  await expect(viewer.getByTestId('media-lightbox-next')).toHaveAttribute('aria-disabled', 'true');
+  await viewer.getByTestId('media-lightbox-next').tap({ force: true });
+  await swipe(-220);
+  await page.keyboard.press('ArrowRight');
+  await shows(5);
+  for (const at of [4, 3, 2, 1, 0]) { await page.keyboard.press('ArrowLeft'); await shows(at); }
+  await swipe(220);
+  await shows(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
 const formula = String.raw`\[
 \text{아래로 당기는 힘}
 =\sum_{\text{모든 원자}}

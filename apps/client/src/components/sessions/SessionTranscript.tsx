@@ -4,7 +4,7 @@ import { queueSessionMedia } from './sessionMediaQueue';
 import { getLocaleTag } from '../../i18n/core';
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { tokens, alpha } from '../../tokens';
 import CodeBlock from '../common/CodeBlock';
 import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
@@ -14,7 +14,7 @@ import { sessionPath } from './sessionList.logic';
 import { formatReceivedAt, runtimeLabel, usageSummaryParts } from './sessionTranscript.logic';
 import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, PromptOrigin, PromptSender, TranscriptBlock } from './sessionTranscript.logic';
 import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
-import MediaLightbox, { type MediaLightboxItem } from '../common/MediaLightbox';
+import { useSessionGallery, type ReadMedia, type RegisterMedia } from './sessionGallery';
 import { isAndroidApp } from '../../native/androidBridge';
 
 /**
@@ -394,11 +394,7 @@ function AutomaticPromptBlock({ text }: { text: string }) {
   );
 }
 
-interface SessionGalleryItem extends MediaLightboxItem {
-  localOriginal?: string;
-}
-
-function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; openReportMedia?: OpenReportMedia; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: (key: string, item: SessionGalleryItem) => void; openMedia?: (key: string) => void; webPreviewPath?: string }) {
+function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; openReportMedia?: OpenReportMedia; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: RegisterMedia; openMedia?: (key: string) => void; webPreviewPath?: string }) {
   useLocale();
   // 원격 영상 링크(맨 URL 포함)는 글 안에 둔 채 바로 아래에 썸네일을 붙인다 — 링크를 카드로 떼면 목록이 끊긴다.
   const renderLink = useCallback<MarkdownLinkRenderer>(
@@ -951,7 +947,7 @@ function ImageBlock({
 }: {
   block: Extract<TranscriptBlock, { kind: 'image' }>;
   loadImage?: (imageRef: string, signal?: AbortSignal) => Promise<Blob>;
-  registerMedia?: (key: string, item: MediaLightboxItem) => void;
+  registerMedia?: RegisterMedia;
   openMedia?: (key: string) => void;
 }) {
   useLocale();
@@ -962,23 +958,26 @@ function ImageBlock({
   const [error, setError] = useState<string | null>(null);
 
   const [attempt, setAttempt] = useState(0);
-  const mediaKey = `img:${block.imageRef || block.uri || ''}`;
-  const isVideo = (block.mimeType || '').toLowerCase().startsWith('video/');
+  const mediaKey = useId();
+  const { uri, imageRef, mimeType } = block;
+  const isVideo = (mimeType || '').toLowerCase().startsWith('video/');
+  // 어댑터가 URL 로 준 외부 이미지는 그대로 쓴다 — 가져올 바이트가 없다.
+  const read = useMemo<ReadMedia | undefined>(() => (uri || !imageRef || !loadImage ? undefined
+    : async (signal) => typedSessionMedia(await loadImage(imageRef, signal), mimeType)), [uri, imageRef, mimeType, loadImage]);
 
   useEffect(() => {
     if (!near) return;
-    setUrl(block.uri || '');
+    setUrl(uri || '');
     setError(null);
-    // 어댑터가 URL 로 준 외부 이미지는 그대로 쓴다 — 가져올 바이트가 없다.
-    if (block.uri || !block.imageRef || !loadImage) return;
+    if (!read) return;
     const controller = new AbortController();
     let revoked = false;
     let objectUrl = '';
     void (async () => {
       try {
-        const blob = await queueSessionMedia(() => loadImage(block.imageRef, controller.signal), controller.signal);
+        const blob = await queueSessionMedia(() => read(controller.signal), controller.signal);
         if (revoked) return;
-        objectUrl = URL.createObjectURL(typedSessionMedia(blob, block.mimeType));
+        objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
       } catch (err: any) {
         if (!revoked) setError(err?.message || translate('이미지를 가져오지 못했습니다'));
@@ -989,18 +988,20 @@ function ImageBlock({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [block.uri, block.imageRef, block.mimeType, loadImage, attempt, near]);
+  }, [uri, read, attempt, near]);
 
+  // 불러오기 전에도 자기 자리를 알린다 — 뷰어가 전사에 보이는 순서대로, 빠짐없이 넘기게.
   useEffect(() => {
-    if (url && registerMedia && (block.imageRef || block.uri)) {
-      registerMedia(mediaKey, {
-        src: url,
-        kind: isVideo ? 'video' : 'image',
-        caption: `${fromUser ? translate('sent') : translate('agent')} ${isVideo ? translate('video') : translate('image')} (${block.mimeType || ''})`,
-        filename: isVideo ? 'video' : 'image',
-      });
-    }
-  }, [url, registerMedia, mediaKey, isVideo, block.mimeType, block.imageRef, block.uri, fromUser]);
+    if (!url && !read) return;
+    registerMedia?.(mediaKey, {
+      file: uri || imageRef,
+      src: url,
+      read,
+      kind: isVideo ? 'video' : 'image',
+      caption: `${fromUser ? translate('sent') : translate('agent')} ${isVideo ? translate('video') : translate('image')} (${mimeType || ''})`,
+      filename: isVideo ? 'video' : 'image',
+    });
+  }, [uri, imageRef, url, read, registerMedia, mediaKey, isVideo, mimeType, fromUser]);
 
   const sizeLabel = block.size ? `, ${Math.round(block.size / 1024)}KB` : '';
   const align = fromUser ? 'flex-end' : 'flex-start';
@@ -1020,7 +1021,7 @@ function ImageBlock({
   }
   if (!url) {
     return (
-      <div ref={visibilityRef} style={{ minHeight: 160, display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
+      <div ref={visibilityRef} data-session-media={mediaKey} style={{ minHeight: 160, display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
         <SenderLabel align={fromUser ? 'right' : 'left'}>{label}</SenderLabel>
         <div data-block="image" data-from={fromUser ? 'user' : 'agent'} style={{ fontSize: 11.5, color: tokens.colors.textMuted }}>
           {translate('이미지 불러오는 중… (')}{block.mimeType}{sizeLabel})
@@ -1030,7 +1031,7 @@ function ImageBlock({
   }
   if (isVideo) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
+      <div data-session-media={mediaKey} style={{ display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
         <SenderLabel align={fromUser ? 'right' : 'left'}>{label}</SenderLabel>
         <div data-block="image" data-from={fromUser ? 'user' : 'agent'} style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', alignSelf: align }}>
           <video
@@ -1066,7 +1067,7 @@ function ImageBlock({
     );
   }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
+    <div data-session-media={mediaKey} style={{ display: 'flex', flexDirection: 'column', alignItems: align === 'flex-end' ? 'flex-end' : 'flex-start', gap: 3 }}>
       <SenderLabel align={fromUser ? 'right' : 'left'}>{label}</SenderLabel>
       <button
         type="button"
@@ -1095,7 +1096,7 @@ function ImageBlock({
   );
 }
 
-/** A thumbnail and an opened original use the same authenticated, cancellable file read. */
+/** A file of the Runtime Host as a URL to draw, read once somebody comes near it. */
 function useLocalImageUrl(path: string | undefined, load: LocalImageLoader | undefined) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
@@ -1146,7 +1147,7 @@ function MarkdownImage({
   source: 'local' | 'remote';
   original?: ImageTarget;
   loadLocalImage?: LocalImageLoader;
-  registerMedia?: (key: string, item: SessionGalleryItem) => void;
+  registerMedia?: RegisterMedia;
   openMedia?: (key: string) => void;
 }) {
   useLocale();
@@ -1158,21 +1159,24 @@ function MarkdownImage({
   const error = local.error || (url && brokenUrl === url && translate('브라우저가 이 이미지를 그리지 못했습니다'));
   const full = original?.source === 'local' && !loadLocalImage ? undefined : original;
   const fullTarget = full?.target ?? target;
-  const localOriginal = full?.source === 'local' && fullTarget !== target ? fullTarget : undefined;
-  const gallerySrc = full?.source === 'remote' ? fullTarget : url;
-  const mediaKey = JSON.stringify(['md', source, target, fullTarget]);
+  const mediaKey = useId();
+  // 뷰어가 보일 것 — 원본이 따로 있으면 그것, 없으면 이 그림. 장비의 파일은 아직 안 불러왔어도 뷰어가 직접 읽는다.
+  const localOriginal = full?.source === 'local' && fullTarget !== target;
+  const gallerySrc = localOriginal ? '' : full?.source === 'remote' ? fullTarget : url;
+  const path = localOriginal ? fullTarget : source === 'local' && full?.source !== 'remote' ? target : undefined;
+  const read = useMemo<ReadMedia | undefined>(() => (path && loadLocalImage ? (signal) => loadLocalImage(path, signal) : undefined), [path, loadLocalImage]);
 
   useEffect(() => {
-    if (url && registerMedia) {
-      registerMedia(mediaKey, {
-        src: localOriginal ? '' : gallerySrc,
-        localOriginal,
-        kind: 'image',
-        caption: alt ? `${alt} — ${fullTarget}` : fullTarget,
-        filename: fullTarget.split(/[\\/]/).pop()?.split(/[?#]/)[0] || 'image',
-      });
-    }
-  }, [url, registerMedia, mediaKey, alt, fullTarget, gallerySrc, localOriginal]);
+    if (!gallerySrc && !read) return;
+    registerMedia?.(mediaKey, {
+      file: fullTarget,
+      src: gallerySrc,
+      read,
+      kind: 'image',
+      caption: alt ? `${alt} — ${fullTarget}` : fullTarget,
+      filename: fullTarget.split(/[\\/]/).pop()?.split(/[?#]/)[0] || 'image',
+    });
+  }, [gallerySrc, read, registerMedia, mediaKey, alt, fullTarget]);
 
   const caption = (
     <span style={{ fontFamily: MONO, fontSize: 11, color: tokens.colors.textMuted, wordBreak: 'break-all' }} title={target}>
@@ -1195,13 +1199,13 @@ function MarkdownImage({
   }
   if (!url) {
     return (
-      <div ref={visibilityRef} data-block="markdown-image" style={{ minHeight: 160, whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.textMuted }}>
+      <div ref={visibilityRef} data-block="markdown-image" data-session-media={mediaKey} style={{ minHeight: 160, whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.textMuted }}>
         {translate('이미지 불러오는 중…')} {caption}
       </div>
     );
   }
   return (
-    <figure data-block="markdown-image" style={{ margin: '6px 0', whiteSpace: 'normal' }}>
+    <figure data-block="markdown-image" data-session-media={mediaKey} style={{ margin: '6px 0', whiteSpace: 'normal' }}>
       <button
         type="button"
         onClick={() => openMedia?.(mediaKey)}
@@ -1466,7 +1470,7 @@ function VideoThumb({
   withCaption: boolean;
   loadLocalVideo?: LocalVideoLoader;
   loadLocalVideoPreview?: LocalVideoPreviewLoader;
-  registerMedia?: (key: string, item: MediaLightboxItem) => void;
+  registerMedia?: RegisterMedia;
   openMedia?: (key: string) => void;
 }) {
   useLocale();
@@ -1480,7 +1484,7 @@ function VideoThumb({
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const mediaKey = source === 'remote' ? `video:${target}` : `video:local:${target}`;
+  const mediaKey = useId();
   const filename = downloadName(target, 'mp4');
   const captionText = label && label !== target ? `${label} — ${target}` : target;
 
@@ -1560,7 +1564,7 @@ function VideoThumb({
   useEffect(() => {
     if (!registerMedia) return;
     const galleryItem = source === 'remote' ? target : playSrc;
-    if (galleryItem) registerMedia(mediaKey, { src: galleryItem, kind: 'video', caption: captionText, filename });
+    if (galleryItem) registerMedia(mediaKey, { file: target, src: galleryItem, kind: 'video', caption: captionText, filename });
   }, [source, target, playSrc, registerMedia, mediaKey, captionText, filename]);
 
   const captionStyle: React.CSSProperties = { fontFamily: MONO, fontSize: 11, color: tokens.colors.textMuted, wordBreak: 'break-all' };
@@ -1600,7 +1604,7 @@ function VideoThumb({
   const sizeLabel = source === 'local' && preview ? `${megabytes(preview.size)}MB` : '';
   const badge = [duration > 0 ? clockOf(duration) : '', sizeLabel].filter(Boolean).join(' · ');
   return (
-    <span data-block="markdown-video" style={{ display: 'block', margin: '6px 0', whiteSpace: 'normal' }}>
+    <span data-block="markdown-video" data-session-media={mediaKey} style={{ display: 'block', margin: '6px 0', whiteSpace: 'normal' }}>
       <span
         ref={boxRef}
         data-video-thumb=""
@@ -1726,7 +1730,7 @@ function VideoLink({
 }: {
   href: string;
   children: React.ReactNode;
-  registerMedia?: (key: string, item: MediaLightboxItem) => void;
+  registerMedia?: RegisterMedia;
   openMedia?: (key: string) => void;
 }) {
   useLocale();
@@ -1782,28 +1786,11 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
     }
     return { byQuestion, toolIds };
   }, [blocks]);
-  // 전사 전체 이미지 갤러리 — 새 탭/다운로드 대신 팝업 + prev/next.
-  // 각 이미지 블록이 URL 을 resolve 한 뒤 registerMedia 로 등록한다.
-  const [galleryMap, setGalleryMap] = useState<Record<string, SessionGalleryItem>>({});
-  const [lightboxKey, setLightboxKey] = useState<string | null>(null);
-  const registerMedia = useCallback((key: string, item: SessionGalleryItem) => {
-    setGalleryMap((prev) => {
-      const cur = prev[key];
-      if (cur && cur.src === item.src && cur.kind === item.kind && cur.localOriginal === item.localOriginal
-        && cur.caption === item.caption && cur.filename === item.filename) return prev;
-      return { ...prev, [key]: item };
-    });
-  }, []);
-  const openMedia = useCallback((key: string) => setLightboxKey(key), []);
-  const galleryKeys = useMemo(() => Object.keys(galleryMap), [galleryMap, getLocale()]);
-  const original = useLocalImageUrl(lightboxKey ? galleryMap[lightboxKey]?.localOriginal : undefined, loadLocalImage);
-  const galleryItems = useMemo(() => galleryKeys.map(key => {
-    const item = galleryMap[key];
-    return key === lightboxKey && item.localOriginal ? { ...item, src: original.url } : item;
-  }), [galleryKeys, galleryMap, lightboxKey, original.url]);
-  const lightboxIndex = lightboxKey ? galleryKeys.indexOf(lightboxKey) : -1;
+  // 전사 전체 이미지·영상 갤러리 — 새 탭/다운로드 대신 팝업 + prev/next.
+  const root = useRef<HTMLDivElement | null>(null);
+  const { registerMedia, openMedia, viewer } = useSessionGallery(root);
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div ref={root} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       {blocks.map((block) => {
         switch (block.kind) {
           case 'prompt': {
@@ -1910,18 +1897,7 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
             return null;
         }
       })}
-      {lightboxIndex >= 0 && galleryItems[lightboxIndex] && (
-        <MediaLightbox
-          items={galleryItems}
-          index={lightboxIndex}
-          loadFailure={original.error ? { message: original.error, retry: original.retry } : undefined}
-          onIndexChange={(next) => {
-            const key = galleryKeys[next];
-            if (key) setLightboxKey(key);
-          }}
-          onClose={() => setLightboxKey(null)}
-        />
-      )}
+      {viewer}
     </div>
   );
 }

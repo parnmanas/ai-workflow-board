@@ -215,6 +215,32 @@ test('맞춤 상태에서 가로로 밀면 다음/이전, 세로로 밀면 닫�
   assert.ok(view.container.querySelector('[data-testid="closed"]'));
 });
 
+test('양 끝에서는 더 넘어가지 않는다 — 갈 곳이 없는 쪽은 조금만 따라왔다가 돌아온다', async (t) => {
+  const { view } = setup(t);
+  let { media, stage } = layout(view.container);
+  pointer(media, 'pointerdown', 1, 100, 400);
+  pointer(stage, 'pointermove', 1, 300, 400);
+  assert.match(transformOf(view.container), /translate\(50px, 0px\)/, '첫 장에서 이전 쪽은 끝에 닿은 듯 따라온다');
+  await liftTouch(stage, 1, 300, 400);
+  assert.equal(counter(view.container), '1 / 3');
+  assert.match(transformOf(view.container), /translate\(0px, 0px\) scale\(1\)/);
+
+  ({ media, stage } = layout(view.container));
+  pointer(media, 'pointerdown', 1, 300, 400);
+  pointer(stage, 'pointermove', 1, 100, 400);
+  assert.match(transformOf(view.container), /translate\(-200px, 0px\)/, '갈 곳이 있는 쪽은 손가락을 그대로 따라온다');
+  await liftTouch(stage, 1, 100, 400);
+  assert.equal(counter(view.container), '2 / 3');
+
+  const next = () => view.container.querySelector('[data-testid="media-lightbox-next"]');
+  click(next());
+  assert.equal(counter(view.container), '3 / 3');
+  click(next());
+  assert.equal(counter(view.container), '3 / 3', '마지막 다음에 첫 장이 나오지 않는다');
+  assert.equal(next().getAttribute('aria-disabled'), 'true');
+  assert.ok(view.container.querySelector('[data-testid="media-lightbox"]'), '끝에서 이어 눌러도 뷰어는 열려 있다');
+});
+
 test('짧거나 대각선인 손짓은 아무것도 하지 않고 제자리로 돌아간다', async (t) => {
   const { view } = setup(t);
   const { media, stage } = layout(view.container);
