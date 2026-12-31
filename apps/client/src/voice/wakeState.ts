@@ -15,7 +15,7 @@ import { isAndroidApp, setNativeVoice } from '../native/androidBridge';
 
 export type WakeMode = 'off' | 'sleeping' | 'awake';
 
-/** 상시 청취가 지금 무엇을 하는가 — 사이드바가 그대로 보여 준다. */
+/** 상시 청취가 지금 무엇을 하는가 — 헤더의 스위치가 그대로 보여 준다. */
 export type WakeListenerStatus =
   | 'idle'
   /** 브라우저가 소리 처리를 사용자 동작 뒤에만 허락한다 — 화면을 한 번 누르면 시작한다. */

@@ -8,6 +8,7 @@ import { useWorkspace } from '../../modes/WorkspaceContext';
 import { ArtifactToggleButton } from '../ArtifactPanel';
 import { MentionInboxBadge } from '../common/MentionInboxBadge';
 import { NotificationSettingsPanel } from '../common/NotificationSettingsPanel';
+import WakeToggle from '../../voice/WakeToggle';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
 import AccountMenu from './AccountMenu';
 import CommandPalette from './CommandPalette';
@@ -15,8 +16,8 @@ import CommandPalette from './CommandPalette';
 /**
  * Fixed header in every workspace (docs/app-modes.md "프레임"): workspace
  * switcher with the current workspace's name, common command/search, the
- * Assistant, Chat and Voice shortcuts, mentions and notifications, Settings
- * and Security, and the account menu. On mobile the less frequent actions
+ * Assistant, Chat and Voice shortcuts, the voice support switch, mentions and
+ * notifications, Settings and Security, and the account menu. On mobile the less frequent actions
  * move into the account menu; every target stays at least 44px.
  */
 export default function AppHeader({
@@ -93,7 +94,7 @@ export default function AppHeader({
       <div className="awb-appheader-actions" role="group" aria-label={translate('Common actions')}>
         <button type="button" className="awb-hbtn" aria-current={current('/assistant')} onClick={() => navigate('/assistant')} title={translate('Assistant')} aria-label={translate('Assistant')}>
           <span aria-hidden="true" className="awb-hbtn-icon">✦</span>
-          <span className="awb-desktop-only">{translate('Assistant')}</span>
+          <span className="awb-hbtn-text">{translate('Assistant')}</span>
         </button>
         <button type="button" className="awb-hbtn awb-hide-xs" aria-current={current('/chat')} onClick={() => navigate('/chat')} title={translate('Chat')} aria-label={translate('Chat')}>
           <span aria-hidden="true" className="awb-hbtn-icon">💬</span>
@@ -106,6 +107,7 @@ export default function AppHeader({
             <span aria-hidden="true" className="awb-hbtn-icon">☎</span>
           </button>
         )}
+        <WakeToggle />
         <MentionInboxBadge accountId={currentAccountId} />
         <span className="awb-desktop-only" style={{ display: 'contents' }}><NotificationSettingsPanel /></span>
         {!drawerMode && <NotificationMuteButton />}

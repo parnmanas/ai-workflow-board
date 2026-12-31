@@ -516,7 +516,7 @@ function OperatorsCard({ wake }: { wake: VoiceConfigView['wake'] | undefined }) 
     <Card padding="20px">
       <div style={sectionTitle}>{translate('Operators')}</div>
       <div style={sectionHint}>
-        {translate('Agent sessions with a name. Switch on name calling in the sidebar (OPERATORS → 👂) and say "헤이 <name>" or "<name>야" — the operator wakes, keeps listening without its name, and goes back to sleep when it decides the conversation is over. Register one from a session\'s header (☆ Operator).')}{wake && !wake.ready && wake.error ? <><br /><span style={{ color: tokens.colors.warningLight }}>{wake.error}</span></> : null}
+        {translate('Agent sessions with a name. Switch on voice support in the header (👂) and say "헤이 <name>" or "<name>야" — the operator wakes, keeps listening without its name, and goes back to sleep when it decides the conversation is over. Register one from a session\'s header (☆ Operator).')}{wake && !wake.ready && wake.error ? <><br /><span style={{ color: tokens.colors.warningLight }}>{wake.error}</span></> : null}
       </div>
       {operators.length === 0 ? (
         <div style={{ fontSize: 12.5, color: tokens.colors.textMuted }}>{translate('No operator yet — open a session and press ☆ Operator.')}</div>

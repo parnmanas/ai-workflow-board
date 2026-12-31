@@ -34,7 +34,7 @@ function formatMentionTime(value: string | null | undefined): string {
 }
 
 /**
- * Sidebar unread-mentions badge + inbox drop-down.
+ * Unread-mentions badge in the header + inbox drop-down.
  *
  * Clicking the badge toggles a drop-down that lists unread mentions newest
  * first. Clicking an item navigates to the source (ticket or chat room) and
@@ -100,6 +100,7 @@ export function MentionInboxBadge({ accountId }: Props) {
           position: 'relative',
           display: 'flex',
           alignItems: 'center',
+          justifyContent: 'center',
           gap: 4,
           background: unreadCount > 0 ? tokens.colors.accent : 'transparent',
           color: unreadCount > 0 ? 'white' : tokens.colors.textSecondary,
@@ -124,24 +125,7 @@ export function MentionInboxBadge({ accountId }: Props) {
             onClick={() => setOpen(false)}
             style={{ position: 'fixed', inset: 0, zIndex: 1199 }}
           />
-          <div
-            role="menu"
-            style={{
-              position: 'absolute',
-              top: 'calc(100% + 6px)',
-              left: 0,
-              zIndex: 1200,
-              minWidth: 320,
-              maxWidth: 420,
-              maxHeight: 420,
-              overflowY: 'auto',
-              background: tokens.colors.surfaceCard,
-              border: `1px solid ${tokens.colors.border}`,
-              borderRadius: tokens.radii.md,
-              boxShadow: tokens.shadows.panel,
-              padding: 8,
-            }}
-          >
+          <div role="menu" className="awb-popover awb-mentions">
             <div style={{
               display: 'flex', justifyContent: 'space-between', alignItems: 'center',
               padding: '4px 8px', marginBottom: 6,

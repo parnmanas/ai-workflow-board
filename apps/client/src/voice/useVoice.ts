@@ -2,6 +2,7 @@ import { t as translate } from '../i18n/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { VoiceConfigView } from '../types';
+import { RetainedList } from '../utils/retainedList';
 import { speechPlayer, type SpeechState } from './speechPlayer';
 import { voiceRecordingSupported } from './recorder';
 import { startHandsFree, type HandsFreeSession } from './handsFree';
@@ -11,24 +12,29 @@ import { transcriptionFeedback } from './transcriptionFeedback';
 /**
  * 음성 설정은 서버가 정한다(엔진·키). 화면은 "쓸 수 있는가" 만 알면 된다 — 한 번 받아 두고 1분 동안
  * 같은 답을 쓴다. 권한(voice.use)이 없거나 꺼져 있으면 null 이고, 마이크·읽기 버튼이 아예 나오지 않는다.
+ * 서버가 재시작하는 동안의 실패는 "꺼짐" 이 아니다 — 받아 둔 설정을 두고 다시 묻는다.
  */
 const CONFIG_TTL_MS = 60_000;
-let configCache: { at: number; promise: Promise<VoiceConfigView | null> } | null = null;
+const voiceConfig = new RetainedList<VoiceConfigView>(async () => {
+  const view = await api.getVoiceConfig();
+  return view ? [view] : [];
+});
 
 export function loadVoiceConfig(force = false): Promise<VoiceConfigView | null> {
-  const now = Date.now();
-  if (!force && configCache && now - configCache.at < CONFIG_TTL_MS) return configCache.promise;
-  const promise = api.getVoiceConfig().catch(() => null);
-  configCache = { at: now, promise };
-  return promise;
+  const old = Date.now() - voiceConfig.lastRequestAt > CONFIG_TTL_MS;
+  return voiceConfig.load(force || old).then(([view]) => view ?? null);
 }
 
+/** 시험용 — 한 번도 묻지 않은 상태로 돌린다. */
+export function resetVoiceConfig(): void { voiceConfig.reset(); }
+
 export function useVoiceConfig(): VoiceConfigView | null {
-  const [config, setConfig] = useState<VoiceConfigView | null>(null);
+  const [config, setConfig] = useState<VoiceConfigView | null>(voiceConfig.current[0] ?? null);
   useEffect(() => {
-    let alive = true;
-    void loadVoiceConfig().then((c) => { if (alive) setConfig(c); });
-    return () => { alive = false; };
+    setConfig(voiceConfig.current[0] ?? null);
+    const unsubscribe = voiceConfig.subscribe(([view]) => setConfig(view ?? null));
+    void loadVoiceConfig();
+    return unsubscribe;
   }, []);
   return config;
 }

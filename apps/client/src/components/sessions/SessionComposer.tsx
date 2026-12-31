@@ -323,6 +323,8 @@ export default function SessionComposer({ disabled, busy, placeholder, hint, cli
   // 깨어나면 대화 모드를 켜고 호출어를 포함한 첫 발화를 보낸다. 잠들면 끈다.
   const { start: startConversation, stop: stopConversation } = conversation;
   const startedByWakeRef = useRef(false);
+  // 화면이 내려가면 대화 모드가 마이크를 닫는다 — 다시 붙었을 때(StrictMode) 새로 켜게 한다.
+  useEffect(() => () => { startedByWakeRef.current = false; }, []);
   useEffect(() => {
     if (!showMic) return;
     if (awake) {

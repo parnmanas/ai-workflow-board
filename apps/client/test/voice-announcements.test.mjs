@@ -295,6 +295,41 @@ test('a work/question SSE focuses the operator and starts its composer before an
   }
 });
 
+test('a composer that opens already called listens, also where React mounts it twice', async (t) => {
+  const { setupDom, React, act, mount } = await import('./helpers/jsdom.mjs');
+  const { default: SessionComposer } = await import('../src/components/sessions/SessionComposer.tsx');
+  const { MicVAD } = await import('@ricky0123/vad-web');
+  const dom = setupDom();
+  const previous = { storage: globalThis.localStorage, context: globalThis.AudioContext, vad: MicVAD.new,
+    media: Object.getOwnPropertyDescriptor(navigator, 'mediaDevices') };
+  globalThis.localStorage = dom.window.localStorage;
+  window.MediaRecorder = class {};
+  globalThis.AudioContext = class { state = 'running'; async close() { this.state = 'closed'; } };
+  let open = 0;
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => { open++; let live = true; return { getTracks: () => [{ stop() { if (live) open--; live = false; } }] }; },
+  } });
+  MicVAD.new = async (options) => {
+    const stream = await options.getStream();
+    return { start: async () => {}, pause: async () => {}, destroy: async () => { stream.getTracks()[0].stop(); } };
+  };
+  const slept = [];
+  const h = React.createElement;
+  // The development build runs every effect twice: on, off, on.
+  const view = mount(h(React.StrictMode, null, h(SessionComposer, { disabled: false, busy: false, placeholder: 'Operator prompt', onSend() {}, onCancel() {},
+    voiceInput: { liveCaptions: false, wake: { name: 'Jarvis', awake: true, activationKey: 1, takeFirstPrompt: () => null,
+      transformUtterance: (text) => text, onSleep: (why) => slept.push(why) } } })));
+  t.after(() => {
+    view.unmount(); dom.cleanup();
+    globalThis.localStorage = previous.storage; globalThis.AudioContext = previous.context; MicVAD.new = previous.vad;
+    if (previous.media) Object.defineProperty(navigator, 'mediaDevices', previous.media); else delete navigator.mediaDevices;
+  });
+  for (let i = 0; i < 5; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  assert.equal(view.container.querySelector('[data-conversation-phase]').dataset.conversationPhase, 'listening');
+  assert.equal(open, 1, 'one microphone, not none and not two');
+  assert.deepEqual(slept, []);
+});
+
 test('voice support off skips reading operator content; on reads it', async (t) => {
   const { setupDom, React, act } = await import('./helpers/jsdom.mjs');
   const { installFakeEventSource, mountWithBoardStream } = await import('./helpers/boardStream.mjs');

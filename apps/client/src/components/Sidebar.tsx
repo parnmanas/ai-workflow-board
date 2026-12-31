@@ -37,7 +37,6 @@ import { sessionActivity } from '../activity';
 import { groupSessionsByCwd, SessionListUpdates, sessionPath, splitRecentCwdGroups, splitRecentSessions, upsertSessionInGroups, type CwdGroup } from './sessions/sessionList.logic';
 import { operatorForSession, useVoiceOperators } from '../voice/operator';
 import { useWakeState } from '../voice/wakeState';
-import WakeToggle from '../voice/WakeToggle';
 import { runtimeLabel, sessionDisplayTitle } from './sessions/sessionTranscript.logic';
 import { useBoardStream, useBoardStreamEvent } from '../contexts/BoardStreamContext';
 
@@ -190,8 +189,8 @@ export default function Sidebar({
   const company = selection?.company;
   const canUseMarketing = hasPermission('marketing.manage') || hasPermission('marketing.approve_spend');
 
-  // Operators(이름 붙은 Agent Session) — 등록돼 있으면 맨 위에서 어디서든 바로 연다. 머리의 스위치가
-  // 음성 지원("헤이 <이름>" 듣기 + 답 낭독)을 켠다(docs/voice-operator.md "음성 지원 · 잠들기").
+  // Operators(이름 붙은 Agent Session) — 등록돼 있으면 맨 위에서 어디서든 바로 연다. 음성 지원 스위치는
+  // 맨 위 헤더에 있다(voice/WakeToggle, docs/voice-operator.md "음성 지원 · 잠들기").
   const operators = useVoiceOperators(canUseSessions && hasPermission('voice.use'));
   const wake = useWakeState();
   const { hosts: sessionHosts, loading: sessionHostsLoading } = useAgentSessionsNav(canUseSessions && accountId ? accountId : null);
@@ -577,7 +576,7 @@ export default function Sidebar({
     badgeLabel?: string;
     /** Shown while folded (e.g. an operator's activity dot). */
     foldedHint?: React.ReactNode;
-    /** Buttons between the label and ▼/▶ ("+", wake toggle). */
+    /** Buttons between the label and ▼/▶ ("+"). */
     actions?: React.ReactNode;
   }) => {
     const hinted = !!row.containsActive && !row.expanded;
@@ -1208,7 +1207,6 @@ export default function Sidebar({
                 controls: 'sidebar-operators-list',
                 containsActive: rows.some(({ op }) => location.pathname === sessionPath(``, op.manager_id, op.cli, op.session_id)),
                 foldedHint: foldedActivity ? <ActivityDot view={foldedActivity} size={6} /> : null,
-                actions: <WakeToggle operators={operators} />,
               })}
               {expanded && (
                 <div id="sidebar-operators-list" aria-label={translate('Operators list')}>

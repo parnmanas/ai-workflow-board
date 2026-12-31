@@ -551,7 +551,7 @@ Host의 실행 접근 범위를 정하지 않는다.
 나오면 operator 가 알아듣고 다시 잠든다.
 
 ```
-잠듦 ─ 사이드바 OPERATORS 👂 on ─▶ 상시 청취(WakeListener: VAD → /voice/transcribe?purpose=wake → matchWake)
+잠듦 ─ 헤더 👂 on ─▶ 상시 청취(WakeListener: VAD → /voice/transcribe?purpose=wake → matchWake)
   │                                         │ "헤이 자비스, 오늘 배포 상태 알려줘"
   │                                         ▼  신호음 ↑ · 그 세션 화면으로 이동
   │                              깨어 있음: 대화 모드가 스스로 켜지고 호출어를 포함한 발화 전체가 첫 요청으로 간다
@@ -572,7 +572,10 @@ Host의 실행 접근 범위를 정하지 않는다.
 - **상시 청취는 셀프호스팅 STT 에서만** 받는다(`?purpose=wake`, 아니면 409 `voice_wake_needs_self_hosted`, `/voice/config` 의
   `wake.ready`). 깨어 있지 않은 동안 마이크 근처의 모든 말이 엔진으로 가므로, 비용이 들고 대화가 바깥으로 나가는
   클라우드 엔진에서는 켜지 않는다.
-- **단말마다 음성 지원을 켠다**(localStorage `awb.voice.wake`, 사이드바 OPERATORS 머리의 👂 — 듣기 + 읽기 한 묶음).
+- **단말마다 음성 지원을 켠다**(localStorage `awb.voice.wake`, 맨 위 헤더의 👂 — 듣기 + 읽기 한 묶음. 359px 이하에서는
+  계정 메뉴). 클라우드 엔진에서도 켜진다: 이름 부르기만 빠지고 작업 소식·답은 그대로 소리로 온다. 스위치는 언제나
+  눌리고, 엔진이 모두 꺼져 있거나 설정을 읽지 못해 켤 수 없으면 그 이유를 알린다(`voice/WakeToggle.tsx` `voiceAbility`).
+  예전에는 사이드바 OPERATORS 머리에 있었고, 이름 부르기를 쓸 수 없으면 스위치 전체가 잠겼다(2026-12-31에 바꿈).
   알림의 자동 마이크는 별도 옵션(`listenAfterWorkSound`, 화면에서는 "Open operator and microphone on notification")으로 제어한다.
   음성 지원이 켜져 있을 때만 작업·질문 알림을 받으면 해당 operator의 세션 화면으로 이동하고 입력창에 포커스를 둔 뒤,
   입력창의 🎙 대화 모드를 자동으로 켠다. 작업을 보낸 원래 세션이 아니라 알림의 operator로 연결한다.
@@ -618,7 +621,7 @@ MCP 도구 `notify_user(text, priority)` — operator(또는 다른 에이전트
 사용자의 승인·답을 기다리면, **AWB 가 그것을 알아채 operator 에게 보고**하고, operator 가 쓴 요약이 사용자에게
 선택한 알림음(+토스트)으로 간다. 자세한 설명은 사용자가 operator 에게 요청한 뒤 TTS 로 듣는다.
 
-**음성 지원 스위치로 끈다(2026-10-09 사용자 요청).** 사이드바 OPERATORS 의 👂 스위치는 단말마다 따로라, 화면이 켤 때 ·
+**음성 지원 스위치로 끈다(2026-10-09 사용자 요청).** 맨 위 헤더의 👂 스위치는 단말마다 따로라, 화면이 켤 때 ·
 끌 때 · 앱이 열릴 때 `PUT /api/voice/support { device_id, enabled }` 로 서버에 알린다(`VoiceSupportService`, SystemSettings
 `operator.voice_support_devices` — 배포 재시작에도 남는다). 그 사용자의 **단말이 모두 꺼져 있으면** 세션 턴 종료 · 오류를
 operator 에게 보고하지 않고 직접 알림으로 돌리지도 않는다(결과를 전하는 기능 자체를 끈 것). 단말이 하나라도 켜져 있으면
@@ -652,7 +655,7 @@ voice_announcement kind `operator_report`(+ operator 이름) → 토스트 "🎙
   오디오 처리는 사용자 동작 안에서 먼저 재개하고, 정지된 `AudioContext`를 실제 청취 중으로 표시하지 않는다.
   자동 마이크 옵션을 꺼 두어도 최근 보고 operator를 10분간 기억한다. 사용자가 👂를 직접 켜고 명시적으로
   "보고해"라고 요청하면 그 operator로 연결한다. 다른 일반 발화나 선택지 번호는 이 기억만으로 전달하지 않는다.
-  내 목소리 필터의 거절·너무 짧은 발화는 사이드바와 대화 입력창에 이유를 표시한다.
+  내 목소리 필터의 거절·너무 짧은 발화는 헤더의 스위치와 대화 입력창에 이유를 표시한다.
 
 - **감지는 AWB 가 한다(MCP 자가보고가 아니다).** 턴 종료·승인 대기는 AWB 가 이미 정확히 알고, 승인 대기로 멈춘
   세션은 MCP 도구를 부를 수도 없으며, 에이전트마다 "끝나면 보고해" 를 지키길 기대할 수 없다.

@@ -91,7 +91,7 @@ export default function SettingsOverviewPage({ area }: { area?: HubArea } = {}) 
               }}>
                 <PwaInstallButton />
                 <span style={{ fontSize: 11, color: tokens.colors.textMuted, lineHeight: 1.5 }}>
-                  {translate('Turn on notifications from the bell in the header and voice support from OPERATORS 👂. The microphone stops when the screen turns off; keep a wake-listening device on a charger.')}</span>
+                  {translate('Turn on notifications from the bell and voice support from 👂, both in the header. The microphone stops when the screen turns off; keep a wake-listening device on a charger.')}</span>
               </div>
               <div style={{
                 borderTop: `1px solid ${tokens.colors.border}`,

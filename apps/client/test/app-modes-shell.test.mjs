@@ -326,6 +326,21 @@ test('an operator opened from the Assistant or the sidebar keeps the frame; Back
   assert.equal(menuWorkspace(view), 'dev', 'a session opened by a plain link still belongs to Dev');
 });
 
+test('the voice support switch stands in the header of every workspace, once, and no longer beside Operators', async (t) => {
+  const operator = { id: 'op1', name: 'Rolf', aliases: [], manager_id: 'm1', cli: 'claude', session_id: 's1', cwd: '/w', title: 'Site operator', created_at: '', created_by: 'u1', updated_at: '' };
+  const { view } = await mountShell(t, { entry: '/assistant', permissions: ['agent_sessions.use', 'voice.use'], operators: [operator] });
+  for (const workspace of ['assistant', 'dev', 'automation']) {
+    if (workspace !== 'assistant') await chooseWorkspace(view, workspace);
+    assert.equal(menuWorkspace(view), workspace);
+    assert.ok($(view, '#sidebar-operators-list button'), 'the sidebar still lists the operator');
+    const switches = view.container.querySelectorAll('[data-wake-listener]');
+    assert.equal(switches.length, 1);
+    assert.ok(switches[0].closest('[data-testid="app-header"]'));
+    assert.equal(switches[0].disabled, false);
+    assert.equal(switches[0].getAttribute('aria-label'), ui('음성 지원'));
+  }
+});
+
 test('Alt+digit switches workspace, but never while typing', async (t) => {
   const { view } = await mountShell(t, { entry: '/assistant' });
   await act(async () => {

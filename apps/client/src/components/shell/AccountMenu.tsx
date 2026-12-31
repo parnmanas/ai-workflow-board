@@ -8,6 +8,7 @@ import { useArtifactPanel } from '../../contexts/ArtifactPanelContext';
 import { setThemePreference, useThemePreference, type ThemePreference } from '../../design/theme';
 import { useNativeServerLabel } from '../../native/AndroidAppBridge';
 import { changeNativeServer } from '../../native/androidBridge';
+import { WakeMenuItem } from '../../voice/WakeToggle';
 
 /**
  * Account menu in the header: who is signed in, which account new work runs
@@ -92,6 +93,7 @@ export default function AccountMenu() {
           {(hasPermission('voice.use') || hasPermission('voice.call')) && (
             <button type="button" className="awb-menu-item awb-mobile-only" onClick={() => go('/voice')}><span aria-hidden="true">☎</span>{translate('Voice assistant')}</button>
           )}
+          <WakeMenuItem />
           <button type="button" className="awb-menu-item awb-mobile-only" onClick={toggleMute} aria-pressed={muted}>
             <span aria-hidden="true">{muted ? '🔇' : '🔊'}</span>{muted ? translate('Unmute notification sound') : translate('Mute notification sound')}
           </button>

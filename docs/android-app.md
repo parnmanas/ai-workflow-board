@@ -179,7 +179,7 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
   기존 `/api/voice/speech` 를 쓴다. 세그먼트·턴 완료 시 남은 문장을 읽고 이미 말한 부분은 반복하지 않는다.
   `[[sleep]]` 이나 60초 조용하면 잠든다. 깨어 있는 동안 `PUT /api/voice/presence` 로 "이 단말이 맡았다" 를 알린다.
 - 알림: `voice_announcement` 의 `operator_reply` 는 낭독(`/api/voice/announcements/:id/audio`), 나머지는 알림음 + 알림.
-- 스위치: 사이드바 👂 음성 지원 스위치와 앱의 상시 음성은 **같은 스위치**다(`wakeStore.setEnabled` ↔ `voice.setEnabled`).
+- 스위치: 헤더 👂 음성 지원 스위치와 앱의 상시 음성은 **같은 스위치**다(`wakeStore.setEnabled` ↔ `voice.setEnabled`).
   서버에는 `PUT /api/voice/support {device_id: "android-<단말 id>"}` 로 알린다.
 
 `VoiceRules.java` 는 `apps/client/src/voice/wake.logic.ts` 의 사본이다 — 바꾸면 둘 다 바꿀 것

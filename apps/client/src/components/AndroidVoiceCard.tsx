@@ -24,7 +24,7 @@ const STATE_LABEL: Record<NativeVoiceStatus['state'], string> = {
  * 상시 음성 (Android 앱 전용) — 설정 → Device.
  *
  * 앱 화면이 보이지 않을 때(다른 앱 · 화면 꺼짐 · 잠금)도 “헤이 <이름>” 을 듣고, 그 자리에서 operator 와
- * 말로 대화하고 답을 읽는다. 사이드바 OPERATORS 의 음성 지원 스위치와 같은 스위치다(단말의 스위치는 하나).
+ * 말로 대화하고 답을 읽는다. 맨 위 헤더의 음성 지원 스위치와 같은 스위치다(단말의 스위치는 하나).
  * 웹(PWA · 브라우저)에서는 그리지 않는다 — 백그라운드 마이크는 OS 가 네이티브 앱에만 허락한다.
  */
 export default function AndroidVoiceCard() {

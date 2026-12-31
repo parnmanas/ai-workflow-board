@@ -24,6 +24,7 @@ async function fixture(page, {
   accounts = [account],
   projects = [{ id: 'p1', name: 'Mobile app', account_id: account.id }],
   ticketFailures = 0,
+  operators = [],
   seed = null,
 } = {}) {
   const state = { requests: [], tickets: [], errors: [] };
@@ -71,8 +72,9 @@ async function fixture(page, {
       }
     }
     else if (/credential|password|vault|api-keys|secret/i.test(path)) body = [];
-    else if (path === '/voice/config') body = { stt: { ready: false }, tts: { ready: false }, wake: { ready: false } };
-    else if (path === '/voice/operators') body = { operators: [] };
+    // A cloud engine: speech in and out work, calling an operator by name does not.
+    else if (path === '/voice/config') body = { stt: { ready: operators.length > 0 }, tts: { ready: operators.length > 0 }, wake: { ready: false } };
+    else if (path === '/voice/operators') body = { operators };
     else if (path.endsWith('/models')) body = { models: [] };
     else if (path === '/business/companies') body = [];
     else if (path.startsWith('/business/mail')) body = { messages: [], total: 0, offset: 0, limit: 50, connections: [], connectors: [], credentials: [] };
@@ -199,6 +201,14 @@ test('mobile header: every control is at least 44px, nothing scrolls sideways, a
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
+  // The mentions list opens inside the screen, not to the right of its button.
+  await header.locator('button', { hasText: '@' }).click();
+  const mentions = await page.locator('.awb-mentions').boundingBox();
+  expect(mentions.x).toBeGreaterThanOrEqual(0);
+  expect(mentions.x + mentions.width).toBeLessThanOrEqual(390);
+  await page.mouse.click(195, 700);
+  await expect(page.locator('.awb-mentions')).toHaveCount(0);
+
   await page.getByTestId('workspace-switcher').click();
   const options = page.locator('[data-workspace-option]');
   // Assistant, Dev, Business, Inventory, Health, Automation & AI.
@@ -214,6 +224,52 @@ test('mobile header: every control is at least 44px, nothing scrolls sideways, a
   await switchTo(page, 'business');
   await expect(page).toHaveURL(/\/business\/home$/);
   await expectWorkspace(page, 'business', 'Business');
+  expect(state.errors).toEqual([]);
+});
+
+test('the voice support switch works at the top at every width, and the header still fits', async ({ page }) => {
+  const operator = { id: 'op', name: 'Jarvis', aliases: [], manager_id: host.manager_id, cli: 'codex', session_id: session.session_id, cwd: '/repo', title: 'Operator' };
+  const state = await fixture(page, { permissions: [...ADMIN, 'voice.use'], operators: [operator] });
+  await page.goto('/assistant');
+  const header = page.getByTestId('app-header');
+  const toggle = page.getByRole('switch', { name: /^(👂 ?)?Voice support/ });
+  for (const width of [1280, 1100, 768, 430, 390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const phone = width <= 767;
+    await expect(header.getByRole('button', { name: 'Open navigation' })).toHaveCount(phone ? 1 : 0);
+    // The narrowest phones have no room for one more 44px button: the switch is in the account menu there.
+    if (width === 320) {
+      await expect(toggle).toHaveCount(0);
+      await page.getByTestId('account-menu').click();
+    }
+    await expect(toggle).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.awb-toasts')).toContainText('Voice support is on');
+    // Nothing overlaps, nothing is cut off, and the workspace name keeps room to be read.
+    const { boxes, scroll, name } = await header.evaluate((node) => {
+      const inRow = [...node.querySelectorAll('button, a')].filter((el) => el.offsetParent && !el.closest('.awb-popover'));
+      return {
+        boxes: inRow.map((el) => {
+          const { x, width: w, height } = el.getBoundingClientRect();
+          return { label: el.getAttribute('aria-label') || el.textContent, x, right: x + w, width: w, height };
+        }).sort((one, other) => one.x - other.x),
+        scroll: [document.documentElement.scrollWidth, node.scrollWidth],
+        name: node.querySelector('[data-testid="workspace-label"]').getBoundingClientRect().width,
+      };
+    });
+    for (const [i, box] of boxes.entries()) {
+      expect(box.right, `${box.label} inside ${width}px`).toBeLessThanOrEqual(width);
+      if (i) expect(box.x, `${box.label} beside ${boxes[i - 1].label} at ${width}px`).toBeGreaterThanOrEqual(boxes[i - 1].right - 0.5);
+      if (phone) expect(Math.min(box.width, box.height), `${box.label} at ${width}px`).toBeGreaterThanOrEqual(44);
+    }
+    expect(Math.max(...scroll), `sideways scroll at ${width}px`).toBeLessThanOrEqual(width);
+    expect(name, `workspace name at ${width}px`).toBeGreaterThanOrEqual(50);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  }
+  expect(state.requests.filter((r) => r === 'PUT /voice/support').length).toBeGreaterThanOrEqual(14);
   expect(state.errors).toEqual([]);
 });
 

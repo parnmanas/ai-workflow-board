@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { LogService } from '../../services/log.service';
 
 /**
- * 음성 지원 스위치(사이드바 OPERATORS 머리의 👂 on/off) 중 **서버가 알아야 하는 몫** — 세션이 끝났다는 소식을
+ * 음성 지원 스위치(맨 위 헤더의 👂 on/off) 중 **서버가 알아야 하는 몫** — 세션이 끝났다는 소식을
  * operator 에게 보고할지(docs/voice-operator.md "음성 지원 · 잠들기").
  *
  * 스위치는 단말마다 따로다(듣는 것은 그 단말의 마이크다 — `apps/client/src/voice/wakeState.ts`). 그래서 단말마다

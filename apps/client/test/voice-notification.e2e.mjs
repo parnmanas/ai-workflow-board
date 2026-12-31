@@ -160,7 +160,7 @@ test('the operator composer microphone resumes audio, explains speaker rejection
   const rejection = page.getByRole('status').filter({ hasText: /Voice did not match your registered voice/ });
   await expect(rejection).toBeVisible({ timeout: 15_000 });
   expect(f.prompts).toHaveLength(0);
-  expect(f.transcripts.every((transcript) => transcript.purpose === null)).toBe(true, 'the composer uses utterance STT, not sidebar name calling');
+  expect(f.transcripts.every((transcript) => transcript.purpose === null)).toBe(true, 'the composer uses utterance STT, not name calling from the header switch');
   await expect(page.locator('[data-wake-listener]')).toHaveAttribute('data-wake-listener', 'off');
   f.acceptSpeaker();
   await expect.poll(() => f.prompts.length, { timeout: 15_000 }).toBe(1);
