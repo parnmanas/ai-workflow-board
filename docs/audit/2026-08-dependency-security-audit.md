@@ -5166,3 +5166,25 @@ lockfile을 갱신했다. parse5가 요구하는 `entities`는 9.0.0으로 올�
   Hono 4.13.22도 기존 MCP SDK 의존성 범위와 override 안에서 4.13.28로 갱신했다.
   깨끗한 설치에서 `npm audit --audit-level=low`와 기준 커밋 없이 실행한
   `node scripts/audit-lockfile-advisories.mjs --audit-level=low` 모두 0건이었다.
+
+## 2026-12-31 — js-yaml, ws, glob 정기 감사
+
+[정기 감사](https://github.com/parnmanas/ai-workflow-board/actions/runs/52964637144/job/163985622579)에서
+High 3건과 Moderate 3건을 확인했다. Low까지 조회하면 glob 권고가 한 건 더 있었다.
+
+- [js-yaml](https://github.com/advisories/GHSA-2xrw-5p2q-h55j)은 감사 출력에 설치된 두 버전이
+  함께 표시됐다. 영향받는 4.x는 Nest 빌드에서 webpack 플러그인의 설정을 읽는
+  `cosmiconfig` 아래의 4.3.2다. 이 경로를 4.3.3으로 올렸다. Swagger가 OpenAPI 문서를
+  내보내는 데 쓰는 5.4.1은 권고 범위 밖이므로 기존 override와 버전을 유지했다.
+- 서버의 전화 음성 스트림과 실시간 음성 합성은 `ws`를 사용한다.
+  [압축 해제](https://github.com/advisories/GHSA-8862-65x6-997w)와
+  [프레임 처리](https://github.com/advisories/GHSA-25qv-j4h4-x525) 두 권고의 8.x 수정판인
+  8.23.4로 올렸다.
+- `glob` 14.0.8과 14.0.9는 각각 [첫 번째](https://github.com/advisories/GHSA-hp5p-9wvv-f553),
+  [두 번째](https://github.com/advisories/GHSA-c2rc-mfgr-7g6v) 경로 제외 문제를 고쳤다.
+  [하위 경로 제외](https://github.com/advisories/GHSA-ph72-6qx5-m2gq)는 15.0.5,
+  [경로 접두사 처리](https://github.com/advisories/GHSA-w4g8-mp59-hhc3)는 15.0.14부터 수정됐다.
+  TypeORM, Nest CLI, 매니저의 개발용 rimraf가 15.0.20을 쓰도록 루트 override를 올렸다.
+  `minimatch` 11.0.31과 webpack용 로컬 어댑터는 유지했다.
+- `npm ci` 뒤 기준 커밋 없이 실행한 전체 lockfile 감사는 786개 패키지, 828개 버전에서
+  Low 이상 0건이었다. `npm audit --audit-level=low`도 0건이었다.

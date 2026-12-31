@@ -37,7 +37,7 @@
       "js-yaml": "^5.2.3"
     },
     "cosmiconfig": {
-      "js-yaml": "^4.3.2"
+      "js-yaml": "^4.3.3"
     },
     "@angular-devkit/core": {
       "picomatch": "^4.0.4"
@@ -50,7 +50,7 @@
     },
     "body-parser": "^2.4.0",
     "fast-uri": "^3.1.9",
-    "glob": "^14.0.7",
+    "glob": "^15.0.20",
     "minimatch": "^11.0.31",
     "fork-ts-checker-webpack-plugin": {
       "minimatch": "file:../../tools/minimatch-compat"
