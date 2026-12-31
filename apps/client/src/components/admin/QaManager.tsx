@@ -12,6 +12,7 @@ import { QaPhaseRowsEditor, parseQaPhasesValue, qaPhasesError, formatDuration } 
 import { formatAgentDisplayName } from '../../utils/agentName';
 import DeclareRuntimeSection from '../runtime/DeclareRuntimeSection';
 import MediaLightbox from '../common/MediaLightbox';
+import { TagField } from '../common/Tags';
 import { canOpenTicket, ticketPath } from '../../utils/ticketPath';
 import { useProjects } from '../../projects/useProjects';
 import { inProjectScope, isProjectId, projectScopeCounts, projectScopeOptions, qaScenarioMainProjectId, qaScenarioProjectIds, type ProjectScope } from '../../projects/projectScope';
@@ -1371,7 +1372,7 @@ function ScenarioEditor({ scenario, accountId, agents, defaultProjectId = '', on
   const [enabled, setEnabled] = useState(scenario?.enabled ?? true);
   const [stepsText, setStepsText] = useState(JSON.stringify(scenario?.steps ?? [], null, 2));
   const [configText, setConfigText] = useState(JSON.stringify(scenario?.qa_driver_config ?? {}, null, 2));
-  const [tagsText, setTagsText] = useState((scenario?.tags ?? []).join(', '));
+  const [tags, setTags] = useState<string[]>(scenario?.tags ?? []);
   const [saving, setSaving] = useState(false);
 
   // 작업폴더 옵션 (workspace_folder / repo_ref / checkout_mode / build_mode).
@@ -1418,7 +1419,6 @@ function ScenarioEditor({ scenario, accountId, agents, defaultProjectId = '', on
     // them, so turning roles off drops them from the steps.
     if (!rolesOn && Array.isArray(steps)) steps = stripCoordination(steps);
     try { config = configText.trim() ? JSON.parse(configText) : {}; } catch { showToast(translate('Driver config must be valid JSON'), 'error'); return; }
-    const tags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
     // Build the on-failure policy. Disabled → send an explicit { enabled:false }
     // so an existing policy is turned off (rather than left untouched).
     const baseOft = onFailureTicketFromForm(oftForm, oft);
@@ -1596,7 +1596,7 @@ function ScenarioEditor({ scenario, accountId, agents, defaultProjectId = '', on
           <textarea style={{ ...textareaStyle, minHeight: 80 }} value={configText} onChange={(e) => setConfigText(e.target.value)} />
         </div>
         )}
-        <Input label={translate('Tags (comma separated)')} value={tagsText} onChange={(e) => setTagsText((e.target as HTMLInputElement).value)} />
+        <TagField kind="qa" label={translate('Tags')} value={tags} onChange={setTags} />
         <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: tokens.colors.textSecondary }}>
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> {translate('Enabled')}</label>
 

@@ -2,6 +2,7 @@ import { HttpException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestj
 import { InjectDataSource } from '@nestjs/typeorm';
 import { Brackets, DataSource, In } from 'typeorm';
 import { z } from 'zod';
+import { cleanTags, MAX_TAGS, MAX_TAG_LENGTH } from '../../common/tags';
 import { flushSqljs } from '../../db';
 import { Account } from '../../entities/Account';
 import { Memo } from '../../entities/Memo';
@@ -19,12 +20,12 @@ export const MEMO_TRASH_DAYS = 30;
 const UNUSED_FILE_HOURS = 24;
 const HOUR_MS = 60 * 60_000;
 
-const label = z.string().trim().min(1).max(40);
+const label = z.string().trim().min(1).max(MAX_TAG_LENGTH);
 const memoFields = z.object({
   title: z.string().max(200).transform(text => text.replace(/\s+/g, ' ').trim()),
   body: z.string().max(MEMO_BODY_MAX).transform(text => text.replace(/\r\n?/g, '\n')),
   color: z.enum(MEMO_COLORS),
-  labels: z.array(label).max(20).transform(names => [...new Set(names)]),
+  labels: z.array(label).max(MAX_TAGS).transform(cleanTags),
   pinned: z.boolean(),
   locked: z.boolean(),
   state: z.enum(['active', 'archived', 'trash']),
@@ -34,7 +35,7 @@ export const memoUpdateInput = memoFields.extend({ revision: z.number().int().mi
 export const memoListInput = z.object({
   state: z.enum(['active', 'archived', 'trash']).default('active'),
   q: z.string().max(200).default(''),
-  label: z.string().max(40).default(''),
+  label: z.string().max(MAX_TAG_LENGTH).default(''),
   limit: z.coerce.number().int().min(1).max(200).default(60),
   offset: z.coerce.number().int().min(0).default(0),
 });

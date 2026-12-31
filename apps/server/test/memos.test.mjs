@@ -77,7 +77,7 @@ describe('Memos', { timeout: 180_000 }, () => {
   test('a memo is written, found, changed, ticked off, thrown away and brought back by its owner only', async () => {
     const me = as(login(owner));
     const text = '우유 사기 100%_할인\r\n- [ ] 우유\r\n- [ ] 빵\n\n끝';
-    const memo = (await me('POST', '', { title: '  장보기   목록 ', body: text, color: 'yellow', labels: ['집', '집', '쇼핑'], pinned: true })).body;
+    const memo = (await me('POST', '', { title: '  장보기   목록 ', body: text, color: 'yellow', labels: ['집', ' #집', '쇼핑'], pinned: true })).body;
     assert.equal(memo.title, '장보기 목록');
     assert.equal(memo.body, text.replace(/\r\n/g, '\n'));
     assert.deepEqual([memo.labels, memo.color, memo.pinned, memo.revision, memo.checks], [['집', '쇼핑'], 'yellow', true, 1, { done: 0, total: 2 }]);

@@ -77,6 +77,7 @@ import type {
   TicketStatus,
   TicketPriority,
   TicketListResponse,
+  TagUse,
   TicketTagCount,
   Project,
   ProjectInput,
@@ -444,6 +445,8 @@ export const api = {
   /** Tag suggestions across the whole account pool (tag picker), most used first. */
   listTicketTags: async (accountId: string) =>
     request<{ tags: TicketTagCount[] }>('/ticket-tags'),
+  /** Every tag in use in the account, on whatever it stands (docs/tags.md). */
+  listTags: () => request<{ tags: TagUse[] }>('/tags'),
   createTicket: async (accountId: string, data: TicketCreateInput) =>
     request<Ticket & { replayed?: boolean }>('/tickets', {
       method: 'POST',
@@ -961,6 +964,7 @@ export const api = {
     trigger?: string;
     trigger_label?: string;
     enabled?: boolean;
+    tags?: string[];
     max_runs?: number;
     workspace_folder?: string;
     repo_ref?: Action['repo_ref'];
@@ -983,6 +987,7 @@ export const api = {
       trigger?: string;
       trigger_label?: string;
       enabled?: boolean;
+      tags?: string[];
       max_runs?: number;
       workspace_folder?: string;
       repo_ref?: Action['repo_ref'];
@@ -1200,6 +1205,7 @@ export const api = {
     cron?: string | null;
     interval_ms?: number | null;
     enabled?: boolean;
+    tags?: string[];
   }) => request<AutomationSchedule>('/automation-schedules', { method: 'POST', body: JSON.stringify(data) }),
   updateAutomationSchedule: (
     id: string,
@@ -1215,6 +1221,7 @@ export const api = {
       cron?: string | null;
       interval_ms?: number | null;
       enabled?: boolean;
+      tags?: string[];
     },
   ) => request<AutomationSchedule>(`/automation-schedules/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteAutomationSchedule: (id: string, accountId: string) => {
@@ -1530,6 +1537,10 @@ export const api = {
   renameRuntimeHost: (hostId: string, name: string) =>
     request<{ id: string; name: string }>(`/admin/agent-manager/hosts/${encodeURIComponent(hostId)}`, {
       method: 'PATCH', body: JSON.stringify({ name }),
+    }),
+  setRuntimeHostTags: (hostId: string, tags: string[]) =>
+    request<{ id: string; tags: string[] }>(`/admin/agent-manager/hosts/${encodeURIComponent(hostId)}`, {
+      method: 'PATCH', body: JSON.stringify({ tags }),
     }),
   getAgentManagerInstanceSubagents: (instanceId: string) =>
     request<SubagentSummary[]>(`/admin/agent-manager/instances/${encodeURIComponent(instanceId)}/subagents`),

@@ -34,8 +34,10 @@ const noQuiesce = { isQuiesced: async () => false };
 // Stub schedule repo over a plain-object row array. Handles the two find shapes
 // runOnce uses: { enabled, next_run_at: IsNull() } and
 // { enabled, next_run_at: LessThanOrEqual(now) } (+ order/take). save() records
-// ids — the service mutates the same row reference it read.
+// ids. A read gives a copy, as a database does: it knows nothing of what is
+// written later.
 function makeScheduleRepo(rows) {
+  const read = (row) => row && { ...row };
   return {
     rows,
     saves: [],
@@ -63,15 +65,20 @@ function makeScheduleRepo(rows) {
         res = res.slice().sort((a, b) => new Date(a.next_run_at) - new Date(b.next_run_at));
       }
       if (opts.take) res = res.slice(0, opts.take);
-      return res;
+      return res.map(read);
     },
     async findOne({ where }) {
-      return rows.find((r) => r.id === where.id && (where.account_id === undefined || r.account_id === where.account_id)) || null;
+      return read(rows.find((r) => r.id === where.id && (where.account_id === undefined || r.account_id === where.account_id))) || null;
     },
     async save(row) {
       this.saves.push(row.id);
-      if (!rows.includes(row)) rows.push(row);
+      const known = rows.find((r) => r.id === row.id);
+      if (known) Object.assign(known, row);
+      else rows.push(row);
       return row;
+    },
+    async update({ id }, values) {
+      Object.assign(rows.find((r) => r.id === id), values);
     },
     async delete(criteria) {
       this.deletes.push(criteria.id);
@@ -260,6 +267,21 @@ test('runNow fires regardless of enabled, stamps last_room_id, and does NOT dist
   assert.equal(schedule.last_room_id, 'room-1', 'last_room_id stamped');
   assert.ok(schedule.last_run_at instanceof Date, 'last_run_at stamped');
   assert.equal(new Date(schedule.next_run_at).getTime(), futureCursor.getTime(), 'next_run_at NOT moved by a manual run');
+});
+
+test('what somebody changes while the task is being sent stays changed', async () => {
+  for (const run of [(svc) => svc.runOnce(NOW), (svc) => svc.runNow('sch-1', 'ws-1')]) {
+    const sch = makeSchedule();
+    const { svc, messaging } = svcWith([sch]);
+    const send = messaging.sendMessage.bind(messaging);
+    messaging.sendMessage = async (...args) => {
+      await svc.update('sch-1', 'ws-1', { name: 'renamed', tags: ['ops'], enabled: false });
+      return send(...args);
+    };
+    await run(svc);
+    assert.deepEqual([sch.name, sch.tags, sch.enabled, sch.next_run_at, sch.last_room_id], ['renamed', '["ops"]', false, null, 'room-1']);
+    assert.ok(sch.last_run_at);
+  }
 });
 
 test('create: rejects both/neither cadence, requires target_agent_id + task_prompt', async () => {

@@ -14,6 +14,7 @@ import { parseClonePolicy, serializeClonePolicy, validateClonePolicyInput } from
 import { normalizeRuntimeSpec, parseRuntimeSpec, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
 import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, autoIntervalHours } from '../../common/auto-run-options';
+import { parseTags, storedTags } from '../../common/tags';
 import {
   DEFAULT_PROJECT_COMPLETION,
   PROJECT_COMPLETION_VALUES,
@@ -41,6 +42,7 @@ export interface ProjectView {
   account_id: string;
   name: string;
   description: string;
+  tags: string[];
   repo_url: string;
   default_branch: string;
   credential_id: string | null;
@@ -122,6 +124,7 @@ export class ProjectsService {
       account_id: p.account_id,
       name: p.name,
       description: p.description,
+      tags: parseTags(p.tags),
       repo_url: p.repo_url,
       default_branch: p.default_branch,
       credential_id: p.credential_id,
@@ -154,6 +157,7 @@ export class ProjectsService {
       account_id: accountId,
       name: '',
       description: '',
+      tags: '[]',
       repo_url: '',
       default_branch: '',
       credential_id: null,
@@ -187,6 +191,7 @@ export class ProjectsService {
       project.name = name.slice(0, 200);
     }
     if (body.description !== undefined) project.description = str(body.description);
+    if (body.tags !== undefined) project.tags = storedTags(body.tags);
     if (body.repo_url !== undefined) project.repo_url = str(body.repo_url);
     if (body.default_branch !== undefined) project.default_branch = str(body.default_branch);
     if (body.use_pr !== undefined) project.use_pr = body.use_pr === true || body.use_pr === 'true';

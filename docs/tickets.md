@@ -81,6 +81,7 @@ details returns to the same place in the list.
 | Field | Meaning |
 | --- | --- |
 | `id`, `account_id`, `name`, `description` | |
+| `tags` | `string[]`, free words to filter the project list by. See [Tags](tags.md). |
 | `repo_url` | Clone URL. |
 | `default_branch` | Base branch when a ticket/run does not name one. Empty → `origin/HEAD`. |
 | `credential_id` | Account or Global Credential used to clone/push. |
@@ -138,7 +139,7 @@ aliases; new clients use the canonical account contract.
 | POST | `/tickets/:id/archive` · `/unarchive` · DELETE `/tickets/:id` | | as before |
 | comments / attachments / prerequisites / read-state / presence / typing | unchanged paths | | |
 | GET | `/tickets/unread-counts` | | `{ total, perTicket }` across accessible accounts (no `perBoard`) |
-| GET | `/ticket-tags` | | `{ tags: {tag,count}[] }` — tag suggestions across accessible accounts |
+| GET | `/ticket-tags` | | `{ tags: {tag,count}[] }` — tags of tickets across accessible accounts; `GET /tags` counts those of every kind ([Tags](tags.md)) |
 | PATCH | `/tickets/:id/parent` | `{ parent_id \| null }` | full ticket — make a ticket a subtask / promote it to a root |
 | POST | `/tickets/read-all` | `{}` | marks accessible accounts only |
 
@@ -160,7 +161,7 @@ created_at, updated_at, parent_id`) + `comments` (projection
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | GET | `/projects` | | `Project[]` across accessible accounts (with `host_folders`) |
-| POST | `/projects` | `{ name, repo_url, description?, default_branch?, credential_id?, clone_policy?, use_pr?, completion_default?, instructions?, default_assignee?, auto_improve?, auto_qa?, auto_min_interval_hours? }` | Project |
+| POST | `/projects` | `{ name, repo_url, description?, tags?, default_branch?, credential_id?, clone_policy?, use_pr?, completion_default?, instructions?, default_assignee?, auto_improve?, auto_qa?, auto_min_interval_hours? }` | Project |
 | GET | `/projects/:id` | | Project |
 | PATCH | `/projects/:id` | same fields as POST | Project |
 | DELETE | `/projects/:id` | | `{ ok }` (409 `project_in_use` with counts unless `?force=1`; 409 `auto_run_active` while an [auto run](auto-runs.md) works in it, `force` or not) |

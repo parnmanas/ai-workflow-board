@@ -14,6 +14,7 @@ import { isUuidShapedId } from '../../utils/agent-name';
 import { LogService } from '../../services/log.service';
 import { InstanceQuiesceService } from '../../services/instance-quiesce.service';
 import { findOrFail } from '../../common/find-or-fail';
+import { storedTags } from '../../common/tags';
 import { RoomMessagingService } from '../chat-rooms/room-messaging.service';
 import { ActionsService } from '../actions/actions.service';
 import { isValidCron, nextCronAfter } from '../qa/qa-cron';
@@ -39,6 +40,7 @@ function clampEnv(name: string, def: number, min: number, max: number): number {
 export interface CreateAutomationScheduleInput {
   accountId: string;
   name: string;
+  tags?: string[];
   /** 인라인 프롬프트 형태에서만. Action 형태에서는 Action 이 대상을 정한다. */
   targetAgentId?: string;
   /** P4c-3b: spec-direct target. 있으면 정규화 + identity 키가 target이 된다. */
@@ -167,6 +169,7 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
     const draft = this.scheduleRepo.create({
       account_id: input.accountId,
       name: input.name.trim(),
+      tags: storedTags(input.tags),
       target_agent_id: target.targetAgentId,
       target_runtime: target.targetRuntime ?? null,
       task_prompt: target.taskPrompt,
@@ -186,11 +189,13 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
 
   async update(id: string, accountId: string, patch: UpdateAutomationScheduleInput): Promise<AutomationSchedule> {
     const schedule = await this.get(id, accountId);
+    const before = { ...schedule };
 
     if (patch.name !== undefined) {
       if (!patch.name || !patch.name.trim()) throw makeError(400, 'name cannot be empty');
       schedule.name = patch.name.trim();
     }
+    if (patch.tags !== undefined) schedule.tags = storedTags(patch.tags);
     // 대상(무엇을 할지)은 셋이 서로 배타적이라 한 덩어리로 다시 검증한다 — 하나만
     // 패치해서 "프롬프트도 있고 action_id 도 있는" 상태로 빠지는 경로를 막는다.
     if (patch.targetAgentId !== undefined || patch.taskPrompt !== undefined || patch.actionId !== undefined || patch.targetRuntime !== undefined) {
@@ -225,9 +230,14 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
 
     if (patch.enabled !== undefined) schedule.enabled = patch.enabled;
 
-    // Recompute the next firing whenever enable-state or cadence could have moved
-    // it. Disabled → null (the tick query skips it); enabled → compute from now.
-    schedule.next_run_at = this.computeNextRun(schedule, new Date());
+    // Recompute the next firing when the enable-state or the cadence changed.
+    // Disabled → null (the tick query skips it); enabled → compute from now.
+    // Any other edit (name, tags, prompt) leaves it: counting an interval from now
+    // again would put the run off each time somebody adds a tag.
+    if (schedule.enabled !== before.enabled || schedule.cron !== before.cron || schedule.interval_ms !== before.interval_ms
+      || !schedule.next_run_at) {
+      schedule.next_run_at = this.computeNextRun(schedule, new Date());
+    }
     return this.scheduleRepo.save(schedule);
   }
 
@@ -247,11 +257,9 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
   async runNow(id: string, accountId: string, _triggeredById?: string): Promise<{ schedule: AutomationSchedule; dispatch: DispatchResult }> {
     const schedule = await this.get(id, accountId);
     const dispatch = await this._dispatch(schedule);
-    schedule.last_run_at = new Date();
-    schedule.last_room_id = dispatch.room_id;
-    const saved = await this.scheduleRepo.save(schedule);
+    await this._record(schedule, { last_run_at: new Date(), last_room_id: dispatch.room_id });
     this.logService.info('AutomationScheduler', 'run-now dispatched', { schedule_id: id, room_id: dispatch.room_id });
-    return { schedule: saved, dispatch };
+    return { schedule: await this.get(id, accountId), dispatch };
   }
 
   /**
@@ -276,8 +284,7 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
     // enabling never causes a surprise immediate run.
     const orphans = await this.scheduleRepo.find({ where: { enabled: true, next_run_at: IsNull() } });
     for (const s of orphans) {
-      s.next_run_at = this.computeNextRun(s, now);
-      await this.scheduleRepo.save(s);
+      await this._record(s, { next_run_at: this.computeNextRun(s, now) });
     }
 
     const due = await this.scheduleRepo.find({
@@ -291,13 +298,10 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
         // Advance the cursor + persist BEFORE the (slow, async) dispatch so a
         // duplicate/overlapping tick sees next_run_at already moved and no-ops —
         // the same idempotency ordering QaScheduleService.runOnce uses.
-        schedule.next_run_at = this.computeNextRun(schedule, now);
-        await this.scheduleRepo.save(schedule);
+        await this._record(schedule, { next_run_at: this.computeNextRun(schedule, now) });
 
         const dispatch = await this._dispatch(schedule);
-        schedule.last_run_at = now;
-        schedule.last_room_id = dispatch.room_id;
-        await this.scheduleRepo.save(schedule);
+        await this._record(schedule, { last_run_at: now, last_room_id: dispatch.room_id });
         dispatched.push(schedule.id);
         this.logService.info('AutomationScheduler', 'dispatched task for schedule', {
           schedule_id: schedule.id, room_id: dispatch.room_id, agent_id: dispatch.agent_id,
@@ -316,6 +320,12 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
       this.logService.info('AutomationScheduler', 'sweep done', { dispatched: dispatched.length });
     }
     return { dispatched };
+  }
+
+  /** Stores what a run changes and nothing else: somebody may have edited the schedule since it was read. */
+  private async _record(schedule: AutomationSchedule, run: Partial<Pick<AutomationSchedule, 'enabled' | 'next_run_at' | 'last_run_at' | 'last_room_id'>>): Promise<void> {
+    Object.assign(schedule, run);
+    await this.scheduleRepo.update({ id: schedule.id }, run);
   }
 
   /** Compute the next firing instant for a schedule (null when disabled / no cadence). */
@@ -348,9 +358,7 @@ export class AutomationScheduleService implements OnModuleInit, OnModuleDestroy 
   private async _dispatchAction(schedule: AutomationSchedule): Promise<DispatchResult> {
     const action = await this.actionRepo.findOne({ where: { id: schedule.action_id! } });
     if (!action) {
-      schedule.enabled = false;
-      schedule.next_run_at = null;
-      await this.scheduleRepo.save(schedule);
+      await this._record(schedule, { enabled: false, next_run_at: null });
       this.logService.warn('AutomationScheduler', 'action was deleted — schedule disabled', {
         schedule_id: schedule.id, action_id: schedule.action_id,
       });

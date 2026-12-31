@@ -13,6 +13,7 @@ import { ui, uiPattern } from './helpers/i18n.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setupDom, mount, click, React, act } from './helpers/jsdom.mjs';
+import { MemoryRouter } from 'react-router-dom';
 import { api } from '../src/api.ts';
 import ActionManager, { groupRunsIntoBatches } from '../src/components/admin/ActionManager.tsx';
 import { formatAgentDisplayName } from '../src/utils/agentName.ts';
@@ -109,7 +110,7 @@ test('목록이 target_agent_ids 를 JSON 문자열로 받아도 화면이 터�
   api.getAgents = async () => AGENTS;
 
   try {
-    const { container, unmount } = mount(React.createElement(ActionManager, { accountId: 'ws-1' }));
+    const { container, unmount } = mount(React.createElement(MemoryRouter, null, React.createElement(ActionManager, { accountId: 'ws-1' })));
     await flush();
     // 문자열에 .filter 를 부르면 렌더가 통째로 죽어 이름조차 안 보인다.
     assert.match(container.textContent, /CLI 최신화/);
@@ -157,7 +158,7 @@ test('디스패치 실패 run(room_id=null)은 빈 대화가 아니라 실패로
       React.createElement(
         ToastProvider, null,
         React.createElement(AuthProvider, null,
-          React.createElement(ActionManager, { accountId: 'ws-1' })),
+          React.createElement(MemoryRouter, null, React.createElement(ActionManager, { accountId: 'ws-1' }))),
       ),
     );
     await flush();
@@ -218,7 +219,7 @@ test('편집 화면에서 runtime 2개를 선언해 저장하면 target_runtimes
   };
 
   try {
-    const { container, unmount } = mount(React.createElement(ActionManager, { accountId: 'ws-1' }));
+    const { container, unmount } = mount(React.createElement(MemoryRouter, null, React.createElement(ActionManager, { accountId: 'ws-1' })));
     await flush();
 
     // "+ New Action" 으로 폼을 연다.

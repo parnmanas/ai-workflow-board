@@ -10,6 +10,7 @@ import { RequirePermission } from '../../common/decorators/require-permission.de
 import { PERMISSIONS } from '../../common/types/permissions';
 import { findOrFail } from '../../common/find-or-fail';
 import { canUseCatalogItem, catalogListAccountIds, catalogScopeOf, normalizeCatalogScope } from '../../common/catalog-scope';
+import { storedTags } from '../../common/tags';
 import { inferResourceMimetype, REPOSITORY_RESOURCE_REJECTION } from '../mcp/shared/resource-helpers';
 
 @ApiBearerAuth('user-session')
@@ -163,7 +164,7 @@ export class ResourcesController {
       file_data,
       file_name,
       file_mimetype: effectiveMimetype,
-      tags: JSON.stringify(Array.isArray(tags) ? tags : []),
+      tags: storedTags(tags),
     });
     const resource = await this.resourceRepo.save(entity);
     return res.status(201).json({
@@ -210,7 +211,7 @@ export class ResourcesController {
     } catch (error: any) {
       return res.status(error?.status || 400).json({ error: error?.message || 'Invalid credential scope' });
     }
-    if (body.tags !== undefined) resource.tags = JSON.stringify(Array.isArray(body.tags) ? body.tags : []);
+    if (body.tags !== undefined) resource.tags = storedTags(body.tags);
 
     const saved = await this.resourceRepo.save(resource);
     return res.json({

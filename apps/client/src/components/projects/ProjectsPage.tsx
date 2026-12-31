@@ -10,6 +10,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { tokens } from '../../tokens';
 import PageHeader from '../PageHeader';
 import { Button, ConfirmDialog, Input } from '../common';
+import { TagChips, useTagFilter } from '../common/Tags';
 import { notifyProjectsChanged, useProjects } from '../../projects/useProjects';
 import {
   describeProjectUsage,
@@ -122,10 +123,11 @@ export default function ProjectsPage() {
     }
   };
 
+  const { tag, shown, filter: tagFilter } = useTagFilter(projects, !loading && !error);
   const q = query.trim().toLocaleLowerCase();
   const visible = q
-    ? projects.filter((p) => p.name.toLocaleLowerCase().includes(q) || (p.repo_url || '').toLocaleLowerCase().includes(q))
-    : projects;
+    ? shown.filter((p) => [p.name, p.repo_url || '', ...(p.tags || []).map((name) => `#${name}`)].some((text) => text.toLocaleLowerCase().includes(q)))
+    : shown;
   const showDetail = selectedId === NEW || !!selectedProject;
   const detailLabel = selectedProject?.name || (selectedId === NEW ? translate('새 프로젝트') : translate('프로젝트를 선택하세요'));
 
@@ -137,6 +139,7 @@ export default function ProjectsPage() {
       credentials={credentials}
       hosts={hosts}
       hostsLoading={hostsLoading}
+      newTags={tag ? [tag] : undefined}
       onSaved={handleSaved}
       onDelete={setDeleteTarget}
       onCancelNew={() => setSelectedId(null)}
@@ -171,10 +174,11 @@ export default function ProjectsPage() {
               <Input
                 type="search"
                 aria-label={translate('프로젝트 검색')}
-                placeholder={translate('{0}개 프로젝트 — 이름·URL 검색', { 0: projects.length })}
+                placeholder={translate('{0}개 프로젝트 — 이름·URL·태그 검색', { 0: projects.length })}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
+              {tagFilter}
               <div
                 data-testid="project-list"
                 role="region"
@@ -291,6 +295,7 @@ function ProjectRow({ project, selected, onSelect }: { project: Project; selecte
       <div style={{ fontSize: 11, color: tokens.colors.textMuted, marginTop: 2 }}>
         {project.default_branch ? `${project.default_branch} · ` : ''}{translate('Host 폴더')} {folderCount}{optionsLabel(project) && ` · ↻ ${optionsLabel(project)}`}
       </div>
+      <TagChips tags={project.tags} style={{ marginTop: 6, color: tokens.colors.textSecondary }} />
     </div>
   );
 }

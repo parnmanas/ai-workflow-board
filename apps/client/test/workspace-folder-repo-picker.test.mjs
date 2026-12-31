@@ -26,6 +26,7 @@ import { ui } from './helpers/i18n.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setupDom, mount, click, typeInto, React, act } from './helpers/jsdom.mjs';
+import { MemoryRouter } from 'react-router-dom';
 import { api } from '../src/api.ts';
 import ActionManager from '../src/components/admin/ActionManager.tsx';
 import QaManager from '../src/components/admin/QaManager.tsx';
@@ -145,7 +146,7 @@ async function renderActions(t, {
     createAction: async (payload) => { created.push(payload); return { ...payload, id: 'new-action' }; },
     updateAction: async (id, payload) => { updated.push({ id, payload }); return { ...payload, id }; },
   });
-  const view = mount(React.createElement(ActionManager, { accountId: WS }));
+  const view = mount(React.createElement(MemoryRouter, null, React.createElement(ActionManager, { accountId: WS })));
   await flush();
   t.after(() => { view.unmount(); dom.cleanup(); });
   return { container: view.container, created, updated };

@@ -20,6 +20,7 @@ import { parseResourceTags, resourceToJson, embedResource, inferResourceMimetype
 import { listRepoBranches, resolveGitCredential } from '../shared/git-branches';
 import type { ToolContext } from './context';
 import { canUseCatalogItem } from '../../../common/catalog-scope';
+import { storedTags } from '../../../common/tags';
 
 export function registerResourceTools(server: McpServer, ctx: ToolContext): void {
   const { dataSource, logger, embeddingService } = ctx;
@@ -105,7 +106,7 @@ export function registerResourceTools(server: McpServer, ctx: ToolContext): void
         if (existing.file_data && !existing.file_mimetype) {
           existing.file_mimetype = inferResourceMimetype(existing.file_data, existing.file_name || existing.name);
         }
-        if (tags !== undefined) existing.tags = JSON.stringify(tags);
+        if (tags !== undefined) existing.tags = storedTags(tags);
         const saved = await repo.save(existing);
         embedResource(dataSource, logger, embeddingService, saved).catch(() => {});
         return ok(resourceToJson(saved));
@@ -126,7 +127,7 @@ export function registerResourceTools(server: McpServer, ctx: ToolContext): void
         file_data: effectiveFileData,
         file_name: effectiveFileName,
         file_mimetype: effectiveMimetype,
-        tags: JSON.stringify(tags ?? []),
+        tags: storedTags(tags),
       });
       const saved = await repo.save(created);
       embedResource(dataSource, logger, embeddingService, saved).catch(() => {});

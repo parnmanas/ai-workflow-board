@@ -7,6 +7,8 @@ import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
 import { SessionRetention } from '../../entities/SessionRetention';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { cliDescriptor } from '../../common/cli-catalog';
+import { parseTags, storedTags } from '../../common/tags';
+import { PERMISSIONS } from '../../common/types/permissions';
 import type { AgentSessionConfigOption, AgentSessionRecordSettings, AgentSessionSummary } from '../../common/types/agent-sessions';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
 import { cachedOperators, type OperatorEntry } from '../voice/operator-config';
@@ -268,6 +270,7 @@ export class SessionDirectoryService {
           return {
             manager_id: row.id,
             name: row.name || live?.name || row.hostname,
+            tags: parseTags(row.tags),
             hostname: live?.hostname || row.hostname,
             online: !!live,
             ...(row.id === who.hostId ? { is_you: true } : {}),
@@ -280,6 +283,16 @@ export class SessionDirectoryService {
         })
         .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)),
     };
+  }
+
+  /** The tags of one Host. The Hosts page needs admin access for it, so the account's owner needs it here too. */
+  async setHostTags(caller: McpAgentContext | undefined, input: { manager_id: string; tags: string[] }) {
+    const who = await resolveSessionCaller(this.dataSource, caller, [PERMISSIONS.ADMIN_ACCESS]);
+    const tags = storedTags(input.tags);
+    const { affected } = await this.dataSource.getRepository(RuntimeHost)
+      .update({ id: input.manager_id, account_id: who.accountId, is_active: 1 }, { tags });
+    if (!affected) throw new AgentSessionError(404, 'host_unknown', 'This account has no Runtime Host with that manager_id.');
+    return { manager_id: input.manager_id, tags: parseTags(tags) };
   }
 
   // ─── Folders ────────────────────────────────────────────────────────────

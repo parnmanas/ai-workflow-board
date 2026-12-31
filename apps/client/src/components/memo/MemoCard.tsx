@@ -53,9 +53,9 @@ export const MemoCard = React.memo(function MemoCard({ card, onCheck, onPin, onM
       </div>)}{more && last.kind === 'check' && <span className="memo-hint">…</span>}</div>}
     {!title && !locked && !rows.length && !files.length && <p className="memo-hint">{t('Empty memo')}</p>}
     {others.length > 0 && <div className="memo-card-files">{others.slice(0, CHIPS).map(file => <MemoFileChip key={file.id} file={file} />)}{others.length > CHIPS && <span className="memo-chip">+{others.length - CHIPS}</span>}</div>}
-    {(checks.total > 0 || labels.length > 0) && <div className="memo-tags">
+    {(checks.total > 0 || labels.length > 0) && <div className="awb-tags">
       {checks.total > 0 && <span className="memo-card-count" aria-label={t('{done} of {total} done', checks)}>☑ {checks.done}/{checks.total}</span>}
-      {labels.map(label => <span key={label} className="memo-tag">#{label}</span>)}
+      {labels.map(label => <span key={label} className="awb-tag">#{label}</span>)}
     </div>}
     {pinned && !trashed && <span className="memo-card-pin" aria-label={t('Pinned')}>📌</span>}
     <div className="memo-card-tools">

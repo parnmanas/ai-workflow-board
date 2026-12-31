@@ -6,6 +6,7 @@
   --memo-line: color-mix(in srgb, var(--awb-text-primary) 16%, var(--memo-paper));
   --memo-tint: color-mix(in srgb, var(--awb-text-primary) 8%, transparent);
   --memo-dim: var(--awb-text-secondary);
+  --awb-tag-line: var(--memo-line); --awb-tag-hover: var(--memo-tint);
   background: var(--memo-paper); color: var(--awb-text-primary);
 }
 .memo-paper[data-color="red"] { --memo-paper: #4c2622; }
@@ -38,11 +39,6 @@
 .memo-tool:focus-visible, .memo-paper .awb-composer-add:focus-visible, .memo-page button:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 1px; }
 .memo-text-button { flex: none; padding: 6px 4px; border: 0; background: none; color: inherit; font: inherit; font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .memo-hint { margin: 0; color: var(--memo-dim, var(--awb-text-muted)); font-size: 13px; }
-.memo-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.memo-tag { flex: none; max-width: 100%; padding: 2px 8px; overflow: hidden; border: 1px solid var(--memo-line, var(--awb-border-strong)); border-radius: 999px; background: none; color: inherit; font: inherit; font-size: 12px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-button.memo-tag { cursor: pointer; }
-button.memo-tag:hover { background: var(--memo-tint, var(--awb-surface-hover)); }
-button.memo-tag[aria-pressed="true"] { border-color: var(--awb-accent); background: var(--awb-accent); color: #fff; }
 .memo-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--memo-line, var(--awb-border)); border-radius: 10px; font-size: 13.5px; }
 .memo-note p { flex: 1 1 200px; margin: 0; }
 .memo-note-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -57,8 +53,7 @@ button.memo-tag[aria-pressed="true"] { border-color: var(--awb-accent); backgrou
 .memo-find input, .memo-find select { min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--awb-border-strong); border-radius: 8px; background: var(--awb-surface-card); color: var(--awb-text-primary); font: inherit; font-size: 14px; }
 .memo-find input { flex: 1; }
 .memo-find select { flex: none; max-width: 42%; }
-.memo-find-tags { display: flex; gap: 6px; margin-top: 10px; overflow-x: auto; scrollbar-width: thin; }
-.memo-find-tags .memo-tag { min-height: 30px; padding: 0 11px; }
+.memo-find + .awb-tag-filter { margin-top: 10px; }
 .memo-board { margin-top: 14px; }
 .memo-board .memo-hint { margin-bottom: 12px; }
 .memo-group { margin: 18px 0 8px; color: var(--awb-text-muted); font-size: 12px; font-weight: 700; }
@@ -214,8 +209,7 @@ button.memo-file-open { cursor: pointer; }
 @media (max-width: 767px) {
   .memo-scroll { padding: 10px 10px 32px; }
   .memo-find input, .memo-find select { min-height: 44px; font-size: 16px; }
-  .memo-find-tags { margin-inline: -10px; padding-inline: 10px; scrollbar-width: none; }
-  .memo-find-tags .memo-tag { min-height: 36px; padding-inline: 13px; font-size: 13px; }
+  .memo-find + .awb-tag-filter { margin-inline: -10px; padding-inline: 10px; }
   .memo-board { margin-top: 12px; }
   .memo-columns, .memo-column { gap: 8px; }
   .memo-column { max-width: none; }

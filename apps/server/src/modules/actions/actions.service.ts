@@ -28,6 +28,7 @@ import { isDoneStatus } from '../../common/ticket-status';
 import { ProjectsService } from '../projects/projects.service';
 import { renderActionPrompt, buildRenderContext, ActionTicketContext } from './action-prompt';
 import { enforceRunBudget } from '../../common/run-budget-guard';
+import { storedTags } from '../../common/tags';
 import { normalizeWorkspaceFolder, normalizeCheckoutMode, normalizeRepoRef } from '../../common/workspace-folder-options';
 import { buildRunProvision } from '../../common/run-workspace-resolver';
 import {
@@ -429,6 +430,7 @@ export class ActionsService {
       account_id: input.account_id,
       name: input.name.trim(),
       description: input.description ?? '',
+      tags: storedTags(input.tags),
       prompt: input.prompt ?? '',
       // 두 컬럼은 항상 함께 쓴다 — 배열이 정본, 단일은 첫 원소 미러.
       target_agent_id: targetIds[0],
@@ -456,6 +458,7 @@ export class ActionsService {
       existing.name = patch.name.trim();
     }
     if (patch.description !== undefined) existing.description = patch.description;
+    if (patch.tags !== undefined) existing.tags = storedTags(patch.tags);
     if (patch.prompt !== undefined) existing.prompt = patch.prompt;
     if (patch.target_runtimes !== undefined) {
       const specs = normalizeSpecTargets(patch.target_runtimes);

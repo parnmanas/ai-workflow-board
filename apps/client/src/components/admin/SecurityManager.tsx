@@ -15,6 +15,7 @@ import { relativeTime } from '../../utils/time';
 import { formatAgentDisplayName } from '../../utils/agentName';
 import DeclareRuntimeSection from '../runtime/DeclareRuntimeSection';
 import MediaLightbox from '../common/MediaLightbox';
+import { TagField } from '../common/Tags';
 import { canOpenTicket, ticketPath } from '../../utils/ticketPath';
 import { useProjects } from '../../projects/useProjects';
 import { inProjectScope, isProjectId, projectScopeCounts, projectScopeOptions, securityProfileProjectIds, type ProjectScope } from '../../projects/projectScope';
@@ -1297,7 +1298,7 @@ function ProfileEditor({ profile, accountId, agents, defaultResourceId = '', onC
   const [enabled, setEnabled] = useState(profile?.enabled ?? true);
   const [checklistText, setChecklistText] = useState(JSON.stringify(profile?.checklist ?? [], null, 2));
   const [configText, setConfigText] = useState(JSON.stringify(profile?.scan_driver_config ?? {}, null, 2));
-  const [tagsText, setTagsText] = useState((profile?.tags ?? []).join(', '));
+  const [tags, setTags] = useState<string[]>(profile?.tags ?? []);
   const [maxRuns, setMaxRuns] = useState(String(profile?.max_runs ?? 20));
   const [saving, setSaving] = useState(false);
 
@@ -1319,7 +1320,6 @@ function ProfileEditor({ profile, accountId, agents, defaultResourceId = '', onC
     try { checklist = checklistText.trim() ? JSON.parse(checklistText) : []; } catch { showToast(translate('체크리스트는 유효한 JSON 배열이어야 합니다'), 'error'); return; }
     if (!Array.isArray(checklist)) { showToast(translate('체크리스트는 JSON 배열이어야 합니다'), 'error'); return; }
     try { config = configText.trim() ? JSON.parse(configText) : {}; } catch { showToast(translate('Driver config 는 유효한 JSON 이어야 합니다'), 'error'); return; }
-    const tags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
     // Disabled → explicit { enabled:false } so an existing policy is turned off.
     const baseOft = onFailureTicketFromForm(oftForm, oft);
     const onFailureTicket = (oftForm.enabled
@@ -1456,7 +1456,7 @@ function ProfileEditor({ profile, accountId, agents, defaultResourceId = '', onC
         </div>
         <div className="awb-inspection-form-row" style={{ display: 'flex', gap: 10 }}>
           <div style={{ flex: 2 }}>
-            <Input label={translate('Tags (comma separated)')} value={tagsText} onChange={(e) => setTagsText((e.target as HTMLInputElement).value)} />
+            <TagField kind="security" label={translate('Tags')} value={tags} onChange={setTags} />
           </div>
           <div style={{ flex: 1 }}>
             <Input label={translate('Max runs (FIFO)')} type="number" value={maxRuns} onChange={(e) => setMaxRuns((e.target as HTMLInputElement).value)} />

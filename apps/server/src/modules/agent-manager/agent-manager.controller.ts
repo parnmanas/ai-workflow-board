@@ -11,6 +11,7 @@ import { normalizeCredentialFields } from '../../common/credential-fields';
 import { Ticket } from '../../entities/Ticket';
 import { Project } from '../../entities/Project';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
+import { parseTags, storedTags } from '../../common/tags';
 import { Account } from '../../entities/Account';
 import { ActivityLog } from '../../entities/ActivityLog';
 import { decrypt, encrypt } from '../../services/encryption.service';
@@ -1252,19 +1253,21 @@ export class AgentManagerController {
   @Patch('api/admin/agent-manager/hosts/:id')
   @UseGuards(PermissionGuard)
   @RequirePermission(PERMISSIONS.ADMIN_ACCESS)
-  @ApiOperation({ summary: 'Change the display name of a Runtime Host' })
-  async renameHost(@Param('id') id: string, @Body() body: any, @Res() res: Response) {
-    const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    if (!body || typeof body !== 'object' || Array.isArray(body)
-      || Object.keys(body).some((key) => key !== 'name') || !name || name.length > 200) {
-      return res.status(400).json({ error: 'A Host name of 1–200 characters is required; only name may be changed.' });
+  @ApiOperation({ summary: 'Change the display name or the tags of a Runtime Host' })
+  async updateHost(@Param('id') id: string, @Body() body: any, @Res() res: Response) {
+    const { name: rawName, tags, ...other } = body && typeof body === 'object' && !Array.isArray(body) ? body : ({} as any);
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (Object.keys(other).length || (rawName === undefined && tags === undefined)
+      || (rawName !== undefined && (!name || name.length > 200)) || (tags !== undefined && !Array.isArray(tags))) {
+      return res.status(400).json({ error: 'Only the Host name (1–200 characters) and its tags (a list) may be changed.' });
     }
-    // Update only the display name: pairing identity, hostname and ownership stay pinned.
-    if (!(await this.hostRepo.update({ id }, { name })).affected) {
+    // Nothing else is written: pairing identity, hostname and ownership stay pinned.
+    const patch = { ...(rawName === undefined ? {} : { name }), ...(tags === undefined ? {} : { tags: storedTags(tags) }) };
+    if (!(await this.hostRepo.update({ id }, patch)).affected) {
       return res.status(404).json({ error: 'Runtime Host not found' });
     }
-    this.logService.info('System', `Runtime Host renamed to "${name}"`, { host_id: id });
-    return res.json({ id, name });
+    if (patch.name) this.logService.info('System', `Runtime Host renamed to "${name}"`, { host_id: id });
+    return res.json({ id, ...patch, ...(patch.tags ? { tags: parseTags(patch.tags) } : {}) });
   }
 
   @ApiBearerAuth('user-session')
@@ -1277,18 +1280,12 @@ export class AgentManagerController {
     const accessible = new Set<string>((req as any).accessibleAccountIds || []);
     const data = (requested ? this.registry.listForAccount(requested) : this.registry.list())
       .filter(instance => instance.account_id && accessible.has(instance.account_id));
-    // Enrich each instance with the RuntimeHost name so the admin list can
+    // Enrich each instance with the RuntimeHost name and tags so the admin list can
     // render the configured identity instead of the OS hostname. Fallback to
     // hostname when the Host row is missing — keeps the previous default
     // behavior for stale rows.
     const agentIds = Array.from(new Set(data.map((i) => i.host_id || i.agent_id).filter(Boolean)));
-    const nameMap = new Map<string, string>();
-    if (agentIds.length > 0) {
-      const hosts = await this.hostRepo.find({ where: { id: In(agentIds) } });
-      for (const h of hosts) {
-        if (h.name) nameMap.set(h.id, h.name);
-      }
-    }
+    const hostMap = new Map((agentIds.length ? await this.hostRepo.find({ where: { id: In(agentIds) } }) : []).map((h) => [h.id, h]));
     // Join each worktree entry's ticket_id → title so the admin "Live worktrees"
     // panel can show "slot → #ticket8 <title>" (ticket 72fc244f). Same enrich
     // pattern as agent_name above: one In() query, missing rows fall back to null.
@@ -1311,7 +1308,8 @@ export class AgentManagerController {
     }
     const enriched = data.map((inst) => ({
       ...inst,
-      agent_name: nameMap.get(inst.host_id || inst.agent_id) || null,
+      agent_name: hostMap.get(inst.host_id || inst.agent_id)?.name || null,
+      tags: parseTags(hostMap.get(inst.host_id || inst.agent_id)?.tags),
       // P4c-4: last_error_upload_at 는 Agent 행과 함께 제거 (에러 로그 본문은
       // agent-logs 표면에 남아 있다).
       last_error_upload_at: null,

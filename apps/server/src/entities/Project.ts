@@ -24,6 +24,10 @@ export class Project {
   @Column({ type: 'varchar', default: '' })
   description: string;
 
+  // JSON array of tags (common/tags.ts).
+  @Column({ type: 'text', default: '[]' })
+  tags: string;
+
   @Column({ type: 'varchar', default: '' })
   repo_url: string;
 

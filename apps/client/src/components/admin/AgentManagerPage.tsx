@@ -20,6 +20,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { Button, Input, Modal } from '../common';
+import { TagChips, TagEditor, useTagFilter } from '../common/Tags';
 // Runtime Hosts와 실행 설정은 같은 모델 목록 갱신 경로를 사용한다.
 import { refreshHostModels, summarizeHostModels } from '../../cli/hostModels';
 import { reloadInstance, waitForCommandAck } from './agentManagerModelRefresh';
@@ -192,6 +193,7 @@ function InstanceRow({ inst, newest, selected, onSelect }: InstanceRowProps) {
       {updateNotice && (
         <div style={{ marginTop: 2, fontSize: 11, color: tokens.colors.warning }}>⚠ {updateNotice.title}</div>
       )}
+      <TagChips tags={inst.tags} style={{ marginTop: 6, color: tokens.colors.textSecondary }} />
     </button>
   );
 }
@@ -199,7 +201,12 @@ function InstanceRow({ inst, newest, selected, onSelect }: InstanceRowProps) {
 /** 회귀 테스트가 Details 진입 경로를 실제로 마운트해 검증할 수 있도록 노출한다
  *  (ticket 20fff298). 페이지 전체를 띄우지 않고 이 컴포넌트만 렌더하면 되므로,
  *  버튼 렌더 조건을 소스 정규식이 아니라 실제 DOM 으로 단언할 수 있다. */
-export function InstanceDetail({ inst, newest = null, onRenamed }: { inst: AgentManagerInstance; newest?: string | null; onRenamed?: (hostId: string, name: string) => void }) {
+export function InstanceDetail({ inst, newest = null, onRenamed, onTagged }: {
+  inst: AgentManagerInstance;
+  newest?: string | null;
+  onRenamed?: (hostId: string, name: string) => void;
+  onTagged?: (hostId: string, tags: string[]) => void;
+}) {
   useLocale();
   const newer = newerManagerVersion(inst, newest);
   const versionAction = managerUpdateAction(inst, newest);
@@ -519,6 +526,17 @@ export function InstanceDetail({ inst, newest = null, onRenamed }: { inst: Agent
               {translate('DEGRADED ·')} {degraded}
             </span>
           )}
+        </div>
+        <div style={{ marginTop: 10 }}>
+          <TagEditor
+            key={inst.host_id || inst.agent_id}
+            kind="host"
+            tags={inst.tags || []}
+            onSave={async (next) => {
+              const saved = await api.setRuntimeHostTags(inst.host_id || inst.agent_id, next);
+              onTagged?.(saved.id, saved.tags);
+            }}
+          />
         </div>
         <dl
           style={{
@@ -912,9 +930,15 @@ export default function AgentManagerPage() {
   const setSelectedId = useCallback((id: string | null) => updateQuery({ instance: id }), [updateQuery]);
   const [pairOpen, setPairOpen] = useState(false);
 
+  // Requests are numbered: an answer older than what is on the page already would bring a changed name or old tags back.
+  const asked = useRef(0);
+  const applied = useRef(0);
   const refresh = useCallback(async () => {
+    const turn = ++asked.current;
     try {
       const data = await api.listAgentManagerInstances();
+      if (turn < applied.current) return;
+      applied.current = turn;
       setInstances(data);
       setManagerVersions(data);
       setLoadError(null);
@@ -924,6 +948,11 @@ export default function AgentManagerPage() {
       setLoading(false);
     }
   }, []);
+
+  const changeHost = (hostId: string, change: Partial<AgentManagerInstance>) => {
+    applied.current = ++asked.current;
+    setInstances((current) => current.map((inst) => ((inst.host_id || inst.agent_id) === hostId ? { ...inst, ...change } : inst)));
+  };
 
   useEffect(() => {
     refresh();
@@ -939,15 +968,16 @@ export default function AgentManagerPage() {
     refresh();
   });
 
+  const { shown, filter: tagFilter } = useTagFilter(instances, !loading && !loadError);
   const grouped = useMemo(() => {
     const byHost = new Map<string, AgentManagerInstance[]>();
-    for (const inst of instances) {
+    for (const inst of shown) {
       const list = byHost.get(inst.hostname) || [];
       list.push(inst);
       byHost.set(inst.hostname, list);
     }
     return Array.from(byHost.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [instances, getLocale()]);
+  }, [shown, getLocale()]);
 
   const selectedAgent = useRef<string | null>(null);
   // Auto-select the first instance once data arrives so the right pane has
@@ -966,8 +996,8 @@ export default function AgentManagerPage() {
     // 업데이트·재시작한 매니저는 새 instance_id 로 돌아온다 — 보고 있던 호스트를 그대로 이어 보여 준다.
     const back = selectedId ? instances.find((i) => i.agent_id === selectedAgent.current) : undefined;
     if (back) setSelectedId(back.instance_id);
-    else if (!isMobile) setSelectedId(instances[0].instance_id);
-  }, [instances, isMobile, selectedId, loading, loadError, setSelectedId]);
+    else if (!isMobile) setSelectedId((shown[0] ?? instances[0]).instance_id);
+  }, [instances, shown, isMobile, selectedId, loading, loadError, setSelectedId]);
 
   const selected = instances.find((i) => i.instance_id === selectedId) || null;
   const newest = useMemo(() => newestManagerVersion(instances), [instances]);
@@ -1008,6 +1038,7 @@ export default function AgentManagerPage() {
             <Button size="sm" variant="secondary" onClick={refresh} style={{ marginTop: 8 }}>{translate('다시 시도')}</Button>
           </div>
         )}
+        {tagFilter && <div style={{ marginBottom: 10 }}>{tagFilter}</div>}
         <div
           data-testid="runtime-hosts-list"
           style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
@@ -1080,8 +1111,8 @@ export default function AgentManagerPage() {
             <InstanceDetail
               inst={selected}
               newest={newest}
-              onRenamed={(hostId, name) => setInstances((current) => current.map((inst) =>
-                (inst.host_id || inst.agent_id) === hostId ? { ...inst, agent_name: name } : inst))}
+              onRenamed={(hostId, name) => changeHost(hostId, { agent_name: name })}
+              onTagged={(hostId, tags) => changeHost(hostId, { tags })}
             />
           ) : (
             <div

@@ -226,3 +226,41 @@ test('opening another account project uses its credentials without changing the 
   assert.equal(calls.find((call) => call[0] === 'testProjectConnection')[1].account_id, 'organization');
   assert.equal(getActiveAccountId(), 'personal');
 });
+
+test('태그 — 목록을 거르고, 새 프로젝트는 고른 태그로 시작하고, 열린 프로젝트의 태그는 태그만 저장한다', async (t) => {
+  const game = project({ id: 'p-game', name: 'Harbor', repo_url: '', tags: ['game', 'steam'] });
+  const { container, calls, setRows } = await renderPage(t, {
+    accountId: 'ws-tags',
+    projects: [project({ tags: ['web'] }), game, project({ id: 'p-plain', name: 'Plain', repo_url: '' })],
+    stubs: {
+      listTags: async () => ({ tags: [{ tag: 'web', count: 1, kinds: { project: 1 } }] }),
+      createProject: async (_account, body) => project({ id: 'p-new', name: body.name, tags: body.tags }),
+      updateProject: async (_id, body) => { setRows([{ ...game, ...body }]); return { ...game, ...body }; },
+    },
+  });
+  const names = () => [...container.querySelectorAll('[data-testid^="project-row-"]')].map((row) => row.dataset.testid.slice(12));
+  const chip = (text) => [...container.querySelectorAll('.awb-tag-filter button')].find((b) => b.textContent === text);
+  const search = container.querySelector('input[type="search"]');
+  assert.deepEqual(names(), ['p-1', 'p-game', 'p-plain']);
+  typeInto(search, '#STEAM');
+  assert.deepEqual(names(), ['p-game'], '검색창에서도 태그를 찾는다');
+  typeInto(search, '');
+  click(chip('#game'));
+  assert.deepEqual(names(), ['p-game']);
+
+  click(buttonByText(container, '+ 새 프로젝트'));
+  await flush();
+  typeInto(fieldByLabel(container, '이름'), 'Second');
+  typeInto(fieldByLabel(container, '저장소 URL'), 'https://github.com/o/second.git');
+  click(buttonByText(container, '프로젝트 만들기'));
+  await flush();
+  assert.deepEqual(calls.find((c) => c[0] === 'createProject')[2].tags, ['game']);
+
+  click(container.querySelector('[data-testid="project-row-p-game"]'));
+  await flush();
+  click(container.querySelector('.awb-tag--add'));
+  await flush();
+  click([...container.querySelectorAll('[role="option"]')].find((b) => b.textContent === '#web'));
+  await flush();
+  assert.deepEqual(calls.filter((c) => c[0] === 'updateProject'), [['updateProject', 'p-game', { tags: ['game', 'steam', 'web'] }]]);
+});

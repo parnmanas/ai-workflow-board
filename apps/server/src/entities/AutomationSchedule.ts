@@ -45,8 +45,7 @@ import { AfterLoad, BeforeInsert, BeforeUpdate, Entity, PrimaryGeneratedColumn, 
  * task is fire-and-forget; the pre-advance is the sole duplicate-dispatch guarantee.
  *
  * Column types follow QaSchedule for SQLite/Postgres dual compat (varchar / int /
- * Date / boolean / text). No JSON-array columns here, so none of the
- * awb-field-wiring manual parse/stringify touch points apply.
+ * Date / boolean / text).
  */
 @Entity('automation_schedules')
 @Index(['account_id', 'enabled'])
@@ -67,6 +66,10 @@ export class AutomationSchedule {
 
   @Column({ type: 'varchar' })
   name: string;
+
+  // JSON array of tags (common/tags.ts).
+  @Column({ type: 'text', default: '[]' })
+  tags: string;
 
   /** Computed dispatch keys. Runtime specs below are the persisted source of truth. */
   target_agent_id: string = '';

@@ -2,9 +2,11 @@ import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React from 'react';
 import { usePageTab } from '../../hooks/usePageQuery';
+import { api } from '../../api';
 import type { Credential, Project } from '../../types';
 import { tokens } from '../../tokens';
 import { Badge, Button } from '../common';
+import { TagEditor } from '../common/Tags';
 import { relativeTime } from '../../utils/time';
 import ProjectForm from './ProjectForm';
 import ProjectHostFolders from './ProjectHostFolders';
@@ -40,6 +42,8 @@ interface ProjectDetailPanelProps {
   credentials: Credential[];
   hosts: Array<{ id: string; name: string }>;
   hostsLoading: boolean;
+  /** Tags a new project starts with: the one the list is filtered by. */
+  newTags?: string[];
   onSaved(project: Project, created: boolean): void;
   onDelete(project: Project): void;
   onCancelNew(): void;
@@ -54,6 +58,7 @@ export default function ProjectDetailPanel({
   credentials,
   hosts,
   hostsLoading,
+  newTags,
   onSaved,
   onDelete,
   onCancelNew,
@@ -68,7 +73,7 @@ export default function ProjectDetailPanel({
 
   return (
     <div data-testid="project-detail-panel">
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: project ? 8 : 12 }}>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: tokens.colors.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -101,6 +106,11 @@ export default function ProjectDetailPanel({
           {project && <Button variant="danger" size="sm" onClick={() => onDelete(project)}>{translate('삭제')}</Button>}
         </div>
       </div>
+      {project && (
+        <div style={{ marginBottom: 12 }}>
+          <TagEditor kind="project" tags={project.tags || []} onSave={async (tags) => onSaved(await api.updateProject(project.id, { tags }), false)} />
+        </div>
+      )}
 
       <div role="tablist" style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${tokens.colors.border}`, marginBottom: 14, flexWrap: 'wrap' }}>
         {tabs.map((t) => {
@@ -137,6 +147,7 @@ export default function ProjectDetailPanel({
           accountId={accountId}
           credentials={credentials}
           hosts={hosts}
+          newTags={newTags}
           onSaved={onSaved}
           onCancel={project ? undefined : onCancelNew}
           showToast={showToast}

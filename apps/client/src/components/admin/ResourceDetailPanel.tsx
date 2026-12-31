@@ -2,8 +2,9 @@ import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useMemo } from 'react';
 import type { Resource, Credential } from '../../types';
-import { tokens, alpha } from '../../tokens';
+import { tokens } from '../../tokens';
 import { Button, Badge } from '../common';
+import { TagChips, TagEditor } from '../common/Tags';
 import { relativeTime } from '../../utils/time';
 
 // 우측 detail 패널. master/detail 레이아웃에서 리스트의 선택 항목(문서/이미지/
@@ -21,6 +22,7 @@ interface ResourceDetailPanelProps {
   onPreview: (r: Resource) => void;
   // 좁은 폭 오버레이일 때만 노출되는 닫기 버튼 핸들러.
   onClose?: () => void;
+  onTags: (tags: string[]) => Promise<void>;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -66,6 +68,7 @@ export default function ResourceDetailPanel({
   canManage = true,
   onPreview,
   onClose,
+  onTags,
   showToast,
 }: ResourceDetailPanelProps) {
   useLocale();
@@ -188,24 +191,9 @@ export default function ResourceDetailPanel({
         </div>
       </div>
 
-      {resource.tags && resource.tags.length > 0 && (
-        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 12 }}>
-          {resource.tags.map((tag, i) => (
-            <span
-              key={i}
-              style={{
-                fontSize: 11,
-                padding: '2px 8px',
-                borderRadius: tokens.radii.sm,
-                background: `${alpha(tokens.colors.border, 0x80)}`,
-                color: tokens.colors.textSecondary,
-              }}
-            >
-              {tag}
-            </span>
-          ))}
-        </div>
-      )}
+      <div style={{ marginTop: 12 }}>
+        {canManage ? <TagEditor kind="resource" tags={resource.tags || []} onSave={onTags} /> : <TagChips tags={resource.tags} />}
+      </div>
     </div>
   );
 

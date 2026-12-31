@@ -8,9 +8,9 @@ import { relativeTime } from '../../utils/time';
 import { CameraCapture } from '../camera/CameraCapture';
 import { Button } from '../common/Button';
 import { ComposerAddMenu, type ComposerMenuItem } from '../common/ComposerAddMenu';
-import { TagInput } from '../common/TagInput';
+import { TagField } from '../common/Tags';
 import { useDialogFocus } from '../useDialogFocus';
-import { MEMO_COLORS, memoApi, memoProblem, type MemoCard, type MemoLock, type MemoState, type MemoTag } from './memoApi';
+import { MEMO_COLORS, memoApi, memoProblem, type MemoCard, type MemoLock, type MemoState } from './memoApi';
 import { MemoBlocks } from './MemoBlocks';
 import { colorName, keepColor } from './memoColors';
 import type { EditingState, MemoEditing, MemoProps } from './memoEditing';
@@ -31,12 +31,11 @@ function saveText({ save, edited, id }: EditingState): string {
 }
 
 /** One memo: a sheet of paper over the board, the whole screen on a phone. */
-export function MemoEditor({ editing, card, lock, onLock, tags, onMoved, onDeleted, onClose }: {
+export function MemoEditor({ editing, card, lock, onLock, onMoved, onDeleted, onClose }: {
   editing: MemoEditing;
   card?: MemoCard;
   lock: MemoLock | null;
   onLock: (lock: MemoLock) => void;
-  tags: MemoTag[];
   /** The memo went to the archive or the trash, or came back. */
   onMoved: (id: string, state: MemoState, before: MemoState) => void;
   onDeleted: (id: string) => void;
@@ -174,12 +173,12 @@ export function MemoEditor({ editing, card, lock, onLock, tags, onMoved, onDelet
           <MemoBlocks editing={editing} state={state} readOnly={trashed} onRemoved={onRemoved} />
         </>}
       </div>
-      {ready && labels.length > 0 && panel !== 'tags' && <div className="memo-tags memo-editor-tags">{labels.map(label => trashed ? <span key={label} className="memo-tag">#{label}</span>
-        : <button key={label} type="button" className="memo-tag" onClick={() => setPanel('tags')}>#{label}</button>)}</div>}
+      {ready && labels.length > 0 && panel !== 'tags' && <div className="awb-tags memo-editor-tags">{labels.map(label => trashed ? <span key={label} className="awb-tag">#{label}</span>
+        : <button key={label} type="button" className="awb-tag" onClick={() => setPanel('tags')}>#{label}</button>)}</div>}
       {ready && !trashed && <footer className="memo-editor-bottom">
         {panel === 'color' && <div className="memo-panel memo-swatches" role="group" aria-label={t('Color')}>{MEMO_COLORS.map(name =>
           <button key={name} type="button" className="memo-paper memo-swatch" data-color={name} aria-pressed={name === color} aria-label={colorName(name)} title={colorName(name)} {...keepFocus} onClick={() => { keepColor(name); void change({ color: name }); }}>{name === color ? '✓' : ''}</button>)}</div>}
-        {panel === 'tags' && <div className="memo-panel"><TagInput value={labels} onChange={next => void change({ labels: next })} suggestions={tags.map(tag => ({ tag: tag.name, count: tag.count }))} /></div>}
+        {panel === 'tags' && <div className="memo-panel"><TagField kind="memo" value={labels} onChange={next => void change({ labels: next })} /></div>}
         <div className="memo-tools" role="toolbar" aria-label={t('Memo tools')}>
           <button type="button" className="memo-tool" aria-label={t('Checklist')} title={t('Checklist')} {...keepFocus} onClick={() => { const at = field(); editing.makeChecks(at?.dataset.block ?? null, at?.selectionStart, at?.selectionEnd); }}>☑</button>
           <button type="button" className="memo-tool" aria-label={t('Add files')} title={t('Add files')} {...keepFocus} onClick={() => picker.current?.click()}>📎</button>

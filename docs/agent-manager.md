@@ -1083,8 +1083,9 @@ Agent controls. Execution folders and sessions are managed on their work surface
 
 Runtime Host details include **이름 변경** to edit the display name after pairing.
 The admin-only `PATCH /api/admin/agent-manager/hosts/:id` accepts a `name` of
-1–200 characters. It keeps the Host id, physical hostname, ownership and paired
-key intact; a later heartbeat preserves the chosen name.
+1–200 characters and/or `tags`, the complete list of the Host's [tags](tags.md).
+It keeps the Host id, physical hostname, ownership and paired key intact; a later
+heartbeat preserves the chosen name and the tags.
 
 Execution folders belong to the session or inline RuntimeSpec. The old
 `set_working_dir` manager command has been removed from both contracts. CLI

@@ -16,6 +16,7 @@ import { callerCanAccessAccount } from '../shared/authz';
 import type { Project } from '../../../entities/Project';
 import { ProjectInputError } from '../../projects/projects.service';
 import { PROJECT_COMPLETION_VALUES } from '../../../common/project-completion';
+import { MAX_TAGS, MAX_TAG_LENGTH } from '../../../common/tags';
 import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS } from '../../../common/auto-run-options';
 import { AgentSessionError } from '../../agent-sessions/agent-sessions.service';
 import { AutoRunError } from '../../auto-runs/auto-run-error';
@@ -35,7 +36,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'list_projects',
-    'List the projects (repositories) of a account, each with its main clone folder per Runtime Host (`host_folders`).',
+    'List the projects (repositories) of a account, each with its tags and its main clone folder per Runtime Host (`host_folders`).',
     { account_id: z.string().optional().describe('Account (defaults to the caller\'s account)') },
     async ({ account_id }, extra: { sessionId?: string }) => {
       const caller = getCallerAgent(extra);
@@ -73,6 +74,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
       account_id: z.string().optional().describe('Account for a new project (defaults to the caller\'s account)'),
       name: z.string().optional(),
       description: z.string().optional(),
+      tags: z.array(z.string().max(MAX_TAG_LENGTH)).max(MAX_TAGS).optional().describe('Replaces all tags of the project, without "#"'),
       repo_url: z.string().optional(),
       default_branch: z.string().optional(),
       credential_id: z.string().nullable().optional(),

@@ -31,6 +31,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Ownership](ownership.md) | Accessible-account lists, actual-owner authorization, creation defaults, session bindings, and compatibility. |
 | [Workspaces](app-modes.md) | Every screen, menu, alias and deep link mapped to Assistant/Dev/Business/Inventory/Automation, common or settings; recent-workspace memory, Settings → Security, the assistant intake and design tokens. |
 | [Tickets & Projects](tickets.md) | Fixed statuses, queue/dispatch, prerequisites, repository worktrees, REST/MCP, and server/manager events. |
+| [Tags](tags.md) | Free words on projects, hosts, tickets, actions, schedules, resources and memos: where they are stored, the shared rules, `GET /api/tags`, the filter in the lists, and how to add them to another kind. |
 | [Password manager](site-access-security.md) | Saved logins, one-time codes, browser sign-ins and Runtime Host sudo passwords; which hosts' agents may use them; login activity. |
 | [Connect ChatGPT and Claude](mcp-connections.md) | Connect MCP apps with Google login, choose an AWB account, and manage read access. |
 | [Agent Sessions](agent-sessions.md) | Native history, live turns, credentials/config, interaction, images, restart, and session recovery. |

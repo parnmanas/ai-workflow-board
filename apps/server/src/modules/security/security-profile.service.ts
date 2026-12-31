@@ -16,7 +16,7 @@ import {
   normalizeBuildMode,
   normalizeRepoRef,
 } from '../../common/workspace-folder-options';
-import { normalizeTags as normalizeTicketTags } from '../tickets/ticket.service';
+import { cleanTags, normalizeTags as normalizeTicketTags } from '../../common/tags';
 import { SecurityRunService } from './security-run.service';
 
 function makeError(status: number, message: string): Error & { status: number } {
@@ -49,11 +49,6 @@ function normalizeChecklist(checklist: any): SecurityChecklistItem[] {
     item.added_at = c?.added_at != null && String(c.added_at).trim() ? String(c.added_at).trim() : now;
     return item;
   });
-}
-
-function normalizeTags(tags: any): string[] {
-  if (!Array.isArray(tags)) return [];
-  return tags.map((t) => String(t)).filter(Boolean);
 }
 
 function normalizeScopeMode(mode: any): SecurityScopeMode {
@@ -244,7 +239,7 @@ export class SecurityProfileService {
       scope_mode: normalizeScopeMode(input.scope_mode),
       last_passed_commit: null,
       enabled: input.enabled !== false,
-      tags: normalizeTags(input.tags),
+      tags: cleanTags(input.tags),
       max_runs: typeof input.max_runs === 'number' && input.max_runs > 0 ? Math.floor(input.max_runs) : 20,
       on_failure_ticket: normalizeOnFailureTicket(input.on_failure_ticket),
       created_by: input.created_by ?? '',
@@ -288,7 +283,7 @@ export class SecurityProfileService {
     // explicit reset (e.g. force a full re-scan by clearing the baseline).
     if (patch.last_passed_commit !== undefined) existing.last_passed_commit = patch.last_passed_commit || null;
     if (patch.enabled !== undefined) existing.enabled = !!patch.enabled;
-    if (patch.tags !== undefined) existing.tags = normalizeTags(patch.tags);
+    if (patch.tags !== undefined) existing.tags = cleanTags(patch.tags);
     if (patch.max_runs !== undefined) {
       const n = Number(patch.max_runs);
       if (Number.isFinite(n) && n > 0) existing.max_runs = Math.floor(n);

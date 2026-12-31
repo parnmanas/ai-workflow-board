@@ -343,6 +343,7 @@ test/sqljs-transaction-serialize-queue.test.mjs
 test/subagent-appendlocks-eviction.test.mjs
 test/suite-manifest-sort.test.mjs
 test/supply-chain-integrity-guard.test.mjs
+test/tags.test.mjs
 test/terminals.test.mjs
 test/test-harness-gate.test.mjs
 test/test-registration-completeness.test.mjs

@@ -29,7 +29,7 @@ async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', ro
   globalThis.Audio = class { play() { return Promise.resolve(); } pause() {} };
   globalThis.localStorage = window.localStorage;
   localStorage.setItem('auth_token', 'hosts-test');
-  const { uninstall } = installFakeEventSource();
+  const { FakeEventSource, uninstall } = installFakeEventSource();
   t.mock.method(api, 'getMe', async () => ({ id: 'u', status: 'active', resolved_permissions: admin ? ['admin.access'] : [], accounts: [{ id: 'w', name: 'Account' }] }));
   t.mock.method(api, 'getCliCatalog', async () => ({ clis: cliCatalog() }));
   const list = t.mock.method(api, 'listAgentManagerInstances', async () => rows);
@@ -47,7 +47,7 @@ async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', ro
         React.createElement(ToastProvider, null, React.createElement(HostsPage))))));
   await flush();
   await flush();
-  return { view, list, legacy };
+  return { view, list, legacy, stream: FakeEventSource.instances[0] };
 }
 
 test('Hosts separates connection management from templates and ignores retired Agent metadata', async (t) => {
@@ -239,4 +239,31 @@ test('a CLI update that needs root takes the saved password when the field is le
   click([...dialog.querySelectorAll('button')].find(node => node.textContent.trim() === ui('업데이트')));
   await flush();
   assert.deepEqual(mint.mock.calls[0].arguments, ['instance-host', { use_saved_password: true, scope: { kind: 'cli_update', cli: 'codex', bin: '/usr/local/bin/codex' } }]);
+});
+
+test('tags sort the Hosts, are changed on the open one, and an older answer does not bring the old ones back', async (t) => {
+  const row = (id, tags) => ({ ...host, instance_id: id, host_id: id, agent_id: id, agent_name: id, hostname: id, tags });
+  const rows = [row('desk', ['gpu']), row('laptop', ['home']), row('tower', ['gpu', 'home'])];
+  t.mock.method(api, 'listTags', async () => ({ tags: [] }));
+  const saved = t.mock.method(api, 'setRuntimeHostTags', async (id, tags) => ({ id, tags }));
+  const { view, list, stream } = await renderHosts(t, { rows, entry: '/hosts?tag=gpu' });
+  const cards = () => [...document.querySelectorAll('[data-testid="runtime-hosts-list"] button')].map(node => node.textContent);
+  assert.deepEqual(cards().map(text => ['desk', 'laptop', 'tower'].find(name => text.includes(name))), ['desk', 'tower']);
+  assert.equal(document.querySelector('h2').textContent, 'desk', 'the first one that is shown');
+
+  // A request that was on its way when the tags changed.
+  let answer;
+  list.mock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  act(() => stream.emit('agent_instance_update', {}));
+  assert.ok(answer);
+  click(view.container.querySelector('.awb-tag--add'));
+  await flush();
+  typeInto(view.container.querySelector('.awb-tag-editor input'), 'render,');
+  await flush();
+  assert.deepEqual(saved.mock.calls.map(call => call.arguments), [['desk', ['gpu', 'render']]]);
+  const tagsNow = () => [...view.container.querySelectorAll('.awb-tag-editor .awb-tags .awb-tag')].slice(0, -1).map(node => node.textContent);
+  assert.deepEqual(tagsNow(), ['#gpu', '#render']);
+  answer(rows);
+  await flush();
+  assert.deepEqual(tagsNow(), ['#gpu', '#render']);
 });

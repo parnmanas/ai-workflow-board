@@ -308,6 +308,7 @@ export interface Action {
   trigger: string;
   trigger_label: string;
   enabled: boolean;
+  tags?: string[];
   max_runs: number;
   last_run_at: string | null;
   // 작업 폴더 옵션(티켓 9fd27487) — QaScenario/SecurityProfile과 동일한 형태이되
@@ -775,6 +776,7 @@ export interface AutomationSchedule {
   cron: string | null;
   interval_ms: number | null;
   enabled: boolean;
+  tags?: string[];
   next_run_at: string | null;
   last_run_at: string | null;
   last_room_id: string | null;
@@ -1312,6 +1314,13 @@ export interface TicketTagCount {
   count: number;
 }
 
+/** Things that carry tags (docs/tags.md). Mirror of the kinds in apps/server/src/modules/tags. */
+export type TagKind = 'project' | 'host' | 'ticket' | 'action' | 'schedule' | 'resource' | 'qa' | 'security' | 'memo';
+/** A tag in use, and how many things of each kind carry it. */
+export interface TagUse extends TicketTagCount {
+  kinds: Partial<Record<TagKind, number>>;
+}
+
 export interface TicketListResponse {
   tickets: TicketCard[];
   tags: TicketTagCount[];
@@ -1355,6 +1364,7 @@ export interface Project {
   instructions: string;
   // Applied to new tickets of this project that name no assignee.
   default_assignee: RuntimeSpecDraft | null;
+  tags?: string[];
   host_folders: ProjectHostFolder[];
   created_at: string;
   updated_at: string;
@@ -1375,6 +1385,7 @@ export interface ProjectInput {
   auto_min_interval_hours?: number | null;
   instructions?: string;
   default_assignee?: RuntimeSpecDraft | Record<string, any> | null;
+  tags?: string[];
 }
 
 export interface ProjectTestConnectionResult {
@@ -2079,6 +2090,8 @@ export interface AgentManagerInstance {
   last_seen_at: string;
   // Runtime Host display name; the wire name is retained for manager compatibility.
   agent_name?: string | null;
+  // The host's tags, kept by AWB and not by the manager.
+  tags?: string[];
   // ST-4 manager-mode fields. Daemons/proxies leave these undefined.
   agent_ids?: string[];
   working_dirs?: string[];

@@ -21,15 +21,19 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AutomationSchedule } from '../../../entities/AutomationSchedule';
 import type { DispatchResult } from '../../automation-schedule/automation-schedule.service';
+import { MAX_TAGS, MAX_TAG_LENGTH, parseTags } from '../../../common/tags';
 import { ok, err, withArtifactRef } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import type { ToolContext } from './context';
+
+const tagsArg = z.array(z.string().max(MAX_TAG_LENGTH)).max(MAX_TAGS).optional().describe('Replaces all tags of the schedule, without "#"');
 
 function scheduleToJson(s: AutomationSchedule) {
   return withArtifactRef('schedule', {
     id: s.id,
     account_id: s.account_id,
     name: s.name,
+    tags: parseTags(s.tags),
     target_agent_id: s.target_agent_id,
     task_prompt: s.task_prompt,
     action_id: s.action_id,
@@ -104,6 +108,7 @@ export function registerAutomationScheduleTools(server: McpServer, ctx: ToolCont
     {
       account_id: z.string().describe('Account ID (required)'),
       name: z.string().describe('Schedule name (required)'),
+      tags: tagsArg,
       target_agent_id: z.string().optional().describe('The single agent the task is dispatched to (task_prompt 형태에서 필수 — target_runtime과 택일)'),
       target_runtime: z.record(z.string(), z.any()).optional().describe('RuntimeSpec declaring execution without an Agent row (task_prompt 형태에서 target_agent_id와 택일)'),
       task_prompt: z.string().optional().describe('Free-text task message sent to the agent when the schedule fires (action_id 와 택일)'),
@@ -119,6 +124,7 @@ export function registerAutomationScheduleTools(server: McpServer, ctx: ToolCont
         const row = await automationScheduleService.create({
           accountId: args.account_id,
           name: args.name,
+          tags: args.tags,
           targetAgentId: args.target_agent_id,
           targetRuntime: (args as any).target_runtime,
           taskPrompt: args.task_prompt,
@@ -143,6 +149,7 @@ export function registerAutomationScheduleTools(server: McpServer, ctx: ToolCont
       schedule_id: z.string().describe('AutomationSchedule ID'),
       account_id: z.string().describe('Account ID (required, scope guard)'),
       name: z.string().optional(),
+      tags: tagsArg,
       target_agent_id: z.string().optional(),
       target_runtime: z.record(z.string(), z.any()).optional().describe('RuntimeSpec declaring execution without an Agent row'),
       task_prompt: z.string().optional(),
@@ -156,6 +163,7 @@ export function registerAutomationScheduleTools(server: McpServer, ctx: ToolCont
       try {
         const row = await automationScheduleService.update(schedule_id, account_id, {
           name: patch.name,
+          tags: patch.tags,
           targetAgentId: patch.target_agent_id,
           targetRuntime: (patch as any).target_runtime,
           taskPrompt: patch.task_prompt,

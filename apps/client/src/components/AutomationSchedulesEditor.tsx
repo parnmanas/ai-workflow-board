@@ -7,6 +7,7 @@ import type { Action, AutomationSchedule } from '../types';
 import { useToast } from '../contexts/ToastContext';
 import { tokens } from '../tokens';
 import { Button, Input, Select, Modal, Card, Badge, ConfirmDialog } from './common';
+import { TagChips, TagField, useTagFilter } from './common/Tags';
 import { relativeTime } from '../utils/time';
 import { formatAgentDisplayName } from '../utils/agentName';
 import DeclareRuntimeSection from './runtime/DeclareRuntimeSection';
@@ -93,6 +94,8 @@ export default function AutomationSchedulesEditor({ accountId }: AutomationSched
     if (target) setEditing(target);
   }, [schedules, loading]);
 
+  const { tag, shown, filter: tagFilter } = useTagFilter(schedules, !loading);
+
   // manager_name 을 포함한 full name(Manager/Agent)으로 표시. 목록에 없는
   // agent(삭제됨 등)는 id 앞 8자리 fallback.
   const agentName = useCallback((id: string) => {
@@ -149,6 +152,7 @@ export default function AutomationSchedulesEditor({ accountId }: AutomationSched
         <Button variant="primary" size="md" onClick={() => setEditing('new')}>{translate('+ 새 스케줄')}</Button>
       </div>
 
+      {tagFilter && <div style={{ marginBottom: tokens.spacing.md }}>{tagFilter}</div>}
       {loading ? (
         <Card padding="16px">
           <div style={{ color: tokens.colors.textMuted, fontSize: 13 }}>{translate('Loading…')}</div>
@@ -173,7 +177,7 @@ export default function AutomationSchedulesEditor({ accountId }: AutomationSched
               </tr>
             </thead>
             <tbody>
-              {schedules.map((s) => (
+              {shown.map((s) => (
                 <ScheduleRow
                   key={s.id}
                   s={s}
@@ -197,6 +201,7 @@ export default function AutomationSchedulesEditor({ accountId }: AutomationSched
           agents={agents}
 
           actions={actions}
+          newTags={tag ? [tag] : undefined}
           onClose={() => setEditing(null)}
           onSaved={async () => { setEditing(null); await load(); }}
         />
@@ -237,6 +242,7 @@ function ScheduleRow({ s, accountId, agentLabel, onEdit, onToggle, onRunNow, onD
     >
       <td className="awb-inspection-name" style={TD}>
         <span style={{ fontWeight: 600, color: tokens.colors.textPrimary }}>{s.name}</span>
+        <TagChips tags={s.tags} style={{ marginTop: 4, color: tokens.colors.textSecondary }} />
       </td>
       <td data-label={translate('Agent')} style={{ ...TD, color: tokens.colors.textSecondary, whiteSpace: 'nowrap' }}>{agentLabel}</td>
       <td data-label={translate('Cadence')} style={{ ...TD, color: tokens.colors.textSecondary, fontFamily: 'monospace', fontSize: 12 }}>{formatCadence(s)}</td>
@@ -284,14 +290,17 @@ interface ScheduleEditorProps {
   /** P4b: runtime 선언 → 매칭용 full 행. */
 
   actions: Action[];
+  /** Tags a new schedule starts with: the one the list is filtered by. */
+  newTags?: string[];
   onClose: () => void;
   onSaved: () => void;
 }
 
-function ScheduleEditor({ schedule, accountId, agents, actions, onClose, onSaved }: ScheduleEditorProps) {
+function ScheduleEditor({ schedule, accountId, agents, actions, newTags = [], onClose, onSaved }: ScheduleEditorProps) {
   useLocale();
   const { showToast } = useToast();
   const [name, setName] = useState(schedule?.name ?? '');
+  const [tags, setTags] = useState(schedule ? schedule.tags ?? [] : newTags);
   // 무엇을 할지 — 프롬프트를 직접 쓰거나, 등록된 Action 을 고른다. 서버가 택일을 강제한다.
   const [targetKind, setTargetKind] = useState<'prompt' | 'action'>(schedule?.action_id ? 'action' : 'prompt');
   const [actionId, setActionId] = useState(schedule?.action_id ?? '');
@@ -336,6 +345,7 @@ function ScheduleEditor({ schedule, accountId, agents, actions, onClose, onSaved
     const base = {
       account_id: accountId,
       name: name.trim(),
+      tags,
       // 고르지 않은 쪽은 빈 값/ null 로 보내 서버의 택일 검증을 통과시킨다 —
       // 종류를 바꿨을 때 옛 값이 남아 있으면 "둘 다 설정됨" 으로 거부된다.
       // P4c-3b: pendingSpec이 있으면 spec-direct 저장.
@@ -388,6 +398,7 @@ function ScheduleEditor({ schedule, accountId, agents, actions, onClose, onSaved
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <Input label={translate('이름')} value={name} onChange={(e) => setName((e.target as HTMLInputElement).value)} />
+        <TagField kind="schedule" label={translate('Tags')} value={tags} onChange={setTags} />
 
         <div>
           <label style={fieldLabel}>{translate('무엇을 실행할까요')}</label>

@@ -1,6 +1,7 @@
 import { t as translate, getLocale } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useId, useMemo, useState } from 'react';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { tokens, alpha } from '../../tokens';
 import { addTags, removeTag, suggestTags } from '../../tickets/tagInput';
 
@@ -25,6 +26,7 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
   useLocale();
   const generated = useId();
   const inputId = id || `tag-input-${generated}`;
+  const isPhone = useMediaQuery('(max-width: 767px)');
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const shown = useMemo(
@@ -70,7 +72,7 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
             key={tag}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 4,
-              fontSize: 12, padding: '2px 4px 2px 8px', borderRadius: 10,
+              fontSize: isPhone ? 13 : 12, padding: isPhone ? '0 0 0 10px' : '2px 4px 2px 8px', borderRadius: isPhone ? 16 : 10,
               background: `${alpha(tokens.colors.accent, 0x26)}`, color: tokens.colors.accentSubtle,
             }}
           >
@@ -81,8 +83,8 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
               disabled={disabled}
               onClick={() => onChange(removeTag(value, tag))}
               style={{
-                border: 'none', background: 'transparent', color: 'inherit',
-                cursor: disabled ? 'default' : 'pointer', fontSize: 12, padding: '0 2px', lineHeight: 1,
+                border: 'none', background: 'transparent', color: 'inherit', minHeight: 0,
+                cursor: disabled ? 'default' : 'pointer', fontSize: isPhone ? 16 : 12, padding: isPhone ? '7px 10px 7px 6px' : '0 2px', lineHeight: 1,
               }}
             >×</button>
           </span>
@@ -129,7 +131,7 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
             position: 'absolute', top: '100%', left: 0, right: 0, marginTop: 2, zIndex: 20,
             background: tokens.colors.surfaceCard, border: `1px solid ${tokens.colors.border}`,
             borderRadius: tokens.radii.md, boxShadow: tokens.shadows.card,
-            maxHeight: 180, overflowY: 'auto',
+            maxHeight: isPhone ? 220 : 180, overflowY: 'auto',
           }}
         >
           {shown.map((tag) => (
@@ -143,7 +145,7 @@ export function TagInput({ value, onChange, suggestions = [], label, placeholder
               style={{
                 display: 'block', width: '100%', textAlign: 'left', border: 'none',
                 background: 'transparent', color: tokens.colors.textSecondary,
-                padding: '6px 10px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit',
+                padding: isPhone ? '11px 12px' : '6px 10px', fontSize: isPhone ? 14 : 12, cursor: 'pointer', fontFamily: 'inherit',
               }}
             >#{tag}</button>
           ))}

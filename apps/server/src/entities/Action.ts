@@ -32,6 +32,11 @@ export class Action {
   @Column({ type: 'varchar', default: '' })
   description: string;
 
+  // JSON array of tags (common/tags.ts) to find the Action by. `trigger_label`
+  // below is something else: the tag a finished ticket must carry.
+  @Column({ type: 'text', default: '[]' })
+  tags: string;
+
   // The prompt template that gets rendered with `{{var}}` substitutions and
   // sent to the target agent on each Run.
   @Column({ type: 'text', default: '' })

@@ -7,6 +7,8 @@ import { useToast } from '../../contexts/ToastContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { tokens, alpha } from '../../tokens';
 import { Button, Input, Modal, Card, Badge, ConfirmDialog } from '../common';
+import { TagChips, TagEditor, TagField, useTagFilter } from '../common/Tags';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { relativeTime } from '../../utils/time';
 import MessageList from '../chat/MessageList';
 import ChatMessageInput from '../chat/ChatMessageInput';
@@ -125,6 +127,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
   const [formAgentIds, setFormAgentIds] = useState<string[]>([]);
   // P4c-3b: spec-direct 대상 (DeclareRuntimeSection에서 추가, 저장 시 동봉).
   const [pendingSpecs, setPendingSpecs] = useState<Array<Record<string, any>>>([]);
+  const [formTags, setFormTags] = useState<string[]>([]);
   const [formEnabled, setFormEnabled] = useState(true);
   const [formMaxRuns, setFormMaxRuns] = useState(10);
   const [formTrigger, setFormTrigger] = useState('');
@@ -169,10 +172,13 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
     if (fresh && fresh !== selected) setSelected(fresh);
   }, [actions, selected]);
 
+  const { tag, shown, filter: tagFilter } = useTagFilter(actions, !loading);
+
   const startCreate = () => {
     setEditAction(null);
     setFormName('');
     setFormDescription('');
+    setFormTags(tag ? [tag] : []);
     setFormPrompt('');
     setFormAgentIds([]);
     setPendingSpecs([]);
@@ -189,6 +195,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
     setEditAction(a);
     setFormName(a.name);
     setFormDescription(a.description);
+    setFormTags(a.tags || []);
     setFormPrompt(a.prompt);
     setFormAgentIds(actionTargets(a));
     setPendingSpecs([]);
@@ -232,6 +239,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
           // P4c-3b: spec-direct 대상 동봉 (서버가 합집합한다).
           ...(pendingSpecs.length > 0 ? { target_runtimes: pendingSpecs } : {}),
           ...triggerPayload,
+          tags: formTags,
           enabled: formEnabled,
           max_runs: formMaxRuns,
           ...folderPayload,
@@ -248,6 +256,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
           // P4c-3b: spec-direct 대상 동봉 (서버가 합집합한다).
           ...(pendingSpecs.length > 0 ? { target_runtimes: pendingSpecs } : {}),
           ...triggerPayload,
+          tags: formTags,
           enabled: formEnabled,
           max_runs: formMaxRuns,
           ...folderPayload,
@@ -308,26 +317,13 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
     return id.slice(0, 8);
   };
 
-  if (selected) {
-    return (
-      <ActionDetail
-        action={selected}
-        accountId={selected.account_id || effectiveAccountId}
-        onBack={() => setSelected(null)}
-        onEdit={() => startEdit(selected)}
-        onDelete={() => setDeleteTarget(selected)}
-        onRun={() => handleRun(selected)}
-        running={running === selected.id}
-      />
-    );
-  }
-
-  return (
+  const list = (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
         <span style={{ fontSize: 13, color: tokens.colors.textMuted }}>{actions.length} {translate('actions')}</span>
         <Button variant="primary" size="md" onClick={startCreate}>{translate('+ New Action')}</Button>
       </div>
+      {tagFilter && <div style={{ marginBottom: 14 }}>{tagFilter}</div>}
 
       {loading ? (
         <div style={{ fontSize: 13, color: tokens.colors.textSecondary, padding: 24 }}>{translate('Loading…')}</div>
@@ -343,7 +339,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
           gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
           gap: tokens.spacing.md,
         }}>
-          {actions.map((a) => (
+          {shown.map((a) => (
             <Card key={a.id} padding="12px 14px">
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 6 }}>
                 <div style={{
@@ -412,6 +408,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
                   {translate('Last run:')} {relativeTime(a.last_run_at)}
                 </div>
               )}
+              <TagChips tags={a.tags} style={{ color: tokens.colors.textSecondary }} />
 
               <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                 <Button variant="primary" size="sm" disabled={running === a.id} onClick={() => handleRun(a)}>
@@ -425,6 +422,26 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
           ))}
         </div>
       )}
+    </div>
+  );
+
+  return (
+    <>
+      {selected ? (
+        <ActionDetail
+          action={selected}
+          accountId={selected.account_id || effectiveAccountId}
+          onBack={() => setSelected(null)}
+          onEdit={() => startEdit(selected)}
+          onDelete={() => setDeleteTarget(selected)}
+          onRun={() => handleRun(selected)}
+          onTags={async (tags) => {
+            const saved = await api.updateAction(selected.id, { account_id: selected.account_id || effectiveAccountId, tags });
+            setActions((current) => current.map((a) => (a.id === saved.id ? saved : a)));
+          }}
+          running={running === selected.id}
+        />
+      ) : list}
 
       <Modal isOpen={showForm} onClose={closeForm} title={editAction ? translate('Edit Action') : translate('New Action')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -441,6 +458,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
             onChange={(e) => setFormDescription(e.target.value)}
             placeholder={translate('Optional')}
           />
+          <TagField kind="action" label={translate('Tags')} value={formTags} onChange={setFormTags} />
           <div>
             <label style={{ display: 'block', fontSize: 12, color: tokens.colors.textSecondary, marginBottom: 4 }}>
               {translate('대상 에이전트')} {formErrors.agent && <span style={{ color: tokens.colors.danger }}>· {formErrors.agent}</span>}
@@ -599,7 +617,7 @@ export default function ActionManager({ accountId }: ActionManagerProps) {
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
       />
-    </div>
+    </>
   );
 }
 
@@ -612,11 +630,13 @@ interface ActionDetailProps {
   onEdit: () => void;
   onDelete: () => void;
   onRun: () => void | Promise<void>;
+  onTags: (tags: string[]) => Promise<void>;
   running: boolean;
 }
 
-function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, running }: ActionDetailProps) {
+function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, onTags, running }: ActionDetailProps) {
   useLocale();
+  const isPhone = useMediaQuery('(max-width: 767px)');
   const { user } = useAuth();
   const [runs, setRuns] = useState<ActionRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -734,9 +754,9 @@ function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, runn
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
         <Button variant="secondary" size="sm" onClick={onBack}>{translate('← Back')}</Button>
-        <div style={{ flex: 1, fontSize: 16, fontWeight: 700, color: tokens.colors.textPrimary }}>
+        <div style={{ flex: '1 1 120px', minWidth: 0, overflowWrap: 'anywhere', fontSize: 16, fontWeight: 700, color: tokens.colors.textPrimary }}>
           {action.name}
         </div>
         <Button variant="primary" size="sm" disabled={running} onClick={handleRunNow}>
@@ -745,8 +765,12 @@ function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, runn
         <Button variant="secondary" size="sm" onClick={onEdit}>{translate('Edit')}</Button>
         <Button variant="danger" size="sm" onClick={onDelete}>{translate('Delete')}</Button>
       </div>
+      <div style={{ marginBottom: 12 }}><TagEditor key={action.id} kind="action" tags={action.tags || []} onSave={onTags} /></div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 12, flex: 1, minHeight: 0 }}>
+      <div style={{
+        display: 'grid', gap: 12, flex: 1, minHeight: 0,
+        ...(isPhone ? { gridTemplateRows: 'minmax(110px, 30%) minmax(0, 1fr)' } : { gridTemplateColumns: '260px minmax(0, 1fr)' }),
+      }}>
         {/* Run list */}
         <div style={{
           border: `1px solid ${tokens.colors.border}`,
@@ -873,7 +897,7 @@ function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, runn
           <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
             {!activeRun ? (
               <div style={{ fontSize: 12, color: tokens.colors.textMuted, alignSelf: 'center', marginTop: 24 }}>
-                {translate('Pick a run on the left to view its conversation.')}</div>
+                {translate('Pick a run to view its conversation.')}</div>
             ) : !activeRun.room_id ? (
               /* 디스패치 자체가 실패한 대상 — 방이 만들어지기 전에 끝나서 볼
                  대화가 없다. 빈 목록으로 두면 "아직 응답 없음" 과 구분되지 않아
@@ -908,7 +932,7 @@ function ActionDetail({ action, accountId, onBack, onEdit, onDelete, onRun, runn
               <ChatMessageInput
                 roomId={roomId}
                 onSent={handleMessageSent}
-                isMobile={false}
+                isMobile={isPhone}
               />
             ) : (
               // Non-user-triggered runs (scheduler / agent-dispatched) have no

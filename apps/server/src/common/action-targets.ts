@@ -17,6 +17,7 @@
 // 기존 단일 대상 Action이 그대로 동작한다(백필은 데이터 정합성용일 뿐 동작의
 // 전제가 아니다).
 
+import { parseTags } from './tags';
 import { normalizeWorkspaceFolder } from './workspace-folder-options';
 
 /** 파싱 실패를 조용히 빈 배열로 흘리는 JSON 배열 파서. */
@@ -100,13 +101,13 @@ export function isFanOutAction(
  * 바로 그 실패 모드). 모든 REST 읽기 경로가 이 함수를 통과해야 한다.
  *
  * 레거시 단일 컬럼도 함께 정규화해서, 두 필드가 어긋난 행(백필 전)이라도
- * 클라이언트는 항상 일관된 값을 본다.
+ * 클라이언트는 항상 일관된 값을 본다. `tags` 도 같은 이유로 여기서 푼다.
  */
-export function actionToWireJson<T extends { target_agent_id?: string | null; target_agent_ids?: unknown }>(
+export function actionToWireJson<T extends { target_agent_id?: string | null; target_agent_ids?: unknown; tags?: string }>(
   action: T,
-): Omit<T, 'target_agent_ids'> & { target_agent_id: string; target_agent_ids: string[] } {
+): Omit<T, 'target_agent_ids' | 'tags'> & { target_agent_id: string; target_agent_ids: string[]; tags: string[] } {
   const ids = actionTargetAgentIds(action);
-  return { ...action, target_agent_id: ids[0] || '', target_agent_ids: ids };
+  return { ...action, target_agent_id: ids[0] || '', target_agent_ids: ids, tags: parseTags(action.tags) };
 }
 
 /**

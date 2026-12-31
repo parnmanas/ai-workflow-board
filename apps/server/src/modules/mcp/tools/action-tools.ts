@@ -14,7 +14,7 @@
  *   - delete_action
  *   - run_action      (dispatch a fresh Run)
  *   - list_action_runs
- *   - search_actions  (text search across name / description / prompt)
+ *   - search_actions  (text search across name / description / tags / prompt)
  */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -23,6 +23,7 @@ import { Action } from '../../../entities/Action';
 import { ActionRun } from '../../../entities/ActionRun';
 import { resolveAgentDisplayNamesByIds } from '../../../utils/agent-name';
 import { actionTargetAgentIds } from '../../../common/action-targets';
+import { MAX_TAGS, MAX_TAG_LENGTH, parseTags } from '../../../common/tags';
 import { ok, err, withArtifactRef } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import { repoRefSchema, checkoutModeSchema } from '../../../common/workspace-folder-options';
@@ -34,6 +35,7 @@ function actionToJson(a: Action) {
     account_id: a.account_id,
     name: a.name,
     description: a.description,
+    tags: parseTags(a.tags),
     prompt: a.prompt,
     // 대표 대상(레거시 미러) + 실제 대상 전체 (티켓 fc3906c5). 기존 키를 그대로
     // 두어 target_agent_id 만 읽던 소비자를 깨지 않는다.
@@ -99,6 +101,7 @@ export function registerActionTools(server: McpServer, ctx: ToolContext): void {
       id: z.string().optional().describe('Action ID — omit to create, provide to update'),
       name: z.string().describe('Action name'),
       description: z.string().optional().describe('Short description'),
+      tags: z.array(z.string().max(MAX_TAG_LENGTH)).max(MAX_TAGS).optional().describe('Replaces all tags of the action, without "#"'),
       prompt: z.string().optional().describe('Prompt template with {{var}} interpolation'),
       target_agent_id: z.string().optional().describe('Single target agent ID. Legacy/compat form — prefer `target_agent_ids`. Required when creating unless `target_agent_ids`/`target_runtimes` is given.'),
       target_agent_ids: z.array(z.string()).optional().describe('Target agent IDs. One trigger fans out to an INDEPENDENT run per agent, each in its own room. Takes precedence over `target_agent_id` when both are given; the first entry is mirrored back into `target_agent_id`. Every id must be an agent in this account (or a global agent) — one bad id rejects the whole save.'),
@@ -113,13 +116,14 @@ export function registerActionTools(server: McpServer, ctx: ToolContext): void {
       repo_ref: repoRefSchema.nullable().optional().describe('Repo to check out into the Run folder. Omit/null → no clone, the provisioner just ensures the folder exists.'),
       checkout_mode: checkoutModeSchema.optional(),
     },
-    async ({ account_id, id, name, description, prompt, target_agent_id, target_agent_ids, target_runtimes, schedule_cron, trigger, trigger_label, enabled, high_impact, max_runs, workspace_folder, repo_ref, checkout_mode }) => {
+    async ({ account_id, id, name, description, tags, prompt, target_agent_id, target_agent_ids, target_runtimes, schedule_cron, trigger, trigger_label, enabled, high_impact, max_runs, workspace_folder, repo_ref, checkout_mode }) => {
       if (!actionsService) return err('Actions service unavailable in this MCP context');
       try {
         if (id) {
           const updated = await actionsService.update(id, account_id, {
             name,
             description,
+            tags,
             prompt,
             target_agent_id,
             target_agent_ids,
@@ -146,6 +150,7 @@ export function registerActionTools(server: McpServer, ctx: ToolContext): void {
           account_id,
           name,
           description: description ?? '',
+          tags,
           prompt: prompt ?? '',
           target_agent_id,
           target_agent_ids,
@@ -370,7 +375,7 @@ export function registerActionTools(server: McpServer, ctx: ToolContext): void {
 
   server.tool(
     'search_actions',
-    'Text search across action name, description, and prompt template within a account. ' +
+    'Text search across action name, description, tags and prompt template within a account. ' +
     'Case-insensitive substring match. Returns up to `limit` results.',
     {
       account_id: z.string().describe('Account ID (required)'),
@@ -382,7 +387,7 @@ export function registerActionTools(server: McpServer, ctx: ToolContext): void {
       const qb = repo.createQueryBuilder('a')
         .where('a.account_id = :account', { account: account_id });
       const pattern = `%${query.toLowerCase()}%`;
-      qb.andWhere('(LOWER(a.name) LIKE :q OR LOWER(a.description) LIKE :q OR LOWER(a.prompt) LIKE :q)', { q: pattern });
+      qb.andWhere('(LOWER(a.name) LIKE :q OR LOWER(a.description) LIKE :q OR LOWER(a.tags) LIKE :q OR LOWER(a.prompt) LIKE :q)', { q: pattern });
       qb.orderBy('a.name', 'ASC').limit(Math.min(limit ?? 20, 100));
       const rows = await qb.getMany();
       return ok(rows.map(actionToJson));

@@ -18,7 +18,7 @@ import {
   normalizeRepoRef,
 } from '../../common/workspace-folder-options';
 import { normalizeBuildTarget } from '../../common/build-artifact-options';
-import { normalizeTags as normalizeTicketTags } from '../tickets/ticket.service';
+import { cleanTags, normalizeTags as normalizeTicketTags } from '../../common/tags';
 import { QaRunService } from './qa-run.service';
 import { normalizeResultDelivery, validateQaProject, validateResultDelivery } from './qa-result-policy';
 import { normalizeQaRoles, normalizeStepCoordinationFields, validateQaPlan } from './qa-roles';
@@ -44,11 +44,6 @@ function normalizeSteps(steps: any): QaScenarioStep[] {
     params: s?.params && typeof s.params === 'object' ? s.params : undefined,
     ...normalizeStepCoordinationFields(s, i),
   }));
-}
-
-function normalizeTags(tags: any): string[] {
-  if (!Array.isArray(tags)) return [];
-  return tags.map((t) => String(t)).filter(Boolean);
 }
 
 /**
@@ -273,7 +268,7 @@ export class QaService {
       qa_driver: input.qa_driver ?? '',
       qa_driver_config: input.qa_driver_config ?? null,
       enabled: input.enabled !== false,
-      tags: normalizeTags(input.tags),
+      tags: cleanTags(input.tags),
       on_failure_ticket: failureTicket,
       created_by: input.created_by ?? '',
       max_runs: typeof input.max_runs === 'number' && input.max_runs > 0 ? Math.floor(input.max_runs) : 20,
@@ -326,7 +321,7 @@ export class QaService {
     if (patch.qa_driver !== undefined) existing.qa_driver = patch.qa_driver ?? '';
     if (patch.qa_driver_config !== undefined) existing.qa_driver_config = patch.qa_driver_config ?? null;
     if (patch.enabled !== undefined) existing.enabled = !!patch.enabled;
-    if (patch.tags !== undefined) existing.tags = normalizeTags(patch.tags);
+    if (patch.tags !== undefined) existing.tags = cleanTags(patch.tags);
     if (patch.on_failure_ticket !== undefined) existing.on_failure_ticket = normalizeOnFailureTicket(patch.on_failure_ticket);
     if (patch.max_runs !== undefined) {
       const n = Number(patch.max_runs);

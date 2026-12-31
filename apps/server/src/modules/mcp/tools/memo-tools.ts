@@ -3,6 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { HttpException } from '@nestjs/common';
 import { z } from 'zod';
 import { publicBaseUrl } from '../../../common/public-url';
+import { MAX_TAGS, MAX_TAG_LENGTH } from '../../../common/tags';
 import type { MemoFile } from '../../../entities/MemoFile';
 import { MemoFilesService, memoFileView } from '../../memos/memo-files.service';
 import { MEMO_BODY_MAX, MEMO_COLORS, MemoService, type MemoCard, type MemoWriter } from '../../memos/memo.service';
@@ -28,7 +29,7 @@ const REASONS: Record<string, string> = {
   memo_password_missing: 'The user has not set a memo password yet. They set it on the memo screen (Memo → lock), then memos can be locked.',
   memo_not_in_trash: 'Move the memo to the trash first (delete_memo without permanently).',
   memo_file_too_large: 'A file may have at most 200 MB.',
-  memo_input: `Check the arguments: title up to 200 characters, text up to ${MEMO_BODY_MAX}, up to 20 labels of 40 characters.`,
+  memo_input: `Check the arguments: title up to 200 characters, text up to ${MEMO_BODY_MAX}, up to ${MAX_TAGS} labels of ${MAX_TAG_LENGTH} characters.`,
 };
 
 /** Memos (docs/memos.md): notes the user writes on the memo screen and agents read and write here. */
@@ -45,7 +46,7 @@ export function registerMemoTools(server: McpServer, ctx: ToolContext): void {
 
   server.tool('list_memos',
     'Find the user\'s memos, pinned and newest first: title, labels, colour, first lines, attached files, link. q: every word must occur in title, labels, text or file names.' + READ,
-    { q: z.string().max(200).optional(), label: z.string().max(40).optional(), state: z.enum(['active', 'archived', 'trash']).optional(),
+    { q: z.string().max(200).optional(), label: z.string().max(MAX_TAG_LENGTH).optional(), state: z.enum(['active', 'archived', 'trash']).optional(),
       limit: z.number().int().min(1).max(100).optional(), offset: z.number().int().min(0).optional() },
     { readOnlyHint: true, openWorldHint: false },
     run(false, async (args: any, account) => {
@@ -66,7 +67,7 @@ export function registerMemoTools(server: McpServer, ctx: ToolContext): void {
       append: z.string().min(1).max(MEMO_BODY_MAX).optional(),
       replace: z.object({ old_text: z.string().min(1).max(MEMO_BODY_MAX), new_text: z.string().max(MEMO_BODY_MAX) }).optional(),
       revision: z.number().int().min(1).optional().describe('From get_memo; needed with body or title of an existing memo.'),
-      color: z.enum(MEMO_COLORS).optional().describe('Empty = plain.'), labels: z.array(z.string().max(40)).max(20).optional().describe('Replaces all labels.'),
+      color: z.enum(MEMO_COLORS).optional().describe('Empty = plain.'), labels: z.array(z.string().max(MAX_TAG_LENGTH)).max(MAX_TAGS).optional().describe('Its tags, without "#". Replaces all.'),
       pinned: z.boolean().optional(), locked: z.literal(true).optional().describe('Hide the text on the screen behind the user\'s memo password. Only the user can remove the lock.'),
       state: z.enum(['active', 'archived']).optional().describe('active also takes a memo out of the trash.'),
     },

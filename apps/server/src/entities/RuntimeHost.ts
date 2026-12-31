@@ -14,6 +14,10 @@ export class RuntimeHost {
   @Column({ type: 'varchar', default: '' })
   hostname: string;
 
+  // JSON array of tags (common/tags.ts).
+  @Column({ type: 'text', default: '[]' })
+  tags: string;
+
   // The pairing account owns this host and every manager/runtime credential.
   // A legacy NULL is unassigned and grants no access; hosts are never implicitly Global.
   @Column({ type: 'varchar', nullable: true, default: null })

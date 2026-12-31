@@ -139,11 +139,12 @@ full·compact 도구 프로필에 모두 포함되며, NestJS 통합 MCP 서버�
 ## MCP에서 세션 찾기
 
 `open_session`·`send_session_message`에 넘길 주소(`manager_id`·`cli`·`session_id`)를 사람이 알려 주지 않아도
-에이전트가 직접 찾도록 네 도구가 있다(`SessionDirectoryService`, 도구는 `session-message-tools.ts`). 모두 읽기다.
+에이전트가 직접 찾도록 네 도구가 있다(`SessionDirectoryService`, 도구는 `session-message-tools.ts`). 모두 읽기다. 같은 곳의
+`set_host_tags` 만 호스트의 [태그](tags.md)를 바꾼다.
 
 | 도구 | 답 |
 |---|---|
-| `list_session_hosts` | 이 Account 의 Runtime Host — `manager_id`·이름·`online`·세션 CLI·`last_seen_at`·등록된 project 폴더, 호출자 Host 는 `is_you` |
+| `list_session_hosts` | 이 Account 의 Runtime Host — `manager_id`·이름·`tags`·`online`·세션 CLI·`last_seen_at`·등록된 project 폴더, 호출자 Host 는 `is_you` |
 | `list_session_folders` | Host 별 작업 폴더 — 경로·project·세션 수·실행 중 수·CLI·`last_used_at`. 세션 없는 project 폴더도 싣는다 |
 | `list_sessions` | 세션 목록(최근 사용 순) — 주소·제목·`cwd`·`created_at`·`last_used_at`·`status`·`model`·`effort`·`mode`·`context_tokens`·`opened_in_awb` |
 | `get_session_info` | 세션 하나 — 위 항목 + 설정별 출처, 기록 원문(CLI 버전·git branch·sandbox), AWB 상태(처음 연 시각·credential 이름·실행 snapshot) |

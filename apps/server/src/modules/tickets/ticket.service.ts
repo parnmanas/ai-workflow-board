@@ -20,9 +20,12 @@ import {
   type TicketStatus,
 } from '../../common/ticket-status';
 import { normalizeRuntimeSpec, parseRuntimeSpec, runtimeIdentityKey, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
+import { normalizeTags, parseTags } from '../../common/tags';
 import { PRIORITY_ORDER } from '../agents/priority';
 import { validateCliRuntimeProfileSelection } from '../../common/claude-backend-registry';
 import { validateNextTicketId } from '../mcp/shared/ticket-helpers';
+
+export { normalizeTags, parseTags };
 
 /** Caller mistake; `status` is the HTTP status the REST layer answers with. */
 export class TicketInputError extends Error {
@@ -52,43 +55,7 @@ export interface TicketListFilter {
   limit?: number;
 }
 
-const MAX_TAGS = 30;
-const MAX_TAG_LENGTH = 60;
 const VALID_PRIORITIES: readonly string[] = [...PRIORITY_ORDER, 'urgent'];
-
-/** Tags: trimmed, de-duplicated case-insensitively (first spelling wins), bounded. */
-export function normalizeTags(input: unknown): string[] {
-  let raw: unknown[] = [];
-  if (Array.isArray(input)) raw = input;
-  else if (typeof input === 'string') {
-    const trimmed = input.trim();
-    if (trimmed.startsWith('[')) {
-      try { raw = JSON.parse(trimmed); } catch { raw = trimmed.split(','); }
-    } else raw = trimmed.split(',');
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const value of raw) {
-    const tag = String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, MAX_TAG_LENGTH);
-    if (!tag) continue;
-    const key = tag.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(tag);
-    if (out.length >= MAX_TAGS) break;
-  }
-  return out;
-}
-
-export function parseTags(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
 
 function safeJsonArray(raw: string | null | undefined): any[] {
   if (!raw) return [];

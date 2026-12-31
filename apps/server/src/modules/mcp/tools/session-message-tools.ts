@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { SESSION_MESSAGE_MAX_CHARS } from '../../agent-sessions/session-messages.service';
+import { MAX_TAGS, MAX_TAG_LENGTH } from '../../../common/tags';
 import { err, ok } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
 import type { ToolContext } from './context';
@@ -27,10 +28,19 @@ const SESSION_EFFORT_ARG = z.string().trim().min(1).max(40).optional()
 export function registerSessionMessageTools(server: McpServer, ctx: ToolContext): void {
   server.tool(
     'list_session_hosts',
-    `List Runtime Hosts with manager_id for session tools, name, online status, CLIs, last_seen_at and project folders. ${SESSION_TOOL_AUTH}`,
+    `List Runtime Hosts with manager_id for session tools, name, tags, online status, CLIs, last_seen_at and project folders. ${SESSION_TOOL_AUTH}`,
     {},
     SESSION_READ_ANNOTATIONS,
     async (_args, extra) => directory(ctx, svc => svc.listHosts(getCallerAgent(extra))),
+  );
+  server.tool(
+    'set_host_tags',
+    `Replace the tags of one Runtime Host, shown and filtered by on the Hosts page. The account owner needs admin access. ${SESSION_TOOL_AUTH}`,
+    {
+      manager_id: z.string().uuid().describe('Host UUID from list_session_hosts.'),
+      tags: z.array(z.string().max(MAX_TAG_LENGTH)).max(MAX_TAGS).describe('All tags of the Host, without "#". [] removes them.'),
+    },
+    async (args, extra) => directory(ctx, svc => svc.setHostTags(getCallerAgent(extra), args)),
   );
   server.tool(
     'list_session_folders',

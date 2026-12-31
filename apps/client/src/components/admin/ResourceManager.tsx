@@ -7,6 +7,7 @@ import type { Resource, Credential } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
 import { tokens, alpha } from '../../tokens';
 import { Button, Input, Modal, ConfirmDialog } from '../common';
+import { TagChips, TagField, useTagFilter } from '../common/Tags';
 import MediaLightbox from '../common/MediaLightbox';
 import { relativeTime } from '../../utils/time';
 import ResourceDetailPanel from './ResourceDetailPanel';
@@ -72,7 +73,7 @@ export default function ResourceManager({
   const [formType, setFormType] = useState<string>('link');
   const [formUrl, setFormUrl] = useState('');
   const [formContent, setFormContent] = useState('');
-  const [formTags, setFormTags] = useState('');
+  const [formTags, setFormTags] = useState<string[]>([]);
   const [formFileData, setFormFileData] = useState('');
   const [formFileName, setFormFileName] = useState('');
   const [formFileMimetype, setFormFileMimetype] = useState('');
@@ -187,13 +188,15 @@ export default function ResourceManager({
     }
   };
 
+  const { tag, shown, filter: tagFilter } = useTagFilter(resources, !loading);
+
   const startCreate = () => {
     setFormName('');
     setFormDescription('');
     setFormType('link');
     setFormUrl('');
     setFormContent('');
-    setFormTags('');
+    setFormTags(tag ? [tag] : []);
     setFormFileData('');
     setFormFileName('');
     setFormFileMimetype('');
@@ -209,7 +212,7 @@ export default function ResourceManager({
     setFormType(resource.type || 'link');
     setFormUrl(resource.url || '');
     setFormContent(resource.content || '');
-    setFormTags((resource.tags || []).join(', '));
+    setFormTags(resource.tags || []);
     setFormFileData(resource.file_data || '');
     setFormFileName(resource.file_name || '');
     setFormFileMimetype(resource.file_mimetype || '');
@@ -247,11 +250,6 @@ export default function ResourceManager({
       return;
     }
 
-    const parsedTags = formTags
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean);
-
     setSaving(true);
     try {
       if (editResource) {
@@ -266,7 +264,7 @@ export default function ResourceManager({
           file_data: formFileData,
           file_name: formFileName,
           file_mimetype: formFileMimetype,
-          tags: parsedTags,
+          tags: formTags,
           credential_id: formCredentialId || null,
         });
         showToast(translate('Resource updated.'), 'success');
@@ -283,7 +281,7 @@ export default function ResourceManager({
           file_data: formFileData,
           file_name: formFileName,
           file_mimetype: formFileMimetype,
-          tags: parsedTags,
+          tags: formTags,
         });
         showToast(translate('Resource created.'), 'success');
       }
@@ -409,6 +407,7 @@ export default function ResourceManager({
           >
             {typeLabel(r.type)} · {relativeTime(r.updated_at || r.created_at)}
           </div>
+          <TagChips tags={r.tags} style={{ marginTop: 5, color: tokens.colors.textSecondary }} />
         </div>
       </div>
     );
@@ -446,6 +445,10 @@ export default function ResourceManager({
       onPreview={openResourceFile}
       onClose={isNarrow ? () => setSelectedId(null) : undefined}
       showToast={showToast}
+      onTags={async (tags) => {
+        const saved = await api.updateResource(selectedResource.id, { scope: selectedResource.scope, account_id: selectedResource.account_id, tags });
+        setResources((current) => current.map((r) => (r.id === saved.id ? { ...r, tags: saved.tags } : r)));
+      }}
       canManage={selectedResource.scope !== 'global' || canManageGlobal}
     />
   ) : (
@@ -500,6 +503,7 @@ export default function ResourceManager({
       <div data-testid="resource-projects-hint" style={{ fontSize: 12, color: tokens.colors.textMuted, marginBottom: 12 }}>
         {translate('Git 저장소는 Resource 가 아니라')} <Link to="/projects" style={{ color: tokens.colors.accent }}>{translate('Projects')}</Link> {translate('에서 관리합니다 (브랜치·히스토리·파일, Host 별 클론 폴더 포함).')}</div>
 
+      {tagFilter && <div style={{ marginBottom: 12 }}>{tagFilter}</div>}
       {loading ? (
         <div style={{ fontSize: '13px', color: tokens.colors.textSecondary, padding: 24 }}>{translate('Loading…')}</div>
       ) : resources.length === 0 ? (
@@ -522,7 +526,7 @@ export default function ResourceManager({
               background: tokens.colors.surface,
             }}
           >
-            {resources.map(renderListRow)}
+            {shown.map(renderListRow)}
           </div>
 
           {!isNarrow && (
@@ -741,12 +745,7 @@ export default function ResourceManager({
             </div>
           )}
 
-          <Input
-            label={translate('Tags')}
-            value={formTags}
-            onChange={(e) => setFormTags(e.target.value)}
-            placeholder={translate('Comma-separated, e.g. frontend, design')}
-          />
+          <TagField kind="resource" label={translate('Tags')} value={formTags} onChange={setFormTags} />
         </div>
       </Modal>
 

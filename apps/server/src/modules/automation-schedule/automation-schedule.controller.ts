@@ -6,6 +6,7 @@ import { RequirePermission } from '../../common/decorators/require-permission.de
 import { PERMISSIONS } from '../../common/types/permissions';
 import { AutomationScheduleService, DispatchResult } from './automation-schedule.service';
 import { AutomationSchedule } from '../../entities/AutomationSchedule';
+import { parseTags } from '../../common/tags';
 
 /**
  * Normalize a AutomationSchedule row for the client editor. Field shape is kept
@@ -17,6 +18,7 @@ function scheduleToJson(s: AutomationSchedule) {
     id: s.id,
     account_id: s.account_id,
     name: s.name,
+    tags: parseTags(s.tags),
     target_agent_id: s.target_agent_id,
     task_prompt: s.task_prompt,
     action_id: s.action_id,
@@ -89,6 +91,7 @@ export class AutomationScheduleController {
       const row = await this.scheduleService.create({
         accountId: body?.account_id,
         name: body?.name,
+        tags: body?.tags,
         targetAgentId: body?.target_agent_id,
         targetRuntime: body?.target_runtime,
         taskPrompt: body?.task_prompt,
@@ -109,6 +112,7 @@ export class AutomationScheduleController {
     try {
       const row = await this.scheduleService.update(id, body?.account_id, {
         name: body?.name,
+        tags: body?.tags,
         targetAgentId: body?.target_agent_id,
         targetRuntime: body?.target_runtime,
         taskPrompt: body?.task_prompt,

@@ -22,7 +22,7 @@ const notQuiesced = { isQuiesced: async () => false };
 /** 서비스 한 대를 세운다. repo 스텁은 이 테스트가 건드리는 경로만 채운다. */
 function makeService({ schedule, action, dispatchImpl, saved = [] }) {
   const scheduleRepo = {
-    save: async (s) => { saved.push({ ...s }); return s; },
+    update: async ({ id }, values) => { saved.push({ id, ...values }); },
     findOne: async () => schedule,
     find: async () => [],
   };

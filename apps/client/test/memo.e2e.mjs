@@ -413,7 +413,7 @@ test('on a phone the memo fills the screen and the back button closes what is on
 
   /** Nothing is wider than the screen, and fingers hit the buttons. */
   const fits = root => root.evaluate(element => {
-    const wide = [...element.querySelectorAll('*')].filter(node => { const box = node.getBoundingClientRect(); return box.width && (box.right > innerWidth + 1 || box.left < -1) && !node.closest('.memo-find-tags, .awb-toasts'); });
+    const wide = [...element.querySelectorAll('*')].filter(node => { const box = node.getBoundingClientRect(); return box.width && (box.right > innerWidth + 1 || box.left < -1) && !node.closest('.awb-tag-filter, .awb-toasts'); });
     const small = [...element.querySelectorAll('button, select, input:not([type=checkbox])')].filter(node => { const box = node.getBoundingClientRect(); return box.height && box.height < 32; });
     return { wide: wide.map(node => node.className || node.tagName), small: small.map(node => node.className || node.tagName), page: document.documentElement.scrollWidth <= innerWidth };
   });

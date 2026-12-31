@@ -1,0 +1,27 @@
+/* Tags (docs/tags.md): pills on cards and rows, the row that filters by them, and the field that opens in place. */
+.awb-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.awb-tag {
+  flex: none; max-width: 100%; padding: 2px 8px; overflow: hidden;
+  border: 1px solid var(--awb-tag-line, var(--awb-border-strong)); border-radius: 999px; background: none;
+  color: inherit; font: inherit; font-size: 12px; font-weight: 400; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap;
+}
+button.awb-tag { cursor: pointer; }
+button.awb-tag:hover { background: var(--awb-tag-hover, var(--awb-surface-hover)); }
+button.awb-tag:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 1px; }
+button.awb-tag[aria-pressed="true"] { border-color: var(--awb-accent); background: var(--awb-accent); color: #fff; }
+.awb-tag--add { border-style: dashed; color: var(--awb-text-secondary); }
+
+/* Half of a fourth line stays visible: there is more to scroll to. */
+.awb-tag-filter { flex: none; display: flex; flex-wrap: wrap; gap: 6px; max-height: 122px; overflow-y: auto; scrollbar-width: thin; color: var(--awb-text-primary); }
+.awb-tag-filter .awb-tag { min-height: 30px; padding: 0 11px; }
+
+/* The field lies over the tags it edits, which keep their room: nothing below moves away under a click. */
+.awb-tag-editor { position: relative; color: var(--awb-text-primary); }
+.awb-tag-editor[data-open] > .awb-tags { visibility: hidden; }
+.awb-tag-editor-field { position: absolute; top: -5px; left: 0; z-index: 30; width: min(100%, 460px); }
+
+@media (max-width: 767px) {
+  .awb-tag-filter { flex-wrap: nowrap; max-height: none; overflow: auto hidden; scrollbar-width: none; }
+  .awb-tag-filter .awb-tag { min-height: 36px; padding-inline: 13px; font-size: 13px; }
+  .awb-tag-editor .awb-tag { min-height: 32px; padding-inline: 11px; }
+}

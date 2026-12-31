@@ -8,6 +8,7 @@ import { t } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import { Button } from '../common/Button';
 import { ErrorState } from '../common/ErrorState';
+import { TagFilter } from '../common/Tags';
 import PageHeader from '../PageHeader';
 import { memoApi, memoCard, memoProblem, type Memo, type MemoCard as Card, type MemoFields, type MemoLock, type MemoState, type MemoTag } from './memoApi';
 import { FROM_BOARD, MemoCard, toColumns } from './MemoCard';
@@ -261,9 +262,7 @@ export default function MemoPage() {
         <option value="trash">{t('Trash')}</option>
       </select>
     </div>
-    {tags.length > 0 && state !== 'trash' && <div className="memo-find-tags" role="group" aria-label={t('Tags')}>
-      {['', ...tags.map(tag => tag.name)].map(name => <button key={name || ' '} type="button" className="memo-tag" aria-pressed={label === name} onClick={() => setLabel(name)}>{name ? `#${name}` : t('All')}</button>)}
-    </div>}
+    {state !== 'trash' && <TagFilter tags={tags.map(tag => tag.name)} value={label} onChange={setLabel} />}
     <div ref={box} className="memo-board" aria-busy={!board.ready}>
       {board.error && (memos.length ? <p className="memo-note" role="alert">{board.error} <Button variant="secondary" onClick={() => void board.load()}>{t('Try again')}</Button></p>
         : <ErrorState message={board.error} onRetry={() => void board.load()} />)}
@@ -279,7 +278,7 @@ export default function MemoPage() {
     </div>
     </div>
     {dropping && <div className="memo-drop">{t('Drop files here')}</div>}
-    {editing && <MemoEditor editing={editing} card={memos.find(({ id }) => id === editing.state.id)} lock={lock} onLock={board.setLock} tags={tags} onMoved={onMoved} onDeleted={drop} onClose={close} />}
+    {editing && <MemoEditor editing={editing} card={memos.find(({ id }) => id === editing.state.id)} lock={lock} onLock={board.setLock} onMoved={onMoved} onDeleted={drop} onClose={close} />}
     {password && <MemoPasswordDialog task={password.task} lock={lock} onLock={board.setLock} onClose={() => setPassword(null)}
       onDone={() => { setPassword(null); if (password.then) password.then(); else showToast(t('The memo password is saved.'), 'success'); }} />}
   </div>;

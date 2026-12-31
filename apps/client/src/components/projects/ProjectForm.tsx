@@ -6,6 +6,7 @@ import { api } from '../../api';
 import type { Credential, Project } from '../../types';
 import { tokens } from '../../tokens';
 import { Button, Input, Select, Textarea } from '../common';
+import { TagField } from '../common/Tags';
 import { ClonePolicyFields } from '../ClonePolicyEditor';
 import DeclareRuntimeSection from '../runtime/DeclareRuntimeSection';
 import { specSummary, type RuntimeSpecDraft } from '../../runtime/runtimeSpec';
@@ -43,14 +44,17 @@ interface ProjectFormProps {
   accountId: string;
   credentials: Credential[];
   hosts: Array<{ id: string; name: string }>;
+  /** Tags a new project starts with. Those of a saved one are edited above the tabs. */
+  newTags?: string[];
   onSaved(project: Project, created: boolean): void;
   onCancel?(): void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-export default function ProjectForm({ project, accountId, credentials, hosts, onSaved, onCancel, showToast }: ProjectFormProps) {
+export default function ProjectForm({ project, accountId, credentials, hosts, newTags, onSaved, onCancel, showToast }: ProjectFormProps) {
   useLocale();
   const [form, setForm] = useState<ProjectFormState>(() => (project ? projectToForm(project) : emptyProjectForm()));
+  const [tags, setTags] = useState<string[]>(newTags ?? []);
   const [errors, setErrors] = useState<ProjectFormErrors>({});
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -109,7 +113,7 @@ export default function ProjectForm({ project, accountId, credentials, hosts, on
     try {
       const saved = project
         ? await api.updateProject(project.id, built.value)
-        : await api.createProject(accountId, built.value);
+        : await api.createProject(accountId, tags.length ? { ...built.value, tags } : built.value);
       setForm(projectToForm(saved));
       showToast(project ? translate('프로젝트를 저장했습니다.') : translate('프로젝트를 만들었습니다.'), 'success');
       onSaved(saved, !project);
@@ -135,6 +139,7 @@ export default function ProjectForm({ project, accountId, credentials, hosts, on
         onChange={(e) => set({ description: e.target.value })}
         placeholder={translate('한 줄 요약')}
       />
+      {!project && <TagField kind="project" label={translate('Tags')} value={tags} onChange={setTags} />}
 
       <div>
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
