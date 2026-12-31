@@ -9582,6 +9582,8 @@
   "Could not show the 3D model —": "Could not show the 3D model —",
   "This file could not be read as a 3D model.": "This file could not be read as a 3D model.",
   "This browser cannot draw 3D (WebGL is off).": "This browser cannot draw 3D (WebGL is off).",
+  "There is no such file on this host.": "There is no such file on this host.",
+  "The file is larger than {0} MB.": "The file is larger than {0} MB.",
   "The file could not be read.": "The file could not be read.",
   "The file changed while it was loading. Please try again.": "The file changed while it was loading. Please try again.",
   "Drag to turn": "Drag to turn",

@@ -108,6 +108,25 @@ test('a file that is missing or is no model says so, can be tried again, and can
   assert.equal(page.$('a[download]').getAttribute('download'), 'tray.glb');
 });
 
+test('what the host answers is said in the language of the page', async (t) => {
+  const answers = [
+    ['manager_outdated', 'Update the agent manager on this Runtime Host to show 3D models.', ui('Update the Agent Manager on this host first.')],
+    ['not_found', 'No such file on the Runtime Host: /work/tray.step', ui('There is no such file on this host.')],
+    ['too_large', 'The 3D model is 130MB — over the 100MB cap.', ui('The file is larger than {0} MB.', { 0: 100 })],
+    ['timeout', 'The Runtime Host did not answer in time.', 'The Runtime Host did not answer in time.'],
+  ];
+  const page = transcript(t, '![Tray](tray.step)', (path, options, time) => {
+    const [code, message] = answers[time - 1];
+    throw Object.assign(new Error(message), { code });
+  });
+  for (const [code, message, said] of answers) {
+    await settle(() => page.block().textContent.includes(said));
+    if (said !== message) assert.ok(!page.block().textContent.includes(message), `${code}: ${page.block().textContent}`);
+    if (code !== 'timeout') page.press(page.button('다시 시도'));
+  }
+  assert.equal(page.asked.length, answers.length);
+});
+
 test('another file in the same place leaves nothing of the one before', async (t) => {
   let slow;
   const page = transcript(t, '![A](a.obj)', (path) => (path === 'b.obj' ? new Promise((resolve) => { slow = () => resolve(whole(brick('Base', 0))); }) : whole(OBJ)));

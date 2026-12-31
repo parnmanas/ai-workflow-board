@@ -1,7 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ApiError } from '../../api';
 import { t as translate, getLocaleTag } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import { tokens } from '../../tokens';
+import { Button } from '../common';
 import { modelFormatOf, sizeLabel } from '../model3d/modelFormat';
 import { dropModel } from '../model3d/modelStore';
 import ModelView from '../model3d/ModelView';
@@ -18,6 +20,18 @@ export type LocalModelLoader = (
 
 /** Up to here a model loads by itself; the Runtime Host sends that much at once. A larger one waits for a press. */
 const BY_ITSELF = 8 * 1024 * 1024;
+
+/** The server and the Runtime Host answer in English: what a reader can meet and act on is said in the language of the page. */
+function whyNot(reason: unknown): string {
+  switch ((reason as ApiError | null)?.code) {
+    case 'manager_outdated': return translate('Update the Agent Manager on this host first.');
+    case 'host_offline': return translate('This Runtime Host is not connected right now.');
+    case 'not_found': return translate('There is no such file on this host.');
+    case 'not_model': return translate('This file could not be read as a 3D model.');
+    case 'too_large': return translate('The file is larger than {0} MB.', { 0: 100 });
+    default: return (reason as Error | null)?.message || translate('The file could not be read.');
+  }
+}
 
 /**
  * A 3D model that an answer names by its path (`![Pen tray](.awb/3d/pen-tray.step)`): it can be turned right there, and opens
@@ -62,7 +76,7 @@ export default function SessionModel({ name, path, load, registerMedia, openMedi
       if (signal.aborted) return;
       if (read.file) made = URL.createObjectURL(read.file);
       setLoaded({ path, url: made, size: read.size });
-    }).catch((reason) => { if (!signal.aborted) setError(reason?.message || translate('The file could not be read.')); });
+    }).catch((reason) => { if (!signal.aborted) setError(whyNot(reason)); });
     return () => {
       stop.abort();
       if (made) { dropModel(made); URL.revokeObjectURL(made); }
@@ -86,7 +100,7 @@ export default function SessionModel({ name, path, load, registerMedia, openMedi
     return (
       <div data-block="markdown-model" style={{ margin: '6px 0', width: 'min(640px, 100%)', whiteSpace: 'normal', fontSize: 11.5, color: tokens.colors.warning }}>
         {translate('Could not show the 3D model —')} {error}
-        <button type="button" onClick={() => setAttempt((value) => value + 1)} style={{ marginLeft: 8 }}>{translate('다시 시도')}</button>
+        <Button variant="secondary" size="sm" type="button" onClick={() => setAttempt((value) => value + 1)} style={{ marginLeft: 8 }}>{translate('다시 시도')}</Button>
         <div style={line}>{captionText}{download}</div>
       </div>
     );

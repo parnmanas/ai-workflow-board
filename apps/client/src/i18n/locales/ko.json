@@ -9582,6 +9582,8 @@
   "Could not show the 3D model —": "3D 모델을 보여 주지 못했습니다 —",
   "This file could not be read as a 3D model.": "이 파일을 3D 모델로 읽지 못했습니다.",
   "This browser cannot draw 3D (WebGL is off).": "이 브라우저에서는 3D를 그릴 수 없습니다(WebGL 꺼짐).",
+  "There is no such file on this host.": "이 호스트에 그 파일이 없습니다.",
+  "The file is larger than {0} MB.": "파일이 {0}MB보다 큽니다.",
   "The file could not be read.": "파일을 읽지 못했습니다.",
   "The file changed while it was loading. Please try again.": "받는 동안 파일이 바뀌었습니다. 다시 시도해 주세요.",
   "Drag to turn": "끌어서 돌리기",
