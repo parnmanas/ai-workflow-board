@@ -84,7 +84,7 @@ starting ─▶ running ⇄ waiting ─▶ done | failed | stopped
 ```
 
 1. 행을 넣어 프로젝트와 자리를 함께 잡는다.
-2. 화면과 같은 길(`AgentSessionsService.openSession`)로 세션을 연다. 묻지 않는 권한 모드와 에이전트의 모델 · effort · 로그인을 쓴다.
+2. 화면과 같은 길(`AgentSessionsService.openSession`)로 세션을 연다. 묻지 않는 권한 모드와 에이전트의 모델 · effort · 로그인을 쓴다. Claude 는 [artifact](agent-sessions.md#claude-artifact-와-3d-builds) 를 끄고 연다.
 3. 여는 동안 옵션 · 에이전트가 꺼졌거나, 전체를 멈췄거나, 누가 그 폴더를 쓰기 시작했으면 글을 보내지 않고 거둔다. 폴더에서 한 일이 없으므로 기록도 남기지 않는다.
 4. 지시를 보낸다. 세션은 마지막에 `finish_auto_run` 으로 결과를 남긴다.
 5. 턴이 끝나면 폴더를 다시 본다. 결과가 없거나, 커밋하지 않은 변경이 남았거나, 커밋했다는데 새 커밋이 없으면 모두 합쳐 두 번까지 다시 시킨다.

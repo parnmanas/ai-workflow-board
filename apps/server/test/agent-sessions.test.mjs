@@ -1298,9 +1298,10 @@ test('local image: 경로를 매니저에 묻고 바이트를 그 mime 으로, �
   assert.equal(empty.status, 400);
 });
 
-// 답에 경로로 적은 영상(`![데모](./out/demo.mp4)`) — 한 편이 RPC 응답 하나의 상한을 넘기므로 매니저가 조각으로
-// 읽어 주고, 화면이 `Range` 로 이어 받는다. 서버는 조각을 저장하지 않고 206 + Content-Range 로 흘려보낸다.
-test('local video: Range 조각을 매니저에 묻고 206 · Content-Range · ETag 로, 이상한 답과 범위는 사유 있는 상태 코드로', async (t) => {
+// 답에 경로로 적은 영상(`![데모](./out/demo.mp4)`)과 3D 모델(`![펜 트레이](./pen-tray.step)`) — 파일 하나가 RPC 응답
+// 하나의 상한을 넘기므로 매니저가 조각으로 읽어 주고, 화면이 `Range` 로 이어 받는다. 서버는 조각을 저장하지 않고
+// 206 + Content-Range 로 흘려보낸다.
+test('local video and 3D model: Range 조각을 매니저에 묻고 206 · Content-Range · ETag 로, 이상한 답과 범위는 사유 있는 상태 코드로', async (t) => {
   const { app, port, modules } = await bootApp({ port: parseInt(process.env.PORT, 10) });
   t.after(async () => { await closeTestApp(app); });
   const { getDataSourceToken, AuthService, activityEvents } = modules;
@@ -1327,16 +1328,17 @@ test('local video: Range 조각을 매니저에 묻고 206 · Content-Range · E
 
   const SID = '019d5d74-427c-7d13-b1c4-a54e0081375b';
   const path = './out/bohol pool.mp4';
-  const url = `${base}/api/agent-sessions/hosts/${managerId}/claude/sessions/${SID}/local-video?${new URLSearchParams({ path, cwd: '/home/u/dive' })}`;
+  const urlOf = (endpoint, file) => `${base}/api/agent-sessions/hosts/${managerId}/claude/sessions/${SID}/${endpoint}?${new URLSearchParams({ path: file, cwd: '/home/u/dive' })}`;
+  const url = urlOf('local-video', path);
   const MP4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex');
   const chunk = (offset, bytes, extra = {}) => ({
     ok: true,
     result: { base64: bytes.toString('base64'), mime_type: 'video/mp4', size: 100, offset, mtime_ms: 1730000000123, path, ...extra },
   });
-  const ask = async (managerBody, range) => {
+  const ask = async (managerBody, range, target = url) => {
     const seen = requests.length;
-    const pending = fetch(url, { headers: { ...ownerHeaders, ...(range === undefined ? {} : { Range: range }) } });
-    await waitFor(() => requests.length > seen, 'local_video request');
+    const pending = fetch(target, { headers: { ...ownerHeaders, ...(range === undefined ? {} : { Range: range }) } });
+    await waitFor(() => requests.length > seen, 'local file request');
     const req = requests[requests.length - 1];
     await call(`${base}/api/agent/sessions/rpc/${req.request_id}`, { method: 'POST', headers: managerHeaders, body: JSON.stringify({ manager_id: managerId, ...managerBody }) });
     const res = await pending;
@@ -1383,6 +1385,21 @@ test('local video: Range 조각을 매니저에 묻고 206 · Content-Range · E
   const outdated = await ask({ ok: false, error: 'Unknown RPC op local_video', code: 'bad_request' }, 'bytes=0-');
   assert.equal(outdated.res.status, 501);
   assert.equal(JSON.parse(outdated.bytes.toString()).error, 'manager_outdated', '구버전 매니저는 업데이트하라고 알려 준다');
+
+  // 3D 모델은 같은 길을 `local-model` 로 지난다.
+  const modelUrl = urlOf('local-model', './.awb/3d/pen tray.step');
+  const STEP = Buffer.from('ISO-10303-21;\nHEADER;\n');
+  const model = await ask(chunk(0, STEP, { mime_type: 'model/step' }), 'bytes=0-', modelUrl);
+  assert.deepEqual([model.req.op, model.req.image_path, model.req.cwd, model.req.offset], ['local_model', './.awb/3d/pen tray.step', '/home/u/dive', 0]);
+  assert.deepEqual([model.res.status, model.res.headers.get('content-type'), model.res.headers.get('etag')], [206, 'model/step', '"100-1730000000123"']);
+  assert.ok(model.bytes.equals(STEP));
+  const disguised = await ask(chunk(0, STEP, { mime_type: 'video/mp4' }), 'bytes=0-', modelUrl);
+  assert.equal(disguised.res.headers.get('content-type'), 'application/octet-stream', '3D 모델 계열이 아닌 mime 은 그대로 내보내지 않는다');
+  const notModel = await ask({ ok: false, error: 'Not a 3D model file', code: 'not_model' }, 'bytes=0-', modelUrl);
+  assert.equal(notModel.res.status, 415);
+  const oldManager = await ask({ ok: false, error: 'Unknown RPC op local_model', code: 'bad_request' }, 'bytes=0-', modelUrl);
+  assert.equal(oldManager.res.status, 501);
+  assert.match(JSON.parse(oldManager.bytes.toString()).message, /Update the agent manager .* 3D models/);
 
   // 화면이 쓰지 않는 Range 모양은 매니저까지 가지 않는다.
   const before = requests.length;

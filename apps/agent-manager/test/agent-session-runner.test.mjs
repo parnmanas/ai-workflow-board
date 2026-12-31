@@ -17,6 +17,7 @@ import { parse as parseToml } from 'smol-toml';
 import { AgentSessionRunner, detectAcpSessionClis, redactSecrets, resolveAcpCommandForCli } from '../dist/lib/agent-session-runner.js';
 import { AgentSessionStore } from '../dist/lib/agent-session-store.js';
 import { HOST_AWB_MCP_INSTRUCTION } from '../dist/lib/awb-mcp-preference.js';
+import { CLAUDE_ARTIFACTS_INSTRUCTION } from '../dist/lib/clis/claude/artifacts.js';
 import { watchCodexRollout } from '../dist/lib/clis/codex/rollout-watcher.js';
 import { codexAsyncRecord } from './fixtures/codex-async-elicitation.mjs';
 import { appendFile } from 'node:fs/promises';
@@ -762,7 +763,7 @@ async function credentialHarness(t, provider, fields, cli = 'claude', adapterEnv
       // 흘러들어오면 "credential 없는 operator-login" 케이스가 오염된다 — 명시적으로 덮는다.
       // 러너 셸의 ANTHROPIC_BASE_URL/ANTHROPIC_MODEL(예: Claude Code 세션 안에서 테스트를 돌릴 때)이
       // 픽스처로 새면 "프로파일 없음 → 기본 엔드포인트" 단언이 환경에 따라 흔들린다 — 걷어낸다.
-      baseEnv: { ...process.env, FAKE_ACP_CAPTURE_FILE: captureFile, FAKE_ACP_SESSION_CAPTURE_FILE: sessionCaptureFile, DISABLE_MCP_CONFIG_FILTERING: 'false', ANTHROPIC_API_KEY: 'operator-shell-key', OPENAI_API_KEY: 'operator-openai-key', CLAUDE_CONFIG_DIR: join(base.root, 'claude'), CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: undefined, ANTHROPIC_BASE_URL: undefined, ANTHROPIC_MODEL: undefined, CLAUDE_CODE_MAX_CONTEXT_TOKENS: undefined, ...adapterEnv },
+      baseEnv: { ...process.env, FAKE_ACP_CAPTURE_FILE: captureFile, FAKE_ACP_SESSION_CAPTURE_FILE: sessionCaptureFile, DISABLE_MCP_CONFIG_FILTERING: 'false', ANTHROPIC_API_KEY: 'operator-shell-key', OPENAI_API_KEY: 'operator-openai-key', CLAUDE_CONFIG_DIR: join(base.root, 'claude'), CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: undefined, ANTHROPIC_BASE_URL: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_ARTIFACT: undefined, CLAUDE_CODE_DISABLE_ARTIFACT: undefined, ANTHROPIC_MODEL: undefined, CLAUDE_CODE_MAX_CONTEXT_TOKENS: undefined, ...adapterEnv },
       credentialFetcher: async (id, ws) => {
         fetches.push({ id, ws });
         return provider ? { credential_id: id, provider, fields } : null;
@@ -786,6 +787,7 @@ test('credential (claude_oauth_token): session cli-home + CLAUDE_CODE_OAUTH_TOKE
   const home = join(h.sessionHomesDir, 'claude', 'cred-1');
   assert.equal(cap.CLAUDE_CONFIG_DIR, home, 'session-specific cli-home');
   assert.equal(cap.CLAUDE_CODE_OAUTH_TOKEN, 'sk-ant-oat-test');
+  assert.equal(cap.CLAUDE_CODE_ARTIFACT, '1', 'a claude.ai login can use artifacts, even with an API key in the operator shell');
   // 세션 홈의 config.toml 은 awb MCP 서버를 `bearer_token_env_var = "AWB_API_KEY"` + `required = true`
   // 로 적는다 — 이 값이 없으면 codex 가 세션 초기화를 중단하고 재개가 통째로 실패한다(실측: ralf).
   assert.equal(cap.AWB_API_KEY, 'manager-key', 'the manager key the config references is in the session env');
@@ -1644,6 +1646,7 @@ test('a Claude backend profile points the session at its endpoint and model', as
   const cap = await h.capture();
   assert.equal(cap.ANTHROPIC_BASE_URL, 'http://gateway.local:8000', 'the session talks to the profile endpoint');
   assert.equal(cap.ANTHROPIC_MODEL, 'claude-via-gateway', 'and uses its model');
+  assert.equal(cap.CLAUDE_CODE_ARTIFACT, null, 'a gateway cannot publish to claude.ai');
   assert.equal(cap.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '200000', 'context window rides along');
   assert.equal(cap.CLAUDE_CONFIG_DIR, join(h.sessionHomesDir, 'claude', 'cred-1'), 'the credential cli-home is still used');
   await h.runner.handle(request('close', { session_id: opened.result.session_id }));
@@ -2200,7 +2203,11 @@ async function operatorHarness(t) {
   t.after(() => rm(captureDir, { recursive: true, force: true }));
   const promptFile = join(captureDir, 'prompt.json');
   const sessionFile = join(captureDir, 'session.json');
-  const h = await harness(t, {}, { FAKE_ACP_PROMPT_CAPTURE_FILE: promptFile, FAKE_ACP_SESSION_CAPTURE_FILE: sessionFile });
+  const h = await harness(t, {}, {
+    FAKE_ACP_PROMPT_CAPTURE_FILE: promptFile, FAKE_ACP_SESSION_CAPTURE_FILE: sessionFile,
+    // artifact 지침은 로그인 환경을 본다 — 테스트를 돌리는 셸의 것이 섞이지 않게 한다.
+    ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, ANTHROPIC_BASE_URL: undefined, CLAUDE_CODE_ARTIFACT: undefined, CLAUDE_CODE_DISABLE_ARTIFACT: undefined,
+  });
   return { ...h, promptFile, sessionFile };
 }
 
@@ -2210,7 +2217,7 @@ test('operator instructions enter a claude session as its system prompt when it 
   assert.equal(h.server.rpc('op-open').ok, true, JSON.stringify(h.server.rpc('op-open')));
   const loaded = JSON.parse(await readFile(h.sessionFile, 'utf8'));
   assert.equal(loaded.sessionId, CLAUDE_ID, 'an operator is an existing session, so this is session/load');
-  assert.deepEqual(loaded._meta, { systemPrompt: { append: OPERATOR_V1.text } }, 'the full text rides the adapter\'s system prompt');
+  assert.deepEqual(loaded._meta, { systemPrompt: { append: `${CLAUDE_ARTIFACTS_INSTRUCTION}\n\n${OPERATOR_V1.text}` } }, 'the full text rides the adapter\'s system prompt, after what every Claude session gets');
 
   // 첫 턴: 전문은 시스템 지침에 있다 — 턴 앞에는 "이 판이 시스템 지침에 있다" 는 한 줄만 붙는다.
   const first = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'op-1', '상태 알려 줘', { operator_instructions: OPERATOR_V1 });
@@ -2249,8 +2256,8 @@ test('operator instructions enter a claude session as its system prompt when it 
 
 test('a session already running when it becomes an operator gets the full instructions at the start of its next turn', async (t) => {
   const h = await operatorHarness(t);
-  await h.runner.handle(request('open', { request_id: 'plain-open', session_id: CLAUDE_ID, cwd: h.cwd, operator_instructions: null }));
-  assert.equal('_meta' in JSON.parse(await readFile(h.sessionFile, 'utf8')), false, 'an ordinary session gets no system prompt from AWB');
+  await h.runner.handle(request('open', { request_id: 'plain-open', session_id: CLAUDE_ID, cwd: h.cwd, operator_instructions: null, config_defaults: { __claude_artifacts: 'off' } }));
+  assert.equal('_meta' in JSON.parse(await readFile(h.sessionFile, 'utf8')), false, 'an ordinary session without artifacts gets no system prompt from AWB');
   const before = await operatorTurn(h, h.promptFile, CLAUDE_ID, 'pre-1', '평범한 일', { operator_instructions: null });
   assert.ok(!before.instruction.includes('[AWB operator 지침'), 'nothing to release either — it never was an operator');
 

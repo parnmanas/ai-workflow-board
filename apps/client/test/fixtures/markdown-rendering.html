@@ -13,9 +13,11 @@ import { DescriptionField } from '../../src/components/ticketPanel/TextFields.ts
 import { TicketArtifactView } from '../../src/components/TicketArtifact.tsx';
 import 'katex/dist/katex.min.css';
 import '../../src/components/common/markdown.css';
+import '../../src/components/model3d/model3d.css';
 const root = createRoot(document.getElementById('root'));
 const surface = new URLSearchParams(location.search).get('surface');
 const loadLocalImage = (path, signal) => api.getHostSessionLocalImage('test-host', 'codex', 'test-session', path, 'F:/repo', signal);
+const loadLocalModel = (path, options) => api.getHostSessionLocalModel('test-host', 'codex', 'test-session', path, 'F:/repo', options);
 window.renderTranscript = text => {
   let element;
   if (surface === 'chat') element = React.createElement(MessageList, {
@@ -25,7 +27,7 @@ window.renderTranscript = text => {
   else if (surface === 'artifact') element = React.createElement(TicketArtifactView, { state: { status: 'loaded', ticket: { id: 't1', title: '중력', description: text } } });
   else element = React.createElement(SessionTranscript, {
   blocks: [{ kind: 'assistant', key: 'answer', text }], decidingRequestId: null,
-  permissionsEnabled: true, onDecidePermission() {}, loadLocalImage,
+  permissionsEnabled: true, onDecidePermission() {}, loadLocalImage, loadLocalModel,
 });
   root.render(element);
 };

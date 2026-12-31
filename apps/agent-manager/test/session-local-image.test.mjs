@@ -4,6 +4,7 @@
 //      html/md(확장자 + 텍스트 확인 — NUL 바이트가 있으면 거절).
 //   3. 러너가 RPC 로 { base64, mime_type } 을 돌려주고, 실패는 코드와 함께 ok:false 로 답한다.
 //   4. 영상(`local_video`): 같은 경로 규칙, 확장자 + 매직 바이트, 조각(offset/length) 단위 읽기.
+//   5. 3D 모델(`local_model`): 영상과 같은 조각 읽기, 형식마다 내용을 확인한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, mkdir, truncate, symlink } from 'node:fs/promises';
@@ -13,14 +14,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   LOCAL_IMAGE_MAX_BYTES,
+  LOCAL_MODEL_MAX_BYTES,
   LOCAL_VIDEO_CHUNK_BYTES,
   LOCAL_VIDEO_MAX_BYTES,
   LocalImageError,
   readLocalImage,
+  readLocalModelChunk,
   readLocalVideoChunk,
   readReportMedia,
   resolveLocalImagePath,
   sniffImageMime,
+  sniffModelMime,
   sniffVideoMime,
 } from '../dist/lib/session-local-image.js';
 import { AgentSessionRunner } from '../dist/lib/agent-session-runner.js';
@@ -296,4 +300,95 @@ test('runner: local_video RPC 가 조각과 크기·mtime 을 돌려주고 실�
   assert.deepEqual([outside.ok, outside.code], [false, 'bad_range']);
   const image = await rpc('v4', { image_path: 'clip.png', cwd: dir });
   assert.deepEqual([image.ok, image.code], [false, 'not_found']);
+});
+
+// ─── 3D 모델 (`local_model`) ───────────────────────────────────────────
+
+const STEP = Buffer.from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('펜 트레이'),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n");
+const ASCII_STL = Buffer.from('solid tray\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n      vertex 1 0 0\n      vertex 0 1 0\n    endloop\n  endfacet\nendsolid tray\n');
+/** 80바이트 머리 + 삼각형 수 + 삼각형마다 50바이트. */
+const binaryStl = (triangles, header = '') => {
+  const out = Buffer.alloc(84 + triangles * 50);
+  out.write(header, 0, 'latin1');
+  out.writeUInt32LE(triangles, 80);
+  return out;
+};
+const GLB = (version = 2) => {
+  const out = Buffer.alloc(20);
+  out.write('glTF', 0, 'latin1');
+  out.writeUInt32LE(version, 4);
+  out.writeUInt32LE(20, 8);
+  return out;
+};
+const THREE_MF = Buffer.from('PK\x03\x04\x14\0\0\0\b\0', 'latin1');
+const OBJ = Buffer.from('# made by hand\no cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+
+test('sniffModelMime: 형식마다 내용을 확인한다 — 확장자만 바꾼 파일은 거절한다', () => {
+  const mime = (bytes, extension) => sniffModelMime(bytes, extension, bytes.length);
+  assert.deepEqual([mime(STEP, 'step'), mime(STEP, 'stp')], ['model/step', 'model/step']);
+  assert.equal(mime(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), STEP]), 'step'), 'model/step', 'BOM 이 붙은 파일');
+  assert.equal(mime(ASCII_STL, 'stl'), 'model/stl');
+  assert.equal(mime(binaryStl(3, 'solid made by a tool that writes this in binary files too'), 'stl'), 'model/stl');
+  assert.equal(mime(GLB(), 'glb'), 'model/gltf-binary');
+  assert.equal(mime(THREE_MF, '3mf'), 'model/3mf');
+  assert.equal(mime(OBJ, 'obj'), 'model/obj');
+
+  const secret = Buffer.from('token=abc\nsolid advice\n');
+  for (const extension of ['step', 'stp', 'stl', 'glb', '3mf', 'obj']) assert.equal(mime(secret, extension), null, extension);
+  assert.equal(mime(binaryStl(3).subarray(0, 120), 'stl'), null, '적힌 삼각형 수만큼의 바이트가 없다');
+  assert.equal(mime(GLB(1), 'glb'), null, 'glTF 1.0 은 화면이 그리지 못한다');
+  assert.equal(mime(Buffer.from('L\x01\x03\0\0\0\0\0v 1 2 3\n', 'latin1'), 'obj'), null, '같은 확장자를 쓰는 목적 파일(이진)');
+  assert.equal(mime(STEP, 'gltf'), null, '모르는 확장자');
+});
+
+test('readLocalModelChunk: 영상과 같은 조각 읽기에 모델의 확장자·내용·상한을 쓴다', async (t) => {
+  const dir = await scratch(t);
+  await mkdir(join(dir, '.awb', '3d'), { recursive: true });
+  const file = join(dir, '.awb', '3d', 'pen tray.STEP');
+  await writeFile(file, STEP);
+  const first = await readLocalModelChunk('.awb/3d/pen%20tray.STEP', dir, 0, 13);
+  assert.deepEqual([first.path, first.mimeType, first.size, first.offset, first.bytes.toString()], [file, 'model/step', STEP.length, 0, 'ISO-10303-21;']);
+  const rest = await readLocalModelChunk(file, '', 13);
+  assert.ok(Buffer.concat([first.bytes, rest.bytes]).equals(STEP));
+
+  await writeFile(join(dir, 'fake.step'), 'token=abc');
+  await writeFile(join(dir, 'empty.stl'), '');
+  await writeFile(join(dir, 'clip.mp4'), ftyp('isom'));
+  await writeFile(join(dir, 'huge.stl'), ASCII_STL);
+  await truncate(join(dir, 'huge.stl'), LOCAL_MODEL_MAX_BYTES + 1);
+  const codeOf = (p, offset = 0) => readLocalModelChunk(join(dir, p), '', offset, 1024).then(() => 'ok', (e) => (e instanceof LocalImageError ? e.code : `throw:${e.message}`));
+  assert.equal(await codeOf('fake.step'), 'not_model');
+  assert.equal(await codeOf('empty.stl'), 'not_model');
+  assert.equal(await codeOf('clip.mp4'), 'not_model', '영상은 이 통로로 읽지 않는다');
+  assert.equal(await codeOf('huge.stl'), 'too_large');
+  assert.equal(await codeOf('missing.step'), 'not_found');
+  assert.equal(await codeOf('.awb/3d/pen tray.STEP', STEP.length), 'bad_range');
+  await assert.rejects(readLocalVideoChunk(file, ''), { code: 'not_video' }, '모델은 영상 통로로 읽지 않는다');
+});
+
+test('runner: local_model RPC 는 조각을, 실패는 코드로 답한다', async (t) => {
+  const dir = await scratch(t);
+  await writeFile(join(dir, 'part.stl'), binaryStl(2));
+  await writeFile(join(dir, 'notes.txt'), 'token=abc');
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const runner = new AgentSessionRunner(
+    { url: 'http://127.0.0.1:0', apiKey: 'k' },
+    { getManagerId: () => 'm', store: new AgentSessionStore(join(dir, 'home')), sessionHomesDir: join(dir, 'session-homes'), idleMinutes: 0 },
+  );
+  t.after(() => runner.shutdown?.());
+  const rpc = async (requestId, extra) => {
+    await runner.handle({ manager_id: 'm', cli: 'codex', op: 'local_model', request_id: requestId, session_id: 'sess-1', driver_user_id: 'u', issued_at: new Date().toISOString(), cwd: dir, ...extra });
+    return calls.find((c) => c.url.endsWith(`/api/agent/sessions/rpc/${requestId}`))?.body;
+  };
+  const part = await rpc('m1', { image_path: './part.stl', offset: 84, length: 50 });
+  assert.deepEqual([part.ok, part.result.mime_type, part.result.size, part.result.offset], [true, 'model/stl', 184, 84]);
+  assert.equal(Buffer.from(part.result.base64, 'base64').length, 50);
+  const text = await rpc('m2', { image_path: './notes.txt' });
+  assert.deepEqual([text.ok, text.code], [false, 'not_model']);
 });

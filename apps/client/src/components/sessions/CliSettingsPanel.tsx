@@ -8,6 +8,7 @@ import type { AgentSessionCliSettings } from '../../types';
 import { Button } from '../common';
 import RuntimeConnectionFields from '../runtime/RuntimeConnectionFields';
 import RuntimeOptionControl from '../runtime/RuntimeOptionControl';
+import { defaultOptionLabel, launchOptionText } from '../runtime/launchOptionText';
 import { runtimeLabel } from './sessionTranscript.logic';
 import { describeHostCatalog, useHostModels, withHostModelOption } from '../../cli/hostModels';
 
@@ -75,7 +76,7 @@ export default function CliSettingsPanel({ accountId, managerId, cli, hostName, 
   const catalogNote = describeHostCatalog(hostModels.catalog);
   // Launch choices and model defaults use the same catalog as the new-session form.
   const defaultOptions = [
-    ...(settings?.launch_options ?? []),
+    ...(settings?.launch_options ?? []).map(launchOptionText),
     ...withHostModelOption(settings?.known_config_options ?? [], hostModels.models, hostModels.labels)
       .filter((o) => o.type === 'select' && (o.category === 'model' || (o.category === 'mode' && o.options.length > 0
         && !settings?.launch_options?.some((launch) => launch.config_id === '__permission_mode')))),
@@ -172,7 +173,7 @@ export default function CliSettingsPanel({ accountId, managerId, cli, hostName, 
                     aria-label={translate('Default {0}', { 0: option.name })}
                     data-default-config-id={option.config_id} style={{ ...selectStyle, minWidth: 0 }}
                     value={defaults[option.config_id] || ''} disabled={saving}
-                    defaultLabel={option.config_id === '__git_workflow' ? translate('Main / master (default)') : translate('{0} default', { 0: runtimeLabel(cli) })}
+                    defaultLabel={defaultOptionLabel(option, cli)}
                     onChange={(value) => setDefaults((prev) => ({ ...prev, [option.config_id]: String(value) }))} />
                   <span style={{ fontSize: 11, maxWidth: 340 }}>
                     {option.options.find((choice) => choice.value === (defaults[option.config_id] || option.current_value))?.description || option.description}

@@ -77,6 +77,7 @@ test('auto runs against fake Runtime Hosts: turns, skips and options', async (t)
     const { run, prompt } = await lab.sent(older, host);
     assert.equal(run.kind, 'both', 'both options on: one run that does both');
     assert.deepEqual([host.opens.length, host.opens[0].cwd, host.opens[0].config_defaults.__permission_mode, host.opens[0].config_defaults.__git_workflow], [1, '/older', 'bypassPermissions', 'main']);
+    assert.equal(host.opens[0].config_defaults.__claude_artifacts, 'off', 'nobody watches it: no claude.ai pages');
     assert.equal(host.opens[0].driver_user_id, account.user.id);
     assert.match(prompt.text, /^\[AWB 자동 실행\]/);
     assert.ok(prompt.text.includes(run.id));

@@ -1,7 +1,7 @@
 import { SessionCleanup, type CleanupRequest } from './session-cleanup.js';
 import { sessionDatabases } from './session-cleanup-db.js';
 import { resolveClaudeSessionId } from './cli-adapters/claude.js';
-import { SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY, validateSessionLaunchOptions } from './session-launch-options.js';
+import { SESSION_LAUNCH_KEYS, SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY, validateSessionLaunchOptions } from './session-launch-options.js';
 import { SessionWorkspaces, sessionWorkflowInstruction, type SessionWorkspace } from './session-workspace.js';
 import { DIRECT_WORK_POLICY, isDirectWorkPolicyTitle } from './ticket-creation-policy.js';
 import {
@@ -45,7 +45,7 @@ import type { InterruptedAgentSession } from './restart-resume.js';
 import { log } from './logging.js';
 import { terminateDetachedProcessTree } from './process-tree.js';
 import { checkSessionProgress, type ProgressCheckResult } from './session-progress.js';
-import { LOCAL_IMAGE_MAX_BYTES, PROMPT_IMAGES_TOTAL_BYTES, STORED_IMAGE_CHUNK_BYTES, LocalImageError, readLocalImage, readLocalVideoChunk, readReportMedia } from './session-local-image.js';
+import { LOCAL_IMAGE_MAX_BYTES, PROMPT_IMAGES_TOTAL_BYTES, STORED_IMAGE_CHUNK_BYTES, LocalImageError, readLocalImage, readLocalModelChunk, readLocalVideoChunk, readReportMedia } from './session-local-image.js';
 import { FsBrowser, type FsBrowserSection } from './fs-browser.js';
 import { workspaceFiles, type WorkspaceFileRequest } from './session-workspace-files.js';
 import {
@@ -92,7 +92,7 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check' | 'session_cleanup';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'local_model' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check' | 'session_cleanup';
   session_cleanup?: CleanupRequest;
   web_preview?: LocalWebRequest;
   /** project_check — the host's registered project folders, and whether to ask remotes for their branch tips (project-check.ts). */
@@ -118,16 +118,16 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** history — bounded pages, newest first; absent keeps the legacy response. */
   history_before?: string;
   history_page_bytes?: number;
-  /** local_image · local_video — 에이전트가 답에 적은 미리보기 파일 경로(`![alt](path)` 이미지·html·md·영상). 상대 경로는 세션 cwd 기준. */
+  /** local_image · local_video · local_model — 에이전트가 답에 적은 미리보기 파일 경로(`![alt](path)` 이미지·html·md·영상·3D 모델). 상대 경로는 세션 cwd 기준. */
   image_path?: string;
   report_path?: string;
-  /** image · local_video — 읽을 조각의 시작 바이트와 최대 길이(매니저가 조각 상한으로 다시 자른다). */
+  /** image · local_video · local_model — 읽을 조각의 시작 바이트와 최대 길이(매니저가 조각 상한으로 다시 자른다). */
   offset?: number;
   length?: number;
   /** set_config_option */
   config_id?: string;
   config_value?: string | boolean;
-  /** open/prompt — 세션이 열린 직후 다시 걸 설정(`{ [configId]: value }`, `__mode` 는 레거시 set_mode, `__permission_mode` / `__git_workflow` 는 실행 옵션). */
+  /** open/prompt — 세션이 열린 직후 다시 걸 설정(`{ [configId]: value }`, `__mode` 는 레거시 set_mode, `__permission_mode` / `__git_workflow` / `__claude_artifacts` 는 실행 옵션). */
   config_defaults?: Record<string, string | boolean>;
   /** CLI 설정에서 고른 Claude backend profile — 그 엔드포인트·모델로 세션을 띄운다. */
   runtime_profile?: RuntimeProfileSpec | null;
@@ -988,12 +988,14 @@ export class AgentSessionRunner {
           }
           return;
         }
-        case 'local_video': {
-          // 답에 적은 영상 파일의 한 조각 — 경로 규칙은 local_image 와 같다. 영상은 한 편이 RPC 응답 하나의
+        case 'local_video':
+        case 'local_model': {
+          // 답에 적은 영상 · 3D 모델 파일의 한 조각 — 경로 규칙은 local_image 와 같다. 파일 하나가 RPC 응답 하나의
           // 상한을 넘기 쉬우므로 화면이 offset 을 옮겨 가며 조각을 모은다(크기·mtime 으로 섞임을 막는다).
           const live = sessionId ? this.#live.get(this.#key(cli, sessionId)) : undefined;
+          const read = op === 'local_model' ? readLocalModelChunk : readLocalVideoChunk;
           try {
-            const chunk = await readLocalVideoChunk(
+            const chunk = await read(
               String(request.image_path || ''),
               live?.cwd || request.cwd || '',
               Number(request.offset ?? 0),
@@ -1286,9 +1288,12 @@ export class AgentSessionRunner {
       // operator 세션이면 지침을 시스템 지침으로 넣는다(그 CLI 에 통로가 있을 때). 통로가 없으면 받은 판을 비워 두어
       // 첫 턴 앞에 전문이 붙게 한다(#operatorInstructionsBlock).
       const operatorInstructions = parseOperatorInstructions(request.operator_instructions) ?? null;
-      const systemMeta = operatorInstructions ? cliSessions(cli)?.systemInstructions?.sessionMeta(operatorInstructions.text) : undefined;
+      const systemChannel = cliSessions(cli)?.systemInstructions;
+      const systemText = [systemChannel?.own?.(env), operatorInstructions?.text].filter(Boolean).join('\n\n');
+      const systemMeta = systemText ? systemChannel?.sessionMeta(systemText) : undefined;
+      const operatorInSystem = !!operatorInstructions && !!systemMeta;
       if (operatorInstructions) {
-        log(`${tag} operator instructions v${operatorInstructions.version}: ${systemMeta ? 'system prompt' : 'first turn (no system channel for this CLI)'}`);
+        log(`${tag} operator instructions v${operatorInstructions.version}: ${operatorInSystem ? 'system prompt' : 'first turn (no system channel for this CLI)'}`);
       }
 
       live = {
@@ -1329,8 +1334,8 @@ export class AgentSessionRunner {
         seq: 0,
         stateSeq: 0,
         nonce: randomUUID().slice(0, 8),
-        operatorInstructionsVersion: systemMeta && operatorInstructions ? operatorInstructions.version : null,
-        operatorInstructionsApplied: !!systemMeta,
+        operatorInstructionsVersion: operatorInSystem ? operatorInstructions.version : null,
+        operatorInstructionsApplied: operatorInSystem,
         credentialId: request.credential_id || '',
         authSource: auth.source,
         authStatus: null,
@@ -1604,7 +1609,7 @@ export class AgentSessionRunner {
   async #applyConfigDefaults(live: LiveSession, defaults: Record<string, string | boolean> | undefined): Promise<void> {
     if (!defaults) return;
     for (const [key, value] of Object.entries(defaults)) {
-      if (key === SESSION_PERMISSION_KEY || key === SESSION_WORKFLOW_KEY) continue;
+      if (SESSION_LAUNCH_KEYS.includes(key)) continue;
       try {
         if (key === MODE_DEFAULT_KEY) {
           if (typeof value !== 'string' || !value || live.currentMode === value) continue;

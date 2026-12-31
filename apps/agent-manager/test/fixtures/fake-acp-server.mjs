@@ -116,6 +116,7 @@ if (process.env.FAKE_ACP_CAPTURE_FILE) {
     // 세션이 띄울 claude 실행 파일(clis/claude/session-executable.ts) — 명령이 정한 env 가 어댑터까지 닿는지.
     CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE ?? null,
     CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+    CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT ?? null,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
     CODEX_HOME: process.env.CODEX_HOME ?? null,
     CODEX_CONFIG: process.env.CODEX_CONFIG ?? null,

@@ -304,11 +304,12 @@ Git workflow는 기존 작업 디렉터리를 복원하는 계약상 재시작�
 ACP `agent-full-access`, Claude의 `--dangerously-skip-permissions`는 `bypassPermissions`로
 첫 prompt 전에 적용한다. 지원되지 않거나 적용되지 않은 권한 모드는 세션 열기를 실패시킨다.
 다른 CLI는 지원을 선언한 실행 옵션과 공통 Git workflow를 보여준다. 임의 shell 인자를 받지 않는다.
+매니저가 보낸 옵션 이름과 설명은 영어 원문이다. 클라이언트가 아는 문구는 사용자의 언어로 바꾸어 보인다(`launchOptionText.ts`).
 
 `POST …/sessions`의 `config_overrides`는 새 세션 전용 부분 덮어쓰기다. `null`은 저장된
 기본값을 이번 세션에서 해제한다. 합쳐진 값은 `AgentSessionExecution.config_defaults`에
-고정하여 재개/재시작에도 유지한다. 예약 키 `__permission_mode`와 `__git_workflow`는
-server·manager 공동 contract다. 기존 헤더에서 명시적으로 권한 모드를 바꾸면 이전 실행 옵션보다 우선한다.
+고정하여 재개/재시작에도 유지한다. 예약 키 `__permission_mode`, `__git_workflow`, `__claude_artifacts`는
+server·manager 공동 contract다(양쪽 `session-launch-options.ts`의 `SESSION_LAUNCH_KEYS`). 기존 헤더에서 명시적으로 권한 모드를 바꾸면 이전 실행 옵션보다 우선한다.
 
 Git workflow의 기본은 **Main / master**다. 새 세션은 선택한 저장소의 로컬 main/master로
 이동하고 해당 폴더에서 작업한다. 다른 브랜치에 미커밋·미추적 파일이 있으면 전환을 거부한다.
@@ -323,6 +324,30 @@ base와 작업 브랜치의 tree가 같은 경우에도 확인된다. 미완료 
 정리하지 않아 재개할 수 있다. 정리된 세션의 기록은 남지만 새 작업은 main 폴더에서 새 세션으로 연다.
 기존 네이티브 세션·다른 작업 폴더는 이 기능이 자동 전환하거나 삭제하지 않는다.
 이 계약은 `/sessions` 전용이며 티켓의 dispatch worktree 계약은 별도다.
+
+### Claude artifact 와 3D Builds
+
+Claude Code는 claude.ai에 artifact를 게시할 수 있다. **3D Builds**는 그 종류 가운데 하나로, 말로 부탁한 물건을 CAD로
+설계해 부품과 치수가 있는 3D 모델로 만든다(베타, claude.ai 유료 요금제). 편집과 시험, 제작 안내(Editor · Try it · Build it)는
+claude.ai 페이지에 있다. AWB 세션에서는 다음과 같이 쓴다.
+
+1. **켜는 일은 매니저가 한다.** 터미널의 Claude Code와 달리 Agent SDK로 띄운 세션은 artifact를 끈 채 시작한다. 매니저가
+   세션 프로세스에 `CLAUDE_CODE_ARTIFACT=1`을 준다(`clis/claude/artifacts.ts`). 실행 옵션 `Claude artifacts`
+   (`__claude_artifacts`, 기본 `on`)를 새 세션, CLI 설정, 세션 메뉴에서 `off`로 바꾸면 `CLAUDE_CODE_DISABLE_ARTIFACT=1`을 준다.
+   아무것도 고르지 않았으면 그 장비에서 매니저를 띄운 환경 변수가 이긴다.
+2. **claude.ai 로그인으로 도는 세션만 된다.** 게시물은 계정에 속한다. API 키, backend profile, Bedrock 같은 다른 로그인에서는
+   옵션과 관계없이 끈다. 게시물은 세션이 쓴 로그인의 계정에만 보인다. 공유는 사용자가 claude.ai에서 직접 한다.
+3. **페이지 대신 모델을 답에 보인다.** claude.ai 페이지는 다른 사이트의 틀 안에 뜨지 않는다(`frame-ancestors 'self'`).
+   그래서 세션 지침(`CLAUDE_ARTIFACTS_INSTRUCTION`)이 3D Build를 만들거나 고칠 때마다 전체 조립을 STEP으로 작업 폴더의
+   `.awb/3d/`에 내보내고, 답에 그 경로와 artifact 링크를 함께 적게 한다. 화면은 [답에 적은 3D 모델](#답에-적은-3d-모델-local_model-rpc)로
+   그린다. 고친 판은 새 이름으로 내보내므로 지난 답의 모델이 바뀌지 않는다.
+4. **게시는 부탁받았을 때만 한다.** artifact를 켜면 "끝낸 일은 묻지 말고 게시하라"는 CLI 자신의 지침이 들어온다. AWB에서는 답이
+   곧 결과물이므로 위 지침이 이를 artifact나 공유할 페이지를 부탁했을 때와 물건을 3D로 설계할 때로 좁힌다. 지침은
+   `systemInstructions.own`으로 시스템 프롬프트에 붙어 컴팩션과 재시작 뒤에도 남고, 오퍼레이터 지침은 그 뒤에 온다.
+5. 사용자는 다른 장비에서 보므로 게시할 때 호스트에 브라우저를 띄우지 않는다(`CLAUDE_CODE_ARTIFACT_AUTO_OPEN=0`). claude.ai에
+   달린 댓글이 세션을 스스로 움직이지도 않는다(`CLAUDE_CODE_ARTIFACT_COMMENTS_AUTOREACT=0`).
+6. 켜 두면 도구 설명으로 세션마다 약 8,000토큰이 는다. 볼 사람이 없는 [자동 실행](auto-runs.md)은 `off`로 연다. 이 옵션을 모르는
+   예전 매니저에는 보내지 않는다(`offersLaunchOption`).
 
 새 세션의 모델 선택기와 생성 후 헤더는 같은 `SessionModelSelect`를 사용한다.
 모델 id·표시 이름·순서·기본 선택지까지 동일하며, 라이브 ACP 보고를 브라우저의
@@ -373,11 +398,11 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
   사용자 — history 로 읽은 것도 포함, open/prompt 같은 쓰기뿐 아니라)에게 SSE 로 흘린다. 다른 매니저 키는 남의 RPC 를 풀거나 이벤트를 중계할 수 없다.
   **서버 재시작 직후**: 매니저는 하트비트(HTTP)와 SSE 를 따로 다시 붙이므로, 호스트가 "연결됨" 인데 스트림은 아직
   없을 수 있다. 그때 보낸 요청은 SSE 로 가므로 사라진다. 그래서 스트림이 없을 때 보낸 **읽기** RPC(list/history/info/image/
-  local_image/local_video — `open` 은 중복 실행 위험으로 제외)는 그 매니저 스트림이 붙으면(`AgentConnectivityRegistry.onBecameReachable`)
+  local_image/local_video/local_model — `open` 은 중복 실행 위험으로 제외)는 그 매니저 스트림이 붙으면(`AgentConnectivityRegistry.onBecameReachable`)
   같은 request_id 로 다시 보내고 타임아웃도 새로 잰다. 사이드바도 목록 실패를 "세션 없음" 으로 저장하지 않고 마지막
   목록을 유지한 채 다시 묻는다(`Sidebar.tsx` `loadHostSessions`).
   **RPC 실패의 기본 HTTP 상태는 502/504 가 아니다**: 매니저가 실패를 답하면 기본 422, 시간 초과는 503(사유는 `message`).
-  `not_found`(404), 잘못된 경로(400), 이미지·영상 형식(415)·크기(413)·영상 조각 범위(416) 오류는 기존 상태를 유지한다.
+  `not_found`(404), 잘못된 경로(400), 이미지·영상·3D 모델 형식(415)·크기(413)·조각 범위(416) 오류는 기존 상태를 유지한다.
   앞단 Cloudflare 가 origin 의 502/504 를 자기 HTML 오류 페이지로 바꿔, 매니저가 정확히 말한 사유("The repository is
   on … with local changes")가 화면에 "Request failed" 로만 보였다(2026-10-20). 터미널 RPC 도 같다 —
   `common/host-rpc-status.ts`. 화면은 그래도 가려진 응답을 받으면 본문 대신 상태 코드를 말한다(`api.ts` `apiErrorMessage`).
@@ -919,7 +944,7 @@ Codex의 `view_image`는 ACP에서 경로만 담긴 완료 카드로 끝날 수 
 3. 화면은 `GET /api/agent-sessions/hosts/:managerId/:cli/sessions/:sessionId/image/:ref` 로
    바이트를 받는다. 서버는 `image` RPC에 `offset`을 담아 최대 8MiB씩 읽고 하나의 응답으로 스트리밍한다.
    매니저의 `{base64, offset, size}`에서 위치와 총 크기를 검사한다. 구버전의 `{base64}`는 한 조각으로 처리한다.
-   `image`·`local_image`·`local_video`·`report_media`를 포함한 모든 세션 RPC payload 에 검증된 Host 소유 `account_id` 를
+   `image`·`local_image`·`local_video`·`local_model`·`report_media`를 포함한 모든 세션 RPC payload 에 검증된 Host 소유 `account_id` 를
    반드시 싣는다. SSE envelope 에만 소유권이 있으면 매니저는 빈 payload 소유권을 거절한다.
    재연결 재전송도 같은 계정을 유지한다(`test/agent-session-media-ownership.test.mjs`).
 4. 클라이언트는 그 응답을 **Blob URL** 로 바꿔 `<img>` 에 쓴다. `<img src>` 는 Authorization
@@ -1071,6 +1096,30 @@ AWB의 CSP는 인라인 스크립트를 차단하며 페이지에 직접 붙인 
 5. 실패는 그 자리에 경로와 사유로 보인다 — `not_video` 415 · `too_large` 413 · `bad_range` 416 ·
    요청한 자리에서 시작하지 않거나 파일 크기를 넘는 조각은 422 `video_chunk_invalid`. 이 op 을 모르는 구버전
    매니저는 501 `manager_outdated`. 서버는 영상 계열이 아닌 mime 을 `application/octet-stream` 으로 낮춘다.
+
+### 답에 적은 3D 모델 (`local_model` RPC)
+
+에이전트가 답에 장비의 3D 파일을 적으면(`![연필꽂이](.awb/3d/pen-tray.step)`, `[부품](E:/cad/part.stl)`) 그 자리에 돌려 볼 수
+있는 모델이 보인다. CLI를 가리지 않으며 [Claude 3D Builds](#claude-artifact-와-3d-builds)도 이 길로 보인다.
+형식은 **STEP(.step · .stp) · STL · 3MF · GLB · OBJ**다. 다른 파일을 함께 읽어야 하는 `.gltf`와 원격 주소는 링크로 둔다.
+
+1. **글을 읽는 데 방해되지 않는다**(`SessionModel` · `model3d/ModelView`). 끌거나 옆으로 쓸면 모델이 돌고, 위아래로 쓸기와 휠은
+   평소처럼 대화를 넘긴다. 두 손가락이나 Ctrl+휠로 확대한다. 캡션에 가로 × 깊이 × 높이와 부품 수, 다운로드가 있다. STEP은
+   mm로 읽고 3MF는 파일이 적은 단위를 쓴다. 단위를 적지 않은 STL · OBJ는 숫자만 보인다.
+2. **누르면 크게 열린다**(`MediaLightbox` · `ModelStage`). 대화의 그림 · 영상과 같은 순서로 ← →로 넘긴다. 부품을 하나씩 끄고,
+   분해하고(`waysOut.logic.ts`: 가장 큰 부품은 남고 나머지는 겹치지 않는 가장 짧은 길로, 볼트는 길이 방향으로 빠진다), 세 방향으로 잘라
+   속을 본다.
+3. **파일은 영상처럼 조각으로 온다.** `GET …/sessions/:sessionId/local-model?path=&cwd=`와 `local_model` RPC의 모양,
+   경로 규칙, 조각 크기, ETag 확인은 `local-video`와 같다. 매니저(`readLocalModelChunk`)는 확장자와 첫머리 내용을 함께 보고
+   하나에 100MB까지 읽는다. 8MB까지는 화면 가까이 오면 저절로 읽고, 더 크면 크기를 적은 단추를 누를 때 읽는다. 형식이 다르면
+   415 `not_model`, 이 op을 모르는 매니저는 501 `manager_outdated`이며 화면은 사유와 경로, 다시 시도를 보인다.
+4. **그리기는 `three`가 한다.** 첫 모델이 화면에 올 때 내려받는다(`modelStore.ts`). 브라우저가 WebGL을 몇 개만 허용하므로 그리는
+   곳은 페이지에 하나(`stage.ts`)이고, 그린 그림을 각 자리의 캔버스에 옮긴다. 움직일 때만 다시 그린다. 최근 모델 넷(삼각형
+   300만 개)까지 기억하고, 나머지는 그림을 남긴 채 다시 만질 때 파일을 읽는다. 파일 안에서 가리키는 외부 주소는 읽지 않는다.
+5. **STEP은 `occt-import-js`(LGPL-2.1)가 워커에서 삼각형으로 바꾼다.** 원본은 함수를 글자로 만들어 실행하므로 CSP(`'unsafe-eval'`
+   없음)에 막힌다. `scripts/copy-occt-assets.mjs`가 그 두 곳을 보통 함수로 바꾸어(`occt-without-eval.mjs`) 라이선스와 함께
+   `public/occt/`에 둔다. 버전은 `package.json`에 고정했다. 올린 버전에서 그 자리를 찾지 못하면 빌드가 멈춘다. 개발 서버에는 CSP가
+   없으므로 `session-model.e2e.mjs`가 운영 빌드와 운영 CSP로 확인한다.
 
 ### 스트리밍 응답 조각의 병합
 
@@ -1234,6 +1283,9 @@ cache_write` 로 계산한다.
 - 클라이언트: `apps/client/test/agent-session-transcript.test.mjs`(접기 규칙·slash 매칭·schema 정규화), `sessions-navigation.test.mjs`,
   `new-session-modal-host-refresh.test.mjs`(호스트 목록 갱신이 열린 모달을 되돌리지 않는다),
   `session-interactive-ui.test.mjs`(컴포저 자동완성, 질문 폼 렌더·제출).
+- 3D 모델: 매니저 `claude-artifacts.test.mjs`(실행 옵션·환경 변수·지침)와 `session-local-image.test.mjs`(형식 판정·조각),
+  서버 `agent-session-media-ownership.test.mjs`, 클라이언트 `model3d.test.mjs`(형식별 읽기·시점·분해·모서리 선·STEP 리더),
+  `session-model.test.mjs`(자리·대기·실패·큰 화면), `session-model.e2e.mjs`(운영 CSP·휴대폰 터치·세션 화면·WebGL 없는 브라우저).
 
 ## 세션 프로세스 재시작 (`restart`)
 

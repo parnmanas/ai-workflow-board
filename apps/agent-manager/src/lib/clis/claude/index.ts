@@ -12,6 +12,7 @@ import { TIER_FLAG_PERMISSION_CAPABILITIES } from '../../permission-policy.js';
 import { requestCapabilities } from '../../runtime/domain/capabilities.js';
 import type { RuntimeCapabilities } from '../../runtime/runtime-types.js';
 import { defineCliModule } from '../cli-module.js';
+import { adjustClaudeArtifactsEnv, claudeArtifactsEnabled, claudeArtifactsOption, CLAUDE_ARTIFACTS_INSTRUCTION } from './artifacts.js';
 import { claudeMemory } from './memory.js';
 import { claudeLogin } from './login.js';
 import { claudeSessionStore } from './sessions.js';
@@ -105,11 +106,13 @@ export const claudeModule = defineCliModule({
         { value: 'plan', name: 'Plan only', description: 'Explore and plan without making changes.' },
         { value: 'bypassPermissions', name: '--dangerously-skip-permissions', description: 'Skip tool permission prompts. The CLI can reject this mode when host policy or root execution forbids it.' },
       ],
-    }],
+    }, claudeArtifactsOption],
+    adjustEnv: adjustClaudeArtifactsEnv,
     // claude-agent-acp 는 new · load 모두에서 `_meta.systemPrompt` 를 받는다 — 객체는 claude_code preset 에 덧붙는
     // 옵션이다(`{ append }`). 그래서 컴팩션 뒤에도, 프로세스를 다시 띄워도 지침이 남는다.
     systemInstructions: {
       sessionMeta: (text) => ({ systemPrompt: { append: text } }),
+      own: (env) => (claudeArtifactsEnabled(env) ? CLAUDE_ARTIFACTS_INSTRUCTION : ''),
     },
     async detect(_env, findOnPath) {
       return !!(await findOnPath('claude-agent-acp')) || !!(await findOnPath('claude'));

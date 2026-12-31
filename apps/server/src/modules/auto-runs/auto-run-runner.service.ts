@@ -11,6 +11,7 @@ import { RuntimeHost } from '../../entities/RuntimeHost';
 import { autoRunKind, type AutoRunKind } from '../../common/auto-run-options';
 import { cliDescriptor } from '../../common/cli-catalog';
 import { normalizeProjectCompletion } from '../../common/project-completion';
+import { CLAUDE_ARTIFACTS_KEY } from '../../common/session-launch-options';
 import { AUTO_RUN_TURN_PREFIX, agentSessionAcceptsPrompt } from '../../common/types/agent-sessions';
 import { flushSqljs } from '../../db';
 import { activityEvents } from '../../services/activity.service';
@@ -373,7 +374,11 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
         cwd: run.cwd,
         title: autoRunTitle(run.kind, run.project_name, await this.language()),
         ...(agent.credential_id ? { credential_id: agent.credential_id } : {}),
-        config_overrides: { __permission_mode: mode, __git_workflow: sessionWorkflow(project) },
+        config_overrides: {
+          __permission_mode: mode, __git_workflow: sessionWorkflow(project),
+          // 볼 사람이 없는 실행은 claude.ai 에 게시할 일도 없다 — 도구 설명만큼의 토큰을 아낀다.
+          ...(this.sessions.offersLaunchOption(run.manager_id, run.cli, CLAUDE_ARTIFACTS_KEY, 'off') ? { [CLAUDE_ARTIFACTS_KEY]: 'off' } : {}),
+        },
       });
       run.session_id = live.session_id;
       await this.sessions.leaveOutOfSessionChecks(run.account_id, run.manager_id, run.cli, live.session_id);

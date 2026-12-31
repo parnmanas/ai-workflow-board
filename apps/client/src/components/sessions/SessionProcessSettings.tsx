@@ -4,6 +4,7 @@ import type { AgentSessionProcessSettings, AgentSessionRestartSettings } from '.
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import { Button, Select } from '../common';
+import { defaultOptionLabel, launchOptionText } from '../runtime/launchOptionText';
 import RuntimeConnectionFields from '../runtime/RuntimeConnectionFields';
 
 /** Mounted only inside the open menu; reading settings never starts a host RPC. */
@@ -38,10 +39,10 @@ export default function SessionProcessSettings({ managerId, cli, sessionId, disa
       credentialId={settings.credential_id ?? ''} backendId={settings.backend?.id ?? ''} allowBackendOptOut={false}
       onCredentialChange={(id) => { if (id !== (settings.credential_id ?? '')) apply({ credential_id: id || null }); }}
       onBackendChange={(id) => { if (id !== (settings.backend?.id ?? '')) apply({ backend_profile_id: id || null }); }} />
-    {(settings.launch_options ?? []).map((option) => <Select key={option.config_id} label={option.name} aria-label={option.name}
+    {(settings.launch_options ?? []).map(launchOptionText).map((option) => <Select key={option.config_id} label={option.name} aria-label={option.name}
       title={option.description} data-session-launch-option={option.config_id} disabled={disabled}
       value={String(settings.default_config[option.config_id] ?? '')}
-      options={[{ value: '', label: translate('CLI default') }, ...option.options.map((value) => ({ value: value.value, label: value.name }))]}
+      options={[{ value: '', label: option.options.some((choice) => choice.value === option.current_value) ? defaultOptionLabel(option, cli) : translate('CLI default') }, ...option.options.map((value) => ({ value: value.value, label: value.name }))]}
       onChange={(event) => {
         const value = event.target.value;
         if (value !== String(settings.default_config[option.config_id] ?? '')) apply({ config_overrides: { [option.config_id]: value || null } });

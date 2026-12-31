@@ -259,8 +259,9 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   invalid_path: 400,
   not_image: 415,
   too_large: 413,
-  // local_video — 영상 파일이 아니거나(415), 조각 시작이 파일 밖이다(416).
+  // local_video · local_model — 그 종류의 파일이 아니거나(415), 조각 시작이 파일 밖이다(416).
   not_video: 415,
+  not_model: 415,
   bad_range: 416,
   preview_port_denied: 403,
   preview_invalid: 400,
@@ -270,8 +271,8 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   file_too_large: 413,
   path_denied: 403,
 };
-// local_video 는 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, report_media: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000, session_cleanup: 150_000 } as const;
+// local_video · local_model 은 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, local_model: 60_000, report_media: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000, session_cleanup: 150_000 } as const;
 /** 새 세션 선택지가 아직 하나도 없을 때 CLI 설정 조회가 첫 probe 를 기다리는 상한. */
 const FIRST_CATALOG_WAIT_MS = 20_000;
 
@@ -299,7 +300,13 @@ function catalogAdapter(heartbeat: CatalogProbeRequest['adapter'], reply: unknow
  * 매니저 스트림이 없는 동안 보낸 요청 중 **다시 보내도 안전한 것**(읽기 전용). `open` 은 빠진다 —
  * 첫 요청이 실제로는 닿았을 수 있어 두 번 열면 세션 프로세스가 둘이 된다.
  */
-const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'session_options', 'image', 'local_image', 'local_video', 'report_media', 'workspace_list']);
+const REDELIVERABLE_OPS: ReadonlySet<string> = new Set(['list', 'history', 'info', 'usage_limits', 'session_options', 'image', 'local_image', 'local_video', 'local_model', 'report_media', 'workspace_list']);
+/** 답에 경로로 적은 파일 가운데 조각으로 읽는 것. `mime` 에 든 것만 그 이름으로 내보낸다. */
+const LOCAL_FILE_KINDS = {
+  video: { op: 'local_video', mime: /^video\/(mp4|webm|ogg)$/, outdated: 'Update the agent manager on this Runtime Host to play local videos.' },
+  model: { op: 'local_model', mime: /^model\/(step|stl|3mf|gltf-binary|obj)$/, outdated: 'Update the agent manager on this Runtime Host to show 3D models.' },
+} as const;
+export type LocalFileKind = keyof typeof LOCAL_FILE_KINDS;
 const WORKSPACE_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
 function workspaceName(value: unknown): value is string {
@@ -953,9 +960,14 @@ export class AgentSessionsService implements OnModuleDestroy {
     return this.managerRecords().find((r) => r.agent_id === managerId)?.session_launch_options?.[cli] ?? [];
   }
 
+  /** 이 호스트가 그 실행 옵션의 그 값을 받나 — 옵션을 모르는 예전 매니저면 false. */
+  offersLaunchOption(managerId: string, cli: string, key: string, value: string): boolean {
+    return this.launchOptions(managerId, cli).some((o) => o.config_id === key && o.options.some((v) => v.value === value));
+  }
+
   /** 이 호스트가 새 세션을 그 권한 모드로 열 수 있나 — 모드를 고를 수 없는 예전 매니저면 false. */
   offersPermissionMode(managerId: string, cli: string, mode: string): boolean {
-    return this.launchOptions(managerId, cli).some((o) => o.config_id === '__permission_mode' && o.options.some((v) => v.value === mode));
+    return this.offersLaunchOption(managerId, cli, '__permission_mode', mode);
   }
 
   private executionRevision(execution: { credential_id: string | null; credential_override: boolean; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null }): string {
@@ -1782,53 +1794,56 @@ export class AgentSessionsService implements OnModuleDestroy {
   }
 
   /**
-   * 에이전트가 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`)의 한 조각 — 매니저가 그 장비에서
-   * `offset` 부터 읽어 준다(최대 8MiB, 영상 한 편 200MB 까지).
+   * 에이전트가 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`)이나 3D 모델(`![펜 트레이](./pen-tray.step)`)의
+   * 한 조각 — 매니저가 그 장비에서 `offset` 부터 읽어 준다(최대 8MiB, 하나에 영상 200MB · 모델 100MB 까지).
    *
-   * 영상 한 편은 RPC 응답 하나의 상한을 쉽게 넘기므로 화면이 조각을 모아 재생한다. 서버는 저장하지 않고
-   * 흘려보낸다. 조각마다 파일 크기·mtime 이 함께 와서 화면이 다시 렌더된 파일과 섞지 않는다.
+   * 파일 하나가 RPC 응답 하나의 상한을 쉽게 넘기므로 화면이 조각을 모은다. 서버는 저장하지 않고 흘려보낸다.
+   * 조각마다 파일 크기·mtime 이 함께 와서 화면이 다시 만든 파일과 섞지 않는다.
    */
-  async readLocalVideo(
+  async readLocalFile(
+    kind: LocalFileKind,
     accountId: string,
     userId: string,
     managerId: string,
     cli: string,
     sessionId: string,
-    videoPath: string,
+    filePath: string,
     cwd: string,
     offset: number,
     length?: number,
   ): Promise<{ bytes: Buffer; mimeType: string; size: number; offset: number; mtimeMs: number }> {
     this.requireHost(accountId, managerId, cli);
     this.assertSessionId(sessionId);
-    const path = String(videoPath ?? '').trim();
-    if (!path || path.length > 4096) throw new AgentSessionError(400, 'video_path_invalid');
+    const path = String(filePath ?? '').trim();
+    if (!path || path.length > 4096) throw new AgentSessionError(400, `${kind}_path_invalid`);
     if (cwd.length > CWD_MAX) throw new AgentSessionError(400, 'cwd_too_long');
     if (!Number.isSafeInteger(offset) || offset < 0) throw new AgentSessionError(416, 'bad_range');
     if (length !== undefined && (!Number.isSafeInteger(length) || length < 1)) throw new AgentSessionError(416, 'bad_range');
+    const { op, mime, outdated } = LOCAL_FILE_KINDS[kind];
     let result: { base64?: string; mime_type?: string; size?: number; offset?: number; mtime_ms?: number };
     try {
-      result = await this.rpc(managerId, cli, 'local_video', {
+      result = await this.rpc(managerId, cli, op, {
         account_id: accountId, session_id: sessionId, image_path: path, cwd, offset, ...(length === undefined ? {} : { length }),
       }, userId);
     } catch (err: any) {
-      if (err?.code === 'bad_request') {
-        throw new AgentSessionError(501, 'manager_outdated', 'Update the agent manager on this Runtime Host to play local videos.');
-      }
+      // 이 op 을 모르는 구버전 매니저는 `Unknown RPC op` 로 답한다 — 원인을 그대로 말해 준다.
+      if (err?.code === 'bad_request') throw new AgentSessionError(501, 'manager_outdated', outdated);
       throw err;
     }
     const bytes = Buffer.from(typeof result?.base64 === 'string' ? result.base64 : '', 'base64');
     const size = Number(result?.size);
     // 화면은 Content-Range 로 조각을 잇는다 — 요청한 자리에서 시작하지 않거나 파일 밖으로 넘치는 답은
-    // 이어 붙이면 영상이 깨지므로 흘려보내지 않는다.
+    // 이어 붙이면 파일이 깨지므로 흘려보내지 않는다.
     if (!bytes.length || !Number.isSafeInteger(size) || Number(result?.offset) !== offset || offset + bytes.length > size) {
-      throw new AgentSessionError(HOST_RPC_FAILED_STATUS, 'video_chunk_invalid', 'The Runtime Host returned an unusable video chunk.');
+      throw new AgentSessionError(HOST_RPC_FAILED_STATUS, `${kind}_chunk_invalid`, `The Runtime Host returned an unusable ${kind} chunk.`);
     }
-    // 영상 계열만 그대로 낸다 — 변조된 매니저가 html 같은 mime 을 실어도 AWB origin 에서 문서로 열리지 않게.
+    // 그 계열만 그대로 낸다 — 변조된 매니저가 html 같은 mime 을 실어도 AWB origin 에서 문서로 열리지 않게.
     const rawMime = typeof result?.mime_type === 'string' ? result.mime_type : '';
-    const mimeType = /^video\/(mp4|webm|ogg)$/.test(rawMime) ? rawMime : 'application/octet-stream';
     const mtime = Number(result?.mtime_ms);
-    return { bytes, mimeType, size, offset, mtimeMs: Number.isFinite(mtime) ? Math.floor(mtime) : 0 };
+    return {
+      bytes, mimeType: mime.test(rawMime) ? rawMime : 'application/octet-stream',
+      size, offset, mtimeMs: Number.isFinite(mtime) ? Math.floor(mtime) : 0,
+    };
   }
 
   async openSession(

@@ -306,6 +306,8 @@ export interface CliSessionSpec {
    */
   readonly systemInstructions?: {
     sessionMeta(text: string): Record<string, unknown>;
+    /** 이 CLI 의 모든 세션이 받는 글 — 세션을 띄우는 환경을 보고 정한다. operator 지침은 이 뒤에 붙는다. */
+    own?(env: Readonly<Record<string, string | undefined>>): string;
   };
   /** Claude backend profile 을 세션에 적용할 수 있는가. */
   readonly supportsBackendProfile?: boolean;

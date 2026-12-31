@@ -8,9 +8,9 @@ import type { AgentSessionCliSettings, AgentSessionConfigOption, AgentSessionHos
 import { Button, Input, Modal } from '../common';
 import RuntimeConnectionFields from '../runtime/RuntimeConnectionFields';
 import RuntimeOptionControl from '../runtime/RuntimeOptionControl';
+import { defaultOptionLabel, launchOptionText } from '../runtime/launchOptionText';
 import WorkingDirectoryField from '../runtime/WorkingDirectoryField';
 import { inheritedSessionValues, lastCwdStorageKey, sessionLaunchCwd, type NewSessionSource } from './sessionList.logic';
-import { runtimeLabel } from './sessionTranscript.logic';
 import { hostEffortCatalog } from '../../cli/hostEfforts';
 import { peekHostModels, useHostModels, withHostModelOption } from '../../cli/hostModels';
 
@@ -189,7 +189,7 @@ export default function NewSessionModal({ open, onClose, hosts, initialManagerId
   // Host-declared launch choices are available even before the first ACP session.
   const modalOptions = useMemo(
     () => [
-      ...(settings?.launch_options ?? []),
+      ...(settings?.launch_options ?? []).map(launchOptionText),
       ...withHostModelOption(knownOptions, hostModels.models, hostModels.labels)
         .filter((o) => o.type === 'select' && o.category === 'mode' && o.options.length > 0
           && !settings?.launch_options?.some((launch) => launch.config_id === '__permission_mode')),
@@ -313,7 +313,7 @@ export default function NewSessionModal({ open, onClose, hosts, initialManagerId
             <RuntimeOptionControl option={option} id={`new-session-config-${option.config_id}`}
               style={{ width: '100%' }} disabled={creating || settingsLoading}
               value={chosenConfig[option.config_id] ?? ''}
-              defaultLabel={option.config_id === '__git_workflow' ? translate('Main / master (default)') : translate('{0} default', { 0: runtimeLabel(cli) })}
+              defaultLabel={defaultOptionLabel(option, cli)}
               onChange={(value) => setChosenConfig((prev) => ({ ...prev, [option.config_id]: value }))} />
             <p style={{ ...labelStyle, marginTop: 6, lineHeight: 1.5 }}>
               {option.options.find((choice) => choice.value === (chosenConfig[option.config_id] || option.current_value))?.description || option.description}

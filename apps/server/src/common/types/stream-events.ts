@@ -1041,7 +1041,7 @@ export interface AgentSessionRequestPayload {
    *  않고 이 op 으로 따로 받는다 — base64 는 1.33배로 불어나 payload 상한을 넘기고,
    *  그러면 이미지가 `{truncated:true}` 로 바뀌어 조용히 사라진다. */
   image_ref?: string;
-  /** local_image · local_video — 에이전트가 답에 적은 미리보기 파일 경로. 매니저가 그 장비에서 읽는다(이미지·html·md·영상). */
+  /** local_image · local_video · local_model — 에이전트가 답에 적은 미리보기 파일 경로. 매니저가 그 장비에서 읽는다(이미지·html·md·영상·3D 모델). */
   image_path?: string;
   report_path?: string;
   /** Workspace operations use a session-relative directory. Only uploads carry file bytes. */
@@ -1055,13 +1055,13 @@ export interface AgentSessionRequestPayload {
    */
   project_check?: { folders: Array<{ path: string; project_id?: string; project?: string }>; remote?: boolean; session_days?: number };
   session_cleanup?: import('../../modules/agent-sessions/session-cleanup.service').CleanupCommand;
-  /** image · local_video 조각의 시작 바이트. local_video만 요청 길이를 받는다. */
+  /** image · local_video · local_model 조각의 시작 바이트. 요청 길이는 local_video · local_model 만 받는다. */
   offset?: number;
   length?: number;
   /** set_config_option — ACP session config option id 와 값(select 는 value id, boolean 은 true/false). */
   config_id?: string;
   config_value?: string | boolean;
-  /** open/prompt — 세션이 열린 직후 다시 걸 설정(`{ [configId]: value }`, `__mode` 는 레거시 set_mode, `__permission_mode` / `__git_workflow` 는 실행 옵션). */
+  /** open/prompt — 세션이 열린 직후 다시 걸 설정(`{ [configId]: value }`, `__mode` 는 레거시 set_mode, `__permission_mode` / `__git_workflow` / `__claude_artifacts` 는 실행 옵션). */
   config_defaults?: Record<string, string | boolean>;
   /** CLI 설정에서 고른 Claude backend profile. 매니저가 그 엔드포인트·모델 env 로 세션을 띄운다. */
   runtime_profile?: CliRuntimeProfile | null;

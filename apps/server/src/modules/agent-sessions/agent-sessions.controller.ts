@@ -10,7 +10,7 @@ import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { PERMISSIONS } from '../../common/types/permissions';
-import { AgentSessionError, AgentSessionsService } from './agent-sessions.service';
+import { AgentSessionError, AgentSessionsService, type LocalFileKind } from './agent-sessions.service';
 import { SessionWebAppsService } from './session-web-apps.service';
 import { WebPreviewService } from './web-preview.service';
 import { requestOrigin } from '../../common/public-url';
@@ -277,13 +277,36 @@ export class AgentSessionsController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
+    return this.localFile('video', { managerId, cli, sessionId, path, cwd }, req, res);
+  }
+
+  /** 답에 **경로로** 적은 3D 모델(`![펜 트레이](./pen-tray.step)`)의 한 조각 — 주고받는 모양은 `local-video` 와 같다. */
+  @Get('hosts/:managerId/:cli/sessions/:sessionId/local-model')
+  async localModel(
+    @Param('managerId') managerId: string,
+    @Param('cli') cli: string,
+    @Param('sessionId') sessionId: string,
+    @Query('path') path: string,
+    @Query('cwd') cwd: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    return this.localFile('model', { managerId, cli, sessionId, path, cwd }, req, res);
+  }
+
+  private async localFile(
+    kind: LocalFileKind,
+    file: { managerId: string; cli: string; sessionId: string; path: string; cwd: string },
+    req: Request,
+    res: Response,
+  ) {
     const account = this.accountId(req, res);
     if (!account) return;
     const range = parseByteRange(req.headers.range);
     if (!range) return res.status(416).json({ error: 'bad_range', message: 'Send a single "bytes=START-[END]" range.' });
     try {
-      const chunk = await this.sessions.readLocalVideo(
-        account, this.userId(req), managerId, cli, sessionId, String(path ?? ''), String(cwd ?? ''), range.start, range.length,
+      const chunk = await this.sessions.readLocalFile(
+        kind, account, this.userId(req), file.managerId, file.cli, file.sessionId, String(file.path ?? ''), String(file.cwd ?? ''), range.start, range.length,
       );
       res.status(206);
       res.setHeader('Content-Type', chunk.mimeType);
@@ -296,7 +319,7 @@ export class AgentSessionsController {
       return res.end(chunk.bytes);
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 500;
-      return res.status(status).json({ error: err?.code || 'video_failed', message: err?.message || 'Could not read the video.' });
+      return res.status(status).json({ error: err?.code || `${kind}_failed`, message: err?.message || `Could not read the ${kind}.` });
     }
   }
 

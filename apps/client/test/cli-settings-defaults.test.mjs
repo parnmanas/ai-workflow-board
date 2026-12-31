@@ -11,6 +11,8 @@ import { api } from '../src/api.ts';
 import { ToastProvider } from '../src/contexts/ToastContext.tsx';
 import { resetHostModelsStore } from '../src/cli/hostModels.ts';
 import CliSettingsPanel from '../src/components/sessions/CliSettingsPanel.tsx';
+import { getLocale, setLocale } from '../src/i18n/core.ts';
+import { claudeArtifactsOption } from '../../agent-manager/src/lib/clis/claude/artifacts.ts';
 
 const h = React.createElement;
 const flush = async () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -103,6 +105,31 @@ test('the panel offers a default approval mode and model, seeded from what is sa
     assert.equal(model.value, '', 'nothing saved → the CLI default');
     assert.deepEqual([...mode.options].map((o) => o.textContent), ['Codex default', 'Ask for approval', 'Approve for me']);
     assert.equal(saveButton().disabled, true, 'nothing changed yet');
+    view.unmount();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('a launch option says what choosing nothing means, in the language of the reader', async (t) => {
+  const dom = setupDom();
+  const before = getLocale();
+  t.after(() => setLocale(before, false));
+  try {
+    stubAudio(t);
+    stubApi(t, settings({ cli: 'claude', launch_options: [claudeArtifactsOption] }));
+    const view = mount(panel({ cli: 'claude' }));
+    await flush();
+    const choices = () => [...document.querySelector('select[data-default-config-id="__claude_artifacts"]').options].map((o) => o.textContent);
+    assert.deepEqual(choices(), ['On (default)', 'On', 'Off']);
+    // The host describes it in English: each of its texts has to be known here.
+    const { name, options: [on] } = claudeArtifactsOption;
+    assert.ok([name, on.description].every((text) => document.body.textContent.includes(text)));
+    for (const locale of ['ko', 'ja', 'zh-CN']) {
+      await act(() => setLocale(locale, false));
+      assert.deepEqual(choices().filter((text) => /[a-z]/i.test(text)), [], locale);
+      assert.deepEqual([name, on.description].filter((text) => document.body.textContent.includes(text)), [], locale);
+    }
     view.unmount();
   } finally {
     dom.cleanup();

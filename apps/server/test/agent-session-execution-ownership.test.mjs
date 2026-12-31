@@ -85,13 +85,15 @@ test('native execution pins ownership, credential and runtime settings across am
     activityEvents.on('agent_session_request', listener);
     removeManagerMock = () => activityEvents.removeListener('agent_session_request', listener);
   }
-  async function heartbeat() {
+  const artifactsOption = { config_id: '__claude_artifacts', name: 'Claude artifacts', type: 'select', current_value: 'on',
+    options: [{ value: 'on', name: 'On (default)' }, { value: 'off', name: 'Off' }] };
+  async function heartbeat({ artifacts = true } = {}) {
     const response = await call(`${base}/api/agent/instance-heartbeat`, {
       method: 'POST', headers: managerHeaders,
       body: JSON.stringify({
         instance_id: `execution-test-${managerId}`, agent_id: managerId, host_id: managerId,
         mode: 'manager', hostname: 'execution-host', plugin_version: 'test', cli: 'claude',
-        session_launch_options: { claude: [{ config_id: '__permission_mode', name: 'Permissions', type: 'select', options: [{ value: 'bypassPermissions', name: 'Skip permissions', description: 'Skip tool approval prompts.' }] }, { config_id: '__git_workflow', name: 'Git workflow', type: 'select', options: [{ value: 'main', name: 'Main' }, { value: 'worktree', name: 'Worktree' }] }] },
+        session_launch_options: { claude: [{ config_id: '__permission_mode', name: 'Permissions', type: 'select', options: [{ value: 'bypassPermissions', name: 'Skip permissions', description: 'Skip tool approval prompts.' }] }, { config_id: '__git_workflow', name: 'Git workflow', type: 'select', options: [{ value: 'main', name: 'Main' }, { value: 'worktree', name: 'Worktree' }] }, ...(artifacts ? [artifactsOption] : [])] },
         cli_adapters: ['claude'], acp_session_clis: ['claude'], pid: 4242, started_at: new Date().toISOString(),
       }),
     });
@@ -291,7 +293,8 @@ test('native execution pins ownership, credential and runtime settings across am
     assert.equal(before.body.launch_options[0].config_id, '__permission_mode');
     assert.equal(before.body.launch_options[0].options[0].description, 'Skip tool approval prompts.');
     nextNewSessionId = `overrides-${randomUUID()}`;
-    const overrides = { __permission_mode: 'bypassPermissions', __git_workflow: 'worktree', model: 'model-explicit', reasoning: null };
+    assert.equal(before.body.launch_options.at(-1).current_value, 'on', 'the menu shows what a session without a choice gets');
+    const overrides = { __permission_mode: 'bypassPermissions', __git_workflow: 'worktree', __claude_artifacts: 'off', model: 'model-explicit', reasoning: null };
     const response = await call(`${base}${cliPath}/sessions`, {
       method: 'POST', headers: headers(accountA.id), body: JSON.stringify({ cwd: '/tmp/execution-fixture', config_overrides: overrides }),
     });
@@ -299,6 +302,7 @@ test('native execution pins ownership, credential and runtime settings across am
     const sent = requests.filter(r => r.op === 'open').at(-1);
     assert.equal(sent.config_defaults.__permission_mode, 'bypassPermissions');
     assert.equal(sent.config_defaults.__git_workflow, 'worktree');
+    assert.equal(sent.config_defaults.__claude_artifacts, 'off');
     assert.equal(sent.config_defaults.reasoning, undefined);
     const saved = await ds.getRepository('AgentSessionExecution').findOneByOrFail({ manager_id: managerId, cli: 'claude', session_id: nextNewSessionId });
     assert.deepEqual(JSON.parse(saved.config_defaults), sent.config_defaults);
@@ -312,6 +316,17 @@ test('native execution pins ownership, credential and runtime settings across am
       method: 'POST', headers: headers(accountA.id), body: JSON.stringify({ session_id: nextNewSessionId, config_overrides: overrides }),
     });
     assert.equal(resumeOverride.status, 400);
+    // An older manager starts sessions without artifacts anyway, so the saved choice never blocks the session.
+    await heartbeat({ artifacts: false });
+    const resumed = await call(`${base}${cliPath}/sessions`, {
+      method: 'POST', headers: headers(accountA.id), body: JSON.stringify({ session_id: nextNewSessionId }),
+    });
+    assert.equal(resumed.status, 201, resumed.text);
+    const refused = await call(`${base}${cliPath}/sessions`, {
+      method: 'POST', headers: headers(accountA.id), body: JSON.stringify({ cwd: '/tmp/execution-fixture', config_overrides: { __claude_artifacts: 'on' } }),
+    });
+    assert.equal(refused.status, 400, 'a host that does not offer the option is not asked for it');
+    await heartbeat();
   });
 
   await t.test('database snapshot survives a complete server reboot with no live session cache', async () => {

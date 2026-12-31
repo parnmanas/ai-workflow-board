@@ -74,6 +74,10 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
       name: 'local video', op: 'local_video', endpoint: 'local-video', path: './out/demo.mp4', mime: 'video/mp4', status: 206,
       bytes: Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex'), extra: { size: 24, offset: 0, mtime_ms: 1 },
     },
+    {
+      name: 'local 3D model', op: 'local_model', endpoint: 'local-model', path: './.awb/3d/pen-tray.step', mime: 'model/step', status: 206,
+      bytes: Buffer.from('ISO-10303-21;'), extra: { size: 13, offset: 0, mtime_ms: 1 },
+    },
   ];
   const urlFor = sample => `${base}${sessionPath}${sample.suffix || `/${sample.endpoint || 'local-image'}?${new URLSearchParams({ path: sample.path, cwd: '/srv/work' })}`}`;
   const resultFor = sample => ({ base64: sample.bytes.toString('base64'), mime_type: sample.mime, ...(sample.extra || {}) });
@@ -104,13 +108,13 @@ test('session media reaches only its owning host with account-scoped RPCs', asyn
         assert.equal(request.image_path, sample.path);
         assert.equal(request.cwd, '/srv/work');
       }
-      if (sample.op === 'local_video') assert.equal(request.offset, 0, 'the chunk position survives the SSE wire mapping');
+      if (sample.status === 206) assert.equal(request.offset, 0, 'the chunk position survives the SSE wire mapping');
     });
   }
 
   await t.test('another account cannot read either media endpoint', async () => {
     const before = requests.length;
-    for (const sample of [samples[0], samples[2], samples[5]]) {
+    for (const sample of [samples[0], samples[2], samples[5], samples[6]]) {
       const denied = await fetch(urlFor(sample), { headers: strangerHeaders });
       assert.equal(denied.status, 403, await denied.text());
     }

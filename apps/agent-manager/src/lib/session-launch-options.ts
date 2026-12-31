@@ -1,8 +1,11 @@
 import { cliModule } from './clis/index.js';
+import { CLAUDE_ARTIFACTS_KEY } from './clis/claude/artifacts.js';
 import type { CliSessionLaunchOption } from './clis/cli-module.js';
 
 export const SESSION_PERMISSION_KEY = '__permission_mode';
 export const SESSION_WORKFLOW_KEY = '__git_workflow';
+/** 세션을 띄울 때 정해지는 설정 — 어댑터의 config option 이 아니다. 서버의 같은 목록과 맞춘다. */
+export const SESSION_LAUNCH_KEYS: readonly string[] = [SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY, CLAUDE_ARTIFACTS_KEY];
 
 const workflow: CliSessionLaunchOption = {
   config_id: SESSION_WORKFLOW_KEY, name: 'Git workflow', category: 'launch', type: 'select', current_value: 'main',
@@ -21,7 +24,7 @@ export function sessionLaunchOptions(cli: string): CliSessionLaunchOption[] {
 
 export function validateSessionLaunchOptions(cli: string, defaults: Record<string, string | boolean> = {}): void {
   const options = sessionLaunchOptions(cli);
-  for (const key of [SESSION_PERMISSION_KEY, SESSION_WORKFLOW_KEY]) {
+  for (const key of SESSION_LAUNCH_KEYS) {
     if (defaults[key] === undefined) continue;
     if (!options.find((o) => o.config_id === key)?.options.some((o) => o.value === defaults[key])) {
       throw new Error(`Unsupported session option ${key}=${String(defaults[key])} for ${cli}`);

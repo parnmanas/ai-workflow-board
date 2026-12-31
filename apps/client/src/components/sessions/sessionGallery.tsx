@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t as translate } from '../../i18n/core';
 import MediaLightbox, { type MediaLightboxItem } from '../common/MediaLightbox';
+import { dropModel } from '../model3d/modelStore';
 import { queueSessionMedia } from './sessionMediaQueue';
 
 export type ReadMedia = (signal: AbortSignal) => Promise<Blob>;
 
 /**
- * A picture or video of the transcript, as the viewer shows it. Without `src` the viewer reads the file itself: the original
+ * A picture, video or 3D model of the transcript, as the viewer shows it. Without `src` the viewer reads the file itself: the original
  * behind a preview, or a picture nobody has scrolled to yet.
  */
 export interface SessionMedia extends MediaLightboxItem {
@@ -28,12 +29,12 @@ const KEEP = 3;
 function release(files: Map<string, ReadFile>, key: string) {
   const file = files.get(key);
   file?.stop.abort();
-  if (file?.url) URL.revokeObjectURL(file.url);
+  if (file?.url) { dropModel(file.url); URL.revokeObjectURL(file.url); }
   files.delete(key);
 }
 
 /**
- * All pictures and videos of a transcript in one viewer, in the order they stand there. They load in any order (those on the
+ * All pictures, videos and 3D models of a transcript in one viewer, in the order they stand there. They load in any order (those on the
  * screen first), so their places decide, not their arrival: each puts `data-session-media={key}` on its element and registers
  * under that key. The key belongs to the place, not to the file: a picture shown twice has two neighbourhoods.
  */
@@ -92,7 +93,10 @@ export function useSessionGallery(transcript: React.RefObject<HTMLElement | null
       return;
     }
     // The one on the screen first, then the ones a single press away.
-    for (const at of [view.index, view.index + 1, view.index - 1]) read(view.keys[at], at === view.index);
+    for (const at of [view.index, view.index + 1, view.index - 1]) {
+      // A 3D model can be a hundred megabytes: read when somebody comes to it.
+      if (at === view.index || media.get(view.keys[at])?.kind !== 'model') read(view.keys[at], at === view.index);
+    }
   }, [view]);
   useEffect(() => () => { for (const key of [...files.keys()]) release(files, key); }, [files]);
 

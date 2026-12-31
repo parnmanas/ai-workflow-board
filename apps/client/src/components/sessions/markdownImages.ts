@@ -1,8 +1,10 @@
 import { markdownCodeRanges, markdownMathRanges } from '../../utils/markdownMath';
+import { modelFormatOf } from '../model3d/modelFormat';
 
 /**
  * 에이전트 답 속의 미리보기 참조(`![alt](target)` 이미지, `[보고서](./report.html)` 같은
- * html/md 파일 링크, `![데모](./out/demo.mp4)` 같은 영상)를 떼어 낸다.
+ * html/md 파일 링크, `![데모](./out/demo.mp4)` 같은 영상, `![연필꽂이](.awb/3d/pen-tray.step)` 같은
+ * 3D 모델)를 떼어 낸다.
  *
  * Codex 데스크톱 앱은 에이전트가 `![변경된 UI](E:/…/forge.png)` 처럼 **로컬 경로**를 적으면 그
  * 파일을 그려 준다 — 앱이 곧 에이전트 장비라서 가능한 일이다. AWB 화면은 다른 장비에 있으므로
@@ -38,7 +40,9 @@ export type MarkdownImageSegment =
    * (`[#1 · 0:35](https://…/a.mp4)`, 맨 URL)는 글에 남겨 전사가 재생 링크로 바꾼다(`isRemoteVideoUrl`) —
    * 목록 속 링크를 카드로 바꾸면 목록이 끊긴다.
    */
-  | { kind: 'video'; alt: string; target: string; source: 'local' | 'remote' };
+  | { kind: 'video'; alt: string; target: string; source: 'local' | 'remote' }
+  /** 장비에 있는 3D 모델(STEP·STL·3MF·GLB·OBJ) — 영상처럼 `!` 유무와 무관하게 뗀다. */
+  | { kind: 'model'; alt: string; target: string; source: 'local' };
 
 /**
  * `![alt](` 뒤의 대상을 읽는다. 끝 위치(닫는 `)` 다음)와 대상을 돌려주고, 못 읽으면 null.
@@ -156,11 +160,12 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
     if (!source) continue;
     const fileKind = source === 'local' ? fileKindOf(read.target) : null;
     const video = !fileKind && (source === 'local' ? VIDEO_EXTS.has(extensionOf(read.target)) : isRemoteVideoUrl(read.target));
+    const model = source === 'local' && modelFormatOf(read.target) !== null;
     let end = read.end;
     let target = read.target;
     let original: ImageTarget | null = null;
     if (m[1] === '[!') {
-      if (fileKind || video || !text.startsWith('](', end)) continue;
+      if (fileKind || video || model || !text.startsWith('](', end)) continue;
       const link = readTarget(text, end + 2);
       if (!link) continue;
       original = linkedImage(link.target);
@@ -171,7 +176,7 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
         target = preview.target;
       }
       end = link.end;
-    } else if (!m[1] && !fileKind && !(video && source === 'local')) {
+    } else if (!m[1] && !fileKind && !model && !(video && source === 'local')) {
       const image = source === 'local' && linkedImage(target);
       if (!image) continue;
       target = image.target;
@@ -187,6 +192,8 @@ export function splitMarkdownImages(text: string): MarkdownImageSegment[] {
       out.push({ kind: 'file', alt, target: read.target, source: 'local', fileKind });
     } else if (video) {
       out.push({ kind: 'video', alt, target: read.target, source });
+    } else if (model) {
+      out.push({ kind: 'model', alt, target: read.target, source: 'local' });
     } else {
       out.push(original ? { kind: 'image', alt, target, source, original } : { kind: 'image', alt, target, source });
     }

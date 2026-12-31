@@ -13,8 +13,9 @@
  * SVG 는 받지 않는다: Blob URL 은 앱 origin 을 물려받으므로, 새 탭에서 연 SVG 의 스크립트가
  * AWB origin 으로 돈다. HTML 은 샌드박스 iframe 으로만 그린다(클라이언트)는 전제로 받는다.
  *
- * 영상(mp4/mov/webm/…)은 같은 경로 규칙으로 찾되 **조각 단위로** 읽는다(`local_video` RPC,
- * `readLocalVideoChunk`). 한 편이 RPC 응답 하나의 상한을 쉽게 넘기 때문이다.
+ * 영상(mp4/mov/webm/…)과 3D 모델(step/stl/3mf/glb/obj)은 같은 경로 규칙으로 찾되 **조각 단위로** 읽는다
+ * (`local_video` · `local_model` RPC, `readLocalVideoChunk` · `readLocalModelChunk`). 파일 하나가 RPC 응답
+ * 하나의 상한을 쉽게 넘기 때문이다.
  */
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
@@ -46,7 +47,7 @@ const TEXT_PREVIEW_MIME: Readonly<Record<string, string>> = {
  */
 export const LOCAL_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
 /**
- * 영상 조각 하나의 상한 — 이미지 한 장의 상한과 같게 둔다. base64 로 10.7MiB 라 세션 RPC 응답
+ * 영상 · 3D 모델 조각 하나의 상한 — 이미지 한 장의 상한과 같게 둔다. base64 로 10.7MiB 라 세션 RPC 응답
  * 상한(서버 16MB) 안에 든다는 것이 이미 이미지로 검증된 크기다.
  */
 export const LOCAL_VIDEO_CHUNK_BYTES = LOCAL_IMAGE_MAX_BYTES;
@@ -54,7 +55,13 @@ export const LOCAL_VIDEO_CHUNK_BYTES = LOCAL_IMAGE_MAX_BYTES;
 /** 영상으로 읽는 확장자. avi 처럼 브라우저가 재생하지 못하는 컨테이너는 받지 않는다. */
 const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv']);
 
-export type LocalImageErrorCode = 'invalid_path' | 'not_found' | 'not_image' | 'not_video' | 'too_large' | 'bad_range';
+/** 3D 모델 하나의 상한. 화면이 파일을 통째로 받아 풀므로 영상보다 낮게 둔다. */
+export const LOCAL_MODEL_MAX_BYTES = 100 * 1024 * 1024;
+
+/** 3D 모델로 읽는 확장자 — 화면이 파일 하나만으로 그릴 수 있는 형식이다(gltf 는 다른 파일을 함께 읽어야 한다). */
+const MODEL_EXTENSIONS = new Set(['step', 'stp', 'stl', '3mf', 'glb', 'obj']);
+
+export type LocalImageErrorCode = 'invalid_path' | 'not_found' | 'not_image' | 'not_video' | 'not_model' | 'too_large' | 'bad_range';
 
 export class LocalImageError extends Error {
   constructor(readonly code: LocalImageErrorCode, message: string) {
@@ -91,6 +98,34 @@ export function sniffVideoMime(head: Buffer): string | null {
   if (head.length >= 4 && head.readUInt32BE(0) === 0x1a45dfa3) return 'video/webm';
   if (head.length >= 4 && head.subarray(0, 4).toString('latin1') === 'OggS') return 'video/ogg';
   return null;
+}
+
+/**
+ * 내용으로 판정한 3D 모델 mime. 확장자가 말하는 형식이 아니면 null.
+ *
+ * STEP · OBJ 와 글자로 적은 STL 에는 매직 바이트가 없어 첫머리의 글을 본다. 이진 STL 은 80바이트 머리 뒤에 삼각형
+ * 수를 적고 하나에 50바이트를 쓰므로 파일 크기로 확인한다(머리가 `solid` 로 시작하는 이진 파일도 있다).
+ */
+export function sniffModelMime(head: Buffer, extension: string, size: number): string | null {
+  const text = head.includes(0) ? '' : head.toString('utf8').replace(/^\uFEFF/, '');
+  switch (extension) {
+    case 'step':
+    case 'stp':
+      return /^\s*ISO-10303-21\s*;/.test(text) ? 'model/step' : null;
+    case 'stl': {
+      const triangles = head.length >= 84 ? head.readUInt32LE(80) : 0;
+      if (triangles > 0 && size >= 84 + triangles * 50) return 'model/stl';
+      return /^\s*solid\b[\s\S]*\bfacet\s+normal\b/i.test(text) ? 'model/stl' : null;
+    }
+    case '3mf':
+      return head.length >= 4 && head.readUInt32BE(0) === 0x504b0304 ? 'model/3mf' : null;
+    case 'glb':
+      return head.length >= 12 && head.subarray(0, 4).toString('latin1') === 'glTF' && head.readUInt32LE(4) === 2 ? 'model/gltf-binary' : null;
+    case 'obj':
+      return /^[ \t]*(?:v|vn|vt|f|o|g|mtllib|usemtl)[ \t]+\S/m.test(text) ? 'model/obj' : null;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -227,7 +262,7 @@ export async function readLocalImage(raw: string, cwd: string): Promise<{ path: 
   }
 }
 
-export interface LocalVideoChunk {
+export interface LocalFileChunk {
   path: string;
   mimeType: string;
   /** 파일 전체 크기 — 화면은 이 값과 `mtimeMs` 가 조각마다 같은지 보고 섞인 파일을 막는다. */
@@ -237,25 +272,43 @@ export interface LocalVideoChunk {
   bytes: Buffer;
 }
 
+/** 조각 단위로 읽는 파일의 종류. */
+interface ChunkedKind {
+  extensions: ReadonlySet<string>;
+  maxBytes: number;
+  errorCode: 'not_video' | 'not_model';
+  name: string;
+  mimeType(head: Buffer, extension: string, size: number): string | null;
+}
+
+const VIDEO_FILES: ChunkedKind = {
+  extensions: VIDEO_EXTENSIONS, maxBytes: LOCAL_VIDEO_MAX_BYTES, errorCode: 'not_video', name: 'video',
+  mimeType: (head) => sniffVideoMime(head),
+};
+
+const MODEL_FILES: ChunkedKind = {
+  extensions: MODEL_EXTENSIONS, maxBytes: LOCAL_MODEL_MAX_BYTES, errorCode: 'not_model', name: '3D model',
+  mimeType: sniffModelMime,
+};
+
+/** 내용을 판정하려고 읽는 앞부분 — 매직 바이트가 없는 3D 형식은 첫머리의 글을 본다. */
+const SNIFF_BYTES = 4096;
+
 /**
- * 답에 적힌 영상 파일의 `offset` 부터 최대 `length` 바이트(조각 상한 `LOCAL_VIDEO_CHUNK_BYTES`)를 읽는다.
+ * 답에 적힌 파일의 `offset` 부터 최대 `length` 바이트(조각 상한 `LOCAL_VIDEO_CHUNK_BYTES`)를 읽는다.
  *
- * 조각마다 확장자와 매직 바이트를 다시 본다 — 이 통로가 "영상 미리보기" 를 넘어 임의 파일의 임의
- * 구간을 읽는 길이 되지 않게. 상한은 파일 전체 크기로 잰다(조각을 모으면 그만큼이 화면에 쌓인다).
+ * 조각마다 확장자와 내용을 다시 본다 — 이 통로가 "미리보기" 를 넘어 임의 파일의 임의 구간을 읽는 길이 되지
+ * 않게. 상한은 파일 전체 크기로 잰다(조각을 모으면 그만큼이 화면에 쌓인다).
  */
-export async function readLocalVideoChunk(
-  raw: string,
-  cwd: string,
-  offset = 0,
-  length = LOCAL_VIDEO_CHUNK_BYTES,
-): Promise<LocalVideoChunk> {
+async function readLocalFileChunk(kind: ChunkedKind, raw: string, cwd: string, offset: number, length: number): Promise<LocalFileChunk> {
   const { path, size, mtimeMs } = await findLocalFile(raw, cwd);
-  if (!VIDEO_EXTENSIONS.has(extensionOf(path))) {
-    throw new LocalImageError('not_video', `Not a video file (${[...VIDEO_EXTENSIONS].join(', ')} only): ${path}`);
+  const extension = extensionOf(path);
+  if (!kind.extensions.has(extension)) {
+    throw new LocalImageError(kind.errorCode, `Not a ${kind.name} file (${[...kind.extensions].join(', ')} only): ${path}`);
   }
-  if (size === 0) throw new LocalImageError('not_video', `Empty file: ${path}`);
-  if (size > LOCAL_VIDEO_MAX_BYTES) {
-    throw new LocalImageError('too_large', `Video is ${Math.round(size / (1024 * 1024))}MB — over the ${Math.round(LOCAL_VIDEO_MAX_BYTES / (1024 * 1024))}MB cap.`);
+  if (size === 0) throw new LocalImageError(kind.errorCode, `Empty file: ${path}`);
+  if (size > kind.maxBytes) {
+    throw new LocalImageError('too_large', `The ${kind.name} is ${Math.round(size / (1024 * 1024))}MB — over the ${Math.round(kind.maxBytes / (1024 * 1024))}MB cap.`);
   }
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) {
     throw new LocalImageError('bad_range', `Range starts at ${offset}, outside the ${size}-byte file.`);
@@ -263,10 +316,10 @@ export async function readLocalVideoChunk(
   const want = Math.min(Number.isSafeInteger(length) && length > 0 ? length : LOCAL_VIDEO_CHUNK_BYTES, LOCAL_VIDEO_CHUNK_BYTES, size - offset);
   const handle = await open(path, 'r');
   try {
-    const head = Buffer.alloc(16);
+    const head = Buffer.alloc(Math.min(SNIFF_BYTES, size));
     const { bytesRead: headRead } = await handle.read(head, 0, head.length, 0);
-    const mimeType = sniffVideoMime(head.subarray(0, headRead));
-    if (!mimeType) throw new LocalImageError('not_video', `File content is not a recognised video: ${path}`);
+    const mimeType = kind.mimeType(head.subarray(0, headRead), extension, size);
+    if (!mimeType) throw new LocalImageError(kind.errorCode, `File content is not a recognised ${kind.name}: ${path}`);
     const bytes = Buffer.alloc(want);
     const { bytesRead } = await handle.read(bytes, 0, want, offset);
     // 읽는 사이 파일이 줄었으면 읽힌 만큼만 — 크기·mtime 이 달라졌으니 화면이 다음 조각에서 알아챈다.
@@ -274,6 +327,14 @@ export async function readLocalVideoChunk(
   } finally {
     await handle.close();
   }
+}
+
+export function readLocalVideoChunk(raw: string, cwd: string, offset = 0, length = LOCAL_VIDEO_CHUNK_BYTES): Promise<LocalFileChunk> {
+  return readLocalFileChunk(VIDEO_FILES, raw, cwd, offset, length);
+}
+
+export function readLocalModelChunk(raw: string, cwd: string, offset = 0, length = LOCAL_VIDEO_CHUNK_BYTES): Promise<LocalFileChunk> {
+  return readLocalFileChunk(MODEL_FILES, raw, cwd, offset, length);
 }
 
 /**

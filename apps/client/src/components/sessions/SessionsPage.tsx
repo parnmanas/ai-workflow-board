@@ -33,6 +33,7 @@ import { proposalsForSession, useSessionProposals } from './sessionProposals';
 import SessionComposer from './SessionComposer';
 import { sessionDraftKey } from './sessionDraft';
 import type { SessionPrompt, VoiceWakeBinding } from './SessionComposer';
+import type { LocalModelLoader } from './SessionModel';
 import SessionTranscript from './SessionTranscript';
 import SessionLastInput from './SessionLastInput';
 import SessionUsageLimits from './SessionUsageLimits';
@@ -919,6 +920,10 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       api.getHostSessionLocalVideoPreview(managerId, cli, sessionId, path, cwd, options),
     [managerId, cli, sessionId, cwd],
   );
+  const loadLocalModel = useCallback<LocalModelLoader>(
+    (path, options) => api.getHostSessionLocalModel(managerId, cli, sessionId, path, cwd, options),
+    [managerId, cli, sessionId, cwd],
+  );
 
   const setConfigOption = useCallback(async (configId: string, value: string | boolean) => {
     try {
@@ -1281,6 +1286,7 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
             loadLocalImage={loadLocalImage}
             loadLocalVideo={loadLocalVideo}
             loadLocalVideoPreview={loadLocalVideoPreview}
+            loadLocalModel={loadLocalModel}
             webPreviewPath={webPreviewPath}
           />
           </div>

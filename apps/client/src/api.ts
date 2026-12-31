@@ -307,6 +307,47 @@ export type ApiError = Error & { code?: string; status?: number; body?: any };
 const LOCAL_VIDEO_PREVIEW_BYTES = 4 * 1024 * 1024;
 
 /**
+ * 에이전트가 답에 경로로 적은 파일 — 그 Runtime Host 의 매니저가 조각(최대 8MiB)으로 읽어 주는 것을 끝까지 이어 받아 Blob
+ * 하나로 만든다. `<video src>` 같은 주소는 Authorization 헤더를 못 보내므로 Blob URL 로 쓴다. 조각 사이에 파일이 바뀌면
+ * (크기·mtime = ETag) 섞인 파일 대신 실패로 던진다. `upTo` 보다 크면 첫 조각만 보고 `file: null` 로 끝낸다.
+ */
+async function readHostFile(
+  kind: 'local-video' | 'local-model',
+  [managerId, cli, sessionId, path, cwd]: [string, string, string, string, string],
+  options: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; upTo?: number },
+  messages: { unreadable: string; changed: string },
+): Promise<{ file: Blob | null; size: number }> {
+  const query = new URLSearchParams({ path, ...(cwd ? { cwd } : {}) });
+  const url = `/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}`
+    + `/sessions/${encodeURIComponent(sessionId)}/${kind}?${query.toString()}`;
+  const parts: Blob[] = [];
+  let loaded = 0;
+  let total = -1;
+  let etag = '';
+  let type = '';
+  while (total < 0 || loaded < total) {
+    const resp = await fetchOk(url, { headers: { Range: `bytes=${loaded}-` }, signal: options.signal });
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(resp.headers.get('Content-Range') || '');
+    const part = await resp.blob();
+    const [start, end, size] = range ? [Number(range[1]), Number(range[2]), Number(range[3])] : [-1, -1, -1];
+    if (start !== loaded || end < start || end >= size || part.size !== end - start + 1) throw new Error(messages.unreadable);
+    const tag = resp.headers.get('ETag') || '';
+    if (total < 0) {
+      total = size;
+      etag = tag;
+      type = resp.headers.get('Content-Type') || '';
+      if (options.upTo !== undefined && total > options.upTo) return { file: null, size: total };
+    } else if (size !== total || tag !== etag) {
+      throw new Error(messages.changed);
+    }
+    parts.push(part);
+    loaded = end + 1;
+    options.onProgress?.(loaded, total);
+  }
+  return { file: new Blob(parts, { type }), size: total };
+}
+
+/**
  * JSON 이 아닌 본문(오디오)을 주고받는 요청. 실패는 `request` 와 같은 모양(message · code · status)으로 던진다.
  * `contentType` 을 주면 그 형식의 바이트를 그대로 보낸다.
  */
@@ -1983,11 +2024,7 @@ export const api = {
     const resp = await fetchOk(url, { signal });
     return resp.blob();
   },
-  /**
-   * 에이전트가 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`) — 그 Runtime Host 의 매니저가 조각(최대 8MiB)
-   * 으로 읽어 주는 것을 끝까지 이어 받아 Blob 하나로 만든다. `<video src>` 는 Authorization 헤더를 못 보내므로
-   * 이미지처럼 Blob URL 로 재생한다. 조각 사이에 파일이 바뀌면(크기·mtime = ETag) 섞인 영상 대신 실패로 던진다.
-   */
+  /** 에이전트가 답에 **경로로** 적은 영상(`![데모](./out/demo.mp4)`) 전체 — `<video>` 가 Blob URL 로 재생한다. */
   getHostSessionLocalVideo: async (
     managerId: string,
     cli: string,
@@ -1996,36 +2033,24 @@ export const api = {
     cwd: string,
     options: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
   ): Promise<Blob> => {
-    const query = new URLSearchParams({ path, ...(cwd ? { cwd } : {}) });
-    const url = `/agent-sessions/hosts/${encodeURIComponent(managerId)}/${encodeURIComponent(cli)}`
-      + `/sessions/${encodeURIComponent(sessionId)}/local-video?${query.toString()}`;
-    const parts: Blob[] = [];
-    let loaded = 0;
-    let total = -1;
-    let etag = '';
-    let type = '';
-    while (total < 0 || loaded < total) {
-      const resp = await fetchOk(url, { headers: { Range: `bytes=${loaded}-` }, signal: options.signal });
-      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(resp.headers.get('Content-Range') || '');
-      const part = await resp.blob();
-      const [start, end, size] = range ? [Number(range[1]), Number(range[2]), Number(range[3])] : [-1, -1, -1];
-      if (start !== loaded || end < start || end >= size || part.size !== end - start + 1) {
-        throw new Error(translate('영상 응답을 해석하지 못했습니다.'));
-      }
-      const tag = resp.headers.get('ETag') || '';
-      if (total < 0) {
-        total = size;
-        etag = tag;
-        type = resp.headers.get('Content-Type') || 'video/mp4';
-      } else if (size !== total || tag !== etag) {
-        throw new Error(translate('영상 파일이 불러오는 동안 바뀌었습니다. 다시 시도해 주세요.'));
-      }
-      parts.push(part);
-      loaded = end + 1;
-      options.onProgress?.(loaded, total);
-    }
-    return new Blob(parts, { type });
+    const { file } = await readHostFile('local-video', [managerId, cli, sessionId, path, cwd], options, {
+      unreadable: translate('영상 응답을 해석하지 못했습니다.'),
+      changed: translate('영상 파일이 불러오는 동안 바뀌었습니다. 다시 시도해 주세요.'),
+    });
+    return file!;
   },
+  /** 답에 **경로로** 적은 3D 모델(`![연필꽂이](.awb/3d/pen-tray.step)`). `upTo` 보다 크면 첫 조각에서 멈추고 크기만 알려 준다. */
+  getHostSessionLocalModel: (
+    managerId: string,
+    cli: string,
+    sessionId: string,
+    path: string,
+    cwd: string,
+    options: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; upTo?: number } = {},
+  ): Promise<{ file: Blob | null; size: number }> => readHostFile('local-model', [managerId, cli, sessionId, path, cwd], options, {
+    unreadable: translate('The file could not be read.'),
+    changed: translate('The file changed while it was loading. Please try again.'),
+  }),
   /**
    * 같은 영상의 **앞부분만**(최대 4MiB) — 전사 썸네일 한 장면용. 색인(moov)이 앞에 있는 mp4 와 webm 은 이것만으로
    * 브라우저가 장면을 그린다. `size` 는 파일 전체 크기라, 앞부분이 곧 전부면 화면이 재생에 그대로 쓴다.

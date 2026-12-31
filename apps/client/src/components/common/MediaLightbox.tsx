@@ -3,12 +3,14 @@ import { useLocale } from '../../i18n/react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { tokens } from '../../tokens';
 import ZoomStage from './ZoomStage';
+import ModelStage from '../model3d/ModelStage';
+import { modelFormatOf } from '../model3d/modelFormat';
 import { useCloseOnBack } from './useCloseOnBack';
 import { canCopyImage, copyImage, mediaActionError } from './mediaActions';
 import { isAndroidApp } from '../../native/androidBridge';
 
 /**
- * 이미지/영상 공용 라이트박스.
+ * 이미지/영상/3D 모델 공용 라이트박스.
  *
  * 클릭이 곧 다운로드였던 화면들(Chat·세션·티켓·증거)을 "팝업으로 보고 prev/next 로
  * 넘기는" UX 로 통일하기 위한 단일 구현이다. 각 화면은 갤러리 목록(items)과 현재
@@ -16,12 +18,14 @@ import { isAndroidApp } from '../../native/androidBridge';
  * 영상 인라인 재생, 다운로드(팝업 안의 부차 버튼)는 여기서 한 번만 다룬다.
  *
  * 확대 · 이동(핀치, 드래그, 더블탭, 휠)과 스와이프 넘기기/닫기는 `ZoomStage` 가, 뒤로 가기로
- * 닫기(안드로이드 앱의 뒤로 버튼)는 `useCloseOnBack` 이 맡는다.
+ * 닫기(안드로이드 앱의 뒤로 버튼)는 `useCloseOnBack` 이 맡는다. 3D 모델은 `ModelStage` 가 그린다 —
+ * 끌면 돌아가므로 스와이프로 넘기기와 바탕 눌러 닫기가 없다.
  */
 
 export interface MediaLightboxItem {
   src: string;
-  kind: 'image' | 'video';
+  /** 3D 모델의 형식은 `filename` 의 확장자로 안다. */
+  kind: 'image' | 'video' | 'model';
   /** 파일명·캡션 — 하단 바에 보인다. */
   caption?: string;
   filename?: string;
@@ -37,7 +41,8 @@ interface MediaLightboxProps {
 
 export default function MediaLightbox({ items, index, loadFailure, onIndexChange, onClose }: MediaLightboxProps) {
   useLocale();
-  const [broken, setBroken] = useState(false);
+  /** 글이면 못 여는 까닭이다. */
+  const [broken, setBroken] = useState<boolean | string>(false);
   const [copy, setCopy] = useState<{ state: 'idle' | 'copying' | 'copied' } | { state: 'failed'; message: string }>({ state: 'idle' });
   const total = items.length;
   const safeIndex = Math.min(Math.max(index, 0), Math.max(total - 1, 0));
@@ -63,7 +68,8 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
-      } else if (e.key === 'ArrowLeft') goPrev();
+      } else if ((e.target as Element | null)?.closest?.('input')) return; // 3D 모델의 막대는 화살표로 움직인다.
+      else if (e.key === 'ArrowLeft') goPrev();
       else if (e.key === 'ArrowRight') goNext();
     }
     document.addEventListener('keydown', onKey, true);
@@ -72,7 +78,8 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
 
   if (total === 0 || !current) return null;
   const isVideo = current.kind === 'video';
-  const label = current.caption || current.filename || (isVideo ? translate('Video') : translate('Image'));
+  const model = current.kind === 'model' ? modelFormatOf(current.filename ?? '') : null;
+  const label = current.caption || current.filename || (isVideo ? translate('Video') : model ? translate('3D model') : translate('Image'));
   const loading = !current.src && !loadFailure;
 
   return (
@@ -86,7 +93,8 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
       style={{
         position: 'fixed',
         inset: 0,
-        background: tokens.overlays.scrimStrong,
+        // 3D 모델은 화면을 통째로 쓴다. 조작 단추 뒤로 글이 비치지 않게 막는다.
+        background: model ? '#0b0d12' : tokens.overlays.scrimStrong,
         zIndex: 2000,
         display: 'flex',
         flexDirection: 'column',
@@ -123,15 +131,17 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
                   {loadFailure.message}
                   <div><button type="button" onClick={loadFailure.retry}>{translate('다시 시도')}</button></div>
                 </>
-              ) : crossOrigin(current.src)
+              ) : typeof broken === 'string' ? broken : crossOrigin(current.src)
                 // 원격 주소는 우리가 가진 바이트가 아니다 — 없어졌거나(404) 브라우저가 못 푸는 형식이다.
                 ? (isVideo ? translate('브라우저가 이 영상을 재생하지 못했습니다') : translate('브라우저가 이 이미지를 그리지 못했습니다'))
                 : translate('바이트는 저장돼 있지만 이미지/영상으로 해석되지 않습니다.')}</div>
           </div>
+        ) : model ? (
+          <ModelStage key={current.src} src={current.src} format={model} label={label} onError={setBroken} />
         ) : (
           <ZoomStage
             key={current.src}
-            kind={current.kind}
+            kind={isVideo ? 'video' : 'image'}
             src={current.src}
             alt={label}
             onError={() => setBroken(true)}
@@ -233,7 +243,7 @@ export default function MediaLightbox({ items, index, loadFailure, onIndexChange
         ) : (
           <a
             href={current.src}
-            download={current.filename || (isVideo ? 'video' : 'image')}
+            download={current.filename || current.kind}
             onClick={(e) => e.stopPropagation()}
             style={{ color: '#bbb', fontSize: 11, border: '1px solid #666', borderRadius: 5, padding: '3px 10px', textDecoration: 'none' }}
           >

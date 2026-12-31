@@ -15,6 +15,8 @@ import { formatReceivedAt, runtimeLabel, usageSummaryParts } from './sessionTran
 import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, PromptOrigin, PromptSender, TranscriptBlock } from './sessionTranscript.logic';
 import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
 import { useSessionGallery, type ReadMedia, type RegisterMedia } from './sessionGallery';
+import SessionModel, { type LocalModelLoader } from './SessionModel';
+import { useNearViewport } from './useNearViewport';
 import { isAndroidApp } from '../../native/androidBridge';
 
 /**
@@ -50,6 +52,8 @@ export interface SessionTranscriptProps {
   loadLocalVideo?: LocalVideoLoader;
   /** 같은 영상의 앞부분만(썸네일 한 장면용) — 바이트와 파일 전체 크기. */
   loadLocalVideoPreview?: LocalVideoPreviewLoader;
+  /** 답에 **경로로** 적은 3D 모델(`![연필꽂이](.awb/3d/pen-tray.step)`) → 바이트. 안 넘기면 그 자리에 경로만 보인다. */
+  loadLocalModel?: LocalModelLoader;
   webPreviewPath?: string;
 }
 
@@ -394,7 +398,7 @@ function AutomaticPromptBlock({ text }: { text: string }) {
   );
 }
 
-function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, registerMedia, openMedia, webPreviewPath }: { text: string; openReportMedia?: OpenReportMedia; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; registerMedia?: RegisterMedia; openMedia?: (key: string) => void; webPreviewPath?: string }) {
+function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, loadLocalModel, registerMedia, openMedia, webPreviewPath }: { text: string; openReportMedia?: OpenReportMedia; loadLocalImage?: LocalImageLoader; loadLocalVideo?: LocalVideoLoader; loadLocalVideoPreview?: LocalVideoPreviewLoader; loadLocalModel?: LocalModelLoader; registerMedia?: RegisterMedia; openMedia?: (key: string) => void; webPreviewPath?: string }) {
   useLocale();
   // 원격 영상 링크(맨 URL 포함)는 글 안에 둔 채 바로 아래에 썸네일을 붙인다 — 링크를 카드로 떼면 목록이 끊긴다.
   const renderLink = useCallback<MarkdownLinkRenderer>(
@@ -407,10 +411,12 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
     },
     [webPreviewPath, registerMedia, openMedia],
   );
-  // 인증된 이미지·파일·영상 미리보기 자리를 먼저 떼고, 나머지는 세션 Markdown으로 그린다.
+  // 인증된 이미지·파일·영상·3D 모델 미리보기 자리를 먼저 떼고, 나머지는 세션 Markdown으로 그린다.
   // 이미지와 로컬 html/md 는 같은 통(`local_image` RPC)으로 받으므로 로더도 하나를 공유한다.
   const segments = useMemo(() => splitMarkdownImages(text), [text]);
   const hasReport = segments.some(seg => seg.kind === 'file' && seg.fileKind === 'html');
+  // 3D 모델은 옆 글이 짧아도 제 크기로 보인다.
+  const hasModel = segments.some(seg => seg.kind === 'model');
   const nodes = useMemo(
     () => segments.map((seg, i) => {
       if (seg.kind === 'text') return <Markdown key={i} text={seg.text} renderLink={renderLink} />;
@@ -432,9 +438,10 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
           />
         );
       }
+      if (seg.kind === 'model') return <SessionModel key={i} name={seg.alt} path={seg.target} load={loadLocalModel} registerMedia={registerMedia} openMedia={openMedia} />;
       return <MarkdownImage key={i} alt={seg.alt} target={seg.target} source={seg.source} original={seg.original} loadLocalImage={loadLocalImage} registerMedia={registerMedia} openMedia={openMedia} />;
     }),
-    [segments, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, renderLink, registerMedia, openMedia, getLocale()],
+    [segments, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, loadLocalModel, renderLink, registerMedia, openMedia, getLocale()],
   );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
@@ -444,7 +451,7 @@ function AssistantBlock({ text, openReportMedia, loadLocalImage, loadLocalVideo,
         style={{
           // 내용 폭으로 크는 말풍선이라 860 만으로는 막히지 않는다 — 코드 블록의 긴 줄(white-space: pre)이
           // 말풍선을 화면 밖으로 밀어 전사 전체가 가로로 스크롤됐다. 폭을 전사에 묶어 코드가 제자리에서 스크롤되게 한다.
-          width: hasReport ? '100%' : undefined,
+          width: hasReport || hasModel ? '100%' : undefined,
           maxWidth: hasReport ? 1280 : 'min(860px, 100%)',
           color: tokens.colors.textPrimary,
           fontSize: 13.5,
@@ -1420,27 +1427,6 @@ function claimPlayback(video: HTMLVideoElement) {
 }
 
 /**
- * 화면 가까이 오면 true — 썸네일은 보이는 것만 받는다(목록에 영상이 열세 편이어도 한꺼번에 받지 않게).
- * IntersectionObserver 가 없으면(테스트·옛 브라우저) 처음부터 true.
- */
-function useNearViewport(ref: React.RefObject<Element | null>): boolean {
-  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
-  useEffect(() => {
-    const target = ref.current;
-    if (near || !target) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setNear(true);
-        observer.disconnect();
-      }
-    }, { rootMargin: '400px 0px' });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [near, ref]);
-  return near;
-}
-
-/**
  * 답 속 영상 한 편 — 이미지처럼 전사 안에 썸네일로 보이고, 누르면 그 자리에서 재생한다.
  *
  * 썸네일은 영상 전체가 아니라 한 장면만 받는다. 원격은 브라우저가 `#t=1` 장면을 위해 앞부분(메타데이터)과
@@ -1765,7 +1751,7 @@ function VideoLink({
   );
 }
 
-export default function SessionTranscript({ blocks, lastInput, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, webPreviewPath }: SessionTranscriptProps) {
+export default function SessionTranscript({ blocks, lastInput, decidingRequestId, onDecidePermission, onAnswerElicitation, permissionsEnabled, loadImage, openReportMedia, loadLocalImage, loadLocalVideo, loadLocalVideoPreview, loadLocalModel, webPreviewPath }: SessionTranscriptProps) {
   useLocale();
   // A question tool also emits an elicitation form. Show one card and retain
   // the linked tool's input/result in its details, regardless of arrival order.
@@ -1786,7 +1772,7 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
     }
     return { byQuestion, toolIds };
   }, [blocks]);
-  // 전사 전체 이미지·영상 갤러리 — 새 탭/다운로드 대신 팝업 + prev/next.
+  // 전사 전체 이미지·영상·3D 모델 갤러리 — 새 탭/다운로드 대신 팝업 + prev/next.
   const root = useRef<HTMLDivElement | null>(null);
   const { registerMedia, openMedia, viewer } = useSessionGallery(root);
   return (
@@ -1810,7 +1796,7 @@ export default function SessionTranscript({ blocks, lastInput, decidingRequestId
           case 'automatic_prompt':
             return <AutomaticPromptBlock key={block.key} text={block.text} />;
           case 'assistant':
-            return <AssistantBlock key={block.key} text={block.text} openReportMedia={openReportMedia} loadLocalImage={loadLocalImage} loadLocalVideo={loadLocalVideo} loadLocalVideoPreview={loadLocalVideoPreview} registerMedia={registerMedia} openMedia={openMedia} webPreviewPath={webPreviewPath} />;
+            return <AssistantBlock key={block.key} text={block.text} openReportMedia={openReportMedia} loadLocalImage={loadLocalImage} loadLocalVideo={loadLocalVideo} loadLocalVideoPreview={loadLocalVideoPreview} loadLocalModel={loadLocalModel} registerMedia={registerMedia} openMedia={openMedia} webPreviewPath={webPreviewPath} />;
           case 'reasoning':
             return <ReasoningBlock key={block.key} text={block.text} />;
           case 'tool':

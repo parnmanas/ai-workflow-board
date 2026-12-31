@@ -30,6 +30,7 @@ export const checkedRepo = (path, { main, ...over } = {}) => ({
 const LAUNCH_OPTIONS = (cli) => [
   { config_id: '__permission_mode', name: 'Permissions', type: 'select', options: ['default', cli === 'codex' ? 'agent-full-access' : 'bypassPermissions'].map((value) => ({ value, name: value })) },
   { config_id: '__git_workflow', name: 'Git workflow', type: 'select', options: ['main', 'worktree', 'pr'].map((value) => ({ value, name: value })) },
+  ...(cli === 'claude' ? [{ config_id: '__claude_artifacts', name: 'Claude artifacts', type: 'select', current_value: 'on', options: ['on', 'off'].map((value) => ({ value, name: value })) }] : []),
 ];
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

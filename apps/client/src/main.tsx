@@ -13,6 +13,7 @@ import './components/sessions/sessionWorkspaceFiles.css';
 import 'katex/dist/katex.min.css';
 import './components/common/markdown.css';
 import './components/common/tags.css';
+import './components/model3d/model3d.css';
 import './design/ui.css';
 import './auto-runs/autoRuns.css';
 import { tokens, alpha } from './tokens';
