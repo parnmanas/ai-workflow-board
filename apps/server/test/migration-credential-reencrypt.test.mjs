@@ -114,3 +114,19 @@ test('a migrated personal login opens with the destination instance key', () => 
   assert.notEqual(imported.encrypted_data, row.encrypted_data);
   assert.equal(run(DEST_KEY, 'decrypt-strict', { value: imported.encrypted_data }), data);
 });
+
+test('every encrypted column of a table that moves leaves readable and arrives under the new key', async () => {
+  process.env.ENCRYPTION_KEY ??= SOURCE_KEY;
+  const { getMetadataArgsStorage } = await import('typeorm');
+  await import('../dist/entities/index.js');
+  const { MIGRATION_ENTITY_ORDER } = await import('../dist/modules/migration/migration-entity-registry.js');
+  const { decryptRowForExport, reencryptRowForImport } = await import('../dist/modules/migration/migration-crypto.js');
+  const { encrypt } = await import('../dist/services/encryption.service.js');
+  const columns = getMetadataArgsStorage().columns.filter(({ propertyName }) => propertyName.startsWith('encrypted_')).map(({ target, propertyName }) => [target.name, propertyName]);
+  assert.ok(columns.length >= 15, 'the entities are loaded');
+  for (const [entity, column] of [...columns, ['UserChannel', 'credentials']]) {
+    assert.ok(MIGRATION_ENTITY_ORDER.includes(entity), `${entity} moves`);
+    assert.equal(decryptRowForExport(entity, { [column]: encrypt('secret') })[column], 'secret', `${entity}.${column} is missing in migration-crypto.ts`);
+    assert.match(reencryptRowForImport(entity, { [column]: 'secret' })[column], /^enc:/, `${entity}.${column}`);
+  }
+});
