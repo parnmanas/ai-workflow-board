@@ -15,6 +15,9 @@ export const AUTO_MIN_FREE_GB_MAX = 10_000;
 /** 에이전트 하나가 동시에 돌 수 있는 개수의 상한. */
 export const AUTO_MAX_CONCURRENT_LIMIT = 8;
 
+/** 한 호스트에서 동시에 도는 자동 실행 수로 정할 수 있는 가장 큰 값. 정하지 않으면(null) 제한이 없다. */
+export const AUTO_MAX_PER_HOST_LIMIT = 32;
+
 export const AUTO_DIGEST_HOUR_DEFAULT = 9;
 export const AUTO_DIGEST_TIMEZONE_DEFAULT = 'Asia/Seoul';
 

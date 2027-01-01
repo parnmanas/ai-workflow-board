@@ -27,6 +27,8 @@ export interface AutoRun {
   host_id: string;
   host_name: string;
   cli: string;
+  /** '' = CLI 의 기본값, null = 모델을 적기 전의 기록. */
+  model: string | null;
   kind: AutoRunKind | string;
   trigger: string;
   status: 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | string;
@@ -38,6 +40,8 @@ export interface AutoRun {
   error: string | null;
   session_path: string | null;
   resume_at: string | null;
+  /** 이어질 때가 됐지만, 그 호스트에서 다른 자동 실행이 끝나기를 기다린다. 프로젝트의 `running` 에만 있다. */
+  waits_for_host?: boolean;
   stopping: boolean;
   created_at: string;
   started_at: string | null;
@@ -58,6 +62,8 @@ export interface AutoAgent {
   max_concurrent: number;
   enabled: boolean;
   active: number;
+  /** 그 가운데 기다리는 실행 수. */
+  waiting: number;
   rest: { until: string; code: string; reason: string } | null;
 }
 
@@ -85,6 +91,8 @@ export interface AutoSettings {
   paused_at: string | null;
   min_interval_hours: number;
   min_free_gb: number;
+  /** 한 호스트에서 동시에 도는 자동 실행 수. null = 제한 없음. */
+  max_per_host: number | null;
   digest_hour: number;
   digest_timezone: string;
 }

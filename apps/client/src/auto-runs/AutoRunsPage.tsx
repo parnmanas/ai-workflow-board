@@ -14,7 +14,7 @@ import { notifyProjectsChanged } from '../projects/useProjects';
 import AgentDialog from './AgentDialog';
 import { autoRunsApi } from './api';
 import { MAX_DAYS, activeRun, agentStateLine, daysOf, enabledProjects, errorText, hoursOf, isActive, mergeRuns, optionsLabel, projectState } from './autoRuns.logic';
-import { LastCommit, LastRun, RunRow, SessionLink, Setting, StateText, Switch, projectLink } from './parts';
+import { HelpButton, LastCommit, LastRun, RunRow, SessionLink, Setting, StateText, Switch, projectLink } from './parts';
 import type { AutoAgent, AutoOverview, AutoProject, AutoRun, AutoSettings } from './types';
 import { usePolled } from './usePolled';
 
@@ -41,6 +41,7 @@ function AutoRuns() {
   const { data, error, reload, put } = usePolled(autoRunsApi.overview, moving);
   const [doing, setDoing] = useState<Doing>(null);
   const [editing, setEditing] = useState<AutoAgent | 'new' | null>(null);
+  const [aboutAgents, setAboutAgents] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [older, setOlder] = useState<{ runs: AutoRun[]; done: boolean }>({ runs: [], done: false });
@@ -74,6 +75,7 @@ function AutoRuns() {
   const active = projects.map(activeRun).filter((run): run is AutoRun => !!run);
   const working = active.filter((run) => run.status !== 'waiting');
   const runs = mergeRuns(data.runs, older.runs).filter((run) => !isActive(run));
+  const agentsHelp = t('Several agents take turns: a project goes to a different one than last time. If that one is off, resting or busy, another takes it at once. How many run at once per host is set below, under Settings.');
 
   const toggle = (project: AutoProject, option: Option, next: boolean) => act(`${project.project_id}:${option}`, async () => {
     put({ ...data, projects: projects.map((item) => (item.project_id === project.project_id ? { ...item, [option]: next } : item)) });
@@ -118,8 +120,11 @@ function AutoRuns() {
           </div>
         )}
 
-        <Section title={t('Agents')} count={agents.length} testId="auto-agents"
-          action={<button type="button" className="ui-link" onClick={() => setEditing('new')}>{t('Add agent')}</button>}>
+        <Section title={t('Agents')} count={agents.length} testId="auto-agents" note={aboutAgents && <p id="auto-agents-help">{agentsHelp}</p>}
+          action={<>
+            <HelpButton label={t('Agents')} help={agentsHelp} open={aboutAgents} controls="auto-agents-help" onToggle={() => setAboutAgents(!aboutAgents)} />
+            <button type="button" className="ui-link" onClick={() => setEditing('new')}>{t('Add agent')}</button>
+          </>}>
           {agents.length ? (
             <ul className="ar-agents">
               {agents.map((agent) => (
@@ -140,7 +145,7 @@ function AutoRuns() {
               </div>
               <ul className="ar-projects">
                 {on.map((project) => (
-                  <ProjectRow key={project.project_id} project={project} doing={doing} onStop={(run) => void act(run.id, () => autoRunsApi.stopRun(run.id))} />
+                  <ProjectRow key={project.project_id} project={project} showAgent={agents.length > 1} doing={doing} onStop={(run) => void act(run.id, () => autoRunsApi.stopRun(run.id))} />
                 ))}
               </ul>
             </>
@@ -193,7 +198,8 @@ function AgentRow({ agent, busy, onEdit, onToggle, onWake }: { agent: AutoAgent;
   );
 }
 
-function ProjectRow({ project, doing, onStop }: { project: AutoProject; doing: Doing; onStop(run: AutoRun): void }) {
+/** 에이전트가 여럿이면 누가 하는지, 지난번에는 누가 했는지도 적는다 — 번갈아 맡는 것이 보인다. */
+function ProjectRow({ project, showAgent, doing, onStop }: { project: AutoProject; showAgent: boolean; doing: Doing; onStop(run: AutoRun): void }) {
   const state = projectState(project);
   const running = activeRun(project);
   const cells: Array<[string, React.ReactNode]> = [
@@ -201,9 +207,10 @@ function ProjectRow({ project, doing, onStop }: { project: AutoProject; doing: D
       {state ? <StateText line={state} /> : <span className="ar-dim">{t('Off')}</span>}
       {running && <SessionLink run={running} />}
       {running && <button type="button" className="ui-btn ar-small" disabled={running.stopping || doing === running.id} onClick={() => onStop(running)}>{t('Stop')}</button>}
+      {running && showAgent && <small>{running.agent_name}</small>}
     </>],
     [t('Last commit'), <LastCommit commit={project.last_commit} />],
-    [t('Last run'), <LastRun run={project.last_run} />],
+    [t('Last run'), <LastRun run={project.last_run} showAgent={showAgent} />],
   ];
   return (
     <li className="ar-project" data-testid="auto-project">
@@ -252,25 +259,30 @@ function ProjectPicker({ projects, doing, onToggle, onClose }: { projects: AutoP
 }
 
 /** 숫자를 적는 설정 — 칸을 떠나거나 Enter 를 누르면 저장한다. */
-function NumberSetting({ id, label, help, value, parse, problem, onSave, disabled }: {
+function NumberSetting({ id, label, help, value, parse, problem, empty, onSave, disabled }: {
   id: string; label: string; help: string; value: string; disabled: boolean;
   parse(text: string): number | null;
   /** 쓸 수 없는 값일 때의 안내. */
   problem: string;
+  /** 비워도 되는 칸이면, 빈 칸의 뜻과 비웠을 때 할 일. */
+  empty?: { means: string; save(): void };
   onSave(next: number): void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? value;
-  const valid = draft === null || parse(draft) !== null;
+  const emptied = !!empty && !text.trim();
+  const valid = draft === null || emptied || parse(draft) !== null;
   const save = () => {
-    const next = draft === null ? null : parse(draft);
-    if (next === null) return;
+    if (draft === null || !valid) return;
+    const next = parse(draft);
     setDraft(null);
-    if (draft !== value) onSave(next);
+    if (draft.trim() === value) return;
+    if (next === null) empty?.save();
+    else onSave(next);
   };
   return (
     <Setting label={label} help={help} htmlFor={id} problem={valid ? '' : problem}>
-      <input id={id} className="ui-input ar-number" inputMode="decimal" value={text} aria-invalid={!valid} disabled={disabled} onChange={(event) => setDraft(event.target.value)} onBlur={save}
+      <input id={id} className="ui-input ar-number" inputMode="decimal" value={text} placeholder={empty?.means} aria-invalid={!valid} disabled={disabled} onChange={(event) => setDraft(event.target.value)} onBlur={save}
         onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setDraft(null); }} />
     </Setting>
   );
@@ -283,6 +295,9 @@ const whole = (min: number, max: number) => (text: string): number | null => {
 /** 서버의 `AUTO_MIN_FREE_GB_MAX` 와 같다. */
 const MAX_FREE_GB = 10_000;
 const freeSpace = whole(0, MAX_FREE_GB);
+/** 서버의 `AUTO_MAX_PER_HOST_LIMIT` 와 같다. */
+const MAX_PER_HOST = 32;
+const perHost = whole(1, MAX_PER_HOST);
 
 function CommonSettings({ settings, busy, onSave }: { settings: AutoSettings; busy: boolean; onSave(patch: Partial<AutoSettings>): void }) {
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
@@ -291,6 +306,9 @@ function CommonSettings({ settings, busy, onSave }: { settings: AutoSettings; bu
       <NumberSetting id="auto-days" label={t('Minimum interval (days)')} value={daysOf(settings.min_interval_hours)} parse={hoursOf} disabled={busy}
         help={t('A project is skipped until this long has passed since its last commit and its last run. A project can have its own value.')}
         problem={t('Enter a number of days up to {0}.', { 0: MAX_DAYS })} onSave={(next) => onSave({ min_interval_hours: next })} />
+      <NumberSetting id="auto-per-host" label={t('Runs at once per host')} value={String(settings.max_per_host ?? '')} parse={perHost} disabled={busy}
+        help={t('At most this many auto runs work on one host, whichever agents they belong to. Runs that wait for a usage limit are not counted. Leave it empty for no limit.')}
+        problem={t('Enter a whole number from {0} to {1}.', { 0: 1, 1: MAX_PER_HOST })} empty={{ means: t('No limit'), save: () => onSave({ max_per_host: null }) }} onSave={(next) => onSave({ max_per_host: next })} />
       <NumberSetting id="auto-disk" label={t('Free disk space needed (GB)')} value={String(settings.min_free_gb)} parse={freeSpace} disabled={busy}
         help={t('No run starts on a host that has less free space than this.')}
         problem={t('Enter a whole number from {0} to {1}.', { 0: 0, 1: MAX_FREE_GB })} onSave={(next) => onSave({ min_free_gb: next })} />

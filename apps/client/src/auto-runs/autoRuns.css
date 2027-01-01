@@ -76,6 +76,7 @@
 .ar-project-name a:hover, .ar-run-project:hover { text-decoration: underline; }
 .ar-cell { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
 .ar-cell > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.ar-cell > div > small { flex-basis: 100%; }
 .ar-cell-label { color: var(--awb-text-muted); font-size: 12px; line-height: 20px; }
 @container (min-width: 760px) {
   .ar-projects-head, .ar-project { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(0, 1.7fr) minmax(0, .9fr) minmax(0, 1.3fr); gap: 16px; align-items: start; }
@@ -125,6 +126,6 @@
 
 @media (max-width: 767px) {
   .ar-small { min-height: 40px; }
-  .ar-agent, .ar-project, .ui-section .ar-run { padding-left: 12px; padding-right: 12px; }
+  .ar-agent, .ar-project, .ui-section .ar-run, .ar-root .ui-section-note { padding-left: 12px; padding-right: 12px; }
   .ui-section .ar-settings { padding: 0 12px; }
 }

@@ -16,13 +16,13 @@ const h = React.createElement;
 const flush = async () => { for (let i = 0; i < 4; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 const hours = (n) => new Date(Date.now() + n * 3_600_000).toISOString();
 
-const SETTINGS = { paused: false, paused_at: null, min_interval_hours: 72, min_free_gb: 30, digest_hour: 9, digest_timezone: 'Asia/Seoul' };
+const SETTINGS = { paused: false, paused_at: null, min_interval_hours: 72, min_free_gb: 30, max_per_host: null, digest_hour: 9, digest_timezone: 'Asia/Seoul' };
 const agent = (over = {}) => ({
   id: 'a1', name: 'Night', host_id: 'h1', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'high', credential_id: 'c1', credential_name: 'Team login',
-  max_concurrent: 2, enabled: true, active: 0, rest: null, ...over,
+  max_concurrent: 2, enabled: true, active: 0, waiting: 0, rest: null, ...over,
 });
 const run = (over = {}) => ({
-  id: 'r1', project_id: 'p1', project_name: 'Notes', agent_id: 'a1', agent_name: 'Night', host_id: 'h1', host_name: 'box', cli: 'claude', kind: 'both', trigger: 'schedule', status: 'done', outcome: 'committed',
+  id: 'r1', project_id: 'p1', project_name: 'Notes', agent_id: 'a1', agent_name: 'Night', host_id: 'h1', host_name: 'box', cli: 'claude', model: 'opus', kind: 'both', trigger: 'schedule', status: 'done', outcome: 'committed',
   summary: 'Faster search.', decisions: [], proposals: [], error_code: null, error: null, session_path: '/sessions/h1/claude/s1', resume_at: null, stopping: false,
   created_at: hours(-3), started_at: hours(-3), finished_at: hours(-2), ...over,
 });
@@ -253,6 +253,57 @@ test('common settings are saved on leaving the field; a value that cannot be use
   act(() => { hour.value = '21'; hour.dispatchEvent(new window.Event('change', { bubbles: true })); });
   await flush();
   assert.deepEqual(page.writes(), [['saveSettings', { min_interval_hours: 12 }], ['saveSettings', { digest_hour: 21 }]]);
+});
+
+test('the limit per host: an empty field is no limit, and emptying it takes the limit away', async (t) => {
+  const page = await open(t, {});
+  const limit = document.getElementById('auto-per-host');
+  assert.deepEqual([limit.value, limit.placeholder], ['', 'No limit']);
+  await page.leave(limit);
+  typeInto(limit, ' ');
+  await page.leave(limit);
+  assert.deepEqual(page.writes(), [], 'an empty field left empty saves nothing');
+  for (const wrong of ['0', '33', '1.5', 'one']) {
+    typeInto(limit, wrong);
+    await page.leave(limit);
+    assert.equal(limit.getAttribute('aria-invalid'), 'true', wrong);
+  }
+  assert.match(page.text(), /Enter a whole number from 1 to 32\./);
+  assert.deepEqual(page.writes(), []);
+  typeInto(limit, '1');
+  await page.leave(limit);
+  assert.equal(limit.value, '1');
+  assert.doesNotMatch(page.text(), /Enter a whole number from 1 to 32\./);
+  typeInto(limit, '');
+  await page.leave(limit);
+  assert.equal(limit.value, '');
+  assert.deepEqual(page.writes(), [['saveSettings', { max_per_host: 1 }], ['saveSettings', { max_per_host: null }]]);
+});
+
+test('several agents: the rows say who works, who did the last run, and what the others wait for', async (t) => {
+  const night = agent({ active: 1, max_concurrent: 1 });
+  const day = agent({ id: 'a2', name: 'Day', cli: 'codex', model: 'astra', max_concurrent: 1 });
+  const projects = [
+    project({ auto_improve: true, running: run({ status: 'running', outcome: null, finished_at: null }), last_run: run({ id: 'r0', agent_id: 'a2', agent_name: 'Day' }) }),
+    project({ project_id: 'p2', name: 'Zebra', auto_improve: true, skip: { code: 'host_full', host: 'box', count: 1 } }),
+  ];
+  const rows = (page) => page.all('[data-testid="auto-project"]').map((item) => item.textContent);
+  const both = await open(t, { overview: { agents: [night, day], projects, settings: { ...SETTINGS, max_per_host: 1 } } });
+  assert.match(rows(both)[0], /RunningOpen sessionStopNightLast commit.*Last run✓Committed2h agoOpen sessionDay$/);
+  assert.match(rows(both)[1], /Waiting for another run on box to finish/);
+  const alone = await open(t, { overview: { agents: [night], projects } });
+  assert.doesNotMatch(rows(alone)[0], /Night|Day/, 'with one agent the name says nothing new');
+});
+
+test('the "?" beside the agents tells how they take turns', async (t) => {
+  const page = await open(t, { overview: { agents: [agent()] } });
+  const shown = () => document.getElementById('auto-agents-help')?.textContent ?? '';
+  assert.equal(shown(), '');
+  await page.press('About Agents');
+  assert.match(shown(), /take turns.*a different one than last time/);
+  assert.equal(page.find('button', 'About Agents').getAttribute('aria-expanded'), 'true');
+  await page.press('About Agents');
+  assert.equal(shown(), '');
 });
 
 test('past runs: what a person must decide is announced on the closed row, and more are loaded on request', async (t) => {

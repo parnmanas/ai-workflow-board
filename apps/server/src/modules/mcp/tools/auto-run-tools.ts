@@ -8,7 +8,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
-  AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, AUTO_MAX_CONCURRENT_LIMIT, AUTO_MIN_FREE_GB_MAX, AUTO_RUN_KINDS,
+  AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, AUTO_MAX_CONCURRENT_LIMIT, AUTO_MAX_PER_HOST_LIMIT, AUTO_MIN_FREE_GB_MAX, AUTO_RUN_KINDS,
 } from '../../../common/auto-run-options';
 import { resolveSessionCaller, type SessionCaller } from '../../agent-sessions/session-caller';
 import { AUTO_RUN_RESULTS } from '../../auto-runs/auto-run-prompts';
@@ -75,6 +75,7 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
   server.tool(
     'save_auto_agent',
     'Designate an agent for auto runs (omit agent_id) or change one. AWB opens its sessions in the project\'s folder on that Host, one project per slot. ' +
+    'With several agents a project goes to one that did not do its last run, of another model if there is one; while that agent is off, resting or busy, another takes it at once. ' +
     `Only CLIs with a permission mode that never asks can be used. ${MORE} Turning an agent off (enabled=false alone) is always allowed; runs it already works on finish. ${WHO}`,
     {
       agent_id: z.string().optional().describe('From get_auto_runs; omit to add an agent'),
@@ -84,7 +85,7 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
       model: z.string().optional().describe('Model value or name; "" = the CLI default'),
       effort: z.string().optional().describe('Effort level; "" = the CLI default'),
       credential: z.string().optional().describe('Login: credential ID or exact name; "" = the login set for this CLI on the Host'),
-      max_concurrent: z.number().int().min(1).max(AUTO_MAX_CONCURRENT_LIMIT).optional().describe('How many projects it may work on at once (default 1)'),
+      max_concurrent: z.number().int().min(1).max(AUTO_MAX_CONCURRENT_LIMIT).optional().describe('How many projects it may work on at once (default 1); set_auto_runs max_per_host limits all agents of a Host together'),
       enabled: z.boolean().optional(),
       end_rest: z.boolean().optional().describe('true = work again now although it is resting (usage limit, login problem, low disk)'),
     },
@@ -119,6 +120,8 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
       min_interval_hours: z.number().int().min(AUTO_INTERVAL_MIN_HOURS).max(AUTO_INTERVAL_MAX_HOURS).optional()
         .describe('Default minimum time since a project\'s last commit and last run (72 = 3 days); a project can have its own on save_project'),
       min_free_gb: z.number().int().min(0).max(AUTO_MIN_FREE_GB_MAX).optional().describe('Do not start on a Host with less free disk space (GB)'),
+      max_per_host: z.number().int().min(1).max(AUTO_MAX_PER_HOST_LIMIT).nullable().optional()
+        .describe('How many auto runs may work at once on one Host, whichever agents they belong to; 1 = one after another. null = no limit (default)'),
       digest_hour: z.number().int().min(0).max(23).optional().describe('Hour of the daily report'),
       digest_timezone: z.string().optional().describe('IANA time zone of the daily report, e.g. Asia/Seoul'),
     },

@@ -1,7 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
-import { DataSource, IsNull, Not } from 'typeorm';
+import { DataSource, IsNull, LessThanOrEqual, Not, type FindOptionsWhere } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { AutoAgent } from '../../entities/AutoAgent';
 import { AutoProjectState } from '../../entities/AutoProjectState';
@@ -19,6 +19,7 @@ import { InstanceQuiesceService } from '../../services/instance-quiesce.service'
 import { LogService } from '../../services/log.service';
 import { AgentSessionError, AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { sessionAccountOwner } from '../agent-sessions/session-caller';
+import { isUniqueViolation } from '../tickets/ticket-intake-replay';
 import { announcementLanguage, type AnnouncementLanguage } from '../voice/announcement-text';
 import { TurnAnswerTracker } from '../voice/turn-answer';
 import { loadVoiceConfig } from '../voice/voice-config';
@@ -36,7 +37,7 @@ import {
   type AutoRunOrder,
   type ResumeReason,
 } from './auto-run-prompts';
-import { REPEATED_FAILURES, failuresInRow, folderRepository, runEnd, sessionWorkflow, uncommittedChanges } from './auto-run-rules';
+import { REPEATED_FAILURES, failuresInRow, folderRepository, hostPlace, runEnd, sessionWorkflow, uncommittedChanges } from './auto-run-rules';
 import { autoSettings } from './auto-run-settings';
 
 const MINUTE = 60_000;
@@ -73,7 +74,7 @@ const TURN_LIMIT_MS = 9 * HOUR;
 const HOST_GONE_MS = 24 * HOUR;
 /** 기다리는 실행을 이보다 오래 붙들지 않는다 — 주간 한도보다 길다. */
 const MAX_AGE_MS = 10 * 24 * HOUR;
-/** 이보다 오래 기다리면 세션 프로세스를 내려 둔다. 다음 글이 다시 연다. */
+/** 이보다 오래 기다리면 세션 프로세스를 내리고 호스트의 자리를 비워 둔다. 다음 글이 다시 연다. */
 const CLOSE_WHILE_WAITING_MS = 10 * MINUTE;
 
 const PAST_RUNS = 5;
@@ -115,6 +116,15 @@ interface FinishResult {
   not_started?: boolean;
 }
 
+interface HoldOptions {
+  /** 기다리는 동안에도 바로 알려야 한다. */
+  notice?: boolean;
+  /** 짧게 기다려도 호스트의 자리를 비운다. */
+  leave?: boolean;
+  /** 되돌릴 값. */
+  back?: QueryDeepPartialEntity<AutoRun>;
+}
+
 /** 실행이 끝난 뒤 폴더의 모습. */
 interface FolderLook {
   head: string;
@@ -139,7 +149,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
   readonly #queues = new Map<string, Promise<void>>();
   readonly #goneSince = new Map<string, number>();
   readonly #listeners: Array<[string, (e: any) => void]> = [];
-  readonly #finished: Array<(run: AutoRun) => void> = [];
+  readonly #onRoom: Array<(run: AutoRun) => void> = [];
   #timer: NodeJS.Timeout | null = null;
   #stopping = false;
   /** 테스트가 줄인다. */
@@ -176,9 +186,9 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     this.#timer = null;
   }
 
-  /** 실행이 끝나 자리가 비었다. */
-  onFinished(listener: (run: AutoRun) => void): void {
-    this.#finished.push(listener);
+  /** 자리가 비었다 — 실행이 끝났거나, 오래 기다리느라 호스트의 자리를 내놓았다. */
+  onRoom(listener: (run: AutoRun) => void): void {
+    this.#onRoom.push(listener);
   }
 
   private listen(name: string, fn: (e: any) => void): void {
@@ -350,7 +360,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
       await this.rest(run.agent_id, 'login', until, error);
       return untouched
         ? this.finish(run, { status: 'failed', error_code: 'login', error, notice: true, not_started: true })
-        : this.hold(run, 'login', until, error, true);
+        : this.hold(run, 'login', until, error, { notice: true });
     }
     if (untouched) return this.notStarted(run, error);
     if (run.resumes >= RESUME_WAITS.length) return this.finish(run, { status: 'failed', error_code: 'turn_failed', error });
@@ -449,11 +459,11 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
   private async send(run: AutoRun, text: string, patch: QueryDeepPartialEntity<AutoRun>): Promise<void> {
     const turnId = AUTO_RUN_TURN_PREFIX + randomUUID();
     const first = run.status === 'starting';
-    const claimed = await this.runs.update(
+    const claimed = await this.move(
       { id: run.id, status: run.status, turn_id: run.turn_id ?? IsNull(), project_lock: run.project_id },
       { ...patch, turn_id: turnId, turn_at: new Date(), status: 'running', resume_at: null, error_code: null, error: null },
     );
-    if (claimed.affected !== 1) return; // 그 사이에 멈췄거나 다른 프로세스가 가져갔다
+    if (!claimed) return; // 그 사이에 멈췄거나, 다른 프로세스가 가져갔거나, 다른 실행이 호스트의 자리를 먼저 잡았다
     const note = this.note(turnId);
     note.step = 'claimed';
     try {
@@ -480,22 +490,51 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
         if (error?.code === 'host_offline') return this.release(mine, 'host_offline');
         return this.notStarted(mine, message);
       }
-      // 사람이 그 세션을 쓰는 중이거나 호스트가 끊겼다 — 세던 것을 되돌리고 조금 뒤에 다시 보낸다.
-      await this.hold(mine, 'interrupted', Date.now() + (error?.code === 'session_busy' ? BUSY_WAIT_MS : MINUTE), null, false, { follow_ups: run.follow_ups, resumes: run.resumes });
+      // 사람이 그 세션을 쓰는 중이거나 호스트가 끊겼다 — 세던 것을 되돌리고 조금 뒤에 다시 보낸다. 기다리다가 다시 보낸 글까지 못 나갔으면
+      // 언제 될지 모르니 호스트의 자리는 비운다.
+      await this.hold(mine, 'interrupted', Date.now() + (error?.code === 'session_busy' ? BUSY_WAIT_MS : MINUTE), null, {
+        leave: run.status === 'waiting', back: { follow_ups: run.follow_ups, resumes: run.resumes },
+      });
       return;
     }
     this.logService.info('AutoRun', `${first ? 'started' : 'continued'} "${run.project_name}"`, { run_id: run.id, turn_id: turnId, session_id: run.session_id });
   }
 
-  /** 잠시 멈춰 두고 같은 세션에서 이어서 한다. 프로젝트와 자리는 쥔 채다 — 하던 변경이 폴더에 있다. */
-  private async hold(run: AutoRun, code: ResumeReason, until: number, error: string | null, notice = false, back: QueryDeepPartialEntity<AutoRun> = {}): Promise<void> {
+  /** 조건이 맞는 행 하나를 옮긴다. 그 사이에 바뀌었거나, 다른 실행이 호스트의 같은 자리를 먼저 잡았으면 false. */
+  private async move(where: FindOptionsWhere<AutoRun>, patch: QueryDeepPartialEntity<AutoRun>): Promise<boolean> {
+    try {
+      return (await this.runs.update(where, patch)).affected === 1;
+    } catch (error) {
+      if (isUniqueViolation(error)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * 잠시 멈춰 두고 같은 세션에서 이어서 한다. 프로젝트와 에이전트의 자리는 쥔 채다 — 하던 변경이 폴더에 있다.
+   *
+   * 호스트의 자리는 세션 프로세스와 함께 간다. 곧 이을 실행은 쥐고 있고, 오래 기다릴 실행은 프로세스를 내리며 비운다 — 그 호스트에서 하는
+   * 일이 없는데, 며칠 뒤에 풀리는 사용 한도를 기다리며 쥐고 있으면 다른 에이전트까지 그동안 멈춘다.
+   */
+  private async hold(run: AutoRun, code: ResumeReason, until: number, error: string | null, { notice = false, leave = false, back = {} }: HoldOptions = {}): Promise<void> {
+    const long = until - Date.now() > CLOSE_WHILE_WAITING_MS;
     const held = await this.runs.update({ id: run.id, status: 'running', turn_id: run.turn_id ?? IsNull() }, {
-      ...back, status: 'waiting', resume_at: new Date(until), error_code: code, error, ...(notice ? { notice_due: true } : {}),
+      ...back, status: 'waiting', resume_at: new Date(until), error_code: code, error, ...(notice ? { notice_due: true } : {}), ...(long || leave ? { host_lock: null } : {}),
     });
     if (held.affected !== 1) return;
     await flushSqljs(this.dataSource, true);
     this.logService.info('AutoRun', `"${run.project_name}" waits until ${new Date(until).toISOString()} (${code})`, { run_id: run.id, error });
-    if (until - Date.now() >= CLOSE_WHILE_WAITING_MS) await this.closeSession(run);
+    if (long) await this.closeSession(run);
+    if (run.host_lock && (long || leave)) this.announceRoom(run);
+  }
+
+  /** 이어서 할 때가 됐는데 이을 수 없다. 언제까지일지 모르니 쥐고 있던 호스트의 자리를 다른 실행에 내준다. */
+  private async leaveHost(run: AutoRun): Promise<void> {
+    if (!run.host_lock) return;
+    const left = await this.runs.update({ id: run.id, status: 'waiting', host_lock: run.host_lock }, { host_lock: null });
+    if (left.affected !== 1) return;
+    await flushSqljs(this.dataSource, true);
+    this.announceRoom(run);
   }
 
   // ─── 끝내기 ───────────────────────────────────────────────────────────
@@ -539,13 +578,14 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
       resume_at: null,
       project_lock: null,
       slot_lock: null,
+      host_lock: null,
     });
     if (done.affected !== 1) return;
     await flushSqljs(this.dataSource, true);
     this.#goneSince.delete(run.id);
     this.logService.info('AutoRun', `finished "${run.project_name}": ${result.status}${outcome ? ` (${outcome})` : ''}`, { run_id: run.id, error_code: result.error_code ?? null, error: result.error ?? null });
     await this.closeSession(run);
-    this.announceFinished(run);
+    this.announceRoom(run);
   }
 
   /**
@@ -560,7 +600,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     if (!gone.affected) return;
     await flushSqljs(this.dataSource, true);
     await this.closeSession(run);
-    this.announceFinished(run);
+    this.announceRoom(run);
   }
 
   private async stopped(run: AutoRun): Promise<void> {
@@ -586,8 +626,8 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     this.logService.info('AutoRun', `agent rests until ${new Date(until).toISOString()} (${code})`, { agent_id: agentId, reason });
   }
 
-  private announceFinished(run: AutoRun): void {
-    for (const listener of this.#finished) listener(run);
+  private announceRoom(run: AutoRun): void {
+    for (const listener of this.#onRoom) listener(run);
   }
 
   /**
@@ -648,10 +688,24 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
   async sweep(now = Date.now()): Promise<void> {
     if (await this.quiesce.isQuiesced()) return;
     const active = await this.runs.find({ where: { project_lock: Not(IsNull()) }, select: ['id'] });
-    await Promise.all(active.filter((run) => !this.#queues.has(run.id)).map((run) => this.exclusive(run.id, async () => {
-      const fresh = await this.runs.findOneBy({ id: run.id, project_lock: Not(IsNull()) });
-      if (fresh) await this.check(fresh, now);
-    }).catch((error) => this.logService.warn('AutoRun', `check of run ${run.id.slice(0, 8)} failed: ${error?.message ?? error}`))));
+    await Promise.all(active.filter((run) => !this.#queues.has(run.id)).map((run) => this.follow(run.id, now)));
+  }
+
+  /** 이어서 할 때가 된 이 계정의 실행을 지금 잇는다. 새 실행이 호스트의 자리를 잡기 전에 일정이 부른다. */
+  async resumeWaiting(accountId: string, now = Date.now()): Promise<void> {
+    const due = await this.runs.find({ where: { account_id: accountId, status: 'waiting', resume_at: LessThanOrEqual(new Date(now)) }, select: ['id'] });
+    await Promise.all(due.map((run) => this.follow(run.id, now)));
+  }
+
+  private async follow(runId: string, now: number): Promise<void> {
+    try {
+      await this.exclusive(runId, async () => {
+        const run = await this.runs.findOneBy({ id: runId, project_lock: Not(IsNull()) });
+        if (run) await this.check(run, now);
+      });
+    } catch (error: any) {
+      this.logService.warn('AutoRun', `check of run ${runId.slice(0, 8)} failed: ${error?.message ?? error}`);
+    }
   }
 
   private async check(run: AutoRun, now: number): Promise<void> {
@@ -686,28 +740,30 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     if (run.stop_requested_at) return this.stopped(run);
     if (age >= MAX_AGE_MS) return this.finish(run, { status: 'failed', error_code: run.error_code ?? 'gave_up', error: run.error });
     if (run.resume_at && new Date(run.resume_at).getTime() > now) return;
-    if ((await autoSettings(this.dataSource, run.account_id)).paused) return;
+    const { paused, max_per_host: max } = await autoSettings(this.dataSource, run.account_id);
+    if (paused) return this.leaveHost(run);
     const agent = await this.agents.findOneBy({ id: run.agent_id });
-    if (agent?.rest_until && new Date(agent.rest_until).getTime() > now) return;
+    if (agent?.rest_until && new Date(agent.rest_until).getTime() > now) return this.leaveHost(run);
     if (!this.sessions.hostReachable(run.manager_id, this.hostSettleMs)) {
-      if (await this.hostGone(run.manager_id, now)) await this.finish(run, { status: 'failed', error_code: 'host_gone' });
-      return;
+      if (await this.hostGone(run.manager_id, now)) return this.finish(run, { status: 'failed', error_code: 'host_gone' });
+      return this.leaveHost(run);
     }
-    if (!this.sessions.sessionAtRest(run.manager_id, run.cli, run.session_id!)) return; // 사람이 그 세션을 쓰는 중이다
+    if (!this.sessions.sessionAtRest(run.manager_id, run.cli, run.session_id!)) return this.leaveHost(run); // 사람이 그 세션을 쓰는 중이다
+    const place = run.host_lock || max === null ? {} : hostPlace(await this.runs.findBy({ manager_id: run.manager_id, project_lock: Not(IsNull()) }), run.manager_id, max);
+    if (!place) return; // 그 호스트에서 다른 실행이 돈다 — 자리가 나면 잇는다
     if (run.reported_at) {
-      const back = await this.runs.update({ id: run.id, status: 'waiting' }, { status: 'running' });
-      if (back.affected === 1) await this.conclude({ ...run, status: 'running' } as AutoRun, '');
+      if (await this.move({ id: run.id, status: 'waiting' }, { status: 'running', ...place })) await this.conclude({ ...run, ...place, status: 'running' } as AutoRun, '');
       return;
     }
     const reason = (['limit', 'login', 'error', 'interrupted'] as const).find((code) => code === run.error_code) ?? 'interrupted';
-    await this.resume(run, reason, reason === 'error' ? run.resumes + 1 : run.resumes);
+    await this.resume(run, reason, reason === 'error' ? run.resumes + 1 : run.resumes, place);
   }
 
-  private async resume(run: AutoRun, reason: ResumeReason, resumes: number): Promise<void> {
+  private async resume(run: AutoRun, reason: ResumeReason, resumes: number, place: { host_lock?: string | null } = {}): Promise<void> {
     const project = await this.projectOf(run);
     if (!project) return this.finish(run, { status: 'failed', error_code: 'project_gone' });
     const order = await this.order(run, project);
-    await this.send(run, composeResume(reason, order, await this.language()), { resumes });
+    await this.send(run, composeResume(reason, order, await this.language()), { resumes, ...place });
   }
 
   /**

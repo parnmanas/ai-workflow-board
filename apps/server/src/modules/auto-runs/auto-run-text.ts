@@ -33,7 +33,7 @@ const REST: Record<AnnouncementLanguage, Record<string, string>> = {
 const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
   ko: {
     running: () => '자동 실행이 돌고 있습니다',
-    run_waiting: (_, when) => `자동 실행이 기다리고 있습니다${when && ` (${when} 에 이어서)`}`,
+    run_waiting: (skip, when) => (skip.host ? `자동 실행이 이어서 하려고 ${skip.host} 에서 다른 자동 실행이 끝나기를 기다리고 있습니다` : `자동 실행이 기다리고 있습니다${when && ` (${when} 에 이어서)`}`),
     paused: () => '자동 실행을 모두 멈춰 두었습니다',
     no_agent: () => '맡을 에이전트가 없습니다',
     base_branch: (skip) => `기준 브랜치가 ${skip.branch} 입니다 — AWB 세션은 main 이나 master 에서만 일합니다`,
@@ -44,6 +44,7 @@ const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
       : `${IN_USE.ko[skip.what ?? ''] ?? `${skip.host ? `${skip.host} 의 ` : ''}세션이 쓰고 있습니다`}${quoted(skip.title, 'ko')}`),
     agent_resting: (skip, when) => `'${skip.agent}' 에이전트가 쉬고 있습니다 — ${REST.ko[skip.what ?? ''] ?? skip.what}${when && ` (${when} 까지)`}`,
     no_slot: () => '에이전트에 빈자리가 없습니다',
+    host_full: (skip) => `${skip.host} 에서 다른 자동 실행이 끝나기를 기다립니다 — 한 호스트에서 한 번에 ${skip.count}개까지 돕니다`,
     remote_unreadable: (skip) => `원격 저장소를 읽지 못했습니다: ${skip.detail ?? ''}`,
     host_silent: (skip) => `${skip.host} 호스트가 답하지 않아 거기서 돌고 있는지 알 수 없습니다`,
     host_offline: (skip) => `${skip.host} 호스트가 꺼져 있습니다`,
@@ -55,7 +56,7 @@ const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
   },
   en: {
     running: () => 'An auto run is working on it',
-    run_waiting: (_, when) => `Its auto run is waiting${when && ` (goes on at ${when})`}`,
+    run_waiting: (skip, when) => (skip.host ? `Its auto run goes on when another auto run on ${skip.host} finishes` : `Its auto run is waiting${when && ` (goes on at ${when})`}`),
     paused: () => 'All auto runs are paused',
     no_agent: () => 'No agent is designated',
     base_branch: (skip) => `Its base branch is ${skip.branch}; AWB sessions work only on main or master`,
@@ -66,6 +67,7 @@ const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
       : `${IN_USE.en[skip.what ?? ''] ?? `A session is working in it${skip.host ? ` on ${skip.host}` : ''}`}${quoted(skip.title, 'en')}`),
     agent_resting: (skip, when) => `Agent "${skip.agent}" is resting: ${REST.en[skip.what ?? ''] ?? skip.what}${when && ` (until ${when})`}`,
     no_slot: () => 'Every agent slot is taken',
+    host_full: (skip) => `Waiting for another auto run on ${skip.host} to finish; the limit is ${skip.count} at once on one host (max_per_host)`,
     remote_unreadable: (skip) => `The remote repository could not be read: ${skip.detail ?? ''}`,
     host_silent: (skip) => `Host ${skip.host} is connected but did not answer, so work may be running there`,
     host_offline: (skip) => `Host ${skip.host} is off`,

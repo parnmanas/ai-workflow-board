@@ -6,6 +6,8 @@ import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateCol
  * 두 번 시작하지 않는 것은 메모리가 아니라 이 표가 지킨다. 도는 동안 `project_lock`(프로젝트 id)과 `slot_lock`
  * (`에이전트 id#자리 번호`)을 쥐고, 둘 다 유일 인덱스다 — 같은 순간에 두 번 돈 점검도, 다시 뜬 서버도, 잠깐 겹친 두 프로세스도
  * 같은 프로젝트를 또 시작하거나 자리 수를 넘길 수 없다. 끝나면 null 로 비운다(null 끼리는 유일 인덱스에 걸리지 않는다).
+ * 한 호스트에서 동시에 돌 수를 정했으면 `host_lock`(`호스트 id#자리 번호`)도 같은 방식으로 쥔다. 이것만은 오래 기다리는 동안 내놓는다 —
+ * 세션 프로세스를 내려 두어 그 호스트에서 하는 일이 없다.
  *
  * status: starting(세션을 여는 중) → running(턴이 돈다) ⇄ waiting(사용 한도 · 일시적인 오류가 풀리기를 기다린다)
  *         → done | failed | stopped. 끝난 뒤에는 바뀌지 않는다.
@@ -13,8 +15,10 @@ import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateCol
 @Entity('auto_runs')
 @Index('uq_auto_runs_project_lock', ['project_lock'], { unique: true })
 @Index('uq_auto_runs_slot_lock', ['slot_lock'], { unique: true })
+@Index('uq_auto_runs_host_lock', ['host_lock'], { unique: true })
 @Index('idx_auto_runs_account_created', ['account_id', 'created_at'])
 @Index('idx_auto_runs_project_created', ['project_id', 'created_at'])
+@Index('idx_auto_runs_agent_started', ['agent_id', 'started_at'])
 @Index('idx_auto_runs_session', ['manager_id', 'cli', 'session_id'])
 export class AutoRun {
   @PrimaryGeneratedColumn('uuid')
@@ -45,6 +49,10 @@ export class AutoRun {
 
   @Column({ type: 'varchar' })
   cli: string;
+
+  /** 그때의 모델('' = CLI 의 기본값) — 다음에는 다른 모델이 보게 한다. null = 모델을 적기 전의 기록. */
+  @Column({ type: 'varchar', nullable: true, default: null })
+  model: string | null;
 
   @Column({ type: 'varchar', default: '' })
   cwd: string;
@@ -122,6 +130,10 @@ export class AutoRun {
   /** 도는 동안 `에이전트 id#자리 번호`, 끝나면 null. */
   @Column({ type: 'varchar', nullable: true, default: null })
   slot_lock: string | null;
+
+  /** 호스트의 자리를 쥔 동안 `호스트 id#자리 번호`. 동시에 돌 수를 정하지 않은 계정에서는 늘 null 이다. */
+  @Column({ type: 'varchar', nullable: true, default: null })
+  host_lock: string | null;
 
   /** 세션을 여는 중(`starting`)인 서버 프로세스 — 다시 뜬 서버가 앞 프로세스의 것인지 안다. */
   @Column({ type: 'varchar', default: '' })

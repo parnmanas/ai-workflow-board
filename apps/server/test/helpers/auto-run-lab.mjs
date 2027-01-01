@@ -77,7 +77,10 @@ export async function openLab(t) {
     newest: async ({ url }) => ({ at: new Date(lab.remotes.get(url)?.at ?? Date.now() - 10 * DAY), sha: lab.remotes.get(url)?.sha ?? 'f'.repeat(40), branch: 'main' }),
   };
 
-  /** 다시 뜬 서버 — 같은 DB 와 연결을 쓰는 새 점검과 새 실행 관리자. 메모리에 있던 것은 없다. */
+  /**
+   * 다시 뜬 서버 — 같은 DB 와 연결을 쓰는 새 점검과 새 실행 관리자. 메모리에 있던 것은 없다. 떠 있는 동안에는 모든 실행의 소식을 함께
+   * 듣고 먼저 잡은 쪽이 처리하므로, 다음 시험이 혼자 돌아야 하면 `stop()` 한다.
+   */
   lab.secondServer = () => {
     const [checks, quiesce, log] = [app.get(ProjectCheckService), app.get(InstanceQuiesceService), app.get(LogService)];
     const observer = new observerModule.AutoRunObserverService(ds, lab.sessions, checks, log);
@@ -87,8 +90,9 @@ export async function openLab(t) {
     const scheduler = new schedulerModule.AutoRunSchedulerService(ds, observer, runner, quiesce, log);
     runner.onModuleInit();
     scheduler.onModuleInit();
-    t.after(() => { runner.onModuleDestroy(); scheduler.onModuleDestroy(); });
-    return { observer, runner, scheduler };
+    const stop = () => { runner.onModuleDestroy(); scheduler.onModuleDestroy(); };
+    t.after(stop);
+    return { observer, runner, scheduler, stop };
   };
 
   // ─── 계정 · 화면 ──────────────────────────────────────────────────────

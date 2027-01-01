@@ -1,4 +1,5 @@
 import type { AutoHostSighting, AutoHostTip, AutoSkipReason } from '../../entities/AutoProjectState';
+import type { AutoRun } from '../../entities/AutoRun';
 import { normalizeRepoUrl } from '../../common/build-artifact-options';
 import { normalizeProjectCompletion } from '../../common/project-completion';
 import { folderKey, inFolder } from '../agent-sessions/folder-path';
@@ -51,11 +52,18 @@ export interface RuleProject {
 export interface RuleAgent {
   id: string;
   name: string;
+  cli: string;
+  /** '' = CLI 의 기본값. */
+  model: string;
   host_id: string;
   host_name: string;
   max_concurrent: number;
   /** 지금 도는 실행 수. */
   active: number;
+  /** 이 호스트의 자리를 쥔 실행 수 — 다른 에이전트의 것도 센다. */
+  host_active: number;
+  /** 마지막으로 일을 시작한 때. null = 아직 없다. */
+  last_start: number | null;
   rest_until: number | null;
   rest_code: string | null;
   rest_reason: string | null;
@@ -68,6 +76,10 @@ export interface RuleRun {
   outcome: string | null;
   /** 끝난 때(없으면 시작한 때). */
   at: number;
+  agent_id: string;
+  cli: string;
+  /** null = 모른다(모델을 적기 전의 기록). */
+  model: string | null;
 }
 
 export interface RuleCommit {
@@ -395,12 +407,15 @@ export interface DecideInput {
   now: number;
   paused: boolean;
   minFreeGb: number;
+  /** 한 호스트에서 동시에 돌 수. null = 제한 없음. */
+  maxPerHost: number | null;
   project: RuleProject;
   /** 켜진 에이전트가 하나라도 있나. */
   hasAgents: boolean;
   /** 이 프로젝트의 폴더가 있는 호스트의 켜진 에이전트. */
   agents: readonly RuleAgent[];
-  activeRun: { status: string; until: number | null } | null;
+  /** `host` — 이어서 할 때가 됐지만 그 호스트의 자리가 나기를 기다린다. */
+  activeRun: { status: string; until: number | null; host: string | null } | null;
   lastRun: RuleRun | null;
   failures: number;
   commit: RuleCommit | null;
@@ -430,7 +445,8 @@ const CLOSENESS = ['host_offline', 'host_silent', 'repo_state', 'dirty', 'unpush
 export function decide(input: DecideInput): Decision {
   const { now, project, agents } = input;
   if (input.activeRun) {
-    return no({ code: input.activeRun.status === 'waiting' ? 'run_waiting' : 'running', ...(input.activeRun.until ? { until: new Date(input.activeRun.until).toISOString() } : {}) });
+    const { status, until, host } = input.activeRun;
+    return no({ code: status === 'waiting' ? 'run_waiting' : 'running', ...(host ? { host } : until ? { until: new Date(until).toISOString() } : {}) });
   }
   if (input.paused) return no({ code: 'paused' });
   if (!input.hasAgents) return no({ code: 'no_agent' });
@@ -449,6 +465,9 @@ export function decide(input: DecideInput): Decision {
   }
   const free = rested.filter((agent) => agent.active < agent.max_concurrent);
   if (!free.length) return no({ code: 'no_slot', agent: rested[0].name });
+  const { maxPerHost } = input;
+  const roomy = free.filter((agent) => maxPerHost === null || agent.host_active < maxPerHost);
+  if (!roomy.length) return no({ code: 'host_full', host: free[0].host_name, count: maxPerHost! });
 
   if (input.remoteError) return no({ code: 'remote_unreadable', detail: input.remoteError });
   if (!input.hosts) return { start: false, skip: null, needs_hosts: true };
@@ -457,8 +476,9 @@ export function decide(input: DecideInput): Decision {
   const used = usedOnHosts(input.hosts, project, input.folders, input.ownSessions, now, input.manual);
   if (used) return no(used);
 
+  const ready: Array<{ agent: RuleAgent; base_head: string; branch: string }> = [];
   let closest: AutoSkipReason | null = null;
-  for (const agent of free) {
+  for (const agent of roomy) {
     const host = input.hosts.find((item) => item.manager_id === agent.host_id);
     const problem: AutoSkipReason | null = !host || host.status !== 'checked'
       ? { code: 'host_offline', host: agent.host_name }
@@ -466,12 +486,26 @@ export function decide(input: DecideInput): Decision {
         ?? unpushedElsewhere(project, agent.host_id, input.sightings)
         ?? lowDisk(host, agent.folder, input.minFreeGb);
     if (!problem) {
-      const repo = folderRepository(host!, agent.folder)!;
-      return { start: true, agent, base_head: repo.main.head, branch: repo.main.branch! };
-    }
-    if (!closest || CLOSENESS.indexOf(problem.code) > CLOSENESS.indexOf(closest.code)) closest = problem;
+      const { main } = folderRepository(host!, agent.folder)!;
+      ready.push({ agent, base_head: main.head, branch: main.branch! });
+    } else if (!closest || CLOSENESS.indexOf(problem.code) > CLOSENESS.indexOf(closest.code)) closest = problem;
   }
-  return no(closest!);
+  if (!ready.length) return no(closest!);
+  const agent = nextAgent(ready.map((item) => item.agent), input.lastRun);
+  return { start: true, ...ready.find((item) => item.agent === agent)! };
+}
+
+/**
+ * 지금 맡을 수 있는 에이전트 가운데 이번 차례 — 이 프로젝트를 지난번에 하지 않은 쪽, 그 가운데 지난번과 다른 모델, 마지막으로 일을
+ * 시작한 지 오래된 쪽 순이다. 맡을 수 없는 쪽(꺼짐 · 쉬는 중 · 자리 없음)은 여기 오지 않으므로 그 차례를 기다리지 않는다.
+ */
+export function nextAgent<T extends Pick<RuleAgent, 'id' | 'cli' | 'model' | 'last_start'>>(able: readonly T[], last: Pick<RuleRun, 'agent_id' | 'cli' | 'model'> | null): T {
+  const repeats = (agent: T): number => {
+    if (!last) return 0;
+    if (agent.id === last.agent_id) return 2;
+    return agent.cli === last.cli && (last.model === null || agent.model === last.model) ? 1 : 0;
+  };
+  return [...able].sort((a, b) => repeats(a) - repeats(b) || (a.last_start ?? 0) - (b.last_start ?? 0))[0];
 }
 
 /** 차례 — 한 번도 돌지 않은 것, 오래전에 돈 것, 커밋이 오래된 것 순. */
@@ -481,6 +515,8 @@ export function inTurn<T extends { name: string; last_run_at: number | null; las
     || a.name.localeCompare(b.name));
 }
 
+// ─── 자리 ─────────────────────────────────────────────────────────────────
+
 /** 비어 있는 가장 앞자리. 다 찼으면 null — 같은 것을 본 두 점검은 같은 자리를 고르고, 유일 인덱스가 하나만 남긴다. */
 export function freeSlot(taken: readonly number[], max: number): number | null {
   if (taken.length >= max) return null;
@@ -488,4 +524,37 @@ export function freeSlot(taken: readonly number[], max: number): number | null {
   let slot = 0;
   while (used.has(slot)) slot += 1;
   return slot;
+}
+
+/** 자리를 쥐는 값(`slot_lock` · `host_lock`) — `에이전트나 호스트의 id#자리 번호`. */
+const lockOf = (id: string, slot: number) => `${id}#${slot}`;
+
+const slotNumbers = (locks: ReadonlyArray<string | null>): number[] => locks.flatMap((lock) => {
+  const match = /#(\d+)$/.exec(lock ?? '');
+  return match ? [Number(match[1])] : [];
+});
+
+/** 에이전트의 빈자리. 다 찼으면 null. */
+export function agentSlot(active: ReadonlyArray<Pick<AutoRun, 'agent_id' | 'slot_lock'>>, agentId: string, max: number): { slot_lock: string } | null {
+  const slot = freeSlot(slotNumbers(active.filter((run) => run.agent_id === agentId).map((run) => run.slot_lock)), max);
+  return slot === null ? null : { slot_lock: lockOf(agentId, slot) };
+}
+
+type OnHost = Pick<AutoRun, 'manager_id' | 'status' | 'host_lock'>;
+
+/** 이 호스트의 자리를 차지한 실행. 기다리며 자리를 내놓은 실행은 빠진다 — 그 호스트에서 하는 일이 없다. */
+export function runsOnHost<T extends OnHost>(active: readonly T[], hostId: string): T[] {
+  return active.filter((run) => run.manager_id === hostId && (run.status !== 'waiting' || !!run.host_lock));
+}
+
+/**
+ * 호스트의 빈자리. 다 찼으면 null 이고, 동시에 돌 수를 정하지 않았으면 쥘 자리가 없다. 그 수를 정하기 전에 시작한 실행은 번호 없이
+ * 돌므로 그만큼 자리를 줄여서 센다 — 남은 번호는 모두 줄인 수보다 작아, 유일 인덱스가 전체 수를 지킨다.
+ */
+export function hostPlace(active: readonly OnHost[], hostId: string, max: number | null): { host_lock: string | null } | null {
+  if (max === null) return { host_lock: null };
+  const there = runsOnHost(active, hostId);
+  const taken = slotNumbers(there.map((run) => run.host_lock));
+  const place = freeSlot(taken, max - (there.length - taken.length));
+  return place === null ? null : { host_lock: lockOf(hostId, place) };
 }

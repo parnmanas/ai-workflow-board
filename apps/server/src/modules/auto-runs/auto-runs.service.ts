@@ -11,6 +11,7 @@ import {
   AUTO_INTERVAL_MAX_HOURS,
   AUTO_INTERVAL_MIN_HOURS,
   AUTO_MAX_CONCURRENT_LIMIT,
+  AUTO_MAX_PER_HOST_LIMIT,
   AUTO_MIN_FREE_GB_MAX,
   AUTO_RUN_KINDS,
   autoIntervalHours,
@@ -53,6 +54,8 @@ export interface AutoRunView {
   host_id: string;
   host_name: string;
   cli: string;
+  /** '' = CLI 의 기본값, null = 모델을 적기 전의 기록. */
+  model: string | null;
   kind: string;
   trigger: string;
   status: string;
@@ -66,6 +69,8 @@ export interface AutoRunView {
   session_path: string | null;
   /** 기다리는 실행이 이어지는 때. */
   resume_at: Date | null;
+  /** 이어질 때가 됐지만, 그 호스트에서 다른 자동 실행이 끝나기를 기다린다. 프로젝트의 `running` 에만 있다. */
+  waits_for_host?: boolean;
   /** 멈추라고 했지만 아직 멈추지 않았다. */
   stopping: boolean;
   created_at: Date;
@@ -89,6 +94,8 @@ export interface AutoAgentView {
   max_concurrent: number;
   enabled: boolean;
   active: number;
+  /** 그 가운데 사용 한도나 호스트의 자리를 기다리는 실행 수. */
+  waiting: number;
   rest: { until: Date; code: string; reason: string } | null;
 }
 
@@ -143,7 +150,7 @@ export interface FinishInput {
 export function runView(run: AutoRun): AutoRunView {
   return {
     id: run.id, project_id: run.project_id, project_name: run.project_name, agent_id: run.agent_id, agent_name: run.agent_name,
-    host_id: run.manager_id, host_name: run.host_name, cli: run.cli, kind: run.kind, trigger: run.trigger, status: run.status, outcome: run.outcome,
+    host_id: run.manager_id, host_name: run.host_name, cli: run.cli, model: run.model, kind: run.kind, trigger: run.trigger, status: run.status, outcome: run.outcome,
     summary: run.summary, decisions: run.decisions ?? [], proposals: run.proposals ?? [], error_code: run.error_code, error: run.error,
     session_path: run.session_id ? sessionPath(run.manager_id, run.cli, run.session_id) : null,
     resume_at: run.status === 'waiting' ? run.resume_at : null, stopping: !!run.stop_requested_at && !run.finished_at,
@@ -223,12 +230,14 @@ export class AutoRunsService {
   private async agentViews(facts: AccountFacts, now: number): Promise<AutoAgentView[]> {
     const ids = [...new Set(facts.agents.map((agent) => agent.credential_id).filter((id): id is string => !!id))];
     const names = new Map((ids.length ? await this.dataSource.getRepository(Credential).find({ where: { id: In(ids) }, select: ['id', 'name'] }) : []).map((item) => [item.id, item.name]));
+    const activeOf = (agent: AutoAgent) => facts.active.filter((run) => run.agent_id === agent.id);
     return facts.agents.map((agent) => ({
       id: agent.id, name: agent.name, host_id: agent.host_id, host_name: facts.hosts.get(agent.host_id) ?? '',
       host_online: facts.hosts.has(agent.host_id) && this.sessions.hostReachable(agent.host_id),
       cli: agent.cli, model: agent.model, effort: agent.effort, credential_id: agent.credential_id,
       credential_name: agent.credential_id ? names.get(agent.credential_id) ?? null : null,
-      max_concurrent: agent.max_concurrent, enabled: agent.enabled, active: facts.active.filter((run) => run.agent_id === agent.id).length,
+      max_concurrent: agent.max_concurrent, enabled: agent.enabled,
+      active: activeOf(agent).length, waiting: activeOf(agent).filter((run) => run.status === 'waiting').length,
       rest: agent.rest_until && new Date(agent.rest_until).getTime() > now
         ? { until: agent.rest_until, code: agent.rest_code ?? 'limit', reason: agent.rest_reason ?? '' } : null,
     }));
@@ -245,7 +254,7 @@ export class AutoRunsService {
       last_commit: state?.last_commit_at
         ? { at: state.last_commit_at, sha: state.last_commit_sha, branch: state.last_commit_branch, host: state.last_commit_host, exact: state.last_commit_exact } : null,
       last_run: last ? runView(last) : null,
-      running: running ? runView(running) : null,
+      running: running ? { ...runView(running), waits_for_host: this.observer.waitsForHost(facts, running, now) } : null,
       skip: autoRunKind(project) ? this.observer.shownSkip(facts, project, now) : null,
       checked_at: state?.checked_at ?? null,
       manual: manual && { checking: manual.checking, run_id: manual.run?.id ?? null, skip: manual.skip, error: manual.error, at: new Date(manual.at) },
@@ -270,6 +279,11 @@ export class AutoRunsService {
       const size = integerWithin(body.min_free_gb, 0, AUTO_MIN_FREE_GB_MAX);
       if (size === null) throw invalid(`min_free_gb must be a whole number from 0 to ${AUTO_MIN_FREE_GB_MAX}`);
       patch.min_free_gb = size;
+    }
+    if (body.max_per_host !== undefined) {
+      const max = body.max_per_host === null ? null : integerWithin(body.max_per_host, 1, AUTO_MAX_PER_HOST_LIMIT);
+      if (max === null && body.max_per_host !== null) throw invalid(`max_per_host must be a whole number from 1 to ${AUTO_MAX_PER_HOST_LIMIT}, or null for no limit`);
+      patch.max_per_host = max;
     }
     if (body.digest_hour !== undefined) {
       const hour = integerWithin(body.digest_hour, 0, 23);

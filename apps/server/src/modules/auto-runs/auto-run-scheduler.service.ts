@@ -15,9 +15,8 @@ import { sessionAccountOwner } from '../agent-sessions/session-caller';
 import { isUniqueViolation } from '../tickets/ticket-intake-replay';
 import { AutoRunError } from './auto-run-error';
 import { AutoRunObserverService, needsHosts, ruleCommit, type AccountFacts } from './auto-run-observer.service';
-import { freeSlot, inTurn, type Decision, type RuleAgent } from './auto-run-rules';
+import { agentSlot, hostPlace, inTurn, type Decision, type RuleAgent } from './auto-run-rules';
 import { AutoRunRunnerService } from './auto-run-runner.service';
-import { slotLockOf, slotNumber } from './auto-run-settings';
 
 const MINUTE = 60_000;
 const DEFAULT_TICK_MS = MINUTE;
@@ -56,8 +55,8 @@ export interface ManualResult {
  * 자동 개선 · 자동 QA 의 일정(docs/auto-runs.md) — 켜진 프로젝트를 차례대로 보고, 빈자리가 있는 에이전트에 맡긴다.
  *
  * 1분마다 싼 것(DB · 메모리 · 원격 브랜치 끝)부터 본다. 시작해도 될 것 같은 프로젝트가 있을 때만 모든 호스트에 묻고, 그 답으로
- * 다시 정한다. 시작은 `auto_runs` 에 행을 넣는 것이고, 두 유일 인덱스(`project_lock` · `slot_lock`)가 같은 순간에 두 번 돈
- * 점검과 다시 뜬 서버를 막는다. 세션을 열고 따라가는 일은 AutoRunRunnerService 다.
+ * 다시 정한다. 시작은 `auto_runs` 에 행을 넣는 것이고, 유일 인덱스(`project_lock` · `slot_lock` · `host_lock`)가 같은 순간에 두 번
+ * 돈 점검과 다시 뜬 서버를 막는다. 세션을 열고 따라가는 일은 AutoRunRunnerService 다.
  */
 @Injectable()
 export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
@@ -84,7 +83,7 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     this.startedAt = Date.now();
-    this.runner.onFinished((run) => this.nudge(run.account_id));
+    this.runner.onRoom((run) => this.nudge(run.account_id));
     if (!this.enabled) {
       this.logService.info('AutoRun', 'scheduler disabled via AUTO_RUN_SCHEDULER_ENABLED=false');
       return;
@@ -177,6 +176,8 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
       const hosts = await this.observer.askHosts(accountId, userId);
       // 묻는 동안(최대 몇 분) 옵션을 끄거나 다른 일이 시작됐을 수 있다 — 처음부터 다시 읽고 정한다.
       const later = now + (Date.now() - begun);
+      // 기다리던 실행이 새 실행보다 먼저 호스트의 자리를 잡는다 — 하던 변경이 폴더에 있다.
+      await this.runner.resumeWaiting(accountId, later);
       facts = await this.observer.facts(accountId, later);
       projects = enabledInTurn(facts);
       await this.observer.noteHosts(facts, projects, hosts, later);
@@ -216,11 +217,11 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
 
   // ─── 자리 잡기 ────────────────────────────────────────────────────────
 
-  /** 프로젝트와 빈자리를 함께 잡는다. 다른 점검이 먼저 잡았으면 null — 유일 인덱스가 정한다. */
+  /** 프로젝트와 에이전트 · 호스트의 빈자리를 함께 잡는다. 다른 점검이 먼저 잡았으면 null — 유일 인덱스가 정한다. */
   private async claim(facts: AccountFacts, project: Project, { agent, base_head }: { agent: RuleAgent; base_head: string }, kind: AutoRunKind, trigger: 'auto' | 'manual', now: number): Promise<AutoRun | null> {
-    const taken = facts.active.filter((run) => run.agent_id === agent.id).map((run) => slotNumber(run.slot_lock)).filter((slot): slot is number => slot !== null);
-    const slot = freeSlot(taken, agent.max_concurrent);
-    if (slot === null) return null;
+    const slot = agentSlot(facts.active, agent.id, agent.max_concurrent);
+    const place = hostPlace(facts.active, agent.host_id, facts.settings.max_per_host);
+    if (!slot || !place) return null;
     const runs = this.dataSource.getRepository(AutoRun);
     const id = randomUUID();
     try {
@@ -233,7 +234,8 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
         agent_name: agent.name,
         manager_id: agent.host_id,
         host_name: agent.host_name,
-        cli: facts.agents.find((item) => item.id === agent.id)!.cli,
+        cli: agent.cli,
+        model: agent.model,
         cwd: agent.folder,
         kind,
         trigger,
@@ -241,7 +243,8 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
         summary: '',
         base_head,
         project_lock: project.id,
-        slot_lock: slotLockOf(agent.id, slot),
+        ...slot,
+        ...place,
         boot_id: this.runner.bootId,
       });
     } catch (error) {
@@ -252,7 +255,7 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
     const run = await runs.findOneByOrFail({ id });
     const commit = ruleCommit(facts.states.get(project.id));
     this.logService.info('AutoRun', `starting ${kind} for "${project.name}" with "${agent.name}" on ${agent.host_name}`, {
-      run_id: id, trigger, slot, last_commit_at: commit ? new Date(commit.at).toISOString() : null, now: new Date(now).toISOString(),
+      run_id: id, trigger, ...slot, ...place, last_commit_at: commit ? new Date(commit.at).toISOString() : null, now: new Date(now).toISOString(),
     });
     return run;
   }

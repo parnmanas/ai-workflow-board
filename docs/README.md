@@ -71,7 +71,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | --- | --- |
 | [Functions](functions.md) | Typed operations, their implementations, and run contracts. |
 | [Automation schedules](automation-schedules.md) | Scheduled prompts/Actions, inline RuntimeSpec targets, UTC cadence, and cron migration. |
-| [Auto improvement and auto QA](auto-runs.md) | Projects that designated agents improve and test in turn: turning it on, why a project is skipped, slots and restarts, usage limits, reports, REST and MCP. |
+| [Auto improvement and auto QA](auto-runs.md) | Projects that designated agents improve and test in turn: turning it on, which agent takes a project, how many run at once on one host, why a project is skipped, restarts, usage limits, reports, REST and MCP. |
 | [On-done Actions](on-ticket-done-action-hook.md) | Completion hooks, tag filters, prompt variables, and idempotency. |
 | [QA scenarios](qa-scenarios.md) | Starter scenario catalogue and seeding. |
 | [QA driver guide](qa-driver-guide.md) | Browser/game/API drivers and evidence capture. |

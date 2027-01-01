@@ -4,6 +4,7 @@
 //   1. 자기 계정의 상태 · 옵션 · 에이전트 · 실행만 다룬다.
 //   2. 결과는 그 실행의 세션만 남길 수 있고, 자동 실행의 세션은 자기를 돌리는 설정을 바꾸지 못한다.
 //   3. operator 는 켜기 · 에이전트 지정 · 간격 바꾸기 · 지금 실행을 사용자가 시작한 턴에서만 하고, 끄기와 멈춤은 언제든 한다.
+//   4. 한 호스트에서 동시에 돌 수를 정하고 지울 수 있고, 그 수에 걸린 프로젝트의 까닭이 글로 보인다.
 //
 // 실행: node --test test/auto-runs-mcp.test.mjs (dist 필요)
 
@@ -63,6 +64,7 @@ test('auto runs over MCP', async (t) => {
     assert.equal(code(await call('save_auto_agent', { agent_id: agent.id, max_concurrent: 1 }, operator)), 'not_user_turn');
     assert.equal(code(await call('run_project_auto_now', { project_id: project.id }, operator)), 'not_user_turn');
     assert.equal(code(await call('set_auto_runs', { min_interval_hours: 24 }, operator)), 'not_user_turn');
+    assert.equal(code(await call('set_auto_runs', { max_per_host: 1 }, operator)), 'not_user_turn');
     assert.ok(!(await call('save_project', { project_id: project.id, auto_improve: false }, operator)).isError, 'turning off');
     assert.equal(code(await call('save_project', { project_id: project.id, auto_improve: true }, operator)), 'not_user_turn');
     assert.equal(code(await call('set_auto_runs', { paused: false, stop_running: true }, operator)), 'invalid_value');
@@ -74,6 +76,30 @@ test('auto runs over MCP', async (t) => {
     assert.equal((await call('save_project', { project_id: project.id, auto_improve: true }, operator)).auto_improve, true, 'in a turn the user started it is allowed');
     assert.equal((await call('set_auto_runs', { paused: false }, operator)).settings.paused, false);
     assert.ok(!(await call('delete_auto_agent', { agent_id: agent.id }, operator)).isError);
+  });
+
+  await t.test('MCP: two agents on one host, one run at a time', async () => {
+    const account = await lab.account('mcp-pair');
+    const host = await lab.host(account, 'rho');
+    const client = host.mcp('a-person');
+    const call = (name, args = {}) => client.callTool(name, args);
+    const [first, second] = [await lab.project(account, 'pair-a', [[host, '/pair-a']], { auto_improve: true }), await lab.project(account, 'pair-b', [[host, '/pair-b']], { auto_improve: true })];
+    for (const cli of ['claude', 'codex']) assert.ok((await call('save_auto_agent', { host_id: host.id, cli })).id);
+    assert.equal((await call('get_auto_runs')).settings.max_per_host, null, 'no limit until somebody sets one');
+    assert.equal((await call('set_auto_runs', { max_per_host: 1 })).settings.max_per_host, 1);
+    assert.equal((await call('set_auto_runs', { max_per_host: 0 })).isError, true, '0 is not "no limit"');
+    await lab.sweep(account);
+    const sent = await lab.sent(first, host);
+    const state = await call('get_auto_runs');
+    const [working, waiting] = [first, second].map((project) => state.projects.find((item) => item.project_id === project.id));
+    assert.deepEqual([working.running.id, working.running.waits_for_host, working.running.model], [sent.run.id, false, '']);
+    assert.deepEqual(waiting.skip, { code: 'host_full', host: host.name, count: 1 });
+    assert.equal(waiting.reason, `Waiting for another auto run on ${host.name} to finish; the limit is 1 at once on one host (max_per_host)`);
+    assert.equal((await call('set_auto_runs', { max_per_host: null })).settings.max_per_host, null);
+    await lab.sweep(account);
+    const beside = await lab.sent(second, host);
+    assert.notEqual(beside.run.cli, sent.run.cli, 'without a limit both agents work at once');
+    for (const item of [sent, beside]) await lab.halt(host, item);
   });
 
   assert.deepEqual(lab.errors, []);

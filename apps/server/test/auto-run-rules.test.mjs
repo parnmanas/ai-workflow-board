@@ -7,6 +7,8 @@
 //   3. 남의 변경이 있는 폴더, 다른 브랜치, 갈라진 저장소, 다른 호스트에 푸시하지 않은 커밋, 모자란 디스크에서는 시작하지 않는다.
 //      기준 브랜치가 main 도 master 도 아닌 프로젝트는 열지 않는다.
 //   4. 에이전트의 자리 수를 넘지 않고, 쉬는 에이전트에는 맡기지 않는다. 오래전에 돈 프로젝트가 먼저다.
+//      에이전트는 번갈아 맡는다 — 지난번에 하지 않은 쪽, 다른 모델, 마지막으로 시작한 지 오래된 쪽 순. 차례를 기다리며 쉬지는 않는다.
+//      한 호스트에서 동시에 돌 수를 정하면 에이전트가 몇이든 함께 센다.
 //   5. 사용 한도와 로그인 문제를 CLI 의 문장에서 알아보고, 풀리는 때를 지어내지 않는다.
 //   6. 맡기는 글에는 완료 기본값과 하지 않을 것이 담기고, 모든 까닭과 결과에 한국어 · 영어 문장이 있다.
 //
@@ -19,7 +21,7 @@ import { DAY, HOUR, checkedRepo, checkedTree, iso } from './helpers/auto-run-lab
 import { normalizeHostResult } from '../dist/modules/agent-sessions/project-check.js';
 import { autoIntervalHours, autoRunKind, integerWithin } from '../dist/common/auto-run-options.js';
 import {
-  HOST_SILENT_MS, RECENT_USE_MS, decide, failuresInRow, folderProblem, freeSlot, hostState, inTurn, latestCommit, lowDisk, nextAfterRun,
+  HOST_SILENT_MS, RECENT_USE_MS, agentSlot, decide, failuresInRow, folderProblem, freeSlot, hostPlace, hostState, inTurn, latestCommit, lowDisk, nextAfterRun,
   notDueYet, remoteKey, runEnd, sessionKey, sessionWorkflow, sightHost, silentHost, uncommittedChanges, unpushedElsewhere, usedOnHosts, workBranch,
 } from '../dist/modules/auto-runs/auto-run-rules.js';
 import { classifyFailure, failureText, parseResetTime, resetOfWindows } from '../dist/modules/auto-runs/auto-run-limits.js';
@@ -42,11 +44,12 @@ const unanswered = (id, status, lastSeen = NOW) => ({
   checked_at: null, duration_ms: null, git_version: null, remote_requested: false, truncated: false, scope: null, disks: [], repositories: [], skipped: [],
 });
 const agent = (over = {}) => ({
-  id: 'agent-1', name: 'Night', host_id: 'h1', host_name: 'H1', max_concurrent: 1, active: 0, rest_until: null, rest_code: null, rest_reason: null, folder: '/game', ...over,
+  id: 'agent-1', name: 'Night', cli: 'claude', model: 'opus', host_id: 'h1', host_name: 'H1', max_concurrent: 1, active: 0, host_active: 0, last_start: null,
+  rest_until: null, rest_code: null, rest_reason: null, folder: '/game', ...over,
 });
 const commit = (at, over = {}) => ({ at, sha: 'c'.repeat(40), branch: 'main', host: '', exact: true, ...over });
 const input = (over = {}) => ({
-  now: NOW, paused: false, minFreeGb: 30, project, hasAgents: true, agents: [agent()], activeRun: null, lastRun: null, failures: 0, commit: commit(NOW - 10 * DAY),
+  now: NOW, paused: false, minFreeGb: 30, maxPerHost: null, project, hasAgents: true, agents: [agent()], activeRun: null, lastRun: null, failures: 0, commit: commit(NOW - 10 * DAY),
   remoteError: null, activity: null, hosts: [answered('h1', [repo('/game')])], folders: new Map([['h1', '/game']]), sightings: null, ownSessions: new Map(), ...over,
 });
 const skipped = (over) => {
@@ -99,7 +102,7 @@ test('a manager that does not tell commit times: the commit counts from when AWB
 });
 
 test('a run that made no commit still counts, and a failed one is tried again after a day only once', () => {
-  const run = (over = {}) => ({ status: 'done', outcome: 'no_change', at: NOW - HOUR, ...over });
+  const run = (over = {}) => ({ status: 'done', outcome: 'no_change', at: NOW - HOUR, agent_id: 'agent-1', cli: 'claude', model: 'opus', ...over });
   assert.deepEqual(skipped({ lastRun: run() }), { code: 'recent_run', until: iso(NOW + 71 * HOUR) }, 'nothing to change: the whole interval');
   assert.equal(decide(input({ lastRun: run({ at: NOW - 73 * HOUR }) })).start, true);
   const failed = run({ status: 'failed', outcome: null });
@@ -131,8 +134,9 @@ test('in use anywhere: a turn on any host, a clone known only by its remote, a s
 
   const ticket = { code: 'in_use', what: 'ticket', title: 'Fix it', path: '/tickets?ticket=t1' };
   assert.deepEqual(skipped({ activity: ticket }), ticket);
-  assert.equal(skipped({ activeRun: { status: 'running', until: null } }).code, 'running');
-  assert.deepEqual(skipped({ activeRun: { status: 'waiting', until: NOW + HOUR } }), { code: 'run_waiting', until: iso(NOW + HOUR) });
+  assert.equal(skipped({ activeRun: { status: 'running', until: null, host: null } }).code, 'running');
+  assert.deepEqual(skipped({ activeRun: { status: 'waiting', until: NOW + HOUR, host: null } }), { code: 'run_waiting', until: iso(NOW + HOUR) });
+  assert.deepEqual(skipped({ activeRun: { status: 'waiting', until: NOW - HOUR, host: 'H1' } }), { code: 'run_waiting', host: 'H1' }, 'it could go on, but another run works on its host');
 });
 
 test('a host that is on but does not answer is not "nothing runs there"', () => {
@@ -219,6 +223,66 @@ test('agents: folder, rest and slots', () => {
     { name: 'b', last_run_at: NOW, last_commit_at: 1 }, { name: 'a', last_run_at: NOW - DAY, last_commit_at: 9 },
     { name: 'new-later', last_run_at: null, last_commit_at: 5 }, { name: 'new', last_run_at: null, last_commit_at: 2 },
   ]).map((item) => item.name), ['new', 'new-later', 'a', 'b']);
+});
+
+test('agents take turns: not the one of last time, then another model, then the one that started longest ago', () => {
+  const opus = (over = {}) => agent({ id: 'opus', name: 'Opus', last_start: NOW - HOUR, ...over });
+  const astra = (over = {}) => agent({ id: 'astra', name: 'Astra', cli: 'codex', model: 'astra', last_start: NOW - 5 * HOUR, ...over });
+  const ranBy = ({ id, cli, model }, over = {}) => ({ status: 'done', outcome: 'committed', at: NOW - 30 * DAY, agent_id: id, cli, model, ...over });
+  const picked = (agents, over = {}) => decide(input({ agents, ...over })).agent?.id;
+
+  // 처음 도는 프로젝트 — 마지막으로 시작한 지 가장 오래된 쪽. 아직 일한 적이 없으면 그쪽이 먼저다.
+  assert.equal(picked([opus(), astra()]), 'astra');
+  assert.equal(picked([opus({ last_start: NOW - DAY }), astra()]), 'opus');
+  assert.equal(picked([opus(), astra({ last_start: null })]), 'astra');
+  assert.equal(picked([opus({ last_start: null }), astra({ last_start: null })]), 'opus', 'nobody worked yet: the order they were added in');
+  // 지난번에 한 쪽이 아닌 쪽 — 누가 더 오래 쉬었든.
+  assert.equal(picked([opus(), astra()], { lastRun: ranBy(astra()) }), 'opus');
+  assert.equal(picked([opus({ last_start: NOW - DAY }), astra()], { lastRun: ranBy(opus()) }), 'astra');
+
+  // 셋 — 다른 호스트의 같은 모델은 지난번과 같은 눈이다.
+  const places = { hosts: [answered('h1', [repo('/game')]), answered('h2', [repo('/g2')])], folders: new Map([['h1', '/game'], ['h2', '/g2']]) };
+  const second = (over = {}) => agent({ id: 'opus-2', name: 'Opus 2', host_id: 'h2', host_name: 'H2', folder: '/g2', last_start: NOW - DAY, ...over });
+  const three = (over = {}, lastRun = ranBy(opus())) => picked([opus(), second(), astra(over)], { ...places, lastRun });
+  assert.equal(three(), 'astra', 'another model, although the other Opus has waited longer');
+  assert.equal(three({ active: 1 }), 'opus-2', 'no other model is free: at least another agent');
+  assert.equal(picked([opus(), second()], { ...places, lastRun: ranBy(astra()) }), 'opus-2', 'both are another model: the one that started longest ago');
+  assert.equal(three({}, ranBy({ id: 'gone', cli: 'codex', model: 'astra' })), 'opus-2', 'the agent of last time no longer exists, its model still counts');
+  assert.equal(three({}, ranBy({ id: 'gone', cli: 'claude', model: null })), 'astra', 'an old record without a model: the CLI decides');
+  assert.equal(picked([opus(), second({ model: 'sonnet', last_start: NOW })], { ...places, lastRun: ranBy({ id: 'gone', cli: 'claude', model: 'opus' }) }), 'opus-2', 'the same CLI with another model is another model');
+
+  // 차례인 쪽이 맡을 수 없으면 기다리지 않는다 — 지난번에 한 쪽이라도 맡는다.
+  const turn = { lastRun: ranBy(opus()) };
+  for (const [why, over] of Object.entries({ resting: { rest_until: NOW + 3 * DAY, rest_code: 'limit' }, busy: { active: 1 }, 'not at home': { host_id: 'h2', host_name: 'H2' } })) {
+    assert.equal(picked([opus(), astra(over)], { ...turn, hosts: [answered('h1', [repo('/game')]), unanswered('h2', 'offline', null)] }), 'opus', why);
+  }
+  assert.equal(picked([opus(), astra({ host_id: 'h2', folder: '/g2' })], { ...turn, ...places, hosts: [places.hosts[0], answered('h2', [repo('/g2', { main: tree('/g2', { staged: 1 }) })])] }), 'opus', 'changes of others in its folder');
+  const dirty = [answered('h1', [repo('/game', { main: tree('/game', { staged: 1 }) })])];
+  assert.equal(skipped({ agents: [opus(), astra()], ...turn, hosts: dirty }).code, 'dirty', 'nobody can: the reason, whoever has the turn');
+});
+
+test('a limit for one host counts the runs of all its agents', () => {
+  const pair = (host_active, over = {}) => [agent({ active: 1, host_active }), agent({ id: 'agent-2', name: 'Day', host_active, ...over })];
+  assert.equal(decide(input({ agents: pair(1) })).agent.id, 'agent-2', 'no limit: each agent has its own slots');
+  assert.deepEqual(skipped({ agents: pair(1), maxPerHost: 1 }), { code: 'host_full', host: 'H1', count: 1 });
+  assert.deepEqual(skipped({ agents: pair(1), maxPerHost: 1, hosts: null }), { code: 'host_full', host: 'H1', count: 1 }, 'known without asking a host');
+  assert.equal(skipped({ agents: pair(1), maxPerHost: 1, manual: true }).code, 'host_full', '"run now" does not pass over it');
+  assert.equal(decide(input({ agents: pair(1), maxPerHost: 2 })).agent.id, 'agent-2');
+  assert.equal(skipped({ agents: pair(2, { active: 1 }), maxPerHost: 1 }).code, 'no_slot', 'every agent works: that is the nearer reason');
+  const elsewhere = { hosts: [answered('h1', [repo('/game')]), answered('h2', [repo('/g2')])], folders: new Map([['h1', '/game'], ['h2', '/g2']]) };
+  assert.equal(decide(input({ agents: [...pair(1), agent({ id: 'agent-3', host_id: 'h2', host_name: 'H2', folder: '/g2' })], maxPerHost: 1, ...elsewhere })).agent.id, 'agent-3', 'each host has its own places');
+
+  const run = (host_lock, over = {}) => ({ manager_id: 'h1', status: 'running', host_lock, ...over });
+  const place = (active, max) => hostPlace(active, 'h1', max)?.host_lock;
+  assert.deepEqual([place([], 1), place([run('h1#0')], 1), place([run('h1#0')], 2), place([run('h1#1')], 2)], ['h1#0', undefined, 'h1#1', 'h1#0']);
+  assert.equal(place([run('h1#0'), run(null)], null), null, 'no limit: nothing to hold');
+  assert.equal(place([run('h2#0', { manager_id: 'h2' })], 1), 'h1#0');
+  assert.equal(place([run(null, { status: 'waiting' })], 1), 'h1#0', 'a run that waits for days has left its place');
+  assert.equal(place([run('h1#0', { status: 'waiting' })], 1), undefined, 'one that goes on in a moment has not');
+  // 한도를 정하기 전에 시작한 실행은 번호가 없다 — 그래도 센다.
+  assert.deepEqual([place([run(null)], 1), place([run(null)], 2), place([run(null), run('h1#0')], 2), place([run(null), run('h1#0')], 3)], [undefined, 'h1#0', undefined, 'h1#1']);
+  assert.equal(place([run('h1#3')], 1), undefined, 'a lowered limit starts nothing until the runs above it end');
+  assert.deepEqual(agentSlot([{ agent_id: 'a', slot_lock: 'a#0' }, { agent_id: 'b', slot_lock: 'b#1' }], 'a', 2), { slot_lock: 'a#1' });
 });
 
 test('the same repository under different addresses, and other repositories', () => {

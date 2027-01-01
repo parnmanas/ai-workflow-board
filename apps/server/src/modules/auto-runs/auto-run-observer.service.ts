@@ -25,6 +25,7 @@ import {
   latestCommit,
   remoteKey,
   repositoryOf,
+  runsOnHost,
   sessionKey,
   sessionPath,
   sightHost,
@@ -68,6 +69,8 @@ export interface AccountFacts {
   history: Map<string, AutoRun[]>;
   /** 프로젝트 id → 마지막으로 골랐던 때. 시작하지 못한 것도 세어, 열리지 않는 프로젝트가 늘 맨 앞에 서지 않게 한다. */
   attempts: Map<string, number>;
+  /** 에이전트 id → 마지막으로 일을 시작한 때. */
+  starts: Map<string, number>;
   /** 자동 실행이 쓰던 세션 → 그 실행이 끝난 때. */
   own_sessions: Map<string, number>;
   /** 프로젝트 id → 진행 중인 일. */
@@ -101,7 +104,10 @@ export function ruleProject(project: Project, settings: AutoSettings): RuleProje
 
 /** 끝난 실행 → 규칙이 보는 모양. */
 export function ruleRun(run: AutoRun): RuleRun {
-  return { status: run.status, outcome: run.outcome, at: ms(run.finished_at) ?? ms(run.started_at) ?? ms(run.created_at) ?? 0 };
+  return {
+    status: run.status, outcome: run.outcome, at: ms(run.finished_at) ?? ms(run.started_at) ?? ms(run.created_at) ?? 0,
+    agent_id: run.agent_id, cli: run.cli, model: run.model,
+  };
 }
 
 export function ruleCommit(state: AutoProjectState | undefined): RuleCommit | null {
@@ -145,11 +151,12 @@ export class AutoRunObserverService {
     const ids = watched.map((project) => project.id);
     const facts: AccountFacts = {
       account_id: accountId, settings, agents, projects, hosts,
-      folders: new Map(ids.map((id) => [id, new Map<string, string>()])), states: new Map(), active, history: new Map(), attempts: new Map(), own_sessions: new Map(), activity: new Map(),
+      folders: new Map(ids.map((id) => [id, new Map<string, string>()])), states: new Map(), active, history: new Map(), attempts: new Map(), starts: new Map(),
+      own_sessions: new Map(), activity: new Map(),
     };
     if (!ids.length) return facts;
 
-    const [folders, states, histories, attempts, own] = await Promise.all([
+    const [folders, states, histories, attempts, starts, own] = await Promise.all([
       this.dataSource.getRepository(ProjectHostFolder).find({ where: { project_id: In(ids) } }),
       this.states.find({ where: { project_id: In(ids) } }),
       Promise.all(ids.map((id) => this.dataSource.getRepository(AutoRun).find({
@@ -157,6 +164,9 @@ export class AutoRunObserverService {
       }))),
       Promise.all(ids.map((id) => this.dataSource.getRepository(AutoRun).findOne({
         where: { project_id: id }, order: { created_at: 'DESC' }, select: ['id', 'created_at'],
+      }))),
+      Promise.all(agents.map((agent) => this.dataSource.getRepository(AutoRun).findOne({
+        where: { agent_id: agent.id, started_at: Not(IsNull()) }, order: { started_at: 'DESC' }, select: ['id', 'started_at'],
       }))),
       this.dataSource.getRepository(AutoRun).find({
         where: { account_id: accountId, session_id: Not(IsNull()), finished_at: MoreThan(new Date(now - OWN_SESSION_KEEP_MS)) },
@@ -172,6 +182,10 @@ export class AutoRunObserverService {
       facts.history.set(id, histories[index]);
       const attempt = ms(attempts[index]?.created_at);
       if (attempt !== null) facts.attempts.set(id, attempt);
+    });
+    agents.forEach((agent, index) => {
+      const start = ms(starts[index]?.started_at);
+      if (start !== null) facts.starts.set(agent.id, start);
     });
     for (const run of own) facts.own_sessions.set(sessionKey(run.manager_id, run.cli, run.session_id!), ms(run.finished_at) ?? now);
 
@@ -327,21 +341,34 @@ export class AutoRunObserverService {
       now,
       paused: facts.settings.paused,
       minFreeGb: facts.settings.min_free_gb,
+      maxPerHost: facts.settings.max_per_host,
       project: ruleProject(project, facts.settings),
       hasAgents: enabled.length > 0,
-      agents: enabled.filter((agent) => folders.has(agent.host_id)).map((agent): RuleAgent => ({
-        id: agent.id,
-        name: agent.name,
-        host_id: agent.host_id,
-        host_name: facts.hosts.get(agent.host_id) ?? '',
-        max_concurrent: agent.max_concurrent,
-        active: facts.active.filter((run) => run.agent_id === agent.id).length,
-        rest_until: ms(agent.rest_until),
-        rest_code: agent.rest_code,
-        rest_reason: agent.rest_reason,
-        folder: folders.get(agent.host_id)!,
-      })),
-      activeRun: running ? { status: running.status, until: running.status === 'waiting' ? ms(running.resume_at) : null } : null,
+      agents: enabled.filter((agent) => folders.has(agent.host_id)).map((agent): RuleAgent => {
+        const own = facts.active.filter((run) => run.agent_id === agent.id);
+        return {
+          id: agent.id,
+          name: agent.name,
+          cli: agent.cli,
+          model: agent.model,
+          host_id: agent.host_id,
+          host_name: facts.hosts.get(agent.host_id) ?? '',
+          max_concurrent: agent.max_concurrent,
+          active: own.length,
+          host_active: runsOnHost(facts.active, agent.host_id).length,
+          // 방금 자리를 잡은 실행은 아직 글을 보내지 않아 시작한 때가 없다 — 같은 점검이 다음 프로젝트를 맡길 때 이것도 세어야 한다.
+          last_start: own.some((run) => run.status === 'starting') ? now : facts.starts.get(agent.id) ?? null,
+          rest_until: ms(agent.rest_until),
+          rest_code: agent.rest_code,
+          rest_reason: agent.rest_reason,
+          folder: folders.get(agent.host_id)!,
+        };
+      }),
+      activeRun: running ? {
+        status: running.status,
+        until: running.status === 'waiting' ? ms(running.resume_at) : null,
+        host: this.waitsForHost(facts, running, now) ? facts.hosts.get(running.manager_id) ?? running.host_name : null,
+      } : null,
       lastRun: history.length ? ruleRun(history[0]) : null,
       failures: failuresInRow(history),
       commit: ruleCommit(state),
@@ -353,6 +380,14 @@ export class AutoRunObserverService {
       ownSessions: facts.own_sessions,
       manual,
     });
+  }
+
+  /** 이어서 할 때가 됐는데, 그 호스트에서 다른 자동 실행이 도는 동안 기다리는 실행인가. */
+  waitsForHost(facts: AccountFacts, run: AutoRun, now: number): boolean {
+    const { max_per_host: max, paused } = facts.settings;
+    if (max === null || paused || run.status !== 'waiting' || run.host_lock || (ms(run.resume_at) ?? 0) > now) return false;
+    const agent = facts.agents.find((item) => item.id === run.agent_id);
+    return (ms(agent?.rest_until) ?? 0) <= now && runsOnHost(facts.active, run.manager_id).length >= max;
   }
 
   /**

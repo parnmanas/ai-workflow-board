@@ -28,7 +28,7 @@ test('auto runs against fake Runtime Hosts: turns, skips and options', async (t)
     const project = (await mine.http('POST', 'projects', { name: 'Fresh', repo_url: 'https://github.com/acme/fresh' })).body;
     assert.deepEqual([project.auto_improve, project.auto_qa, project.auto_min_interval_hours], [false, false, null], 'a new project has both options off');
     const empty = await mine.overview();
-    assert.deepEqual(empty.settings, { paused: false, paused_at: null, min_interval_hours: 72, min_free_gb: 30, digest_hour: 9, digest_timezone: 'Asia/Seoul' });
+    assert.deepEqual(empty.settings, { paused: false, paused_at: null, min_interval_hours: 72, min_free_gb: 30, max_per_host: null, digest_hour: 9, digest_timezone: 'Asia/Seoul' });
     assert.deepEqual([empty.agents, empty.runs, empty.projects.map((item) => item.name)], [[], [], ['Fresh']]);
 
     const add = (body) => mine.http('POST', 'auto-runs/agents', body);

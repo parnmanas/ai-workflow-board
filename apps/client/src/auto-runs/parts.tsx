@@ -25,6 +25,13 @@ export function Switch({ checked, label, onChange, disabled, id }: {
   );
 }
 
+/** "?" — 누르면 `controls` 가 가리키는 설명을 편다. */
+export function HelpButton({ label, help, open, controls, onToggle }: { label: string; help: string; open: boolean; controls: string; onToggle(): void }) {
+  return (
+    <button type="button" className="ar-help" title={help} aria-label={t('About {0}', { 0: label })} aria-expanded={open} aria-controls={controls} onClick={onToggle}>?</button>
+  );
+}
+
 /** 이름 · "?" · 오른쪽의 조작 하나. 설명은 "?" 를 눌렀을 때만 아래에 편다. */
 export function Setting({ label, help, problem, children, htmlFor }: { label: string; help: string; problem?: string; children: React.ReactNode; htmlFor: string }) {
   const [open, setOpen] = useState(false);
@@ -33,8 +40,7 @@ export function Setting({ label, help, problem, children, htmlFor }: { label: st
     <div className="ar-setting">
       <div className="ar-setting-row">
         <label htmlFor={htmlFor}>{label}</label>
-        <button type="button" className="ar-help" title={help} aria-label={t('About {0}', { 0: label })}
-          aria-expanded={open} aria-controls={helpId} onClick={() => setOpen(!open)}>?</button>
+        <HelpButton label={label} help={help} open={open} controls={helpId} onToggle={() => setOpen(!open)} />
         <div className="ar-setting-control">{children}</div>
       </div>
       {problem && <p className="ar-problem" role="alert">{problem}</p>}
@@ -78,7 +84,7 @@ export function LastCommit({ commit }: { commit: AutoCommit | null }) {
   );
 }
 
-export function LastRun({ run }: { run: AutoRun | null }) {
+export function LastRun({ run, showAgent }: { run: AutoRun | null; showAgent?: boolean }) {
   if (!run) return <span className="ar-dim">{t('None yet')}</span>;
   const { tone, text } = runState(run);
   return (
@@ -86,6 +92,7 @@ export function LastRun({ run }: { run: AutoRun | null }) {
       <StatusBadge tone={tone} label={text} />
       <When iso={run.finished_at ?? run.created_at} />
       <SessionLink run={run} />
+      {showAgent && <small>{run.agent_name}</small>}
     </span>
   );
 }

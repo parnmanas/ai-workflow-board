@@ -11,7 +11,7 @@ const NOW = Date.parse('2026-05-10T03:00:00.000Z');
 const later = (hours) => new Date(NOW + hours * 3_600_000).toISOString();
 const run = (over = {}) => ({
   id: 'r1', project_id: 'p1', project_name: 'Notes', agent_name: 'Night', kind: 'both', trigger: 'schedule', status: 'done', outcome: 'committed', summary: '', decisions: [], proposals: [],
-  error_code: null, error: null, session_path: null, resume_at: null, stopping: false, created_at: later(-2), started_at: later(-2), finished_at: later(-1), ...over,
+  host_name: 'box', error_code: null, error: null, session_path: null, resume_at: null, stopping: false, created_at: later(-2), started_at: later(-2), finished_at: later(-1), ...over,
 });
 const working = (over = {}) => run({ status: 'running', outcome: null, finished_at: null, ...over });
 const project = (over = {}) => ({
@@ -48,7 +48,7 @@ async function eachLanguage(codes, write) {
 test('every reason the server can give for skipping has a sentence in the four languages', async () => {
   const facts = { until: later(20), host: 'box', agent: 'Night', what: 'session', title: 'A title', branch: 'topic', count: 3, files: ['a.txt'], detail: 'missing' };
   const codes = serverCodes('SKIP');
-  assert.ok(codes.length >= 18 && codes.includes('host_silent') && codes.includes('low_disk'), codes.join(' '));
+  assert.ok(codes.length >= 19 && codes.includes('host_silent') && codes.includes('low_disk') && codes.includes('host_full'), codes.join(' '));
   await eachLanguage(codes, (code) => skipLine({ code, ...facts }, NOW).text);
   await eachLanguage(['session', 'recent_session', ...serverCodes('IN_USE')], (what) => skipLine({ code: 'in_use', ...facts, what }, NOW).text);
   await eachLanguage(serverCodes('REPO_STATE'), (detail) => skipLine({ code: 'repo_state', ...facts, detail }, NOW).text);
@@ -66,6 +66,9 @@ test('a reason for skipping says what to do next: where to look, which files, ho
   assert.deepEqual(skipLine({ code: 'in_use', what: 'ticket', title: 'Fix login', path: '/tickets?ticket=t1' }, NOW), { tone: 'wait', text: 'Ticket in progress: Fix login', path: '/tickets?ticket=t1' });
   assert.equal(skipLine({ code: 'in_use', what: 'session', title: 'Draft', host: 'box' }, NOW).text, 'In use by a session: Draft · box');
   assert.equal(skipLine({ code: 'remote_unreadable', detail: 'Permission denied' }, NOW).hint, 'Permission denied');
+  assert.deepEqual(skipLine({ code: 'host_full', host: 'box', count: 1 }, NOW), { tone: 'plan', text: 'Waiting for another run on box to finish' });
+  assert.equal(skipLine({ code: 'run_waiting', host: 'box' }, NOW).text, 'Waiting for another run on box to finish');
+  assert.match(skipLine({ code: 'run_waiting', until: later(30) }, NOW).text, /^Waiting · goes on at \w+ \d+, \d\d:\d\d$/);
   assert.equal(skipLine(null, NOW).text, 'Starts at the next check');
   assert.match(skipLine({ code: 'recent_commit', until: later(30) }, NOW).text, /^Waiting after the last commit · until \w+ \d+, \d\d:\d\d$/);
   assert.equal(skipLine({ code: 'something_new' }, NOW).text, 'something_new', 'a code from a newer server is shown rather than hidden');
@@ -104,6 +107,9 @@ test('now: the run comes before the reason to skip, and a project that is off sa
   const waiting = projectState(project({ running: working({ status: 'waiting', resume_at: later(48), error_code: 'limit', error: 'resets later' }) }), NOW);
   assert.match(waiting.text, /^Waiting · goes on at May 1\d, \d\d:\d\d$/);
   assert.equal(waiting.hint, 'Usage limit reached: resets later');
+  const due = { status: 'waiting', resume_at: later(-1), error_code: 'limit', error: 'resets later', waits_for_host: true };
+  assert.deepEqual(projectState(project({ running: working(due) }), NOW), { tone: 'wait', text: 'Waiting for another run on box to finish' }, 'the limit is over, so it is no longer the reason');
+  assert.equal(projectState(project({ running: working({ ...due, stopping: true }) }), NOW).text, 'Stopping');
   assert.equal(projectState(project({ skip: { code: 'no_agent' } }), NOW).text, 'No agent yet');
   assert.equal(projectState(project({ auto_improve: false }), NOW), null);
 });
@@ -129,9 +135,11 @@ test('enabled projects: working first, then the ones a person has to fix, then b
 });
 
 test('an agent says whether it works, rests, or cannot be reached', () => {
-  const agent = { id: 'a1', name: 'Night', host_name: 'box', host_online: true, enabled: true, active: 0, max_concurrent: 2, rest: null };
+  const agent = { id: 'a1', name: 'Night', host_name: 'box', host_online: true, enabled: true, active: 0, waiting: 0, max_concurrent: 2, rest: null };
   assert.equal(agentStateLine(agent, NOW).text, 'Working on 0 of 2');
   assert.equal(agentStateLine({ ...agent, active: 1 }, NOW).tone, 'run');
+  assert.deepEqual(agentStateLine({ ...agent, active: 1, waiting: 1 }, NOW), { tone: 'wait', text: 'Waiting on 1 of 2' }, 'nothing runs at the agent now');
+  assert.deepEqual(agentStateLine({ ...agent, active: 2, waiting: 1 }, NOW), { tone: 'run', text: 'Working on 2 of 2' });
   assert.equal(agentStateLine({ ...agent, enabled: false, rest: { until: later(1), code: 'limit', reason: '' } }, NOW).text, 'Off');
   assert.equal(agentStateLine({ ...agent, host_online: false }, NOW).text, 'box is off');
   assert.equal(agentStateLine({ ...agent, host_name: '', host_online: false }, NOW).text, 'Its host was removed');

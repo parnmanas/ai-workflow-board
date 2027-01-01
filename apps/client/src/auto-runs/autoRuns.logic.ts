@@ -144,6 +144,9 @@ function repositoryState(skip: AutoSkip): string {
   }
 }
 
+/** 한 호스트에서 동시에 돌 수가 찼다 — 새로 시작할 프로젝트도, 이어서 할 실행도 같은 것을 기다린다. */
+const hostFull = (host: string | undefined) => t('Waiting for another run on {0} to finish', { 0: host });
+
 /** 지금 시작하지 않는 까닭. 건너뛰지 않으면(`null`) 다음 확인 때 시작한다. */
 export function skipLine(skip: AutoSkip | null, now = Date.now()): StateLine {
   if (!skip) return { tone: 'plan', text: t('Starts at the next check') };
@@ -151,7 +154,7 @@ export function skipLine(skip: AutoSkip | null, now = Date.now()): StateLine {
   const path = skip.path ? { path: skip.path } : {};
   switch (skip.code) {
     case 'running': return { tone: 'run', text: t('Running') };
-    case 'run_waiting': return { tone: 'wait', text: until ? t('Waiting · goes on at {0}', { 0: until }) : t('Waiting') };
+    case 'run_waiting': return { tone: 'wait', text: skip.host ? hostFull(skip.host) : until ? t('Waiting · goes on at {0}', { 0: until }) : t('Waiting') };
     case 'paused': return { tone: 'plan', text: t('All auto runs are stopped') };
     case 'no_agent': return { tone: 'alert', text: t('No agent yet') };
     case 'base_branch': return { tone: 'alert', text: t('Base branch is not main or master: {0}', { 0: skip.branch }) };
@@ -161,6 +164,7 @@ export function skipLine(skip: AutoSkip | null, now = Date.now()): StateLine {
     case 'in_use': return { tone: 'wait', text: inUse(skip), ...path };
     case 'agent_resting': return { tone: 'wait', text: t('{0} rests until {1}: {2}', { 0: skip.agent, 1: until, 2: restReason(skip.what) }), ...(skip.detail ? { hint: skip.detail } : {}) };
     case 'no_slot': return { tone: 'plan', text: t('Waiting for a free place at the agent') };
+    case 'host_full': return { tone: 'plan', text: hostFull(skip.host) };
     case 'remote_unreadable': return { tone: 'alert', text: t('The remote repository could not be read'), ...(skip.detail ? { hint: skip.detail } : {}) };
     case 'host_silent': return { tone: 'wait', text: t('{0} does not answer, so work may be running there', { 0: skip.host }) };
     case 'host_offline': return { tone: 'wait', text: t('{0} is off', { 0: skip.host }) };
@@ -179,6 +183,7 @@ export function projectState(project: AutoProject, now = Date.now()): StateLine 
   if (running) {
     const state = runState(running);
     if (running.status !== 'waiting' || running.stopping) return state;
+    if (running.waits_for_host) return { ...state, text: hostFull(running.host_name) };
     const until = clock(running.resume_at, now);
     return { ...state, text: until ? t('Waiting · goes on at {0}', { 0: until }) : state.text, ...(running.error_code ? { hint: runProblem(running) } : {}) };
   }
@@ -230,7 +235,9 @@ export function agentStateLine(agent: AutoAgent, now = Date.now()): StateLine {
   if (agent.rest) return { tone: 'wait', text: t('Resting until {0}: {1}', { 0: clock(agent.rest.until, now), 1: restReason(agent.rest.code) }), hint: agent.rest.reason };
   if (!agent.host_name) return { tone: 'alert', text: t('Its host was removed') };
   if (!agent.host_online) return { tone: 'wait', text: t('{0} is off', { 0: agent.host_name }) };
-  return { tone: agent.active ? 'run' : 'plan', text: t('Working on {0} of {1}', { 0: agent.active, 1: agent.max_concurrent }) };
+  const places = { 0: agent.active, 1: agent.max_concurrent };
+  if (agent.active && agent.waiting === agent.active) return { tone: 'wait', text: t('Waiting on {0} of {1}', places) };
+  return { tone: agent.active ? 'run' : 'plan', text: t('Working on {0} of {1}', places) };
 }
 
 /** 서버가 돌려준 오류를 고른 언어로 — 모르는 것은 서버의 문장을 그대로 쓴다. */

@@ -1,7 +1,8 @@
 import { Entity, PrimaryColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 
 /**
- * 자동 개선 · 자동 QA 의 계정별 설정(docs/auto-runs.md) — 전체 멈춤, 최소 기간의 기본값, 남겨 둘 디스크, 하루 보고 시각.
+ * 자동 개선 · 자동 QA 의 계정별 설정(docs/auto-runs.md) — 전체 멈춤, 최소 기간의 기본값, 남겨 둘 디스크, 한 호스트에서 동시에 돌 수,
+ * 하루 보고 시각.
  * 행이 없으면 기본값이다(`common/auto-run-options.ts`).
  */
 @Entity('auto_run_settings')
@@ -23,6 +24,10 @@ export class AutoRunSetting {
   /** 호스트의 빈 디스크가 이보다 적으면 시작하지 않는다. */
   @Column({ type: 'int', default: 30 })
   min_free_gb: number;
+
+  /** 한 호스트에서 동시에 도는 자동 실행 수. 에이전트가 몇이든 함께 센다. null = 제한 없음. */
+  @Column({ type: 'int', nullable: true, default: null })
+  max_per_host: number | null;
 
   /** 하루 보고를 보내는 시각(0–23, `digest_timezone`). */
   @Column({ type: 'int', default: 9 })

@@ -15,6 +15,8 @@ export interface AutoSettings {
   paused_at: Date | null;
   min_interval_hours: number;
   min_free_gb: number;
+  /** null = 제한 없음. */
+  max_per_host: number | null;
   digest_hour: number;
   digest_timezone: string;
   last_digest_at: Date | null;
@@ -27,6 +29,7 @@ export function resolveAutoSettings(row: AutoRunSetting | null): AutoSettings {
     paused_at: row?.paused_at ?? null,
     min_interval_hours: row?.min_interval_hours ?? AUTO_INTERVAL_DEFAULT_HOURS,
     min_free_gb: row?.min_free_gb ?? AUTO_MIN_FREE_GB_DEFAULT,
+    max_per_host: row?.max_per_host ?? null,
     digest_hour: row?.digest_hour ?? AUTO_DIGEST_HOUR_DEFAULT,
     digest_timezone: row?.digest_timezone || AUTO_DIGEST_TIMEZONE_DEFAULT,
     last_digest_at: row?.last_digest_at ?? null,
@@ -45,11 +48,3 @@ export async function updateAutoSettings(dataSource: DataSource, accountId: stri
   await settings.update({ account_id: accountId }, patch);
   await flushSqljs(dataSource, true);
 }
-
-/** 도는 실행이 쥔 자리(`에이전트 id#자리 번호`)의 번호. */
-export function slotNumber(slotLock: string | null): number | null {
-  const match = /#(\d+)$/.exec(slotLock ?? '');
-  return match ? Number(match[1]) : null;
-}
-
-export const slotLockOf = (agentId: string, slot: number) => `${agentId}#${slot}`;
