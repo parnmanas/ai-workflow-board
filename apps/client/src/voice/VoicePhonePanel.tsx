@@ -7,16 +7,9 @@ import { tokens } from '../tokens';
 import type { LiveVoiceProvider, VoicePhoneCall, VoicePhoneOptions } from '../types';
 import { liveModelOptions } from './liveModels';
 import { phoneErrorMessage } from './phoneError';
+import { callOutcomeText, callStatusText } from './phoneText';
 import type { PhoneDraft } from './LiveVoicePanel';
 
-const callStatus: Record<VoicePhoneCall['status'], string> = {
-  dispatching: 'Submitting', dialing: 'Dialing', connected: 'Connected', ended: 'Call ended',
-  failed: 'Call failed', unknown: 'Call status unknown', canceling: 'Ending call', canceled: 'Canceled', no_answer: 'No answer',
-  analyzing: 'Processing call result',
-};
-const callOutcome: Record<VoicePhoneCall['outcome'], string> = {
-  unconfirmed: 'Unconfirmed', confirmed: 'Confirmed', alternative: 'Alternative offered', declined: 'Declined',
-};
 const ongoing = (s: VoicePhoneCall['status']) => ['dispatching', 'dialing', 'connected', 'canceling'].includes(s);
 const awaitingResult = (s: VoicePhoneCall['status']) => ongoing(s) || s === 'analyzing';
 
@@ -139,7 +132,7 @@ export default function VoicePhonePanel({ accountId, options, defaultProvider, d
     <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
       {calls.map(call => <li key={call.id} style={{ borderTop: '1px solid ' + tokens.colors.border, padding: '10px 0', overflowWrap: 'anywhere' }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <strong>{call.destination}</strong><span>{t(callStatus[call.status] || 'Call status unknown')}</span>
+          <strong>{call.destination}</strong><span>{callStatusText(call.status)}</span>
           <small>{new Date(call.created_at).toLocaleString(getLocaleTag())}</small>
           {(ongoing(call.status) || call.status === 'unknown') && call.status !== 'canceling' &&
             <Button size="sm" variant="ghost" onClick={() => void cancel(call.id)} disabled={!!canceling}>{t('End call')}</Button>}
@@ -147,7 +140,7 @@ export default function VoicePhonePanel({ accountId, options, defaultProvider, d
             <Button size="sm" variant="ghost" onClick={() => followUp(call)} disabled={sending}>{t('Prepare follow-up call')}</Button>}
         </div>
         <div>{call.objective}</div>
-        <div>{t(callOutcome[call.outcome] || 'Unconfirmed')}{call.summary && ' · ' + call.summary}</div>
+        <div>{callOutcomeText(call.outcome)}{call.summary && ' · ' + call.summary}</div>
         {call.error && <small>{phoneErrorMessage(call.error)}</small>}
       </li>)}
     </ul>

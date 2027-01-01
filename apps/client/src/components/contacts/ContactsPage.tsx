@@ -8,6 +8,7 @@ import { useLocale } from '../../i18n/react';
 import { Button } from '../common/Button';
 import PageHeader from '../PageHeader';
 import { ContactDetail } from './ContactDetail';
+import { ContactDue } from './ContactDue';
 import { ContactForm } from './ContactForm';
 import { ContactList } from './ContactList';
 import { ContactCheck, ContactJoin, ContactSplit } from './ContactMerge';
@@ -27,7 +28,7 @@ const TOLD_MS = 300;
 
 /** `contactList`: the list lies behind this page in the history. `editing`: the open person's form. */
 interface PageState { contactList?: boolean; editing?: boolean }
-type Sheet = { kind: 'sources'; result: string } | { kind: 'check' } | { kind: 'join' | 'split'; person: Contact };
+type Sheet = { kind: 'sources'; result: string } | { kind: 'check' | 'due' } | { kind: 'join' | 'split'; person: Contact };
 
 /** Contacts (docs/contacts.md): everybody on the left, one person on the right. On a phone the person lies over the list. */
 export default function ContactsPage() {
@@ -44,6 +45,7 @@ export default function ContactsPage() {
   const [typed, setTyped] = useState('');
   const [filters, setFilters] = useState<ContactFilters>({ companies: [], tags: [], favorites: 0 });
   const [same, setSame] = useState(0);
+  const [due, setDue] = useState(0);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const list = useContactList(query);
   const open = usePerson(isNew ? '' : contactId);
@@ -70,6 +72,7 @@ export default function ContactsPage() {
         setQuery(query => (!query.company || filters.companies.some(({ key }) => key === query.company)) && (!query.tag || filters.tags.some(({ name }) => name === query.tag)) ? query : { ...query, company: '', tag: '' });
       }, () => { /* The list says what is wrong. */ });
       contactsApi.suggestions().then(({ total }) => setSame(total), () => { /* As above. */ });
+      contactsApi.due().then(({ people }) => setDue(people), () => { /* As above. */ });
     }, after);
   }, []);
   const ready = list.ready && !list.problem;
@@ -84,11 +87,18 @@ export default function ContactsPage() {
   const told = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(told.current), []);
   useBoardStreamEvent('contact_update', ({ change, contact_id: id }: { change: string; contact_id: string }) => {
-    if (change !== 'people') return;
-    readAgain();
-    if (!id) readRest();
+    if (change === 'connections') return;
+    if (change === 'people') readAgain();
+    if (!id || change === 'history') readRest();
     if (person && (!id || id === person.id)) { clearTimeout(told.current); told.current = setTimeout(() => void open.read(), TOLD_MS); }
   });
+  // A page that stays open learns whose day it is from the notice, or when somebody looks at it again.
+  useBoardStreamEvent('voice_announcement', ({ target }: { target?: { type: string } }) => { if (target?.type === 'contacts') readRest(0); });
+  useEffect(() => {
+    const onBack = () => { if (document.visibilityState === 'visible') readRest(); };
+    document.addEventListener('visibilitychange', onBack);
+    return () => document.removeEventListener('visibilitychange', onBack);
+  }, [readRest]);
 
   // The address names who is open. Somebody who was merged is the other person now. The window that did it takes its own step out of
   // the history first, so this waits for it.
@@ -98,13 +108,13 @@ export default function ContactsPage() {
     return () => clearTimeout(timer);
   }, [person?.id, contactId]);
 
-  // The way back from Google ends here (`?connect=done`); the address is clean again at once.
-  const connect = new URLSearchParams(location.search).get('connect');
+  // The way back from Google ends here (`?connect=done`), and the notice of the day leads here (`?due=1`); the address is clean again at once.
+  const asks = new URLSearchParams(location.search), connect = asks.get('connect'), wantsDue = asks.has('due');
   useEffect(() => {
-    if (connect === null) return;
-    setSheet({ kind: 'sources', result: connect });
+    if (connect === null && !wantsDue) return;
+    setSheet(connect === null ? { kind: 'due' } : { kind: 'sources', result: connect });
     navigate(location.pathname, { replace: true, state: location.state });
-  }, [connect]);
+  }, [connect, wantsDue]);
 
   /* ─── The form. Its page is one step in the history; back asks before anything typed is lost. ─── */
   const editing = isNew || (!!history.editing && !!person && person.state === 'active');
@@ -139,6 +149,11 @@ export default function ContactsPage() {
     },
   });
   const addNew = () => { if (!isNew) go('/contacts/new'); };
+  /** Opens somebody out of a window. It takes its own step out of the history first. */
+  const openFromSheet = (id: string) => {
+    setSheet(null);
+    setTimeout(() => void mayLeave().then(leave => { if (!leave) return; onDirty(false); setForm(null); go(`/contacts/${id}`); }), HISTORY_MS);
+  };
 
   const onMoved = (to: 'trash' | 'active' | 'gone') => {
     changed();
@@ -161,6 +176,7 @@ export default function ContactsPage() {
       actions={<><Button variant="secondary" className="contact-wide" onClick={openSources}>{t('Import and connect')}</Button><Button className="contact-wide" onClick={addNew}>+ {t('New contact')}</Button></>}
       moreActions={done => <>
         <Button variant="secondary" className="contact-narrow" onClick={() => { done(); openSources(); }}>{t('Import and connect')}</Button>
+        <Button variant="secondary" onClick={() => { done(); setSheet({ kind: 'due' }); }}>{t('People to think of')}</Button>
         <Button variant="secondary" onClick={() => { done(); show({ ...EVERYBODY, state: 'trash' }); if (showsOne) back(); }}>{counts?.trash ? t('Trash ({n})', { n: counts.trash }) : t('Trash')}</Button>
       </>} />
     {nobody ? <div className="contact-start">
@@ -169,7 +185,7 @@ export default function ContactsPage() {
       <p>{t('Bring together the people from Google, your phone and Remember.')}</p>
       <div className="contact-buttons"><Button onClick={openSources}>{t('Import and connect')}</Button><Button variant="secondary" onClick={addNew}>+ {t('New contact')}</Button></div>
     </div> : <div className="contact-columns">
-      <ContactList list={list} query={query} typed={typed} filters={filters} chosen={contactId} same={same} link={link} onTyped={setTyped} onQuery={show} onCheck={() => setSheet({ kind: 'check' })} onEmptyTrash={() => void emptyTrash()} />
+      <ContactList list={list} query={query} typed={typed} filters={filters} chosen={contactId} due={due} same={same} link={link} onTyped={setTyped} onQuery={show} onDue={() => setSheet({ kind: 'due' })} onCheck={() => setSheet({ kind: 'check' })} onEmptyTrash={() => void emptyTrash()} />
       {!showsOne && <Link className="contact-fab" {...{ to: '/contacts/new', state: { contactList: true } as PageState }}>+ {t('New contact')}</Link>}
       <div className="contact-side">
         {form ? <ContactForm key={form.person?.id ?? 'new'} person={form.person} tag={form.person ? '' : query.tag} onDirty={onDirty} onCancel={() => void closeForm()} onSaved={onSaved} />
@@ -181,6 +197,7 @@ export default function ContactsPage() {
       </div>
     </div>}
     {sheet?.kind === 'sources' && <ContactSources result={sheet.result} onClose={() => setSheet(null)} onChanged={changed} />}
+    {sheet?.kind === 'due' && <ContactDue onClose={() => setSheet(null)} onOpen={openFromSheet} onChanged={() => { readRest(0); if (person) void open.read(); }} />}
     {sheet?.kind === 'check' && <ContactCheck onClose={() => setSheet(null)} onChanged={() => { changed(); if (person) void open.read(); }} />}
     {sheet?.kind === 'join' && <ContactJoin person={sheet.person} onClose={() => setSheet(null)} onJoined={joined => { setSheet(null); put(joined); }} />}
     {sheet?.kind === 'split' && <ContactSplit person={sheet.person} onClose={() => setSheet(null)} onSplit={person => { setSheet(null); put(person); showToast(t('Split into two contacts again.'), 'success'); }} />}

@@ -1,13 +1,16 @@
 import { HttpException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { Brackets, DataSource, In } from 'typeorm';
+import { Brackets, DataSource, type EntityManager, In } from 'typeorm';
 import { z } from 'zod';
 import { cleanTags, MAX_TAGS, MAX_TAG_LENGTH, normalizeTags, parseTags } from '../../common/tags';
 import { Contact } from '../../entities/Contact';
 import { ContactConnection } from '../../entities/ContactConnection';
 import { ContactRecord } from '../../entities/ContactRecord';
+import type { ContactSettings } from '../../entities/ContactSettings';
 import type { ContactBook } from './contact-book';
 import { ContactBookService } from './contact-book.service';
+import { birthdayFrom, dueOf, nowIn } from './contact-days';
+import { ContactHistoryService } from './contact-history.service';
 import { nameKey } from './contact-names';
 import { phoneKey } from './contact-phones';
 import { ContactPhotosService, photoDigest } from './contact-photos.service';
@@ -32,6 +35,9 @@ export type ContactFields = z.input<typeof fields>;
 export type ContactChanges = z.input<typeof changes>;
 type Changes = z.output<typeof changes>;
 
+/** What is written in the same change as the values: all of it or nothing. */
+type Also = (person: Contact, book: ContactBook, manager: EntityManager) => void | Promise<void>;
+
 const uuid = z.string().uuid();
 const merging = z.strictObject({ ids: z.array(uuid).min(2).max(20), name: z.string().trim().max(200).default(''), drop: z.array(z.string().max(700)).max(500).default([]) });
 
@@ -43,41 +49,42 @@ export class ContactsService {
     private readonly books: ContactBookService,
     private readonly finder: ContactSearchService,
     private readonly photos: ContactPhotosService,
+    private readonly history: ContactHistoryService,
   ) {}
 
-  /** Somebody with all their values. An id from before people were joined leads to who they are now. */
+  /** Somebody with all their values. */
   async find(accountId: string, id: string) {
-    const people = this.ds.getRepository(Contact);
-    let person = uuid.safeParse(id).success ? await people.findOneBy({ id, account_id: accountId }) : null;
-    if (person?.state === 'merged') person = await people.findOneBy({ id: person.merged_into, account_id: accountId });
-    if (!person) throw new HttpException('contact_not_found', 404);
+    const person = await this.books.who(accountId, id);
     const records = await this.ds.getRepository(ContactRecord).find({ where: { account_id: accountId, contact_id: person.id }, order: { created_at: 'ASC', id: 'ASC' } });
     const connections = await this.ds.getRepository(ContactConnection).find({ where: { account_id: accountId }, select: ['id', 'label'] });
-    return personView(person, records, new Map(connections.map(connection => [connection.id, connection.label])));
+    const known = personView(person, records, new Map(connections.map(connection => [connection.id, connection.label])));
+    return { ...known, ...daysOf(person, known.view, await this.books.settings(accountId)) };
   }
 
   /** Somebody new, unless the same name and number are here already: then it is added to that person. */
-  async create(accountId: string, input: unknown) {
+  async create(accountId: string, input: unknown, also?: Also) {
     const { memo = '', tags = [], favorite = false, ...values } = contactInput(fields, input);
     const data = typed(values);
     if (isEmptyPerson(data)) throw new HttpException('contact_empty', 400);
-    const { id, found } = await this.books.change(accountId, await this.alike(accountId, data), book => {
+    const { id, found } = await this.books.change(accountId, await this.alike(accountId, data), async (book, manager) => {
       const { person, found } = book.place(book.newRecord('manual', 'manual', data));
       Object.assign(person, {
         memo: [person.memo, memo && !person.memo.includes(memo) ? memo : ''].filter(Boolean).join('\n\n'), favorite: person.favorite || favorite,
         tags: JSON.stringify(normalizeTags([...parseTags(person.tags), ...tags])), ...(found ? { revision: person.revision + 1 } : {}),
       });
       if (person.state === 'trash') book.revive(person);
+      await also?.(person, book, manager);
       return { id: person.id, found };
     });
     return { ...await this.find(accountId, id), existed: found };
   }
 
-  async update(accountId: string, id: string, input: unknown) {
+  async update(accountId: string, id: string, input: unknown, also?: Also) {
     const change = contactInput(changes, input);
-    await this.edit(accountId, id, (person, book) => {
+    await this.edit(accountId, id, async (person, book, manager) => {
       if (change.revision !== undefined && change.revision !== person.revision) throw new HttpException('contact_changed', 409);
       applyChanges(book, person, change);
+      await also?.(person, book, manager);
     });
     return this.find(accountId, id);
   }
@@ -132,13 +139,17 @@ export class ContactsService {
     if ((await this.books.settings(accountId)).agent_access === 'none') throw new HttpException('contact_closed', 403);
     const { people: rows, total } = await this.finder.search(accountId, { q, limit: 5 });
     if (!total) return { text: 'Nobody in the contacts matches.' };
-    const people = new Map((await this.withRecords(accountId, rows.map(row => row.id))).map(person => [person.id, person.view]));
-    const lines = rows.map(({ id, company, title, name }) => {
-      const { phones, emails, birthday } = people.get(id)!;
-      return [[name, company, title].filter(Boolean).join(', '), ...phones.slice(0, 4).map(phone => `${phone.label || phone.type.replace('_', ' ')} ${phone.value}`), ...emails.slice(0, 2).map(mail => mail.value), ...birthday ? [`birthday ${birthday.value}`] : []].join('; ').slice(0, 200);
-    });
-    // Only of the one who is meant: a memo is long, and of somebody else it is nobody's business.
-    if (total === 1) lines.push(`memo: ${(await this.find(accountId, rows[0].id)).memo.slice(0, 700) || 'none'}`);
+    const lines: string[] = [];
+    for (const { id, company, title, name } of rows) {
+      const { view: { phones, emails, birthday }, birthday_on, next, memo } = await this.find(accountId, id);
+      const { last } = await this.history.list(accountId, id, { limit: 5 });
+      lines.push([
+        [name, company, title].filter(Boolean).join(', ').slice(0, 120), ...phones.slice(0, 4).map(phone => `${phone.label || phone.type.replace('_', ' ')} ${phone.value}`), ...emails.slice(0, 2).map(mail => mail.value),
+        ...birthday ? [`birthday ${birthday.value}, next ${birthday_on}`] : [], ...last ? [`last contact ${last.day}`] : [], ...next ? [`get in touch on ${next.on}${next.reason ? ` (${next.reason.slice(0, 60)})` : ''}`] : [],
+      ].join('; ').slice(0, 400));
+      // Only of the one who is meant: a memo is long, and of somebody else it is nobody's business.
+      if (total === 1) lines.push(`memo: ${memo.slice(0, 700) || 'none'}`);
+    }
     return { text: [`${total} found.`, ...lines, ...total > rows.length ? ['More people match; ask for more of the name.'] : []].join('\n') };
   }
 
@@ -208,11 +219,8 @@ export class ContactsService {
   // ── Inside ──
 
   /** One change by the owner or the operator, of one person. */
-  private async edit(accountId: string, id: string, work: (person: Contact, book: ContactBook, manager: Parameters<Parameters<ContactBookService['change']>[2]>[1]) => void | Promise<void>): Promise<void> {
-    const { id: now } = await this.find(accountId, id);
-    await this.books.change(accountId, [now], async (book, manager) => {
-      const person = book.people.get(now);
-      if (!person || person.state === 'merged') throw new HttpException('contact_not_found', 404);
+  private edit(accountId: string, id: string, work: (person: Contact, book: ContactBook, manager: EntityManager) => void | Promise<void>): Promise<void> {
+    return this.books.edit(accountId, id, async (person, book, manager) => {
       await work(person, book, manager);
       person.revision++;
       book.changes.people.add(person);
@@ -235,7 +243,8 @@ export class ContactsService {
   }
 }
 
-export type ContactPerson = ReturnType<typeof personView>;
+type ContactEntry = ReturnType<typeof personView>;
+export type ContactPerson = Awaited<ReturnType<ContactsService['find']>>;
 
 function personView(person: Contact, records: ContactRecord[], labels: Map<string, string>) {
   return {
@@ -253,7 +262,18 @@ function personView(person: Contact, records: ContactRecord[], labels: Map<strin
   };
 }
 
-const weightOf = (person: ContactPerson) => Number(!!person.memo || person.tags.length > 0 || person.favorite || person.own_photo) * 1000 + person.records.length * 10 + person.view.phones.length + person.view.emails.length;
+/** When to think of them: the day set for it, their next birthday, and what of both is waiting today. */
+function daysOf(person: Contact, view: ContactView, settings: ContactSettings) {
+  const today = nowIn(settings.notice_zone).day;
+  const birthday = view.birthday?.value ?? '';
+  return {
+    next: person.next_on ? { on: person.next_on, reason: person.next_reason, repeat: person.next_repeat } : null,
+    birthday_on: birthdayFrom(birthday, today),
+    due: person.state === 'active' ? dueOf({ ...person, birthday }, settings, today) : [],
+  };
+}
+
+const weightOf = (person: ContactEntry) => Number(!!person.memo || person.tags.length > 0 || person.favorite || person.own_photo) * 1000 + person.records.length * 10 + person.view.phones.length + person.view.emails.length;
 
 function active(book: ContactBook, id: string): Contact {
   const found = book.people.get(id);

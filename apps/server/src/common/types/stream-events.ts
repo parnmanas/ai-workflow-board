@@ -1227,7 +1227,9 @@ export interface TerminalOutputPayload {
 /** 알림이 가리키는 곳 — 화면이 경로를 만들고, 보고 있는 세션이면 알림을 걸러 낸다. */
 export type VoiceAnnouncementTarget =
   | { type: 'session'; manager_id: string; cli: string; session_id: string }
-  | { type: 'mission'; account_id: string; mission_id: string };
+  | { type: 'mission'; account_id: string; mission_id: string }
+  /** 연락처(docs/contacts.md "알림") — 한 사람의 이야기면 그 사람, 아니면 챙길 사람 목록. */
+  | { type: 'contacts'; contact_id?: string };
 
 /**
  * UI 전용(받는 사용자만). 소리는 싣지 않는다 — 화면이 `GET /api/voice/announcements/:id/audio` 로

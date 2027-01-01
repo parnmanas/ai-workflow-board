@@ -24,6 +24,7 @@ test/business-workflow.test.mjs
 test/chat-agent-settings.test.mjs
 test/contacts-agents.test.mjs
 test/contacts-google.test.mjs
+test/contacts-history.test.mjs
 test/contacts-imports.test.mjs
 test/contacts.test.mjs
 test/drop-agent-host-backfill.test.mjs

@@ -6,7 +6,6 @@ import { z } from 'zod';
 import { Contact } from '../../entities/Contact';
 import { ContactConnection } from '../../entities/ContactConnection';
 import { ContactRecord } from '../../entities/ContactRecord';
-import { User } from '../../entities/User';
 import { decryptStrict, encrypt } from '../../services/encryption.service';
 import type { ApplyCounts, ContactBook, Incoming } from './contact-book';
 import { ContactBookService } from './contact-book.service';
@@ -36,11 +35,7 @@ export class ContactLinksService {
   read<T>(row: ContactConnection): Partial<T> { return row.encrypted_data ? JSON.parse(decryptStrict(row.encrypted_data)) : {}; }
   seal(data: object): string { return encrypt(JSON.stringify(data)); }
 
-  /** The owner may still sign in. Somebody who was locked out gets no more people fetched for them. */
-  async ownerIsActive(accountId: string): Promise<boolean> {
-    const id = await this.books.ownerOf(accountId);
-    return !!id && this.ds.getRepository(User).existsBy({ id, status: 'active' });
-  }
+  async ownerIsActive(accountId: string): Promise<boolean> { return !!await this.books.owner(accountId); }
 
   /** Runs one import of a connection at a time. */
   async alone<T>(row: ContactConnection, work: () => Promise<T>): Promise<T> {

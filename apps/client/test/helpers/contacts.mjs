@@ -9,6 +9,7 @@ import { BoardStreamProvider } from '../../src/contexts/BoardStreamContext.tsx';
 import { ConfirmProvider } from '../../src/contexts/ConfirmContext.tsx';
 import { ToastProvider } from '../../src/contexts/ToastContext.tsx';
 import { contactsApi } from '../../src/components/contacts/contactsApi.ts';
+import { localDay } from '../../src/inventory/logic.ts';
 
 registerHooks({ load: (url, context, next) => url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context) });
 const { default: ContactsPage } = await import('../../src/components/contacts/ContactsPage.tsx');
@@ -41,12 +42,15 @@ function Address() { const { pathname } = useLocation(); React.useEffect(() => {
 export const pathIs = async path => until(`the address ${path}`, () => window.location.pathname === path && shownAt === path);
 export const refused = (code, status = 400) => Object.assign(new Error(code), { code, status });
 
+/** An entry that was written down by hand, as the server answers it. */
+export const written = (id, day, text = '', kind = 'meet') => ({ id, from: 'written', kind, day, at: '', text });
+
 const key = { phone: value => `phone:${value.replace(/\D/g, '')}`, email: value => `email:${value}` };
 /** Somebody as the server answers. Only made-up numbers and addresses. */
 export function person({ id, name, phone = '', email = '', company = '', title = '', state = 'active', sources = ['google'], ...rest }) {
   const from = value => value ? [{ value, sources }] : [];
   return {
-    id, state, revision: 1, name, company, title, phone, email, sources, group: name[0], memo: '', tags: [], favorite: false, photo: null, own_photo: false, notice: '', trashed_at: null, trash_reason: state === 'trash' ? 'owner' : '',
+    id, state, revision: 1, name, company, title, phone, email, sources, group: name[0], memo: '', tags: [], favorite: false, photo: null, own_photo: false, notice: '', next: null, birthday_on: '', due: [], trashed_at: null, trash_reason: state === 'trash' ? 'owner' : '',
     view: {
       name, names: [], nicknames: [], reading: '', addresses: [], urls: [], birthday: null, extras: [], notes: [], groups: [],
       phones: from(phone).map(item => ({ ...item, key: key.phone(phone), type: 'mobile' })), emails: from(email).map(item => ({ ...item, key: key.email(email), type: 'work' })),
@@ -57,8 +61,8 @@ export function person({ id, name, phone = '', email = '', company = '', title =
   };
 }
 
-/** Opens the page. `calls` lists what it asked the server for; `answers` replaces answers, `slow` delays them; `tell` is an event of the server. */
-export function contactsPage(t, { at = '/contacts', people = [], answers = {}, slow = 0, permissions = [], app = null } = {}) {
+/** Opens the page. `past` is what is written down of whom, newest first. `calls` lists what the page asked the server for; `answers` replaces answers, `slow` delays them; `tell` is an event of the server. */
+export function contactsPage(t, { at = '/contacts', people = [], past = {}, soon = [], answers = {}, slow = 0, permissions = [], app = null } = {}) {
   const dom = setupDom({ url: `http://localhost${at}` });
   const stream = installFakeEventSource();
   const before = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, Audio: globalThis.Audio };
@@ -70,10 +74,16 @@ export function contactsPage(t, { at = '/contacts', people = [], answers = {}, s
   if (app) window.AwbAndroid = app;
 
   const known = new Map(people.map(one => [one.id, one]));
+  const logs = new Map(Object.entries(past)), notice = { time: '09:00', zone: 'Asia/Seoul', birthdays: 'all', ahead: 0 };
   const calls = [];
   const find = id => { const one = known.get(id); if (!one) throw refused('contact_not_found', 404); return one; };
   const change = (id, values) => { const one = { ...find(id), ...values }; one.revision++; known.set(id, one); return { ...one }; };
   const count = state => [...known.values()].filter(one => one.state === state).length;
+  const write = (id, work) => logs.set(id, work(logs.get(id) ?? []).sort((a, b) => b.day.localeCompare(a.day)));
+  const dueList = () => {
+    const due = [...known.values()].filter(one => one.state === 'active').flatMap(({ id, name, company, title, photo, due }) => due.map(item => ({ id, name, company, title, photo, ...item })));
+    return { today: localDay(), people: new Set(due.map(({ id }) => id)).size, due, soon, notice: { ...notice } };
+  };
   const server = {
     search: async ({ q = '', state = 'active' }) => {
       const people = [...known.values()].filter(one => state === 'gone' ? one.notice === 'gone' : one.state === state && one.name.includes(q));
@@ -88,6 +98,18 @@ export function contactsPage(t, { at = '/contacts', people = [], answers = {}, s
     trash: async id => { change(id, { state: 'trash', trash_reason: 'owner' }); return { ok: true }; },
     restore: async id => change(id, { state: 'active', trash_reason: '' }),
     purge: async id => { known.delete(id); return { deleted: 1 }; },
+    history: async (id, limit) => { const items = logs.get(id) ?? []; return { items: items.slice(0, limit), total: items.length, last: items[0] ?? null }; },
+    addLog: async (id, { day = localDay(), kind = 'meet', note = '' }) => {
+      const entry = `e${calls.length}`;
+      write(id, items => [written(entry, day, note, kind), ...items]);
+      return { ...change(id, { due: [] }), entry };
+    },
+    changeLog: async (id, entry, { day, kind, note }) => { write(id, items => items.map(item => item.id === entry ? { ...item, day, kind, text: note } : item)); return change(id, {}); },
+    removeLog: async (id, entry) => { write(id, items => items.filter(item => item.id !== entry)); change(id, {}); return { ok: true }; },
+    setNext: async (id, next) => change(id, { next: next && { reason: '', repeat: '', ...find(id).next, ...next }, due: [] }),
+    due: async () => dueList(),
+    skipDue: async ids => { for (const id of ids) change(id, { due: find(id).due.filter(({ what }) => what !== 'birthday') }); return dueList(); },
+    setNotice: async values => { Object.assign(notice, values); return { ok: true }; },
   };
   for (const [name, answer] of Object.entries({ ...server, ...answers })) t.mock.method(contactsApi, name, async (...args) => { calls.push([name, ...args]); if (slow) await pause(slow); return answer(...args); });
 
@@ -98,6 +120,6 @@ export function contactsPage(t, { at = '/contacts', people = [], answers = {}, s
   return {
     calls, known,
     asked: name => calls.filter(([call]) => call === name).map(([, ...args]) => args),
-    tell: event => run(() => { stream.FakeEventSource.instances.at(-1).emit('contact_update', { user_id: 'u1', change: 'people', contact_id: '', ...event }); }),
+    tell: (event, name = 'contact_update') => run(() => { stream.FakeEventSource.instances.at(-1).emit(name, { user_id: 'u1', ...(name === 'contact_update' ? { change: 'people', contact_id: '' } : {}), ...event }); }),
   };
 }

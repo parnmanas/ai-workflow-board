@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Contact } from '../../entities/Contact';
 import type { ContactConnection } from '../../entities/ContactConnection';
 import { ContactBookService } from './contact-book.service';
+import { ContactDaysService } from './contact-days.service';
 import { ContactImportService } from './contact-import.service';
 import { ContactLinksService } from './contact-links.service';
 import { ContactPhoneService } from './contact-phone.service';
@@ -23,12 +24,13 @@ export class ContactSourcesService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly books: ContactBookService, private readonly contacts: ContactsService, private readonly links: ContactLinksService, private readonly imports: ContactImportService,
-    private readonly google: ContactGoogleService, private readonly phones: ContactPhoneService, private readonly photos: ContactPhotosService,
+    private readonly google: ContactGoogleService, private readonly phones: ContactPhoneService, private readonly photos: ContactPhotosService, private readonly days: ContactDaysService,
   ) {}
 
   onModuleInit(): void {
     const every = (ms: number, work: () => Promise<unknown>) => { const timer = setInterval(() => void work().catch(() => { /* The next time tries again. */ }), ms); timer.unref(); this.timers.push(timer); };
     every(MINUTE_MS, () => { this.phones.forgetParts(); return this.google.tick(); });
+    every(MINUTE_MS, () => this.days.tick());
     every(HOUR_MS, () => this.sweep());
   }
 
@@ -59,8 +61,11 @@ export class ContactSourcesService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Who may look at the contacts, and the notice of the day. */
   async update(accountId: string, input: unknown) {
-    await this.books.setAgentAccess(accountId, contactInput(z.strictObject({ agent_access: z.enum(['all', 'operator', 'none']) }), input).agent_access);
+    const { agent_access, notice } = contactInput(z.strictObject({ agent_access: z.enum(['all', 'operator', 'none']), notice: z.unknown() }).partial(), input);
+    if (notice !== undefined) await this.days.setNotice(accountId, notice);
+    if (agent_access) await this.books.set(accountId, { agent_access }, 'connections');
     return this.list(accountId);
   }
 

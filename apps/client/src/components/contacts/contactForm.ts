@@ -4,11 +4,14 @@ import type { Contact, ContactChanges, PhoneType, PlaceType } from './contactsAp
 export interface FormValue { id: number; key: string; value: string; type: string; label: string }
 export interface FormJob { id: number; key: string; company: string; department: string; title: string }
 export interface ContactFormValues {
-  name: string; nickname: string; birthday: string; memo: string; tags: string[];
+  name: string; nickname: string; birthday: string; calendar: BirthdayCalendar; memo: string; tags: string[];
   phones: FormValue[]; emails: FormValue[]; addresses: FormValue[]; urls: FormValue[]; jobs: FormJob[];
 }
 const LISTS = ['phones', 'emails', 'addresses', 'urls'] as const;
 export type FormList = typeof LISTS[number];
+/** A birthday by the moon; `lunar-leap` is the second of two months with one number. */
+export const CALENDARS = ['solar', 'lunar', 'lunar-leap'] as const;
+export type BirthdayCalendar = typeof CALENDARS[number];
 const FIRST_TYPE: Record<FormList, string> = { phones: 'mobile', emails: 'other', addresses: 'other', urls: 'other' };
 
 let ids = 0;
@@ -23,8 +26,9 @@ export function formOf(person: Contact | null): ContactFormValues {
     return known.length || !atLeastOne ? known : [newValue(list)];
   };
   const jobs = (view?.jobs ?? []).map(({ key, company, department, title }) => ({ id: ++ids, key, company, department, title }));
+  const [, calendar = 'solar', birthday = ''] = /^(?:(lunar(?:-leap)?) )?(?:--)?(.*)$/.exec(view?.birthday?.value ?? '') ?? [];
   return {
-    name: view?.name ?? '', nickname: view?.nicknames[0]?.value ?? '', birthday: (view?.birthday?.value ?? '').replace(/^--/, ''), memo: '', tags: [],
+    name: view?.name ?? '', nickname: view?.nicknames[0]?.value ?? '', birthday, calendar: calendar as BirthdayCalendar, memo: '', tags: [],
     phones: lines('phones', true), emails: lines('emails', true), addresses: lines('addresses', false), urls: lines('urls', false), jobs: jobs.length ? jobs : [newJob()],
   };
 }
@@ -35,19 +39,25 @@ export function typedBirthday(text: string): string {
   return day ? `--${day[1].padStart(2, '0')}-${day[2].padStart(2, '0')}` : text.trim();
 }
 
+/** The birthday as AWB writes it. */
+function birthdayOf({ birthday, calendar }: ContactFormValues): string {
+  const day = typedBirthday(birthday);
+  return day && calendar !== 'solar' ? `${calendar} ${day}` : day;
+}
+
 /** What has to be sent: only what differs from before, so that an import in the meantime loses nothing. */
 export function changesOf(person: Contact | null, form: ContactFormValues): ContactChanges {
   const before = formOf(person);
   const changes: ContactChanges = {};
   const removed: string[] = [];
-  const name = form.name.trim(), nickname = form.nickname.trim(), birthday = typedBirthday(form.birthday);
+  const name = form.name.trim(), nickname = form.nickname.trim(), birthday = birthdayOf(form);
   if (name !== before.name) changes.name = name;
   if (nickname !== before.nickname) {
     changes.nickname = nickname;
     const old = person?.view.nicknames[0];
     if (old) removed.push(old.key);
   }
-  if (birthday !== typedBirthday(before.birthday)) changes.birthday = birthday;
+  if (birthday !== birthdayOf(before)) changes.birthday = birthday;
 
   const added = <T extends { key: string }>(old: T[], now: T[], same: (a: T, b: T) => boolean, filled: (item: T) => boolean): T[] => {
     const kept = new Map(now.filter(filled).map(item => [item.key, item]));

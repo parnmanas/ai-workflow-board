@@ -107,9 +107,11 @@ test/comment-dedupe-created-at-precision.test.mjs
 test/comment-tools-auto-notice.test.mjs
 test/comment-tools-dedupe.test.mjs
 test/comment-tools-user-author-uuid-guard.test.mjs
+test/contact-days.test.mjs
 test/contacts-agents.test.mjs
 test/contacts-files.test.mjs
 test/contacts-google.test.mjs
+test/contacts-history.test.mjs
 test/contacts-imports.test.mjs
 test/contacts-rules.test.mjs
 test/contacts.test.mjs

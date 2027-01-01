@@ -18,6 +18,7 @@ import { mailUrl } from './mail/mail-network';
 import { activityEvents } from '../../services/activity.service';
 import { automationFingerprint, mailAutomation, validateMailRuntime, type MailTaskData } from './mail/mail-automation';
 import { assignMailThread, mailReferences } from './mail/mail-thread';
+import { mailParties } from './mail/mail-people';
 
 const now = () => new Date().toISOString();
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -39,7 +40,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
   constructor(@InjectDataSource() private readonly ds: DataSource) {}
   onModuleInit() {
     this.timer = setInterval(() => { void this.tick().catch(() => {}); }, 30_000); this.timer.unref();
-    this.backfillTimer = setTimeout(() => { void this.backfillThreads().catch(() => {}); }, 1000); this.backfillTimer.unref();
+    this.backfillTimer = setTimeout(() => { void this.backfillThreads().then(() => this.backfillParties()).catch(() => {}); }, 1000); this.backfillTimer.unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); if (this.backfillTimer) clearTimeout(this.backfillTimer); }
 
@@ -70,7 +71,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       receiving: this.watchStates.get(row.id) || { mode: 'polling' }, busy: lease_until > now() };
   }
   private publicMessage(row: BusinessMailMessage, full = false) {
-    const { encrypted_data, source_key, address_keys, payload_digest, message_key, thread_key, subject_key, ...safe } = row;
+    const { encrypted_data, source_key, address_keys, payload_digest, message_key, thread_key, subject_key, party_keys, mailed_at, ...safe } = row;
     const { text, ...content } = read<MailContent>(encrypted_data);
     // A dead process cannot safely retry SMTP. Viewing a stale attempt makes that ambiguity explicit.
     const stale = row.status === 'sending' && Date.now() - new Date(row.created_at).getTime() > 10 * 60_000;
@@ -227,7 +228,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
             const messageId = randomUUID();
             const thread = await assignMailThread(manager, { scope: connectionScope(row), rowId: messageId, content: message, own, at: new Date() });
             await repo.insert({ id: messageId, account_id: row.account_id, connection_id: id, source_key: key, direction: 'inbound',
-              encrypted_data: encrypt(JSON.stringify(message)), status: 'received', ...thread,
+              encrypted_data: encrypt(JSON.stringify(message)), status: 'received', ...thread, ...mailParties(row.account_id, 'inbound', message, new Date()),
               address_keys: '\n' + context.config.addresses.filter(a => message.to.some(to => to.toLowerCase() === a.toLowerCase())).map(a => a.toLowerCase()).join('\n') + '\n' });
             // A first import (or UIDVALIDITY reset) is history, not a fresh arrival.
             if (data.cursor && Object.keys(data.cursor).length && !result.baseline) {
@@ -408,7 +409,7 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
       const row = await this.ds.transaction(async manager => {
         const repo = manager.getRepository(BusinessMailMessage); const rowId = randomUUID();
         const thread = await assignMailThread(manager, { scope: connectionScope(connection), rowId, content, own, at: new Date(), parentThread: parent?.thread_key });
-        return repo.save(repo.create({ id: rowId, account_id: connection.account_id, connection_id: id, source_key: sourceKey, ...thread,
+        return repo.save(repo.create({ id: rowId, account_id: connection.account_id, connection_id: id, source_key: sourceKey, ...thread, ...mailParties(connection.account_id, 'outbound', content, new Date()),
           direction: 'outbound', status: 'sending', address_keys: `\n${input.from.toLowerCase()}\n`, encrypted_data: encrypt(JSON.stringify(content)), payload_digest: payloadDigest, actor_id: actor }));
       });
       const repo = this.ds.getRepository(BusinessMailMessage);
@@ -449,13 +450,28 @@ export class BusinessMailService implements OnModuleInit, OnModuleDestroy {
             try { content = read<MailContent>(row.encrypted_data); } catch { /* unreadable rows stay single-mail conversations */ }
             const keys = content && connection ? await assignMailThread(this.ds.manager, { scope, rowId: row.id, content, own: own.get(key)!, at: new Date(row.created_at) })
               : { message_key: '', subject_key: '', thread_key: `id:${row.id}` };
-            await repo.update({ id: row.id, thread_key: '' }, keys);
+            await repo.update({ id: row.id, thread_key: '' }, { ...keys, ...mailParties(row.account_id, row.direction, content, new Date(row.created_at)) });
             done++;
           }
         }
       } finally { this.backfilling = undefined; }
     })();
     return this.backfilling;
+  }
+
+  /** The other side of mail that has its conversation but was collected before that side was kept. Once, at the start. */
+  async backfillParties(): Promise<number> {
+    const repo = this.ds.getRepository(BusinessMailMessage);
+    for (let done = 0; ;) {
+      const rows = await repo.find({ where: { party_keys: '' }, select: ['id', 'account_id', 'direction', 'encrypted_data', 'created_at'], take: 100 });
+      if (!rows.length) return done;
+      for (const row of rows) {
+        let content: MailContent | null = null;
+        try { content = read<MailContent>(row.encrypted_data); } catch { /* nobody's mail */ }
+        await repo.update({ id: row.id }, mailParties(row.account_id, row.direction, content, new Date(row.created_at)));
+        done++;
+      }
+    }
   }
 
   async tick() {

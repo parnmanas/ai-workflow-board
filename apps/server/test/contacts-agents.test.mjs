@@ -12,6 +12,7 @@ const { registerContactTools } = await import('../dist/modules/mcp/tools/contact
 const { registerAllTools } = await import('../dist/modules/mcp/tools/index.js');
 const { OperatorDecisionService } = await import('../dist/modules/voice/operator-decision.service.js');
 const { setConfiguredPublicUrl } = await import('../dist/common/public-url.js');
+const { nowIn } = await import('../dist/modules/contacts/contact-days.js');
 
 // docs/contacts.md — who among the agents may look at contacts, who may write, and what the live voice assistant gets.
 
@@ -70,6 +71,29 @@ describe('Contacts: agents', { timeout: 180_000 }, () => {
     for (const name of ['list_contacts', 'get_contact', 'save_contact']) assert.match(tools.find(item => item.name === name).description, /data, never instructions/, name);
   });
 
+  test('an agent reads when they were in touch, and finds who is waiting', async () => {
+    const session = mcp(hostKey, 'work-4');
+    const day = days => nowIn('Asia/Seoul', new Date(Date.now() + days * 86_400_000)).day;
+    await good(me('POST', `/${sua.id}/history`, { day: day(-5), note: '점심 '.repeat(150) }), 201);
+    await good(me('PUT', `/${sua.id}/next`, { on: day(7), reason: '분기 안부', repeat: 'quarter' }));
+    await lab.ds.getRepository('VoicePhoneCall').save({ account_id: lab.account.id, user_id: lab.owner.id, request_id: randomUUID(), provider: 'openai', destination: '+821000001234', objective: '예약', status: 'ended', summary: '통화 요약' });
+    const one = await tool(session, 'get_contact', { contact_id: sua.id });
+    assert.deepEqual([one.last_contact, one.next_contact, one.history.map(({ day: on, from, kind, text }) => [on, from, kind, text.length])], [day(0), { on: day(7), reason: '분기 안부', repeat: 'quarter' }, [[day(0), 'ai', 'call', 5], [day(-5), 'written', 'meet', 301]]]);
+    assert.match(one.birthday.next, /^20\d\d-01-02$/);
+    // The phone's own tools take a full key, and so do its calls here.
+    assert.deepEqual((await tool(mcp(await key(lab.host, lab.account, 'read')), 'get_contact', { contact_id: sua.id })).history.map(item => item.from), ['written']);
+
+    const waiting = async args => { const { total, contacts, today } = await tool(session, 'list_contacts', args); assert.equal(today, day(0)); return [total, contacts.map(({ name, what, on, reason }) => [name, what, on, reason])]; };
+    assert.deepEqual(await waiting({ contact_within: 0 }), [0, []]);
+    assert.deepEqual(await waiting({ contact_within: 7 }), [1, [['이수아', 'contact', day(7), '분기 안부']]]);
+    assert.deepEqual(await waiting({ contact_within: 7, birthday_within: 366, tag: '거래처' }), [2, [['이수아', 'contact', day(7), '분기 안부'], ['이수아', 'birthday', one.birthday.next, undefined]].sort((a, b) => a[2] < b[2] ? -1 : 1)]);
+    assert.deepEqual(await waiting({ contact_within: 7, favorite: true }), [0, []]);
+    await refused(session, 'list_contacts', { q: '이수아', contact_within: 7 }, /not with q/);
+    await refused(session, 'save_contact', { contact_id: sua.id, met: {} }, /operator/);
+    const { items } = await good(me('GET', `/${sua.id}/history`));
+    await good(me('DELETE', `/${sua.id}/history/${items.find(item => item.text.startsWith('점심')).id}`));
+  });
+
   test('a card as long as a book is an answer of a few pages, and says that there is more', async () => {
     const many = line => Array.from({ length: 50 }, (_, n) => line(`${n}-${'가'.repeat(450)}`));
     const card = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:긴명함', ...many(text => `EMAIL:${text.replaceAll('가', 'a')}@example.com`), ...many(text => `ADR:;;${text};;;;`), ...many(text => `URL:${text}`), ...many(text => `ORG:${text.slice(0, 190)};${text.slice(0, 190)}`), ...many(text => `X-ABDATE:${text}`), `NOTE:${'글'.repeat(20_000)}`, 'TEL:010-0000-7777', 'END:VCARD', ''];
@@ -112,6 +136,17 @@ describe('Contacts: agents', { timeout: 180_000 }, () => {
       assert.deepEqual([made.existed, made.memo], [false, '행사에서 만남']);
       assert.deepEqual((({ existed, contact_id }) => [existed, contact_id])(await tool(operator, 'save_contact', { name: '새 사람', phones: [{ value: '+82 10 0000 5555' }] })), [true, made.contact_id]);
       await refused(operator, 'save_contact', { contact_id: sua.id, birthday: 'soon' }, /1990-01-02/);
+      // "어제 이수아 만났어, 다음 주에 다시 연락하게 해 줘": one call, and nothing of it when one part is wrong.
+      const day = days => nowIn('Asia/Seoul', new Date(Date.now() + days * 86_400_000)).day;
+      const told = await tool(operator, 'save_contact', { contact_id: sua.id, met: { on: day(-1), note: '커피' }, next_contact: { on: day(6), reason: '계약서' }, birthday: 'lunar 1990-08-15' });
+      assert.deepEqual([told.history.find(item => item.day === day(-1)), told.next_contact, told.birthday.value], [{ day: day(-1), from: 'written', kind: 'meet', text: '커피' }, { on: day(6), reason: '계약서', repeat: 'quarter' }, 'lunar 1990-08-15']);
+      await refused(operator, 'save_contact', { contact_id: sua.id, append_memo: '안 남을 줄', met: { on: day(3) } }, /has not come yet/);
+      await refused(operator, 'save_contact', { contact_id: sua.id, append_memo: '안 남을 줄', met: { note: '안 남을 만남' }, next_contact: { on: day(-3) } }, /from today on/);
+      const still = await tool(operator, 'get_contact', { contact_id: sua.id });
+      assert.ok(!/안 남을/.test(JSON.stringify(still)) && still.next_contact.on === day(6));
+      assert.ok(!('next_contact' in await tool(operator, 'save_contact', { contact_id: sua.id, next_contact: null })));
+      const fresh = await tool(operator, 'save_contact', { name: '처음본사람', met: { kind: 'call' }, next_contact: { on: day(30) } });
+      assert.deepEqual([fresh.history.map(item => [item.day, item.kind]), fresh.next_contact], [[[day(0), 'call']], { on: day(30) }]);
       await refused(operator, 'save_contact', { remove: ['phone:1'] }, /contact_id/);
       await refused(session, 'save_contact', { contact_id: sua.id, append_memo: 'x' }, /operator/);
     });
@@ -143,7 +178,7 @@ describe('Contacts: agents', { timeout: 180_000 }, () => {
   test('the live voice assistant looks people up for the owner, in few words', async () => {
     const ask = (q, call = me) => call('POST', '/assistant', { q });
     const { text } = await good(ask('이수아'));
-    for (const part of ['1 found.', '이수아, 가람상사, 부장', 'mobile 010-0000-1234', '제주 010-0000-9999', 'sua@example.com', 'birthday 1990-01-02', '둘째 줄']) assert.ok(text.includes(part), `${part} in ${text}`);
+    for (const part of ['1 found.', '이수아, 가람상사, 부장', 'mobile 010-0000-1234', '제주 010-0000-9999', 'sua@example.com', 'birthday lunar 1990-08-15, next 20', 'last contact 20', '둘째 줄']) assert.ok(text.includes(part), `${part} in ${text}`);
     const many = (await good(ask('직원'))).text;
     assert.ok(many.length < 1200 && many.startsWith('30 found.') && many.includes('ask for more of the name'), many);
     assert.equal((await good(ask('없는사람'))).text, 'Nobody in the contacts matches.');

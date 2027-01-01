@@ -294,6 +294,38 @@ describe('Contacts: rules', () => {
     only(contacts, '친구3').memo += ', 수요일';
     contacts = again(contacts);
     assert.deepEqual([contacts.undo(undo), contacts.active().map(person => person.memo)], [{ removed: 4, kept: 1 }, ['헬스장, 수요일']]);
+
+    // So do the day to get in touch again and the meetings, as long as there are no more of them since.
+    const [next, logs] = [{ on: '2027-01-09', reason: '안부', repeat: 'month', from: '2026-12-09' }, [{ day: '2026-12-09', kind: 'meet', note: '점심' }]];
+    const planned = [{ next }, { logs }, { logs }].map((notes, n) => ({ external_id: `uid:${n}`, source: 'file', data: data(`동료${n}`, [`010-0000-100${n}`]), own: notes }));
+    contacts = book();
+    const back = emptyUndo();
+    contacts.apply(planned, { connection_id: 'file:file', mode: 'add', union: true }, back);
+    const mates = planned.map((_, n) => only(contacts, `동료${n}`));
+    assert.deepEqual([mates[0].next_on, mates[0].next_from, [...contacts.changes.logs].map(log => log.contact_id)], ['2027-01-09', '2026-12-09', [mates[1].id, mates[2].id]]);
+    const counted = new Map([[mates[1].id, 1], [mates[2].id, 2]]);
+    contacts = new ContactBook('account', [...contacts.people.values()], [...contacts.records.values()], [], undefined, counted);
+    assert.deepEqual([contacts.undo(back), contacts.active().map(person => person.name)], [{ removed: 2, kept: 1 }, ['동료2']]);
+  });
+
+  test('somebody with a meeting or a day set is who stays, and the sooner day holds until they are told apart', () => {
+    const contacts = book();
+    contacts.apply(...google([['1', '이수아', [MOBILE]], ['2', '수아', [OTHER]], ['3', '수아언니', ['010-0000-9999']]]));
+    const [one, two, three] = ['이수아', '수아', '수아언니'].map(name => only(contacts, name));
+    const day = person => [person.next_on, person.next_reason];
+    Object.assign(two, { next_on: '2027-02-01', next_reason: '둘', next_from: '2027-02-01' });
+    Object.assign(three, { next_on: '2027-01-05', next_reason: '셋', next_repeat: 'month', next_from: '2027-01-05' });
+    assert.deepEqual(contacts.first(one, two), [two, one]);
+    contacts.join(one, two);
+    contacts.join(one, three);
+    assert.deepEqual([day(one), one.next_repeat], [['2027-01-05', '셋'], 'month']);
+    // Put off since then: it is still the third one's day.
+    one.next_on = '2027-01-08';
+    const records = person => contacts.recordsOf(one).filter(record => record.home_id === person.id).map(record => record.id);
+    contacts.split(one, records(three));
+    assert.deepEqual([day(one), day(three), three.next_repeat], [['2027-02-01', '둘'], ['2027-01-08', '셋'], 'month']);
+    contacts.split(one, records(two));
+    assert.deepEqual([day(one), day(two)], [['', ''], ['2027-02-01', '둘']]);
   });
 
   test('an import that made two people one is taken back with both of them', () => {

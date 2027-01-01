@@ -8,6 +8,8 @@ import { headerToken, loginToken } from '../../common/login-token';
 import { requestOrigin } from '../../common/public-url';
 import { AuthService } from '../../services/auth.service';
 import { ContactBookService } from './contact-book.service';
+import { ContactDaysService } from './contact-days.service';
+import { ContactHistoryService } from './contact-history.service';
 import { ContactImportService, MAX_IMPORT_BYTES } from './contact-import.service';
 import { ContactPhoneService } from './contact-phone.service';
 import { ContactPhotosService } from './contact-photos.service';
@@ -34,7 +36,8 @@ const fileIn = (req: Request): Promise<Buffer> => new Promise((resolve, reject) 
 export class ContactsController {
   constructor(
     private readonly books: ContactBookService, private readonly contacts: ContactsService, private readonly finder: ContactSearchService, private readonly sources: ContactSourcesService,
-    private readonly imports: ContactImportService, private readonly phones: ContactPhoneService, private readonly google: ContactGoogleService,
+    private readonly imports: ContactImportService, private readonly phones: ContactPhoneService, private readonly google: ContactGoogleService, private readonly history: ContactHistoryService,
+    private readonly days: ContactDaysService,
   ) {}
 
   private account(req: any): Promise<string> { return this.books.assertOwner(req.currentAccountId, req.currentUser?.id); }
@@ -50,6 +53,14 @@ export class ContactsController {
 
   @Get('filters') @Header('Cache-Control', 'no-store')
   async filters(@Req() req: any) { return this.finder.filters(await this.account(req)); }
+
+  // ── Whom to think of ──
+
+  @Get('due') @Header('Cache-Control', 'no-store')
+  async due(@Req() req: any) { return this.days.list(await this.account(req)); }
+
+  @Post('due/skip') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  async skip(@Body() body: unknown, @Req() req: any) { const account = await this.account(req); await this.days.skip(account, body); return this.days.list(account); }
 
   // ── Same person or not ──
 
@@ -134,6 +145,31 @@ export class ContactsController {
 
   @Delete(':id') @Header('Cache-Control', 'no-store')
   async trash(@Param('id') id: string, @Req() req: any) { await this.contacts.trash(await this.account(req), id); return { ok: true }; }
+
+  @Get(':id/history') @Header('Cache-Control', 'no-store')
+  async listHistory(@Param('id') id: string, @Query('limit') limit: string, @Req() req: any) {
+    return this.history.list(await this.account(req), id, { limit: Math.min(Math.max(Math.trunc(Number(limit)) || 20, 1), 500) });
+  }
+
+  /** The owner was in touch: written down, and a day that was waiting for it is done. Answers with the person and the new `entry`. */
+  @Post(':id/history') @Header('Cache-Control', 'no-store')
+  async addHistory(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { const account = await this.account(req); const entry = await this.history.add(account, id, body); return { ...await this.contacts.find(account, id), entry }; }
+
+  @Patch(':id/history/:entry') @Header('Cache-Control', 'no-store')
+  async changeHistory(@Param('id') id: string, @Param('entry') entry: string, @Body() body: unknown, @Req() req: any) {
+    const account = await this.account(req);
+    await this.history.change(account, id, entry, body);
+    return this.contacts.find(account, id);
+  }
+
+  @Delete(':id/history/:entry') @Header('Cache-Control', 'no-store')
+  async removeHistory(@Param('id') id: string, @Param('entry') entry: string, @Query('undo') undo: string, @Req() req: any) { await this.history.remove(await this.account(req), id, entry, undo === '1'); return { ok: true }; }
+
+  @Put(':id/next') @Header('Cache-Control', 'no-store')
+  async setNext(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { const account = await this.account(req); await this.days.setNext(account, id, body ?? {}); return this.contacts.find(account, id); }
+
+  @Delete(':id/next') @Header('Cache-Control', 'no-store')
+  async forgetNext(@Param('id') id: string, @Req() req: any) { const account = await this.account(req); await this.days.setNext(account, id, null); return this.contacts.find(account, id); }
 
   /** The picture the owner chose; the body is the picture itself. */
   @Put(':id/photo') @Header('Cache-Control', 'no-store')

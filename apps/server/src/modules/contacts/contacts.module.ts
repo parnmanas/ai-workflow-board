@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { SharedServicesModule } from '../../services/shared-services.module';
 import { ContactBookService } from './contact-book.service';
+import { ContactDaysService } from './contact-days.service';
+import { ContactHistoryService } from './contact-history.service';
 import { ContactImportService } from './contact-import.service';
 import { ContactLinksService } from './contact-links.service';
 import { ContactPhoneService } from './contact-phone.service';
@@ -17,7 +19,8 @@ import { ContactGoogleService } from './google/contact-google.service';
   imports: [SharedServicesModule],
   controllers: [ContactsPublicController, ContactsController],
   providers: [
-    AuthGuard, ContactBookService, ContactsService, ContactSearchService, ContactPhotosService, ContactImportService, ContactLinksService, ContactGoogleService, ContactPhoneService, ContactSourcesService,
+    AuthGuard, ContactBookService, ContactsService, ContactSearchService, ContactHistoryService, ContactDaysService, ContactPhotosService, ContactImportService, ContactLinksService, ContactGoogleService,
+    ContactPhoneService, ContactSourcesService,
   ],
   exports: [ContactBookService, ContactsService, ContactSearchService],
 })

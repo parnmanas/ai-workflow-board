@@ -1,3 +1,4 @@
+import type { Contact } from '../../entities/Contact';
 import type { ContactSource } from '../../entities/ContactRecord';
 import { companyKey, digest, groupOf, nameKey, searchForm, sortKey } from './contact-names';
 import { formatPhone, phoneClass, phoneKey } from './contact-phones';
@@ -29,14 +30,16 @@ export interface ContactView {
   groups: ViewText[];
 }
 
+export type NextColumns = Pick<Contact, 'next_on' | 'next_reason' | 'next_repeat' | 'next_from'>;
+
 /** What the owner decided about the sources' values. */
 export interface ContactOwn {
   /** Keys of values that a source has and the owner took away. */
   hidden?: string[];
   /** The name chosen when two people were joined. */
   name?: string;
-  /** What each person joined into this one added, and what was left out then, so that it can be taken apart again. */
-  absorbed?: Record<string, { memo?: string; tags?: string[]; favorite?: boolean; hidden?: string[] }>;
+  /** What each person joined into this one added, and what was left out then, so that it can be taken apart again. `next`: whose day to get in touch was the sooner one, with the day it took the place of. */
+  absorbed?: Record<string, { memo?: string; tags?: string[]; favorite?: boolean; hidden?: string[]; next?: NextColumns }>;
 }
 
 export interface SourceRecord { source: ContactSource; data: PersonData }

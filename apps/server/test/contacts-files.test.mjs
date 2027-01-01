@@ -213,6 +213,16 @@ describe('Contacts: files', () => {
     assert.deepEqual([back.uid, back.backup, back.data, back.own], [person.id, true, person.data, { memo: person.memo, tags: person.tags, favorite: true }]);
     assert.ok(back.photo.bytes.equals(JPEG));
     for (const line of ['N:;이수아 회계사;;;', 'CATEGORIES:거래처,VIP,Friends', 'TITLE:부장']) assert.ok(text.includes(`\r\n${line}\r\n`), line);
+
+    // A birthday by the moon is the day itself for other programs, and when they were in touch is for AWB alone.
+    const next = { on: '2027-01-09', reason: '분기 안부, 가격; 견적', repeat: 'quarter', from: '2026-10-09' };
+    const logs = [{ day: '2026-12-28', kind: 'meet', note: '연말 인사\n둘째 줄; 셋째' }, { day: '2026-11-01', kind: 'contact', note: '' }];
+    for (const [birthday, bday] of [['lunar 1990-08-15', 'BDAY:1990-10-03'], ['lunar-leap 1990-05-12', 'BDAY:1990-07-04'], ['lunar --08-15', null]]) {
+      const moon = writeVcard({ ...person, next, logs, data: { ...person.data, birthday } });
+      assert.deepEqual([moon.match(/BDAY:.*(?=\r)/)?.[0] ?? null, only(moon).data.birthday, only(moon).own.next, only(moon).own.logs], [bday, birthday, next, logs]);
+    }
+    const odd = only(card(['FN:이수아', 'X-AWB-CONTACT:x', 'X-AWB-NEXT:soon;month;;', 'X-AWB-MET:2026-13-01;meet;x', 'X-AWB-MET:2026-12-01;dream;꿈']));
+    assert.deepEqual(odd.own, { logs: [{ day: '2026-12-01', kind: 'other', note: '꿈' }] }, 'what is no day is left out');
   });
 
   test('AWB\'s own table: nothing in it is a formula, and it can be read back', () => {
@@ -223,6 +233,7 @@ describe('Contacts: files', () => {
       assert.equal(sheet.rows.length, 3);
       const { people, columns } = read(bytes);
       assert.ok(columns.every(column => column.known), `${locale}: ${columns.filter(column => !column.known).map(column => column.header)}`);
+      for (const birthday of ['lunar 1990-08-15', 'lunar-leap --05-12']) assert.equal(read(peopleXlsx([{ ...person, data: { ...person.data, birthday } }], exportLocale(locale))).people[0].data.birthday, birthday, locale);
       assert.deepEqual([people[0].data.name, people[0].data.birthday, people[0].data.jobs[0].title, people[1].data.name, people[1].data.phones.map(phone => phone.value)], ['이수아 회계사', '--03-04', '부장', '=1+1', ['+82 10-0000-1234', '010-0000-0001']]);
     }
     assert.equal(exportLocale('constructor'), 'en');

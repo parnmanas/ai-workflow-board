@@ -46,7 +46,7 @@ import { delegationOf } from './operator-proposal';
  * 사용자가 그 세션 화면을 보고 있으면(`VoicePresenceService`) 보고하지 않는다. 등록된 operator 가 없거나
  * 보고가 닿지 못하면 예전처럼 템플릿 문장으로 직접 알린다 — 조용히 버리지 않는다.
  *
- * 미션 종료·결정 대기는 템플릿 문장으로 직접 알린다. 소리는 **요청될 때 한 번** 합성한다 — 듣는 화면이
+ * 미션 종료·결정 대기와 연락처의 하루 한 번 알림(`contact_day`)은 템플릿 문장으로 직접 알린다. 소리는 **요청될 때 한 번** 합성한다 — 듣는 화면이
  * 없으면 엔진을 부르지 않는다.
  *
  * 이 이벤트는 UI 전용(user-only)이다 — agent-manager 는 구독하지 않는다(SSE contract 무관).
@@ -151,6 +151,7 @@ export class VoiceAnnouncerService implements OnModuleInit, OnModuleDestroy {
     this.listen('agent_session_event', (e) => this.onSessionEvent(e));
     this.listen('agent_session_update', (e) => this.onSessionUpdate(e));
     this.listen('orchestration_update', (e) => this.onMissionUpdate(e));
+    this.listen('contact_day', (e) => this.announce([e?.user_id], 'contact_day', String(e?.text || ''), { type: 'contacts', ...(e?.contact_id ? { contact_id: e.contact_id } : {}) }));
     this.reports.onSummary((summary) => this.guard('operator summary', () => this.announceOperatorSummary(summary)));
     this.reports.onUndeliverable((list, reason) => this.guard('undelivered report', async () => {
       this.logService.info('Voice', `announcing ${list.length} session report(s) directly: ${reason}`);

@@ -92,6 +92,8 @@ test('announcement links address work directly without an ownership account', ()
   assert.equal(announcementPath({ type: 'mission', account_id: 'w9', mission_id: 'mm' }, 'w1'), '/missions/mm');
   assert.equal(announcementPath({ type: 'session', manager_id: 'm1', cli: 'claude', session_id: 's1' }, 'w1'), '/sessions/m1/claude/s1');
   assert.equal(announcementPath({ type: 'session', manager_id: 'm1', cli: 'claude', session_id: 's1' }, null), '/sessions/m1/claude/s1');
+  assert.equal(announcementPath({ type: 'contacts' }, 'w1'), '/contacts?due=1');
+  assert.equal(announcementPath({ type: 'contacts', contact_id: 'p1' }, null), '/contacts/p1');
   assert.equal(announcementPath(null, 'w1'), null);
 });
 

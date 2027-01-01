@@ -15,11 +15,11 @@
 
 | 위치 | 경로 |
 | --- | --- |
-| 서버 | `apps/server/src/modules/contacts` (`contact-book.ts` 합치기 · 나누기 · 가져오기 규칙, `contact-suggest.ts` 같은 사람 후보, `contact-find.ts` 찾기, `contact-phones.ts` 번호, `contact-names.ts` 이름, `files/` VCF · CSV · 엑셀, `google/` 구글, `contact-phone.service.ts` 휴대폰이 보내는 곳, `contacts.controller.ts` REST) |
-| 엔티티 | `Contact` 사람, `ContactRecord` 원본, `ContactConnection` 구글 계정과 휴대폰, `ContactSeparation` 다른 사람이라고 한 짝, `ContactImport` 가져온 기록, `ContactPhoto` 사진, `ContactSettings` 계정 설정 |
+| 서버 | `apps/server/src/modules/contacts` (`contact-book.ts` 합치기 · 나누기 · 가져오기 규칙, `contact-suggest.ts` 같은 사람 후보, `contact-find.ts` 찾기, `contact-phones.ts` 번호, `contact-names.ts` 이름, `contact-days.ts` 생일과 날짜 규칙, `contact-days.service.ts` 챙길 사람과 하루 한 번 알림, `contact-history.service.ts` 지난 연락, `files/` VCF · CSV · 엑셀, `google/` 구글, `contact-phone.service.ts` 휴대폰이 보내는 곳, `contacts.controller.ts` REST) |
+| 엔티티 | `Contact` 사람, `ContactRecord` 원본, `ContactConnection` 구글 계정과 휴대폰, `ContactSeparation` 다른 사람이라고 한 짝, `ContactImport` 가져온 기록, `ContactPhoto` 사진, `ContactLog` 적어 둔 연락, `ContactSettings` 계정 설정 |
 | MCP 도구 | `apps/server/src/modules/mcp/tools/contact-tools.ts`, 누가 쓸 수 있는지는 `mcp/shared/contact-access.ts` 한 곳 |
 | 화면 | `apps/client/src/components/contacts` (라우트 `/contacts`, `/contacts/:contactId`, 새 연락처 `/contacts/new`) |
-| 테스트 | 서버 `test/contacts` · `contacts-rules` · `contacts-imports` · `contacts-files` · `contacts-google` · `contacts-agents`, 클라이언트 `test/contacts-page` · `contacts-sources` · `contact-text` · `contact-colors` · `command-palette` (`.test.mjs`), 브라우저 `test/contacts.e2e.mjs` |
+| 테스트 | 서버 `test/contacts` · `contacts-rules` · `contacts-imports` · `contacts-files` · `contacts-google` · `contacts-agents` · `contacts-history` · `contact-days`, 클라이언트 `test/contacts-page` · `contacts-sources` · `contacts-history` · `contact-text` · `contact-days` · `contact-colors` · `command-palette` (`.test.mjs`), 브라우저 `test/contacts.e2e.mjs` |
 
 ## 화면
 
@@ -34,8 +34,68 @@
   저장하라고 알린다. 다시 저장하면 새 값 위에 더하고, 이 화면에서 지운 것만 지운다.
 - **휴지통**: 지운 사람은 30일 뒤 완전히 지운다. 그 전에는 되돌릴 수 있다.
 
-한도: 이름 200자, 값 500자, 메모 20,000자, 번호 · 메일 · 주소는 사람마다 50개씩, [태그](tags.md) 30개(각 60자), 사진 2 MB(JPEG · PNG · GIF · WebP).
+한도: 이름 200자, 값 500자, 메모 20,000자, 지난 연락 한 건 500자, 연락할 까닭 200자, 번호 · 메일 · 주소는 사람마다 50개씩, [태그](tags.md) 30개(각 60자), 사진 2 MB(JPEG · PNG · GIF · WebP).
 가져올 수 있는 사람은 한 번에 20,000명이다.
+
+## 지난 연락과 챙길 사람
+
+### 지난 연락
+
+사람 카드의 메모 아래에 날짜순으로 모은다. 최근 다섯 건이 먼저 보이고, 머리에 마지막으로 연락한 때가 있다.
+
+| 들어 있는 것 | 어디서 | 누가 보는가 |
+| --- | --- | --- |
+| **만남 적기**로 적은 것 | `contact_logs`. 날짜 · 종류(만남 · 전화 · 문자 · 메일 · 기타) · 글이고, 눌러서 고치고 지운다 | 소유자 |
+| AWB 가 건 전화 | `voice_phone_calls` 에서 그 사람의 번호로 찾는다. 결과와 요약을 보여 준다 | 전화 화면과 같은 권한(`voice.call`) |
+| 업무 메일 | `business_mail_messages` 에서 그 사람의 메일 주소로 찾는다. 제목만 보이고 누르면 메일 화면으로 간다 | 메일 화면과 같은 판정(`resolveMailScope`, `business.manage`) |
+
+- 전화와 메일은 복사하지 않고 볼 때마다 찾는다. 메일의 상대 주소는 암호화한 본문 안에만 있으므로, 받을 때 주소의 키드 해시를 `party_keys` 에
+  적어 두고 그것으로 찾는다. 예전 메일은 서버가 처음 뜰 때 한 번 채운다.
+- 받지 않은 전화는 목록에 보이지만 마지막 연락으로 세지 않는다.
+- 사람을 합치면 적어 둔 것이 함께 가고, 나누면 원래 카드로 돌아간다.
+
+### 다시 연락할 날
+
+한 사람에 날짜 하나, 까닭 한 줄, 되풀이(없음 · 매달 · 석 달 · 반년 · 해마다)를 둔다. 그날이 되면 사람 카드와 **챙길 사람**에 나오고, 답할 때까지
+남는다.
+
+- **연락함**: 지난 연락에 한 줄 남기고 다음 날짜로 넘어간다. 되풀이가 없으면 날짜가 사라진다. 알림을 누르면 15초 안에 취소할 수 있다.
+- **미루기**: 날짜만 바꾼다. 까닭과 되풀이는 그대로다.
+- 그날이나 그 뒤의 연락을 **만남 적기**로 적어도 연락한 것으로 본다. 그 전의 연락을 나중에 적으면 바뀌지 않는다.
+- 되풀이는 처음 정한 날에서 센다. 31일에 매달이면 2월에는 말일이고 3월에는 다시 31일이다. 미뤄도 그다음 날짜는 밀리지 않는다.
+- 두 사람을 합치면 더 이른 날짜가 남고, 나누면 원래 사람에게 돌아간다.
+
+### 생일
+
+출처가 준 값과 AWB 에서 적은 값을 쓴다. 양력 · 음력 · 음력 윤달을 고를 수 있다. 어디서나 같은 글로 적는다: `1990-01-02`, 해를 모르면 `--01-02`,
+음력은 `lunar 1990-08-15`, 윤달은 `lunar-leap 1990-05-12`.
+
+음력은 한국 달력이다(`Intl.DateTimeFormat('en-u-ca-dangi')`, 라이브러리 없이). 2028년 설날처럼 중국 달력과 하루 다른 해가 있다. 그해에 없는 날은 가장
+가까운 날로 옮긴다.
+
+| 없는 날 | 그해의 생일 |
+| --- | --- |
+| 평년의 2월 29일 | 2월 28일 |
+| 작은달의 음력 30일 | 그달의 마지막 날(29일) |
+| 그해에 없는 윤달 | 같은 번호의 보통 달 |
+| 윤달이 있는 해의 보통 달 생일 | 먼저 오는 보통 달 |
+
+지나간 생일은 30일까지 남아 있다가 사라진다. **연락함**이나 **넘기기**를 누르면 바로 사라진다. 사람이 AWB 에 들어오기 전의 생일과, 알림 범위를
+넓히기 전의 생일은 묻지 않는다. 그래서 주소록을 처음 가져온 날 지난 생일이 쏟아지지 않는다.
+
+### 챙길 사람과 하루 한 번 알림
+
+- **챙길 사람**은 목록 위의 한 줄과 `⋯` 메뉴에서 연다. 기다리는 사람, 다가오는 30일, 알림 설정이 있다. 목록 위에 알릴 것이 하나면 단추와 함께,
+  둘 이상이면 짧은 단추로 한 줄에 보여 목록이 밀려나지 않는다.
+- 알림은 하루 한 번 한 줄이다: "오늘은 김도현, 이수아의 생일이고, 박지훈에게 연락하기로 한 날이에요." 이름만 넣고 번호와 까닭은 넣지 않는다.
+  잠금 화면에 보일 수 있기 때문이다. 세 명까지 이름을 쓰고 나머지는 수로 센다.
+- 처음 값은 오전 9시(`Asia/Seoul`), 생일 모두, 당일이다. 시각, 생일 범위(모두 · 즐겨찾기만 · 안 함), 미리 알림(1 · 3 · 7일 전)을 바꾼다. 시각을 바꾸면
+  그 브라우저의 시간대를 함께 저장한다.
+- 길은 음성 알림(`voice_announcement`, kind `contact_day`, [음성 알림](voice-operator.md#음성-알림))이다. 열어 둔 화면과 휴대폰 앱의 상시 음성이 받고, 앱이 푸시를 쓰면
+  푸시로도 간다. 사용자 채널에 멘션 알림을 켜 두었으면 같은 글을 거기에도 보낸다. 그때 휴대폰 푸시는 빼서 두 번 울리지 않는다.
+- 서버가 그 시각에 꺼져 있었으면 그날 다시 뜬 뒤 보낸다. 보낸 날을 `contact_settings.noticed_on` 에 먼저 적은 쪽만 보내므로, 서버를 다시 띄우거나
+  프로세스가 둘이어도 한 번만 간다. 며칠 꺼져 있었으면 그사이의 연락할 날을 함께 알린다.
+- 놓친 것은 **챙길 사람**에 남는다.
 
 ## 합치기
 
@@ -64,7 +124,7 @@
 
 ### 합치고 나누기
 
-- AWB 에 적은 것이 있는 카드가 남고, 둘 다 같으면 먼저 생긴 카드가 남는다. 메모는 이어 붙이고 태그는 모은다. 사라진 카드의 주소는 남은 카드로
+- AWB 에 적은 것이 있는 카드가 남고, 둘 다 같으면 먼저 생긴 카드가 남는다. 메모는 이어 붙이고 태그와 지난 연락은 모은다. 사라진 카드의 주소는 남은 카드로
   이어진다.
 - 합친 사람은 원본을 골라 다시 나눈다. 합치기 전의 카드가 메모 · 태그와 함께 돌아오고, 나눈 원본끼리는 다시 합쳐지지 않는다.
 
@@ -75,8 +135,8 @@
   때만 찾는다.
 - 파일의 id 는 16자보다 짧거나 같은 id 를 다른 사람이 쓰면 믿지 않는다. 카드에 1부터 번호를 매기는 프로그램이 있다. 내용이 똑같은 카드가
   여러 장이면 하나로 센다.
-- 출처에서 사라진 사람이 다른 출처에도 있으면 그 원본만 지운다. 아무 데도 없으면 휴지통으로 옮긴다. AWB 에 메모 · 태그 · 즐겨찾기 · 사진 · 고친
-  값이 있으면 지우지 않고 카드에 알린 뒤, 지울지 그대로 둘지 묻는다. 한 사람의 원본 여럿이 함께 사라지면 모두
+- 출처에서 사라진 사람이 다른 출처에도 있으면 그 원본만 지운다. 아무 데도 없으면 휴지통으로 옮긴다. AWB 에 메모 · 태그 · 즐겨찾기 · 사진 · 지난 연락 ·
+  연락할 날 · 고친 값이 있으면 지우지 않고 카드에 알린 뒤, 지울지 그대로 둘지 묻는다. 한 사람의 원본 여럿이 함께 사라지면 모두
   남긴다.
 - 사용자가 지운 사람은 가져오기가 되살리지 않는다. 완전히 지운 뒤에도 출처에 남아 있는 사람은 빈 표시를 남겨 다시 들어오지 않게 한다.
 - 20명 이상 가져온 연결에서 절반 넘게 사라졌으면 아무것도 바꾸지 않고 먼저 묻는다(`many_gone`). 출처의 고장일 때가 더 많기 때문이다.
@@ -149,19 +209,21 @@
 
 ### 백업
 
-- **VCF**: 모든 사람과 사진, AWB 의 메모 · 태그 · 즐겨찾기가 들어 있다. 다시 올리면 같은 사람들이 나온다. 카드의 AWB id 로 사람을 찾는다.
-- **엑셀**: 사람마다 한 줄이다. 모든 칸을 글자로 저장하므로 `=` · `+` · `-` · `@` 로 시작하는 값이 수식으로 실행되지 않는다.
+- **VCF**: 모든 사람과 사진, AWB 의 메모 · 태그 · 즐겨찾기 · 적어 둔 연락 · 연락할 날 · 음력 생일이 들어 있다. 다시 올리면 같은 사람들이 나온다. 카드의
+  AWB id 로 사람을 찾는다.
+- **엑셀**: 사람마다 한 줄이다. 음력 생일은 `1990-08-15 (음력)` 처럼 적는다. 적어 둔 연락과 연락할 날은 넣지 않는다. 모든 칸을 글자로 저장하므로 `=` · `+` · `-` · `@` 로 시작하는 값이 수식으로 실행되지 않는다.
 
 ## 에이전트 (MCP)
 
 | 도구 | 하는 일 |
 | --- | --- |
-| `list_contacts` | 찾기. 찾는 말 · 태그 · 즐겨찾기 가운데 하나는 있어야 하고, 한 번에 20명까지 준다 |
-| `get_contact` | 한 사람의 모든 값과 출처. 아주 긴 카드는 줄여서 주고 `shortened` 로 알린다 |
-| `save_contact` | 새 사람, 또는 준 값만 더하거나 바꾼다. operator 만 쓴다 |
+| `list_contacts` | 찾기. 찾는 말 · 태그 · 즐겨찾기 가운데 하나는 있어야 하고, 한 번에 20명까지 준다. `contact_within` · `birthday_within`(며칠 안)을 주면 연락할 사람과 생일이 가까운 사람을 날짜순으로 준다 |
+| `get_contact` | 한 사람의 모든 값과 출처, 지난 연락 열 건, 다음 연락할 날, 다음 생일. 아주 긴 카드는 줄여서 주고 `shortened` 로 알린다 |
+| `save_contact` | 새 사람, 또는 준 값만 더하거나 바꾼다. `met` 는 만난 일을, `next_contact` 는 다시 연락할 날을 적는다. 그래서 "어제 김도현 만났어, 다음 주에 다시 연락하게 해 줘"가 한 번에 된다. operator 만 쓴다 |
 
 - **보기**는 화면의 **에이전트가 볼 수 있는 범위**를 따른다: 모든 세션(처음 값), operator 와 음성 비서만, 아무도 안 됨. 계정의 Runtime Host 키로
-  부를 때만 된다. 관리자 키와 외부 채팅 앱 연결(OAuth)은 막는다.
+  부를 때만 된다. 관리자 키와 외부 채팅 앱 연결(OAuth)은 막는다. 지난 연락의 메일은 소유자의 권한으로 찾고, AWB 가 건 전화는 그 도구(`list_voice_phone_calls`)를
+  쓸 수 있는 세션에만 보인다.
 - **고치기**는 operator 세션이, 계정의 소유자가 말해서 시작한 턴에서만 한다. 다른 세션의 작업 보고로 시작한 턴에서는 할 수 없다.
   `OperatorDecisionService` 의 판정을 그대로 쓴다.
 - 지우기 · 합치기 · 나누기 · 연결은 도구가 없다. 화면에서 소유자만 한다.
@@ -171,7 +233,7 @@
 ### 실시간 음성 비서
 
 음성 비서(`/voice`)의 실시간 모델은 `find_contact` 로 사람을 찾는다. 브라우저가 소유자의 로그인으로 `POST /api/contacts/assistant` 를 부르고, 서버는 다섯
-명까지 짧은 글로 답한다. 메모는 한 사람만 맞을 때 준다. 범위가 **아무도 안 됨**이면 도구를 주지 않는다. 찾은 내용은 그 대화의 모델 공급자(OpenAI ·
+명까지 짧은 글로 답한다. 글에는 마지막 연락, 다음 생일, 다시 연락할 날이 있다. 메모는 한 사람만 맞을 때 준다. 범위가 **아무도 안 됨**이면 도구를 주지 않는다. 찾은 내용은 그 대화의 모델 공급자(OpenAI ·
 Google · ElevenLabs)에 전달된다.
 
 ## REST
@@ -186,15 +248,19 @@ Google · ElevenLabs)에 전달된다.
 | `PUT /:id/photo`, `DELETE /:id/photo`, `GET /photos/:photo` | 사진. 읽기는 로그인 쿠키로 한다 |
 | `GET /suggestions`, `POST /merge`, `POST /separate`, `POST /:id/split` | 같은 사람 후보, 합치기, 다른 사람이라고 적기, 나누기 |
 | `POST /:id/keep` | 출처에서 사라진 사람을 그대로 두기 |
+| `GET /:id/history` (`?limit=`), `POST /:id/history {day?, kind?, note?}`, `PATCH` · `DELETE /:id/history/:entry` (`?undo=1` 연락함 취소) | 지난 연락. 날짜를 비우면 오늘이다 |
+| `PUT /:id/next {on, reason?, repeat?}`, `DELETE /:id/next` | 다시 연락할 날. `on` 만 보내면 미루기다 |
+| `GET /due`, `POST /due/skip {ids}` | 챙길 사람과 다가오는 30일, 생일 넘기기 |
 | `POST /trash/:id/restore`, `DELETE /trash/:id`, `DELETE /trash` | 되돌리기, 완전히 지우기, 휴지통 비우기 |
-| `GET /sources`, `PATCH /settings` | 연결과 파일의 상태, 에이전트가 볼 수 있는 범위 |
+| `GET /sources`, `PATCH /settings {agent_access?, notice?}` | 연결과 파일의 상태, 에이전트가 볼 수 있는 범위, 하루 한 번 알림(`time` · `zone` · `birthdays` · `ahead`) |
 | `POST /google/start`, `GET /google/callback`, `POST /google/confirm` | 구글 연결 |
 | `POST /connections`, `POST /connections/:id/sync`, `DELETE /connections/:id` (`?purge=1` 사람까지) | 휴대폰 연결, 지금 가져오기, 끊기 |
 | `POST /import/preview`, `POST /import` (`?source=`, `?map=`), `POST /imports/:id/undo` | 파일 미리보기, 가져오기, 되돌리기. 본문이 파일이다 |
 | `GET /export.vcf`, `GET /export.xlsx` | 백업 |
 | `POST /ingest` | 휴대폰이 보내는 곳. 아래 계약을 따른다 |
 
-바뀌면 소유자의 화면에 `contact_update` 이벤트(`change`: `people` 또는 `connections`, 한 사람일 때만 `contact_id`)를 보낸다.
+바뀌면 소유자의 화면에 `contact_update` 이벤트(`change`: `people` · `history` · `connections`, 한 사람일 때만 `contact_id`)를 보낸다. `history` 는 지난 연락 ·
+연락할 날 · 알림 설정이다.
 
 ## 휴대폰 앱의 계약
 
@@ -259,7 +325,7 @@ Android 앱이 휴대폰의 연락처를 읽어 AWB 로 보내는 방법이다. 
 | `name`, `nickname`, `reading` | 보이는 이름, 별명, 읽는 소리 |
 | `phones[].type` | `mobile` · `work` · `home` · `main` · `work_fax` · `home_fax` · `pager` · `other`. 사용자가 지은 이름은 `label` 에 넣는다 |
 | `emails` · `addresses` · `urls` 의 `type` | `home` · `work` · `other`. `label` 은 위와 같다 |
-| `birthday` | `1990-01-02`, 해를 모르면 `--01-02` |
+| `birthday` | `1990-01-02`, 해를 모르면 `--01-02`. 음력이면 앞에 `lunar `, 윤달이면 `lunar-leap ` 을 붙인다(`lunar 1990-08-15`) |
 | `extras` | `{label, value}`. 기념일, 메신저, 관계처럼 위에 없는 것 |
 | `photo` | 사진이 바뀌면 달라지는 표시(200자까지). `PHOTO_FILE_ID` 를 쓰고, 그것이 없는 작은 사진은 바이트의 해시를 쓴다. 사진이 없으면 보내지 않는다 |
 
@@ -310,8 +376,11 @@ Android 앱이 휴대폰의 연락처를 읽어 AWB 로 보내는 방법이다. 
 | 5,000명 처음 가져오기 | 1.0 초 | 1.2 초 |
 | 두 번째 출처 5,200명 합치기 | 1.4 초 | 1.7 초 |
 | 같은 사람 후보 처음 계산 | 366 ms | 202 ms |
+| 챙길 사람(생일 3,600명, 절반은 음력) | 26 ms | 29 ms |
+| 지난 연락(적은 것 1,000건과 메일이 있는 사람) | 8 ms | 14 ms |
+| 만남 적기 | 68 ms | 15 ms |
 
 ## 서버를 옮길 때
 
-일곱 테이블은 [이관 순서](../apps/server/src/modules/migration/migration-entity-registry.ts)에 있다. 연결의 암호화한 값은 풀어서 보내고 새 서버가 자기 키로 다시
+여덟 테이블은 [이관 순서](../apps/server/src/modules/migration/migration-entity-registry.ts)에 있다. 연결의 암호화한 값은 풀어서 보내고 새 서버가 자기 키로 다시
 암호화한다. 휴대폰의 토큰은 해시로만 저장하고 해시가 서버의 키를 쓰므로, 옮긴 뒤에는 휴대폰을 다시 연결한다.

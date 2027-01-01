@@ -173,6 +173,60 @@ test('somebody added elsewhere appears by themselves, and is found from any page
   expect(problems).toEqual([]);
 });
 
+test('whose day it is stands over the list until it is answered, and being in touch is written down', async ({ page }) => {
+  const { problems, call, toast, card, window, names } = await begin(page, vcf([['김도현', '010-0000-1234'], ['이수아', '010-0000-2345']]));
+  const { people } = await call('POST', '/search', {}), { today } = await call('GET', '/due');
+  const [dohyun, sua] = ['김도현', '이수아'].map(name => people.find(person => person.name === name).id);
+  await call('PUT', `/${dohyun}/next`, { on: today, reason: 'Estimate', repeat: 'month' });
+
+  // It appears by itself, and leads to everybody who waits.
+  await page.getByRole('button', { name: 'Show them' }).click();
+  const waiting = window('People to think of');
+  await expect(waiting.getByRole('list', { name: 'Waiting' })).toContainText('Day to get in touch · today · Estimate');
+  await waiting.getByRole('button', { name: 'Got in touch' }).click();
+  await expect(waiting.getByText('Nobody is waiting.')).toBeVisible();
+  expect((await call('GET', `/${dohyun}`)).next.on > today, 'again in a month').toBe(true);
+  expect((await call('GET', `/${dohyun}/history`)).items.map(({ day, kind, text }) => [day, kind, text])).toEqual([[today, 'contact', 'Estimate']]);
+  await toast.getByText('Tap here to undo.').click();
+  await expect(waiting.getByRole('list', { name: 'Waiting' })).toContainText('김도현');
+
+  // A name leads to the person, where it is put off instead.
+  await waiting.getByRole('button', { name: /^김도현/ }).click();
+  await expect(waiting).toHaveCount(0);
+  const day = card('김도현').getByRole('note');
+  await day.getByRole('button', { name: 'Put off' }).click();
+  await day.getByRole('button', { name: 'Next week' }).click();
+  await expect(day).toHaveCount(0);
+  await expect(card('김도현').getByRole('region', { name: 'Past contact' })).toContainText('Estimate · Every month');
+  expect((await call('GET', `/${dohyun}`)).next).toMatchObject({ reason: 'Estimate', repeat: 'month' });
+
+  await names.getByText('이수아').click();
+  const past = card('이수아').getByRole('region', { name: 'Past contact' });
+  await past.getByRole('button', { name: 'Note a meeting' }).click();
+  await page.keyboard.type('New prices in March');
+  await past.getByLabel('How you were in touch').selectOption({ label: 'Phone call' });
+  await past.getByRole('button', { name: 'Save' }).click();
+  await expect(past.getByRole('button', { name: 'Phone call · New prices in March' })).toBeVisible();
+  // Written elsewhere, it is here at once.
+  await call('POST', `/${sua}/history`, { kind: 'mail', note: 'Price list' });
+  await expect(past).toContainText('Price list');
+  await past.getByRole('button', { name: /New prices/ }).click();
+  await past.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete this entry?' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(past).not.toContainText('New prices');
+  await expect(past).toContainText('Price list');
+
+  // The notice of the day leads here, and its address opens the window once.
+  await page.goto(origin + '/contacts?due=1');
+  await expect(waiting.getByText('Nobody is waiting.')).toBeVisible({ timeout: 60_000 });
+  await waiting.getByLabel('Every day at').fill('18:30');
+  await expect.poll(async () => (await call('GET', '/due')).notice.time).toBe('18:30');
+  await page.keyboard.press('Escape');
+  await expect(waiting).toHaveCount(0);
+  expect(new URL(page.url()).search).toBe('');
+  expect(problems).toEqual([]);
+});
+
 test('on a phone a person lies over the list, and the back button goes one step at a time', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const page = await context.newPage();
@@ -227,11 +281,26 @@ for (const [device, viewport] of Object.entries({ computer: { width: 1280, heigh
     const long = ['알렉산드리아 마르그레테 폰 호엔슈타인-카스티야', '세계 해양 생태계 보전과 지속 가능한 어업을 위한 국제 협력 재단', '수석 파트너십 매니저', '+44 20 7946 0000', 'alexandria.margarethe.von.hohenstein-castilla@department-of-partnerships.example.com', 'https://example.com/a/very/long/address/that-has-no-space-at-all/0123456789012345678901234567890123456789'];
     const { problems, call, rows, card, window } = await begin(page, csv(['이름', '회사', '직책', '휴대폰', '이메일', '홈페이지'], long, ['김도현', '가람상사', '부장', '010-0000-1234', 'dohyun@example.com', '']));
     await expect(rows).toHaveCount(2);
+    const { people } = await call('POST', '/search', { q: 'margarethe' }), { today } = await call('GET', '/due');
+    await call('POST', `/${people[0].id}/history`, { note: `${long[1]}\n${long[5]}` });
+    await call('PUT', `/${people[0].id}/next`, { on: today, reason: `${long[1]} ${long[4]}`, repeat: 'quarter' });
+    await page.getByRole('button', { name: 'Show them' }).click();
+    const waiting = window('People to think of');
+    await expect(waiting.getByRole('button', { name: 'Got in touch' })).toBeInViewport();
+    await waiting.getByRole('button', { name: 'Put off' }).click();
+    await expect(waiting.getByRole('button', { name: 'In a month' })).toBeInViewport();
+    expect(await tooWide(page), 'people to think of').toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(waiting).toHaveCount(0);
     expect(await tooWide(page), 'the list').toEqual([]);
 
     await rows.filter({ hasText: '알렉산드리아' }).getByRole('link').first().click();
     await expect(card(long[0]).getByRole('link', { name: 'Call', exact: true })).toBeInViewport();
     await expect(card(long[0]).getByRole('link', { name: 'Mail', exact: true })).toBeInViewport();
+    const past = card(long[0]).getByRole('region', { name: 'Past contact' });
+    await past.getByRole('button', { name: 'Change' }).click();
+    await past.getByRole('button', { name: /Met in person/ }).click();
+    await expect(past.getByLabel('What it was about')).toBeVisible();
     expect(await tooWide(page), 'the person').toEqual([]);
 
     await page.goto(page.url());

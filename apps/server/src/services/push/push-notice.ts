@@ -91,6 +91,7 @@ const VOICE_TITLES: Record<string, string> = {
   operator_reply: '답변',
   project_check: '프로젝트 점검',
   auto_runs: '자동 실행',
+  contact_day: '연락처',
 };
 
 export interface VoiceAnnouncementLike {
@@ -98,7 +99,7 @@ export interface VoiceAnnouncementLike {
   user_id: string;
   kind: string;
   text: string;
-  target?: { type: 'session'; manager_id: string; cli: string; session_id: string } | { type: 'mission'; account_id: string; mission_id: string };
+  target?: { type: 'session'; manager_id: string; cli: string; session_id: string } | { type: 'mission'; account_id: string; mission_id: string } | { type: 'contacts'; contact_id?: string };
   operator?: { id: string; name: string };
   needs_decision?: boolean;
 }
@@ -110,11 +111,12 @@ export function noticeFromVoiceAnnouncement(ev: VoiceAnnouncementLike): PushNoti
   const t: any = ev.target;
   if (t?.type === 'session' && t.manager_id && t.cli && t.session_id) path = `/sessions/${enc(t.manager_id)}/${enc(t.cli)}/${enc(t.session_id)}`;
   else if (t?.type === 'mission' && t.mission_id) path = `/missions/${enc(t.mission_id)}`;
+  else if (t?.type === 'contacts') path = t.contact_id ? `/contacts/${enc(t.contact_id)}` : '/contacts?due=1';
   const operator = typeof ev.operator?.name === 'string' ? ev.operator.name.trim() : '';
   const decision = ev.needs_decision === true || ev.kind === 'session_needs_input';
   return {
     kind: ev.kind || 'announcement',
-    channel: decision ? 'approvals' : 'work',
+    channel: decision ? 'approvals' : ev.kind === 'contact_day' ? 'updates' : 'work',
     title: operator ? `🎙 ${operator}` : VOICE_TITLES[ev.kind] ?? 'AWB',
     body: ev.text.trim(),
     path,

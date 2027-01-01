@@ -111,10 +111,12 @@ export class UserChannelDispatcherService implements OnModuleInit, OnModuleDestr
     user_id: string,
     notifyKey: 'notify_mention' | 'notify_chat' | 'notify_ticket' | 'notify_mail',
     payload: NotifyPayload,
+    /** `push: false` — 같은 소식이 음성 알림(`voice_announcement`)으로도 나가 휴대폰은 그쪽에서 받는다. */
+    options: { push?: boolean } = {},
   ): Promise<{ sent: number; failed: number }> {
     // 휴대폰 푸시(FCM)는 사용자 채널 설정과 따로 간다 — 앱에 로그인한 단말이 있으면 받는다(티켓 변경 제외).
     // 기다리지 않는다: 외부 채널 결과(sent/failed)는 지금처럼 채널만 센다.
-    if (this.push) {
+    if (this.push && options.push !== false) {
       const notice = noticeFromChannelPayload(notifyKey, payload);
       if (notice) {
         this.push.notifyUser(user_id, notice).catch((err) => {

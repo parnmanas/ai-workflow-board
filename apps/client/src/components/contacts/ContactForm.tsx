@@ -4,7 +4,7 @@ import { t } from '../../i18n/core';
 import { Button } from '../common/Button';
 import { TagField } from '../common/Tags';
 import { contactProblem, contactsApi, PHONE_TYPES, PLACE_TYPES, type Contact, type ContactChanges, type PhoneType, type PlaceType } from './contactsApi';
-import { changesOf, formOf, newJob, newValue, squarePicture, type ContactFormValues, type FormList } from './contactForm';
+import { CALENDARS, changesOf, formOf, newJob, newValue, squarePicture, type BirthdayCalendar, type ContactFormValues, type FormList } from './contactForm';
 import { Avatar, Icon } from './contactParts';
 import { phoneTypeName, placeTypeName } from './contactText';
 
@@ -74,7 +74,7 @@ export function ContactForm({ person, tag = '', onDirty, onCancel, onSaved }: {
     }
   }
 
-  const field = (label: string, name: 'name' | 'nickname' | 'birthday', options: React.InputHTMLAttributes<HTMLInputElement> & { inputRef?: React.Ref<HTMLInputElement> } = {}) => {
+  const field = (label: string, name: 'name' | 'nickname', options: React.InputHTMLAttributes<HTMLInputElement> & { inputRef?: React.Ref<HTMLInputElement> } = {}) => {
     const { inputRef, ...input } = options;
     return <label className="contact-field"><span>{label}</span><input ref={inputRef} value={form[name]} maxLength={200} autoComplete="off" onChange={event => set({ [name]: event.target.value })} {...input} /></label>;
   };
@@ -128,7 +128,14 @@ export function ContactForm({ person, tag = '', onDirty, onCancel, onSaved }: {
     </>}
     {more ? <>
       {field(t('Nickname'), 'nickname')}
-      {field(t('Birthday'), 'birthday', { placeholder: t('1990-01-02, or 01-02 without the year'), maxLength: 40 })}
+      <fieldset className="contact-lines"><legend>{t('Birthday')}</legend>
+        <div className="contact-entry">
+          <select value={form.calendar} aria-label={t('Calendar of the birthday')} onChange={event => set({ calendar: event.target.value as BirthdayCalendar })}>
+            {CALENDARS.map(calendar => <option key={calendar} value={calendar}>{calendar === 'solar' ? t('Solar calendar') : calendar === 'lunar' ? t('Lunar calendar') : t('Lunar, leap month')}</option>)}
+          </select>
+          <input value={form.birthday} maxLength={40} autoComplete="off" aria-label={t('Birthday')} placeholder={t('1990-01-02, or 01-02 without the year')} onChange={event => set({ birthday: event.target.value })} />
+        </div>
+      </fieldset>
       {lines('addresses', t('Address'), t('Add an address'), {})}
       {lines('urls', t('Website'), t('Add a website'), { type: 'url', inputMode: 'url' })}
     </> : <button type="button" className="contact-link contact-more" onClick={() => setMore(true)}>{t('Nickname, birthday, address, website')}</button>}

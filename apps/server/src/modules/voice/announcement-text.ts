@@ -25,6 +25,8 @@ export type AnnouncementKind =
   | 'project_check'
   /** 자동 실행의 한 줄 요약(docs/auto-runs.md "알림") — operator 에게 닿지 못했을 때만 직접 나간다. */
   | 'auto_runs'
+  /** 연락처의 하루 한 번 알림(docs/contacts.md "알림") — 오늘 생일과 연락하기로 한 사람. 글은 contacts 모듈이 쓴다. */
+  | 'contact_day'
   /** operator 가 작업 보고를 요약한 답(글은 operator 가 썼다 — 템플릿이 아니다). */
   | 'operator_report'
   /** 사용자가 operator 에게 물은 것의 답 — 그 화면을 떠나 있을 때. */

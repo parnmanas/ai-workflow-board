@@ -18,6 +18,10 @@ export class BusinessMailMessage {
   @Column({ type: 'varchar', default: '' }) message_key: string;
   @Column({ type: 'varchar', default: '' }) thread_key: string;
   @Column({ type: 'varchar', default: '' }) subject_key: string;
+  // Who is on the other side (mail/mail-people.ts), each digest between line breaks, and when the mail was written.
+  // '' until assigned, like the keys above.
+  @Column({ type: 'text', default: '' }) party_keys: string;
+  @Column({ type: 'varchar', default: '' }) mailed_at: string;
   @Column({ type: 'varchar' }) direction: 'inbound' | 'outbound';
   @Column({ type: 'varchar', default: 'received' }) status: 'received' | 'sending' | 'accepted' | 'uncertain';
   @Column({ type: 'text' }) encrypted_data: string;

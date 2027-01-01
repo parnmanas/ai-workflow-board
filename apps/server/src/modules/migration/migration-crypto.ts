@@ -40,7 +40,7 @@ const MEMO_BYTES_BY_ENTITY: Record<string, string> = { MemoFile: 'thumb', MemoFi
  * 도착지 서비스가 다시 계산한다(BusinessMailService.backfillThreads).
  */
 const KEYED_DIGEST_FIELDS_BY_ENTITY: Record<string, string[]> = {
-  BusinessMailMessage: ['message_key', 'thread_key', 'subject_key'],
+  BusinessMailMessage: ['message_key', 'thread_key', 'subject_key', 'party_keys'],
 };
 
 function isSecretSettingRow(entityName: string, row: Record<string, any>): boolean {

@@ -8,6 +8,8 @@ import { Button } from '../common/Button';
 import { TagEditor } from '../common/Tags';
 import SessionHeaderMenu from '../sessions/SessionHeaderMenu';
 import { contactProblem, contactsApi, type Contact, type ContactChanges, type ContactSource } from './contactsApi';
+import { dayText, dueText } from './contactDays';
+import { ContactHistory, DueAnswers } from './ContactHistory';
 import { Avatar, Icon, SourceBadges } from './contactParts';
 import { birthdayText, callLink, extraName, jobLine, mailLink, mainNumbers, phoneTypeName, placeTypeName, sourceList, textLink, webLink } from './contactText';
 
@@ -29,10 +31,10 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 /** Mail and web addresses break at their own joints, not in the middle of a word. */
 const jointed = (text: string) => text.match(/@?[^@./?&=_-]*[./?&=_-]*/g)!.filter(Boolean).map((part, at) => <React.Fragment key={at}>{at > 0 && <wbr />}{part}</React.Fragment>);
 
-interface Line { key: string; label: string; text: string; href?: string; outside?: boolean; copy?: boolean; sources: ContactSource[] }
+interface Line { key: string; label: string; text: string; more?: string; href?: string; outside?: boolean; copy?: boolean; sources: ContactSource[] }
 
 /** Everything known of a person, line by line. */
-function linesOf({ view }: Contact): Line[] {
+function linesOf({ view, birthday_on }: Contact): Line[] {
   const own = (label: string | undefined, name: string) => label || name;
   return [
     ...view.phones.map(({ key, value, type, label, sources }) => ({ key, label: own(label, phoneTypeName(type)), text: value, href: /fax/.test(type) ? undefined : callLink(value), copy: true, sources })),
@@ -40,7 +42,8 @@ function linesOf({ view }: Contact): Line[] {
     ...view.jobs.map(job => ({ key: job.key, label: t('Company'), text: jobLine(job), sources: job.sources })),
     ...view.addresses.map(({ key, value, type, label, sources }) => ({ key, label: own(label, placeTypeName('address', type)), text: value, copy: true, sources })),
     ...view.urls.map(({ key, value, label, sources }) => ({ key, label: own(label, placeTypeName('url', 'other')), text: value, href: webLink(value) ?? undefined, outside: true, sources })),
-    ...view.birthday ? [{ key: view.birthday.key, label: t('Birthday'), text: birthdayText(view.birthday.value), sources: view.birthday.sources }] : [],
+    // By the moon it is another day every year.
+    ...view.birthday ? [{ key: view.birthday.key, label: t('Birthday'), text: birthdayText(view.birthday.value), more: view.birthday.value.startsWith('lunar') && birthday_on ? t('Next on {day}', { day: dayText(birthday_on, { weekday: true }) }) : undefined, sources: view.birthday.sources }] : [],
     ...view.nicknames.map(({ key, value, sources }) => ({ key, label: t('Nickname'), text: value, sources })),
     // Another writing of the name stays visible: it is how this person is called somewhere.
     ...view.names.filter(({ value }) => value !== view.name).map(({ key, value, sources }) => ({ key, label: t('Also named'), text: value, sources })),
@@ -155,6 +158,7 @@ export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSpl
         <p>{t('{source} no longer has this person. Your memo and tags are still here.', { source: sourceList(person.records.filter(record => record.missing)) })}</p>
         <div className="contact-buttons"><Button variant="secondary" onClick={() => void trash()}>{t('Delete')}</Button><Button onClick={() => void contactsApi.keep(person.id).then(onPerson, failed)}>{t('Keep')}</Button></div>
       </div>}
+      {!inTrash && person.due.map(item => <div key={item.what} className="contact-callout contact-due" role="note"><p>{dueText(item)}</p><DueAnswers id={person.id} name={person.name} item={item} onDone={onPerson} /></div>)}
       <div className="contact-head">
         <Avatar person={person} />
         <div className="contact-title">
@@ -170,15 +174,16 @@ export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSpl
         {main.mail && <a href={mailLink(main.mail)}><Icon name="mail" />{t('Mail')}</a>}
       </div>}
       {lines.length > 0 && <section className="contact-card" aria-label={t('Numbers and addresses')}>
-        {lines.map(({ key, label, text, href, outside, copy, sources }) => <div key={key} className="contact-line">
+        {lines.map(({ key, label, text, more, href, outside, copy, sources }) => <div key={key} className="contact-line">
           <span className="contact-label">{label}</span>
           <div className="contact-known">
-            <span className="contact-value" data-copy={copy}>{href ? <a href={href} {...outside ? { target: '_blank', rel: 'noopener noreferrer' } : {}}>{jointed(text)}</a> : <span>{text}</span>}{copy && <CopyButton text={text} label={label} />}</span>
+            <span className="contact-value" data-copy={copy}>{href ? <a href={href} {...outside ? { target: '_blank', rel: 'noopener noreferrer' } : {}}>{jointed(text)}</a> : <span>{text}</span>}{copy && <CopyButton text={text} label={label} />}{more && <small>{more}</small>}</span>
             <SourceBadges sources={sources} />
           </div>
         </div>)}
       </section>}
       <Memo person={person} onPerson={onPerson} />
+      <ContactHistory person={person} onPerson={onPerson} />
       {came.length > 1 && !inTrash && <p className="contact-foot">{merged} <button type="button" className="contact-link" onClick={onSplit}>{t('Split again')}</button></p>}
     </div>
   </article>;

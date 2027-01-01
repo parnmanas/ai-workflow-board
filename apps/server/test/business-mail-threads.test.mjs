@@ -147,8 +147,9 @@ test('Business mail conversations group replies and forwards across inbound and 
     const repo = ds.getRepository('BusinessMailMessage');
     const before = await repo.find({ where: { account_id: mine.id }, order: { created_at: 'ASC', id: 'ASC' } });
     const groups = rows => { const ids = new Map(); return rows.map(r => { if (!ids.has(r.thread_key)) ids.set(r.thread_key, ids.size); return ids.get(r.thread_key); }); };
+    assert.match(before[0].party_keys, /^\n(?:[^\n]+\n)*$/);
     const imported = reencryptRowForImport('BusinessMailMessage', { ...before[0], encrypted_data: decryptStrict(before[0].encrypted_data) });
-    assert.deepEqual([imported.message_key, imported.thread_key, imported.subject_key], ['', '', '']);
+    assert.deepEqual([imported.message_key, imported.thread_key, imported.subject_key, imported.party_keys], ['', '', '', '']);
     await repo.createQueryBuilder().update().set({ message_key: '', thread_key: '', subject_key: '' }).execute();
     const pending = await http('/business/mail/messages?view=threads&limit=100');
     assert.equal(pending.data.total, before.length, 'unkeyed mail stays listed, one conversation each');

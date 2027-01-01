@@ -48,6 +48,7 @@ export function shouldSpeakAnnouncement(viewingTarget: boolean, needsDecision: b
 export function announcementPath(target: VoiceAnnouncementTarget | null | undefined, accountId: string | null): string | null {
   if (!target) return null;
   if (target.type === 'mission') return `/missions/${target.mission_id}`;
+  if (target.type === 'contacts') return target.contact_id ? `/contacts/${target.contact_id}` : '/contacts?due=1';
   return `/sessions/${encodeURIComponent(target.manager_id)}/${encodeURIComponent(target.cli)}/${encodeURIComponent(target.session_id)}`;
 }
 

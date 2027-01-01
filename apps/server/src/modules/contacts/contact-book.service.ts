@@ -1,21 +1,31 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, HttpException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, EntityTarget, In, ObjectLiteral } from 'typeorm';
 import { flushSqljs } from '../../db';
 import { Account } from '../../entities/Account';
 import { Contact } from '../../entities/Contact';
+import { ContactLog } from '../../entities/ContactLog';
 import { ContactRecord } from '../../entities/ContactRecord';
 import { ContactSeparation } from '../../entities/ContactSeparation';
-import { ContactSettings, type ContactAgentAccess } from '../../entities/ContactSettings';
+import { ContactSettings } from '../../entities/ContactSettings';
+import { User } from '../../entities/User';
 import { activityEvents } from '../../services/activity.service';
 import { ContactBook } from './contact-book';
+import { nowIn } from './contact-days';
 
 /** Rows per statement: well below what SQLite and PostgreSQL take, and few enough round trips for thousands of people. */
 const ROWS = 200;
 const chunks = <T>(items: T[], size = ROWS): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, at) => items.slice(at * size, (at + 1) * size));
 
-/** What changed, for the owner's other screens; ids only. */
-export type ContactChange = 'people' | 'person' | 'connections';
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/** What changed, for the owner's other screens; ids only. `history`: what is written about being in touch with one person. */
+export type ContactChange = 'people' | 'history' | 'connections';
+
+/** What holds until the owner sets something else; the columns' defaults say the same. */
+const DEFAULTS: Omit<ContactSettings, 'account_id' | 'updated_at'> = {
+  agent_access: 'all', revision: 0, notice_time: '09:00', notice_zone: 'Asia/Seoul', notice_birthdays: 'all', notice_ahead: 0, notice_since: '', noticed_on: '',
+};
 
 /** The last change of each account under way. The screen and the agents' tools build services of their own and share it. */
 const QUEUE = new Map<string, Promise<unknown>>();
@@ -40,13 +50,31 @@ export class ContactBookService {
     return (await this.ds.getRepository(Account).findOne({ where: { id: accountId }, select: ['id', 'owner_user_id'] }))?.owner_user_id ?? '';
   }
 
-  async settings(accountId: string): Promise<ContactSettings> {
-    return await this.ds.getRepository(ContactSettings).findOneBy({ account_id: accountId }) ?? Object.assign(new ContactSettings(), { account_id: accountId, agent_access: 'all', revision: 0 });
+  /** The owner as long as they may sign in. Somebody who was locked out gets nothing fetched, shown or sent. */
+  async owner(accountId: string): Promise<User | null> {
+    const id = await this.ownerOf(accountId);
+    return id ? this.ds.getRepository(User).findOneBy({ id, status: 'active' }) : null;
   }
 
-  /** Which agents may look at the contacts. */
-  async setAgentAccess(accountId: string, agent_access: ContactAgentAccess): Promise<void> {
-    await this.change(accountId, [], (_book, manager) => manager.update(ContactSettings, { account_id: accountId }, { agent_access }), 'connections');
+  async settings(accountId: string): Promise<ContactSettings> {
+    return await this.ds.getRepository(ContactSettings).findOneBy({ account_id: accountId }) ?? Object.assign(new ContactSettings(), DEFAULTS, { account_id: accountId });
+  }
+
+  /** The day it is for the owner. */
+  async today(accountId: string): Promise<string> { return nowIn((await this.settings(accountId)).notice_zone).day; }
+
+  /** What the owner set for all contacts: which agents may look at them, and what the notice of the day tells. */
+  async set(accountId: string, values: Partial<Omit<ContactSettings, 'account_id' | 'revision' | 'updated_at'>>, event: ContactChange): Promise<void> {
+    await this.change(accountId, [], (_book, manager) => manager.update(ContactSettings, { account_id: accountId }, values), event);
+  }
+
+  /** Somebody by their id. One from before people were joined leads to who they are now. */
+  async who(accountId: string, id: string): Promise<Contact> {
+    const people = this.ds.getRepository(Contact);
+    let person = UUID.test(id) ? await people.findOneBy({ id, account_id: accountId }) : null;
+    if (person?.state === 'merged') person = await people.findOneBy({ id: person.merged_into, account_id: accountId });
+    if (!person) throw new HttpException('contact_not_found', 404);
+    return person;
   }
 
   /** Everybody, or the named people with those joined into them, as they are now. */
@@ -58,7 +86,9 @@ export class ContactBookService {
     if (only) for (const part of chunks(people.map(person => person.id))) records.push(...await manager.find(ContactRecord, { where: { account_id: accountId, contact_id: In(part) } }));
     const known = new Set(records.map(record => record.id));
     const separations = (await manager.find(ContactSeparation, { where: { account_id: accountId }, select: ['record_a', 'record_b'] })).filter(item => known.has(item.record_a) || known.has(item.record_b));
-    return new ContactBook(accountId, people, records, separations);
+    const logs = manager.createQueryBuilder(ContactLog, 'l').select('l.contact_id', 'person').addSelect('COUNT(*)', 'count').where('l.account_id = :accountId', { accountId }).groupBy('l.contact_id');
+    if (only) logs.andWhere('l.contact_id IN (:...ids)', { ids: ['', ...people.map(person => person.id)] });
+    return new ContactBook(accountId, people, records, separations, undefined, new Map((await logs.getRawMany<{ person: string; count: string }>()).map(row => [row.person, Number(row.count)])));
   }
 
   private async byIds(manager: EntityManager, accountId: string, ids: string[]): Promise<Contact[]> {
@@ -75,7 +105,7 @@ export class ContactBookService {
     const before = QUEUE.get(accountId) ?? Promise.resolve();
     const run = before.catch(() => {}).then(async () => {
       const result = await this.ds.transaction(async manager => {
-        await manager.createQueryBuilder().insert().into(ContactSettings).values({ account_id: accountId, agent_access: 'all', revision: 0 }).orIgnore().updateEntity(false).execute();
+        await manager.createQueryBuilder().insert().into(ContactSettings).values({ account_id: accountId }).orIgnore().updateEntity(false).execute();
         const settings = await manager.findOneOrFail(ContactSettings, {
           where: { account_id: accountId }, ...(this.ds.options.type === 'postgres' ? { lock: { mode: 'pessimistic_write' as const } } : {}),
         });
@@ -96,8 +126,21 @@ export class ContactBookService {
     return value;
   }
 
+  /** One change of one person. */
+  async edit<T>(accountId: string, id: string, work: (person: Contact, book: ContactBook, manager: EntityManager) => T | Promise<T>, event: ContactChange = 'people'): Promise<T> {
+    const { id: now } = await this.who(accountId, id);
+    return this.change(accountId, [now], (book, manager) => {
+      const person = book.people.get(now);
+      if (!person || person.state === 'merged') throw new HttpException('contact_not_found', 404);
+      return work(person, book, manager);
+    }, event);
+  }
+
   private async store(manager: EntityManager, { accountId, changes }: ContactBook): Promise<boolean> {
-    for (const part of chunks([...changes.removedPeople])) await manager.delete(Contact, { account_id: accountId, id: In(part) });
+    for (const part of chunks([...changes.removedPeople])) {
+      await manager.delete(Contact, { account_id: accountId, id: In(part) });
+      await manager.delete(ContactLog, { account_id: accountId, contact_id: In(part) });
+    }
     const removed = [...changes.removedRecords, ...[...changes.records].filter(record => record.dropped).map(record => record.id)];
     for (const part of chunks(removed)) {
       await manager.delete(ContactSeparation, { account_id: accountId, record_a: In(part) });
@@ -111,6 +154,7 @@ export class ContactBookService {
       await manager.delete(ContactSeparation, { account_id: accountId, record_a, record_b });
     }
     const apart = [...changes.apart].map(key => key.split('|')).filter(([a, b]) => !changes.removedRecords.has(a) && !changes.removedRecords.has(b));
+    for (const part of chunks([...changes.logs].filter(log => !changes.removedPeople.has(log.contact_id)))) await manager.insert(ContactLog, part.map(log => ({ account_id: accountId, ...log })));
     for (const part of chunks(apart)) await manager.createQueryBuilder().insert().into(ContactSeparation).values(part.map(([record_a, record_b]) => ({ account_id: accountId, record_a, record_b }))).orIgnore().updateEntity(false).execute();
     return Object.values(changes).some(change => change.size > 0);
   }

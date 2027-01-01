@@ -89,12 +89,15 @@ export function columnFieldName(field: ColumnField): string {
 /** "Garam · Sales · Manager" from what is known of a job. */
 export const jobLine = (job: { company?: string; department?: string; title?: string } | undefined): string => [job?.company, job?.department, job?.title].filter(Boolean).join(' · ');
 
-/** `1990-01-02`, or `--01-02` when nobody knows the year, as the reader's language writes a day. */
+/** `1990-01-02`, `--01-02` when nobody knows the year, and `lunar 1990-08-15` by the moon, as the reader's language writes a day. */
 export function birthdayText(value: string): string {
-  const [, year, month, day] = /^(\d{4}|-)-(\d\d)-(\d\d)$/.exec(value) ?? [];
+  const [, calendar, year, month, day] = /^(?:(lunar(?:-leap)?) )?(\d{4}|-)-(\d\d)-(\d\d)$/.exec(value) ?? [];
   if (!month) return value;
   const known = year !== '-';
-  return new Intl.DateTimeFormat(getLocaleTag(), { ...(known ? { year: 'numeric' } : {}), month: 'long', day: 'numeric', timeZone: 'UTC' }).format(Date.UTC(known ? Number(year) : 2000, Number(month) - 1, Number(day)));
+  // A month of the moon may have a day that this month of the sun has not.
+  const text = new Intl.DateTimeFormat(getLocaleTag(), { ...(known ? { year: 'numeric' } : {}), month: 'long', day: 'numeric', timeZone: 'UTC' })
+    .formatToParts(Date.UTC(known ? Number(year) : 2000, Number(month) - 1, 1)).map(part => part.type === 'day' ? String(Number(day)) : part.value).join('');
+  return calendar === 'lunar' ? t('{day} (lunar)', { day: text }) : calendar ? t('{day} (lunar, leap month)', { day: text }) : text;
 }
 
 /** "10 minutes ago", and a day when it is longer ago than a week. */

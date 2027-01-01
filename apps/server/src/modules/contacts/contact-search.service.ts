@@ -6,9 +6,11 @@ import { MAX_TAG_LENGTH, parseTags } from '../../common/tags';
 import { Contact } from '../../entities/Contact';
 import type { ContactSource } from '../../entities/ContactRecord';
 import { ContactBookService } from './contact-book.service';
+import type { PersonDays } from './contact-days';
 import { findable, findPeople, type Findable } from './contact-find';
 import { suggestPairs, type Suggestion } from './contact-suggest';
 import { contactInput } from './contact-types';
+import type { ContactView } from './contact-view';
 
 /** What a row of the list shows. */
 export interface ContactRow {
@@ -16,7 +18,9 @@ export interface ContactRow {
   group: string; favorite: boolean; tags: string[]; notice: Contact['notice']; trashed_at: string | null;
 }
 interface Entry extends Findable { row: ContactRow; state: Contact['state']; order: string; company: string }
-interface Index { revision: number; entries: Entry[]; pairs: Suggestion[] | null }
+/** Somebody with a birthday or a date set. `called` is empty for who has no name: `name` is then their number. */
+export interface PersonOfDays extends PersonDays { row: ContactRow; called: string }
+interface Index { revision: number; entries: Entry[]; pairs: Suggestion[] | null; days: PersonOfDays[] | null }
 
 const searchInput = z.strictObject({
   q: z.string().max(200).default(''),
@@ -83,12 +87,26 @@ export class ContactSearchService {
     return index.pairs ??= suggestPairs(await this.books.load(accountId));
   }
 
+  /** Everybody of whom something may be due one day. */
+  async days(accountId: string): Promise<PersonOfDays[]> {
+    const index = await this.index(accountId);
+    if (index.days) return index.days;
+    const people = await this.ds.getRepository(Contact).createQueryBuilder('c').select(['c.id', 'c.view', 'c.next_on', 'c.next_reason', 'c.next_repeat', 'c.birthday_seen', 'c.created_at'])
+      .where("c.account_id = :accountId AND c.state = 'active' AND (c.next_on <> '' OR c.view LIKE :born)", { accountId, born: '%"birthday":{%' }).getMany();
+    const rows = new Map(index.entries.map(entry => [entry.row.id, entry.row]));
+    return index.days = people.flatMap(({ id, view, next_on, next_reason, next_repeat, birthday_seen, created_at }) => {
+      const { name, nicknames, jobs, birthday } = JSON.parse(view) as Partial<ContactView>;
+      const row = rows.get(id);
+      return row ? [{ row, called: name || nicknames?.[0]?.value || jobs?.[0]?.company || '', next_on, next_reason, next_repeat, birthday: birthday?.value ?? '', birthday_seen, favorite: row.favorite, created_at }] : [];
+    });
+  }
+
   private async index(accountId: string): Promise<Index> {
     let accounts = INDEXES.get(this.ds);
     if (!accounts) INDEXES.set(this.ds, accounts = new Map());
     const { revision } = await this.books.settings(accountId);
     let index = accounts.get(accountId);
-    if (index?.revision !== revision) index = { revision, entries: await this.read(accountId), pairs: null };
+    if (index?.revision !== revision) index = { revision, entries: await this.read(accountId), pairs: null, days: null };
     accounts.delete(accountId);
     accounts.set(accountId, index!);
     if (accounts.size > MAX_ACCOUNTS) accounts.delete(accounts.keys().next().value!);

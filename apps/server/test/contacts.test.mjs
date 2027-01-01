@@ -22,6 +22,7 @@ describe('Contacts', { timeout: 180_000 }, () => {
   const refused = async (answer, status, error) => { const { status: got, body } = await answer; assert.deepEqual([got, body.error], [status, error]); };
   const add = async person => good(me('POST', '', person), 201);
   const find = async (q, more = {}) => good(me('POST', '/search', { q, ...more }));
+  const nextWeek = () => new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
   const names = async (q = '', more = {}) => (await find(q, more)).people.map(person => person.name);
 
   test('somebody is written down, found, corrected, thrown away and brought back, by the owner only', async () => {
@@ -152,7 +153,9 @@ describe('Contacts', { timeout: 180_000 }, () => {
 
   test('the backup brings everybody back, here and in an empty account', async () => {
     await lab.wipe();
-    const sua = await add({ name: '이수아 회계사', nickname: '수아', phones: [{ value: '010-0000-1234' }, { value: '02-000-0000', type: 'other', label: '작업실' }], emails: [{ value: 'sua@example.com' }], jobs: [{ company: '가람상사', title: '부장' }, { company: '나무전자' }], birthday: '--03-04', memo: '긴 메모\n둘째 줄', tags: ['거래처'], favorite: true });
+    const sua = await add({ name: '이수아 회계사', nickname: '수아', phones: [{ value: '010-0000-1234' }, { value: '02-000-0000', type: 'other', label: '작업실' }], emails: [{ value: 'sua@example.com' }], jobs: [{ company: '가람상사', title: '부장' }, { company: '나무전자' }], birthday: 'lunar 1990-08-15', memo: '긴 메모\n둘째 줄', tags: ['거래처'], favorite: true });
+    await good(me('POST', `/${sua.id}/history`, { day: '2026-12-28', note: '연말 인사' }), 201);
+    await good(me('PUT', `/${sua.id}/next`, { on: nextWeek(), reason: '분기 안부', repeat: 'quarter' }));
     await good(me('PUT', `/${sua.id}/photo`, JPEG(7, 7)));
     await good(me('POST', '/import?source=phone', csv(['이름', '휴대폰', '메모', '그룹'], ['=1+1', '+82 10-0000-5678', '@SUM(A1)', '친구'])));
     await add({ phones: [{ value: '010-0000-7777' }] });
@@ -162,9 +165,9 @@ describe('Contacts', { timeout: 180_000 }, () => {
 
     const shape = async call => {
       const { people } = await good(call('POST', '/search', {}));
-      const all = await Promise.all(people.map(person => good(call('GET', `/${person.id}`))));
-      return all.map(({ view, memo, tags, favorite, photo }) => ({
-        memo, tags, favorite, photo: !!photo, name: view.name, birthday: view.birthday?.value, notes: view.notes.map(note => note.value), groups: view.groups.map(group => group.value), nicknames: view.nicknames.map(item => item.value),
+      const all = await Promise.all(people.map(async person => ({ ...await good(call('GET', `/${person.id}`)), history: await good(call('GET', `/${person.id}/history`)) })));
+      return all.map(({ view, memo, tags, favorite, photo, next, history }) => ({
+        next, history: history.items.map(({ day, kind, text }) => [day, kind, text]), memo, tags, favorite, photo: !!photo, name: view.name, birthday: view.birthday?.value, notes: view.notes.map(note => note.value), groups: view.groups.map(group => group.value), nicknames: view.nicknames.map(item => item.value),
         phones: view.phones.map(phone => [phone.value, phone.type, phone.label]), emails: view.emails.map(mail => mail.value), jobs: view.jobs.map(job => [job.company, job.title]),
       }));
     };

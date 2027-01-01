@@ -9,7 +9,7 @@ import { callLink, jobLine } from './contactText';
 import { EVERYBODY, type ContactListData, type ListQuery } from './useContacts';
 
 /** Everybody, by name: to find, to filter and to call. */
-export function ContactList({ list, query, typed, filters, chosen, same, onTyped, onQuery, onCheck, onEmptyTrash, link }: {
+export function ContactList({ list, query, typed, filters, chosen, due, same, onTyped, onQuery, onDue, onCheck, onEmptyTrash, link }: {
   list: ContactListData;
   query: ListQuery;
   /** What stands in the search field; the query follows a moment later. */
@@ -17,10 +17,13 @@ export function ContactList({ list, query, typed, filters, chosen, same, onTyped
   filters: ContactFilters;
   /** The open person. */
   chosen: string;
+  /** People whose day has come. */
+  due: number;
   /** Pairs that may be one person. */
   same: number;
   onTyped: (text: string) => void;
   onQuery: (query: ListQuery) => void;
+  onDue: () => void;
   onCheck: () => void;
   onEmptyTrash: () => void;
   link: (id: string) => Omit<React.ComponentProps<typeof Link>, 'ref'>;
@@ -61,6 +64,12 @@ export function ContactList({ list, query, typed, filters, chosen, same, onTyped
     <span aria-hidden="true">{choices.find(({ key }) => key === value)?.name ?? title}</span><span aria-hidden="true">▾</span>
     <select value={value} aria-label={title} onChange={event => onPick(event.target.value)}><option value="">{t('All')}</option>{choices.map(({ key, name, count }) => <option key={key} value={key}>{name} ({count})</option>)}</select>
   </span>;
+  // One thing to look at says it in full. Several share a line, so that the people stay where they are.
+  const notes = state !== 'active' || q || !all ? [] : [
+    ...due > 0 ? [{ text: t('People to think of · {n}', { n: due }), short: t('People to think of · {n}', { n: due }), act: t('Show them'), onAct: onDue }] : [],
+    ...same > 0 ? [{ text: t('These may be the same person · {n}', { n: same }), short: t('Same person? · {n}', { n: same }), act: t('Have a look'), tone: 'ask', onAct: onCheck }] : [],
+    ...counts?.gone ? [{ text: t('Gone from their source · {n}', { n: counts.gone }), short: t('Gone · {n}', { n: counts.gone }), act: t('Show them'), onAct: () => onQuery({ ...EVERYBODY, state: 'gone' }) }] : [],
+  ];
   const numbers = /\d{2}/.test(q);
   const row = (person: ContactRow) => <li key={person.id} className="contact-row" data-chosen={person.id === chosen || undefined}>
     <Link {...link(person.id)} aria-current={person.id === chosen || undefined}>
@@ -88,10 +97,8 @@ export function ContactList({ list, query, typed, filters, chosen, same, onTyped
       <button type="button" className="contact-tool" aria-label={t('Back to everybody')} onClick={() => onQuery({ ...EVERYBODY, q })}><Icon name="close" size={18} /></button>
     </div>}
     <div ref={scroll} className="contact-scroll" aria-busy={!ready}>
-      {state === 'active' && !q && all && <>
-        {same > 0 && <div className="contact-banner" data-tone="ask"><span>{t('These may be the same person · {n}', { n: same })}</span><Button size="sm" variant="secondary" onClick={onCheck}>{t('Have a look')}</Button></div>}
-        {!!counts?.gone && <div className="contact-banner"><span>{t('Gone from their source · {n}', { n: counts.gone })}</span><Button size="sm" variant="secondary" onClick={() => onQuery({ ...EVERYBODY, state: 'gone' })}>{t('Show them')}</Button></div>}
-      </>}
+      {notes.length === 1 && notes.map(({ text, act, tone, onAct }) => <div key={text} className="contact-banner" data-tone={tone}><span>{text}</span><Button size="sm" variant="secondary" onClick={onAct}>{act}</Button></div>)}
+      {notes.length > 1 && <div className="contact-notes">{notes.map(({ text, short, tone, onAct }) => <button key={text} type="button" className="contact-banner" data-tone={tone} onClick={onAct}>{short}</button>)}</div>}
       {problem && (people.length ? <p className="contact-problem" role="alert">{problem}</p> : <ErrorState message={problem} onRetry={() => void list.load()} />)}
       {!ready && <p className="contact-quiet contact-wait" role="status">{t('Loading…')}</p>}
       {ready && !problem && !people.length && <p className="contact-quiet contact-nobody">{q || !all ? t('Nobody matches.') : state === 'trash' ? t('The trash is empty.') : t('Nobody here.')}</p>}

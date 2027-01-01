@@ -5,14 +5,15 @@ import { z } from 'zod';
 import { cleanTags, parseTags } from '../../common/tags';
 import { Contact } from '../../entities/Contact';
 import { ContactImport } from '../../entities/ContactImport';
+import { ContactLog } from '../../entities/ContactLog';
 import type { ContactSource } from '../../entities/ContactRecord';
 import { akin, unite, type ApplyCounts, type ApplyOptions, type ApplyOutcome, type ContactBook, type ImportUndo, type Incoming } from './contact-book';
 import { ContactBookService } from './contact-book.service';
 import { digest } from './contact-names';
 import { ContactPhotosService, photoDigest } from './contact-photos.service';
-import { contactInput, type PersonData } from './contact-types';
+import { contactInput, type PersonData, type PersonLog } from './contact-types';
 import { buildView, type ContactView } from './contact-view';
-import type { PeopleFile } from './files/people-file';
+import { MAX_BACKUP_LOGS, type PeopleFile } from './files/people-file';
 import { exportLocale, peopleXlsx } from './files/people-export';
 import { readApart } from './files/read-apart';
 import { COLUMN_FIELDS, type ColumnField } from './files/people-table';
@@ -105,11 +106,11 @@ export class ContactImportService {
 
   /** Everybody as one vCard file, in parts: photos make it large. */
   async *vcf(accountId: string): AsyncGenerator<string> {
-    const people = await this.everybody(accountId);
+    const [people, logs] = [await this.everybody(accountId), await this.logs(accountId)];
     for (let at = 0; at < people.length; at += 50) {
       const part = people.slice(at, at + 50);
       const photos = await this.photos.many(accountId, part.flatMap(person => person.photo_id ?? []));
-      yield part.map(person => writeVcard({ ...person, photo: photos.get(person.photo_id ?? '') })).join('');
+      yield part.map(person => writeVcard({ ...person, photo: photos.get(person.photo_id ?? ''), logs: logs.get(person.id) })).join('');
     }
   }
 
@@ -119,11 +120,25 @@ export class ContactImportService {
 
   private async everybody(accountId: string): Promise<(VcardPerson & { sources: string[]; photo_id: string | null })[]> {
     const people = await this.ds.getRepository(Contact).find({
-      where: { account_id: accountId, state: 'active' }, order: { sort_key: 'ASC', id: 'ASC' }, select: ['id', 'view', 'memo', 'tags', 'favorite', 'sources', 'photo_id', 'sort_key'],
+      where: { account_id: accountId, state: 'active' }, order: { sort_key: 'ASC', id: 'ASC' }, select: ['id', 'view', 'memo', 'tags', 'favorite', 'sources', 'photo_id', 'sort_key', 'next_on', 'next_reason', 'next_repeat', 'next_from'],
     });
     return people.map(person => ({
       id: person.id, data: dataOf(JSON.parse(person.view)), memo: person.memo, tags: parseTags(person.tags), favorite: !!person.favorite, sources: person.sources.split(',').filter(Boolean), photo_id: person.photo_id,
+      ...(person.next_on ? { next: { on: person.next_on, reason: person.next_reason, repeat: person.next_repeat, from: person.next_from } } : {}),
     }));
+  }
+
+  /** What is written about being in touch, the newest first, by who the person is now. */
+  private async logs(accountId: string): Promise<Map<string, PersonLog[]>> {
+    const joined = new Map((await this.ds.getRepository(Contact).find({ where: { account_id: accountId, state: 'merged' }, select: ['id', 'merged_into'] })).map(person => [person.id, person.merged_into]));
+    const found = new Map<string, PersonLog[]>();
+    for (const { contact_id, day, kind, note } of await this.ds.getRepository(ContactLog).find({ where: { account_id: accountId }, order: { day: 'DESC', created_at: 'DESC' } })) {
+      const id = joined.get(contact_id) ?? contact_id;
+      if (!found.has(id)) found.set(id, []);
+      const logs = found.get(id)!;
+      if (logs.length < MAX_BACKUP_LOGS) logs.push({ day, kind, note });
+    }
+    return found;
   }
 
   // ── Inside ──

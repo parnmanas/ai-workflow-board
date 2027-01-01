@@ -308,6 +308,7 @@ refresh token 을 **브라우저 SSO 세션에 묶는다** — 그 세션이 idl
   상대 주소가 겹치거나 전달 본문에 그 대화의 주소가 있는 것 → 아니면 새 대화. 제목만 같은 메일은 묶지 않는다.
   부모보다 먼저 수집된 답장은 부모가 들어올 때 합친다. IMAP·JMAP은 References도 수집하고(뿌리를 남기고 30개까지),
   AWB가 보내는 답장·전달은 부모의 사슬과 부모를 References로 싣는다(전달은 In-Reply-To 없음).
+  상대 주소의 키 지문은 `party_keys`에 따로 둔다 — [연락처](contacts.md#지난-연락)의 지난 연락이 본문을 풀지 않고 그 사람의 메일을 찾는다.
   `list_business_mail`의 `view=threads`(REST `messages?view=threads`)는 대화 단위로 나눠 준다. 대화 안의 메일 하나라도 필터에 맞으면
   그 대화를 싣고, 요약(보낸 사람·통수·미확인 수신·답장 상태·첨부)은 대화 전체로 계산한다. `get_business_mail`의 `include_thread`
   (REST `messages/:id?thread=1`)는 그 대화의 최근 50통을 오래된 순으로 준다 — 담당 에이전트의 답장 지시문도 이것으로 이전 대화를 읽게 한다.

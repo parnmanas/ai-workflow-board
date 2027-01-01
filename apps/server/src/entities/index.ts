@@ -239,9 +239,10 @@ export { Memo } from './Memo';
 export { MemoFile } from './MemoFile';
 export { MemoFileChunk } from './MemoFileChunk';
 export { MemoLock } from './MemoLock';
-// Contacts(docs/contacts.md) — 사람 · 출처마다의 원본 · 연결 · 다른 사람으로 정한 짝 · 파일 가져오기 · 사진 · 계정 설정.
+// Contacts(docs/contacts.md) — 사람 · 출처마다의 원본 · 적어 둔 만남 · 연결 · 다른 사람으로 정한 짝 · 파일 가져오기 · 사진 · 계정 설정.
 export { Contact } from './Contact';
 export { ContactRecord } from './ContactRecord';
+export { ContactLog } from './ContactLog';
 export { ContactConnection } from './ContactConnection';
 export { ContactSeparation } from './ContactSeparation';
 export { ContactImport } from './ContactImport';

@@ -1,5 +1,6 @@
 import { nameKey } from '../contact-names';
-import type { PersonData, PersonExtra, PersonJob, PersonPhone, PersonPlace, PhoneType, PlaceType } from '../contact-types';
+import { birthdayIn, birthdayParts } from '../contact-days';
+import type { PersonData, PersonExtra, PersonJob, PersonLog, PersonNext, PersonPhone, PersonPlace, PhoneType, PlaceType } from '../contact-types';
 import { decodeText, knownEncoding } from './text-bytes';
 import type { FilePerson, FilePhoto } from './people-file';
 
@@ -128,7 +129,7 @@ function personOf(properties: Property[]): FilePerson {
   const words = (property: Property) => [...labels.has(property.group) ? [labels.get(property.group)!] : [], ...property.types.filter(type => !/^(?:pref|voice|internet)$/i.test(type))];
   const phones: PersonPhone[] = []; const emails: PersonPlace[] = []; const jobs: PersonJob[] = []; const addresses: PersonPlace[] = [];
   const urls: PersonPlace[] = []; const extras: PersonExtra[] = []; const notes: string[] = []; const groups: string[] = []; const titles: string[] = [];
-  let [uid, shown, backup] = ['', '', false]; let name: Parameters<typeof fullName>[0] = {}; let reading: string[] = []; let photo: FilePhoto | undefined;
+  let [uid, shown, backup, moon] = ['', '', false, '']; let name: Parameters<typeof fullName>[0] = {}; let reading: string[] = []; let photo: FilePhoto | undefined;
   for (const property of [...properties].sort((a, b) => preference(a) - preference(b))) {
     const text = () => textOf(property);
     switch (property.name) {
@@ -171,6 +172,9 @@ function personOf(properties: Property[]): FilePerson {
       case 'X-AWB-FIELD': { const [label, value] = partsOf(property); extras.push({ label, value }); break; }
       case 'X-AWB-NOTE': data.note = text(); break;
       case 'X-AWB-GROUPS': data.groups = partsOf(property, ','); break;
+      case 'X-AWB-BIRTHDAY': moon = text(); break;
+      case 'X-AWB-NEXT': { const [on, repeat = '', from = '', reason = ''] = partsOf(property); own.next = { on, repeat: repeat as PersonNext['repeat'], from, reason }; break; }
+      case 'X-AWB-MET': { const [day, kind = '', note = ''] = partsOf(property); (own.logs ??= []).push({ day, kind: kind as PersonLog['kind'], note }); break; }
       default: break;
     }
   }
@@ -178,7 +182,7 @@ function personOf(properties: Property[]): FilePerson {
   titles.forEach((title, at) => { const job = jobs[Math.min(at, jobs.length - 1)]; job.title ||= title; });
   Object.assign(data, {
     name: fullName(name, shown), reading: reading.filter(Boolean).join(' '), phones, emails, jobs, addresses, urls, extras,
-    groups: backup ? data.groups : groups, note: backup ? data.note : notes.filter(Boolean).join('\n\n'),
+    groups: backup ? data.groups : groups, note: backup ? data.note : notes.filter(Boolean).join('\n\n'), ...(moon ? { birthday: moon } : {}),
   });
   // Programs put the company, number or mail address where a name is missing.
   const shownKey = nameKey(shown);
@@ -231,7 +235,7 @@ function fold(line: string): string {
 const TEL: Record<PhoneType, string> = { mobile: 'CELL', work: 'WORK', home: 'HOME', main: 'MAIN', work_fax: 'WORK,FAX', home_fax: 'HOME,FAX', pager: 'PAGER', other: 'VOICE' };
 const PLACE: Record<PlaceType, string> = { home: ';TYPE=HOME', work: ';TYPE=WORK', other: '' };
 
-export interface VcardPerson { id: string; data: PersonData; memo: string; tags: string[]; favorite: boolean; photo?: { mime: string; data: string } }
+export interface VcardPerson { id: string; data: PersonData; memo: string; tags: string[]; favorite: boolean; next?: PersonNext; logs?: PersonLog[]; photo?: { mime: string; data: string } }
 
 /** A card other programs can read (version 3.0), with lines only AWB reads, so that nothing is lost when it comes back. */
 export function writeVcard(person: VcardPerson): string {
@@ -253,7 +257,10 @@ export function writeVcard(person: VcardPerson): string {
   for (const other of jobs) lines.push(`X-AWB-JOB:${[other.company, other.department, other.title].map(part => escape(part ?? '')).join(';')}`);
   for (const address of data.addresses ?? []) labelled(address.label, `ADR${PLACE[address.type]}:;;${escape(address.value)};;;;`);
   for (const url of data.urls ?? []) labelled(url.label, `URL${PLACE[url.type]}:${escape(url.value)}`);
-  if (data.birthday) lines.push(`BDAY:${data.birthday}`);
+  const born = birthdayParts(data.birthday ?? '');
+  // Other programs know the sun only: they get the day itself, when its year is known.
+  if (born?.calendar === 'solar') lines.push(`BDAY:${data.birthday}`);
+  else if (born) lines.push(...born.year ? [`BDAY:${birthdayIn(born, born.year)}`] : [], `X-AWB-BIRTHDAY:${data.birthday}`);
   for (const extra of data.extras ?? []) lines.push(`X-AWB-FIELD:${escape(extra.label)};${escape(extra.value)}`);
   const groups = [...person.tags, ...data.groups ?? []];
   if (groups.length) lines.push(`CATEGORIES:${groups.map(escape).join(',')}`);
@@ -266,6 +273,8 @@ export function writeVcard(person: VcardPerson): string {
   if (data.groups?.length) lines.push(`X-AWB-GROUPS:${data.groups.map(escape).join(',')}`);
   if (person.tags.length) lines.push(`X-AWB-TAGS:${person.tags.map(escape).join(',')}`);
   if (person.favorite) lines.push('X-AWB-FAVORITE:1');
+  if (person.next) lines.push(`X-AWB-NEXT:${[person.next.on, person.next.repeat, person.next.from, escape(person.next.reason)].join(';')}`);
+  for (const log of person.logs ?? []) lines.push(`X-AWB-MET:${log.day};${log.kind};${escape(log.note)}`);
   lines.push('END:VCARD');
   return lines.map(fold).join('\r\n') + '\r\n';
 }

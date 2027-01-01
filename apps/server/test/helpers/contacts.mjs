@@ -33,7 +33,7 @@ export async function openContacts({ ownerRole = 'user' } = {}) {
   };
   /** Nobody is here any more, in neither account. The lists in memory notice it by the revision. */
   const wipe = async () => {
-    for (const table of ['ContactSeparation', 'ContactImport', 'ContactConnection', 'ContactRecord', 'Contact', 'ContactPhoto']) await ds.getRepository(table).createQueryBuilder().delete().execute();
+    for (const table of ['ContactSeparation', 'ContactImport', 'ContactConnection', 'ContactRecord', 'ContactLog', 'Contact', 'ContactPhoto']) await ds.getRepository(table).createQueryBuilder().delete().execute();
     await ds.getRepository('ContactSettings').createQueryBuilder().update().set({ revision: () => 'revision + 1' }).execute();
   };
   return { app, ds, modules, base, port, owner, admin, account, foreign, host, foreignHost, login, as, me: as(owner), wipe, close: () => closeTestApp(app) };

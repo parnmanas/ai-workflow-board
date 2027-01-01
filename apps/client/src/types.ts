@@ -3486,13 +3486,15 @@ export interface SessionProposalEvent {
 /** 음성 알림(`voice_announcement` SSE) — 서버 `VoiceAnnouncementPayload` 와 같은 모양. */
 export type VoiceAnnouncementTarget =
   | { type: 'session'; manager_id: string; cli: string; session_id: string }
-  | { type: 'mission'; account_id: string; mission_id: string };
+  | { type: 'mission'; account_id: string; mission_id: string }
+  /** 챙길 사람(docs/contacts.md). 한 사람이면 그 사람의 카드다. */
+  | { type: 'contacts'; contact_id?: string };
 
 export interface VoiceAnnouncementEvent {
   event_type: 'voice_announcement';
   id: string;
   user_id: string;
-  /** `operator_report`(operator 가 작업 보고를 요약) · `operator_reply`(operator 의 답) · `session_*` · `mission_*`. */
+  /** `operator_report`(operator 가 작업 보고를 요약) · `operator_reply`(operator 의 답) · `session_*` · `mission_*` · `contact_day`. */
   kind: string;
   text: string;
   target: VoiceAnnouncementTarget;

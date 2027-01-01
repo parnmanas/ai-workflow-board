@@ -70,7 +70,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/memory`, `/memory/:managerId` (`?tab=shared|projects|hosts|review`) | Memory | 자동화·AI 소유 | `cli_memory.use`, `admin.agents` | 변경 없음 |
 | `/chat`, `/chat/:roomId` (`?new=1`, `?message=`) | 채팅 | **공통** | 기존 | 변경 없음 |
 | `/memo`, `/memo/:memoId` (`/memo/new`) | 메모 — 카드 보기, 메모 하나 열기, 새 메모([memos.md](memos.md)) | **공통** | 로그인. 메모가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
-| `/contacts`, `/contacts/:contactId` (`/contacts/new`, `?connect=`) | 연락처 — 목록과 찾기, 한 사람, 새 연락처, 구글 연결 뒤 돌아오는 곳([contacts.md](contacts.md)) | **공통** | 로그인. 연락처가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
+| `/contacts`, `/contacts/:contactId` (`/contacts/new`, `?connect=`, `?due=1`) | 연락처 — 목록과 찾기, 한 사람, 새 연락처, 구글 연결 뒤 돌아오는 곳, 챙길 사람([contacts.md](contacts.md)) | **공통** | 로그인. 연락처가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
 | `/voice` (`?account=&operator=`) | 음성 지원 | **공통** | `voice.use`, `voice.call` | 변경 없음 |
 | `/library`, `/resources` | 자료실·리소스 | **공통**(자료는 한 곳, 각 작업 공간은 링크) | 기존 | 변경 없음 |
 | `/settings` | 설정 개요 | 설정 | 로그인 | 그룹을 계정·보안·연결·관리 시스템으로 재구성 |

@@ -2,6 +2,7 @@ import { fetchOk, request, type ApiError } from '../../api';
 import { t } from '../../i18n/core';
 import { addressWithLogin } from '../../loginCookie';
 import { getApiBase } from '../../serverConfig';
+import type { VoicePhoneCall } from '../../types';
 
 export type ContactSource = 'manual' | 'google' | 'phone' | 'remember' | 'file';
 export const PHONE_TYPES = ['mobile', 'work', 'home', 'main', 'work_fax', 'home_fax', 'pager', 'other'] as const;
@@ -39,7 +40,33 @@ export interface SourceEntry { id: string; source: ContactSource; from: string; 
 export interface Contact {
   id: string; state: 'active' | 'trash'; revision: number; name: string; company: string; title: string; phone: string; email: string; view: ContactValues;
   memo: string; tags: string[]; favorite: boolean; photo: string | null; own_photo: boolean; notice: '' | 'gone'; trashed_at: string | null; trash_reason: string; records: SourceEntry[];
+  next: NextContact | null;
+  /** The next birthday as a day of our calendar; empty when nobody knows one. */
+  birthday_on: string;
+  due: DueItem[];
 }
+
+export const LOG_KINDS = ['meet', 'call', 'text', 'mail', 'other'] as const;
+/** `contact`: written by "Got in touch", when a day was waiting. */
+export type LogKind = typeof LOG_KINDS[number] | 'contact';
+export interface LogEntry { day?: string; kind: LogKind; note: string }
+/** One time of being in touch: written down here, a call AWB made, or business mail. `text` is the note, the result or the subject. */
+export interface HistoryItem {
+  id: string; from: 'written' | 'ai' | 'mail'; kind: LogKind; day: string; at: string | null; text: string; way?: 'in' | 'out';
+  call?: Pick<VoicePhoneCall, 'status' | 'outcome'>; company_id?: string | null;
+}
+export interface ContactHistory { items: HistoryItem[]; total: number; last: Pick<HistoryItem, 'day' | 'from' | 'kind' | 'way'> | null }
+
+export const REPEATS = ['', 'month', 'quarter', 'half', 'year'] as const;
+export type Repeat = typeof REPEATS[number];
+/** When to get in touch again. */
+export interface NextContact { on: string; reason: string; repeat: Repeat }
+/** A day that came and was not dealt with. */
+export interface DueItem extends NextContact { what: 'date' | 'birthday' }
+export interface DayRow extends DueItem { id: string; name: string; company: string; title: string; photo: string | null }
+export interface NoticeSettings { time: string; zone: string; birthdays: 'all' | 'favorite' | 'none'; ahead: 0 | 1 | 3 | 7 }
+/** `people`: how many different ones are waiting. `soon` is the next 30 days. */
+export interface DueList { today: string; people: number; due: DayRow[]; soon: DayRow[]; notice: NoticeSettings }
 /** Listed values are added or replace the same one; `removed` names those to take away. */
 export interface ContactChanges {
   name?: string; nickname?: string; birthday?: string;
@@ -108,6 +135,19 @@ export const contactsApi = {
   separate: (ids: [string, string]) => call<{ ok: true }>('/separate', 'POST', { ids }),
   split: (id: string, records: string[]) => call<{ person: Contact; other: Contact }>(`${one(id)}/split`, 'POST', { records }),
 
+  history: (id: string, limit: number) => call<ContactHistory>(`${one(id)}/history?limit=${limit}`),
+  /** Writes down that the owner was in touch. A day that was waiting for it is done; `entry` is the new line. */
+  addLog: (id: string, log: LogEntry) => call<Contact & { entry: string }>(`${one(id)}/history`, 'POST', log),
+  changeLog: (id: string, entry: string, log: LogEntry) => call<Contact>(`${one(id)}/history${one(entry)}`, 'PATCH', log),
+  /** With `undo`, a day that was done by it waits again. */
+  removeLog: (id: string, entry: string, undo = false) => call<{ ok: true }>(`${one(id)}/history${one(entry)}${undo ? '?undo=1' : ''}`, 'DELETE'),
+  /** A day alone puts off what was planned; null forgets it. */
+  setNext: (id: string, next: Partial<NextContact> & { on: string } | null) => next ? call<Contact>(`${one(id)}/next`, 'PUT', next) : call<Contact>(`${one(id)}/next`, 'DELETE'),
+  due: () => call<DueList>('/due'),
+  /** The birthdays of these people need nothing. */
+  skipDue: (ids: string[]) => call<DueList>('/due/skip', 'POST', { ids }),
+  setNotice: (notice: Partial<NoticeSettings>) => call<ContactSources>('/settings', 'PATCH', { notice }),
+
   sources: () => call<ContactSources>('/sources'),
   setAgentAccess: (access: AgentAccess) => call<ContactSources>('/settings', 'PATCH', { agent_access: access }),
   startGoogle: (locale: string) => call<{ url: string }>('/google/start', 'POST', { locale }),
@@ -133,6 +173,10 @@ export function contactProblem(error: unknown): string {
     case 'contact_email': return t('Check the mail address.');
     case 'contact_birthday': return t('Check the birthday.');
     case 'contact_photo': return t('This picture cannot be used.');
+    case 'contact_day': return t('Check the date.');
+    case 'contact_future_day': return t('This day has not come yet.');
+    case 'contact_next_day': return t('Choose a day from today on.');
+    case 'contact_entry_not_found': return t('This entry was deleted.');
     case 'contact_changed': return t('This contact was changed meanwhile. Save again to add what you entered.');
     case 'contact_not_found': return t('This contact was deleted.');
     case 'contact_not_in_trash': return t('This contact is no longer in the trash.');

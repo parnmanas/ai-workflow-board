@@ -2,6 +2,7 @@ import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Update
 
 /** `merged`: joined into the person `merged_into` names; kept so that they can be told apart again. */
 export type ContactState = 'active' | 'trash' | 'merged';
+export type ContactRepeat = '' | 'month' | 'quarter' | 'half' | 'year';
 
 /**
  * One person (docs/contacts.md). What Google, the phone, Remember and files say about them is in ContactRecord; `view` and the
@@ -49,6 +50,15 @@ export class Contact {
   @Column({ type: 'varchar', nullable: true }) trashed_at: string | null;
   /** `source`: the owner deleted the person in the source, not here. */
   @Column({ type: 'varchar', default: '' }) trash_reason: '' | 'owner' | 'source';
+
+  // ── When to think of them again (contact-days.ts). Days are `2027-01-02`. ──
+  @Column({ type: 'varchar', default: '' }) next_on: string;
+  @Column({ type: 'varchar', default: '' }) next_reason: string;
+  @Column({ type: 'varchar', default: '' }) next_repeat: ContactRepeat;
+  /** The day the repeating counts from: putting a date off does not move the ones after it. */
+  @Column({ type: 'varchar', default: '' }) next_from: string;
+  /** Birthdays up to this day are dealt with. */
+  @Column({ type: 'varchar', default: '' }) birthday_seen: string;
   /** Counts the owner's changes only; an import that arrives while somebody types is no conflict. */
   @Column({ type: 'integer', default: 1 }) revision: number;
   @CreateDateColumn() created_at: Date;
