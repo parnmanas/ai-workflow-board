@@ -37,6 +37,21 @@ export function autoIntervalHours(value: unknown): number | null {
   return integerWithin(value, AUTO_INTERVAL_MIN_HOURS, AUTO_INTERVAL_MAX_HOURS);
 }
 
+/**
+ * 이 프로젝트를 번갈아 맡는 에이전트 — 따로 골랐으면 고른 것끼리만, 아니면 공통 에이전트다. 꺼졌거나 쉬는 것도 들어 있다. 고른 것을 모두
+ * 쓸 수 없어도 공통 에이전트가 대신 맡지 않는다.
+ */
+export function projectAgents<T extends { id: string; common: boolean }>(agents: readonly T[], project: { auto_agent_ids?: readonly string[] | null }): T[] {
+  const own = project.auto_agent_ids;
+  // 고른 차례대로 둔다. SQLite 는 만든 때를 초까지만 적어서, DB 가 주는 차례는 잇달아 만든 둘을 뒤바꿀 수 있다.
+  return own ? own.flatMap((id) => agents.find((agent) => agent.id === id) ?? []) : agents.filter((agent) => agent.common);
+}
+
+/** 이 에이전트 하나만 골라 둔 프로젝트 — 에이전트를 지우면 다시 고를 때까지 아무것도 시작하지 않는다. */
+export function projectsLeftBy<T extends { auto_agent_ids?: readonly string[] | null }>(agentId: string, agents: ReadonlyArray<{ id: string }>, projects: readonly T[]): T[] {
+  return projects.filter(({ auto_agent_ids: own }) => own?.includes(agentId) && !agents.some((agent) => agent.id !== agentId && own.includes(agent.id)));
+}
+
 /** 프로젝트의 두 옵션 → 이번 실행이 할 일. 둘 다 꺼져 있으면 null. */
 export function autoRunKind(project: { auto_improve?: unknown; auto_qa?: unknown }): AutoRunKind | null {
   const improve = project.auto_improve === true || project.auto_improve === 1;

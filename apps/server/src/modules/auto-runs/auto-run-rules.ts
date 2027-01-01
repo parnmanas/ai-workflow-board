@@ -412,9 +412,11 @@ export interface DecideInput {
   /** 한 호스트에서 동시에 돌 수. null = 제한 없음. */
   maxPerHost: number | null;
   project: RuleProject;
-  /** 켜진 에이전트가 하나라도 있나. */
-  hasAgents: boolean;
-  /** 이 프로젝트의 폴더가 있는 호스트의 켜진 에이전트. */
+  /** 이 프로젝트를 맡을 에이전트가 하나도 켜져 있지 않은 까닭(`nobodyOn`). 켜진 것이 있으면 null. */
+  nobody: AutoSkipReason | null;
+  /** 이 프로젝트를 맡을 켜진 에이전트의 호스트. */
+  agent_hosts: readonly string[];
+  /** 그 가운데 이 프로젝트의 폴더가 있는 호스트의 에이전트. */
   agents: readonly RuleAgent[];
   /** `host` — 이어서 할 때가 됐지만 그 호스트의 자리가 나기를 기다린다. */
   activeRun: { status: string; until: number | null; host: string | null } | null;
@@ -440,6 +442,16 @@ export type Decision =
 
 const no = (skip: AutoSkipReason): Decision => ({ start: false, skip });
 
+/**
+ * 맡을 에이전트가 하나도 켜져 있지 않은 까닭. `own` — 이 프로젝트가 따로 고른 에이전트다. 그것을 쓸 수 없어도 공통 에이전트가 대신 맡지 않으므로,
+ * 무엇을 다시 켜거나 골라야 하는지 적는다. 켜진 것이 있으면 null.
+ */
+export function nobodyOn(agents: ReadonlyArray<{ name: string; enabled: boolean }>, own: boolean): AutoSkipReason | null {
+  if (agents.some((agent) => agent.enabled)) return null;
+  if (!own) return { code: 'no_agent' };
+  return agents.length ? { code: 'chosen_off', agent: agents.map((agent) => agent.name).join(', ') } : { code: 'chosen_gone' };
+}
+
 /** 화면에 보일 까닭을 고를 때, 시작에 더 가까웠던 에이전트의 것을 앞세운다. */
 const CLOSENESS = ['host_offline', 'host_silent', 'repo_state', 'dirty', 'unpushed_elsewhere', 'low_disk'];
 
@@ -451,9 +463,12 @@ export function decide(input: DecideInput): Decision {
     return no({ code: status === 'waiting' ? 'run_waiting' : 'running', ...(host ? { host } : until ? { until: new Date(until).toISOString() } : {}) });
   }
   if (input.paused) return no({ code: 'paused' });
-  if (!input.hasAgents) return no({ code: 'no_agent' });
+  if (input.nobody) return no(input.nobody);
   if (project.default_branch && !SESSION_BRANCHES.has(project.default_branch)) return no({ code: 'base_branch', branch: project.default_branch });
-  if (!input.agents.length) return no({ code: 'no_folder' });
+  if (!input.agents.length) {
+    const host = [...new Set(input.agent_hosts)].filter(Boolean).join(', ');
+    return no({ code: 'no_folder', ...(host ? { host } : {}) });
+  }
   const agents = input.agents.filter((agent) => !agent.problem);
   if (!agents.length) {
     const [agent] = input.agents;

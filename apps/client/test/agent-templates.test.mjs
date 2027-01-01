@@ -117,11 +117,11 @@ test('Hosts registers a named Agent template and exposes it for editing', async 
 });
 
 /** 템플릿 화면을 연다 — 하나는 자동 실행이 따르고, 하나는 아니다. */
-async function openPanel(t, props = {}) {
+async function openPanel(t, props = {}, alone = []) {
   const { api } = await import('../src/api.ts');
   const dom = setupDom();
-  const row = (over) => ({ id: 'free', name: 'Review', host_id: 'h1', cli: 'codex', model: 'm1', effort: 'high', runtime_config: { strategy: 'single', permission_mode: 'approve' }, auto_runs: false, ...over });
-  let rows = [row({ id: 'used', name: 'Night', auto_runs: true }), row({})];
+  const row = (over) => ({ id: 'free', name: 'Review', host_id: 'h1', cli: 'codex', model: 'm1', effort: 'high', runtime_config: { strategy: 'single', permission_mode: 'approve' }, auto_runs: false, auto_run_projects: [], ...over });
+  let rows = [row({ id: 'used', name: 'Night', auto_runs: true, auto_run_projects: alone }), row({})];
   t.mock.method(api, 'listAgentTemplates', async () => structuredClone(rows));
   t.mock.method(api, 'listTemplateHosts', async () => [{ id: 'h1', name: 'Build host', clis: ['codex', 'opencode'] }]);
   t.mock.method(api, 'getHostModels', async () => ({ models: {}, labels: {}, refreshed_at: new Date().toISOString() }));
@@ -149,6 +149,7 @@ test('a template that auto runs follow is marked, and deleting it asks first; an
   assert.deepEqual([...document.querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]), [['Used by auto runs', '/auto-runs']]);
   await page.press('삭제', 0);
   assert.match(page.dialog().textContent, /Auto runs use Night\. Deleting it also removes that agent from auto runs; work in progress is finished\./);
+  assert.doesNotMatch(page.dialog().textContent, /choose again/);
   await page.press('Cancel', 0, page.dialog());
   assert.equal(page.remove.mock.callCount(), 0);
   await page.press('삭제', 0);
@@ -158,6 +159,12 @@ test('a template that auto runs follow is marked, and deleting it asks first; an
   await page.press('삭제', 0);
   assert.equal(page.dialog(), null);
   assert.deepEqual(page.remove.mock.calls.map((call) => call.arguments), [['used'], ['free']]);
+});
+
+test('deleting a template names the projects that are left without an agent', async (t) => {
+  const page = await openPanel(t, {}, ['Notes', 'Zebra']);
+  await page.press('삭제', 0);
+  assert.match(page.dialog().textContent, /work in progress is finished\.\s+Projects that chose only this agent will not start until you choose again: Notes, Zebra/);
 });
 
 test('editing a template that auto runs follow says when it counts, and warns of a CLI that cannot work without asking', async (t) => {

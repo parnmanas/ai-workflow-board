@@ -33,18 +33,21 @@
 .ar-setting { padding: 8px 0; border-top: 1px solid var(--awb-border); }
 .ar-setting:first-child { border-top: 0; }
 .ar-setting-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-.ar-setting-row label { font-weight: 600; }
-.ar-setting-control { display: flex; align-items: center; margin-left: auto; }
+.ar-setting-row label { font-weight: 600; word-break: keep-all; }
+.ar-setting-control { display: flex; align-items: center; min-width: 0; margin-left: auto; }
 .ar-help {
   position: relative; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--awb-text-muted); border-radius: 50%; background: none;
   color: var(--awb-text-secondary); font: inherit; font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
 }
 .ar-help::after { content: ""; position: absolute; inset: -10px; }
 .ar-help:hover, .ar-help[aria-expanded="true"] { background: var(--awb-surface-hover); color: var(--awb-text-primary); }
-.ar-root .ar-help-text { max-width: 640px; padding: 2px 0 4px; color: var(--awb-text-secondary); font-size: 12.5px; }
+:is(.ar-root, .ar-picker) .ar-help-text { max-width: 640px; padding: 2px 0 4px; color: var(--awb-text-secondary); font-size: 12.5px; line-height: 1.5; }
 .ar-help-text[hidden], .ar-run-notes[hidden] { display: none; }
 .ar-problem, .ar-run-problem { color: var(--awb-danger); overflow-wrap: anywhere; }
 .ar-run-problem[data-tone="plan"] { color: var(--awb-text-secondary); }
+/* Narrow room breaks a list of names between two names, not inside one. */
+.ar-name { display: inline-block; max-width: 100%; }
+.ar-agents-button { height: auto; padding-top: 6px; padding-bottom: 6px; text-align: right; overflow-wrap: anywhere; }
 .ar-number { width: 88px; padding: 6px 10px; text-align: right; font-variant-numeric: tabular-nums; }
 .ar-number[aria-invalid="true"] { border-color: var(--awb-danger); }
 .ar-hour { width: auto; padding: 6px 10px; }
@@ -76,12 +79,25 @@
 .ar-project-name { min-width: 0; }
 .ar-project-name a, .ar-run-project { color: var(--awb-text-primary); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
 .ar-project-name a:hover, .ar-run-project:hover { text-decoration: underline; }
+.ar-project-name small { display: flex; flex-wrap: wrap; gap: 0 12px; }
+/* Who takes this project. Quiet while it follows the common agents; agents of its own stand out. Beside the options as long
+   as there is room for one name; more names go on below the first. */
+.ar-agents-link {
+  position: relative; flex: 1 1 130px; max-width: max-content; min-width: 0; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.ar-agents-link .ar-name { text-decoration: underline dotted; text-underline-offset: 3px; }
+.ar-agents-link[data-own="true"] { color: var(--awb-text-primary); font-weight: 600; }
+.ar-agents-link::after { content: ""; position: absolute; inset: -10px -6px; }
+.ar-agents-link:hover { color: var(--awb-text-primary); }
+.ar-agents-link:hover .ar-name { text-decoration-style: solid; }
+.ar-agents-link:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 2px; }
 .ar-cell { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
 .ar-cell > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .ar-cell > div > small { flex-basis: 100%; }
 .ar-cell-label { color: var(--awb-text-muted); font-size: 12px; line-height: 20px; }
 @container (min-width: 760px) {
-  .ar-projects-head, .ar-project { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(0, 1.7fr) minmax(0, .9fr) minmax(0, 1.3fr); gap: 16px; align-items: start; }
+  .ar-projects-head, .ar-project { display: grid; grid-template-columns: minmax(140px, 1.3fr) minmax(0, 1.7fr) minmax(0, .8fr) minmax(0, 1.2fr); gap: 16px; align-items: start; }
   .ar-projects-head { padding: 8px 16px; border-bottom: 1px solid var(--awb-border); color: var(--awb-text-muted); font-size: 12px; font-weight: 600; }
   .ar-cell { display: block; }
   /* The column heading says it; each cell still reads its own name. */
@@ -132,6 +148,8 @@
 .ar-agent-picker section { display: grid; gap: 6px; }
 .ar-agent-picker li > div { min-width: 0; overflow-wrap: anywhere; }
 .ar-agent-picker li .ar-switch { justify-self: end; }
+.ar-candidate-name { display: inline-flex; align-items: center; gap: 8px; }
+.ar-picker-more { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .ar-template { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--awb-border); border-radius: var(--awb-radius); background: var(--awb-surface-subtle); color: var(--awb-text-primary); font-size: 13px; overflow-wrap: anywhere; }
 .ar-template-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-top: 6px; }
 

@@ -3691,6 +3691,8 @@ export interface AgentTemplate {
   runtime_config: Record<string, any>;
   /** 자동 실행의 에이전트가 이 템플릿을 따른다 — 고치거나 지우면 그 에이전트도 바뀐다. 목록에만 있다. */
   auto_runs?: boolean;
+  /** 그 에이전트만 골라 둔 프로젝트의 이름 — 지우면 다시 고를 때까지 자동 실행이 시작하지 않는다. 목록에만 있다. */
+  auto_run_projects?: string[];
   created_at: string;
   updated_at: string;
 }

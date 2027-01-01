@@ -9,6 +9,7 @@
 //   4. 에이전트의 자리 수를 넘지 않고, 쉬는 에이전트에는 맡기지 않는다. 오래전에 돈 프로젝트가 먼저다.
 //      에이전트는 번갈아 맡는다 — 지난번에 하지 않은 쪽, 다른 모델, 마지막으로 시작한 지 오래된 쪽 순. 차례를 기다리며 쉬지는 않는다.
 //      한 호스트에서 동시에 돌 수를 정하면 에이전트가 몇이든 함께 센다. 사람 없이 일할 수 없는 에이전트는 없는 셈 친다.
+//      에이전트를 따로 고른 프로젝트는 고른 것만 보고, 그것이 꺼졌거나 없어졌으면 그렇다고 한다.
 //   5. 사용 한도와 로그인 문제를 CLI 의 문장에서 알아보고, 풀리는 때를 지어내지 않는다.
 //   6. 맡기는 글에는 완료 기본값과 하지 않을 것이 담기고, 모든 까닭과 결과에 한국어 · 영어 문장이 있다.
 //
@@ -19,10 +20,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DAY, HOUR, checkedRepo, checkedTree, iso } from './helpers/auto-run-lab.mjs';
 import { normalizeHostResult } from '../dist/modules/agent-sessions/project-check.js';
-import { autoIntervalHours, autoRunKind, integerWithin } from '../dist/common/auto-run-options.js';
+import { autoIntervalHours, autoRunKind, integerWithin, projectAgents, projectsLeftBy } from '../dist/common/auto-run-options.js';
 import {
   HOST_SILENT_MS, RECENT_USE_MS, agentSlot, decide, failuresInRow, folderProblem, freeSlot, hostPlace, hostState, inTurn, latestCommit, lowDisk, nextAfterRun,
-  notDueYet, remoteKey, runEnd, sessionKey, sessionWorkflow, sightHost, silentHost, uncommittedChanges, unpushedElsewhere, usedOnHosts, workBranch,
+  nobodyOn, notDueYet, remoteKey, runEnd, sessionKey, sessionWorkflow, sightHost, silentHost, uncommittedChanges, unpushedElsewhere, usedOnHosts, workBranch,
 } from '../dist/modules/auto-runs/auto-run-rules.js';
 import { classifyFailure, failureText, parseResetTime, resetOfWindows } from '../dist/modules/auto-runs/auto-run-limits.js';
 import { AUTO_RUN_PROMPT_PREFIX, composeAutoRunOrder, composeLeftoverReminder, composeNoCommitReminder, composeReportReminder, composeResume } from '../dist/modules/auto-runs/auto-run-prompts.js';
@@ -49,7 +50,7 @@ const agent = (over = {}) => ({
 });
 const commit = (at, over = {}) => ({ at, sha: 'c'.repeat(40), branch: 'main', host: '', exact: true, ...over });
 const input = (over = {}) => ({
-  now: NOW, paused: false, minFreeGb: 30, maxPerHost: null, project, hasAgents: true, agents: [agent()], activeRun: null, lastRun: null, failures: 0, commit: commit(NOW - 10 * DAY),
+  now: NOW, paused: false, minFreeGb: 30, maxPerHost: null, project, nobody: null, agent_hosts: ['H1'], agents: [agent()], activeRun: null, lastRun: null, failures: 0, commit: commit(NOW - 10 * DAY),
   remoteError: null, activity: null, hosts: [answered('h1', [repo('/game')])], folders: new Map([['h1', '/game']]), sightings: null, ownSessions: new Map(), ...over,
 });
 const skipped = (over) => {
@@ -199,10 +200,27 @@ test('not enough disk: the tightest disk of the folder or the home counts, and u
   assert.equal(decide(input({ ...withDisks(disk({ home: true, free_bytes: 5 * GB })), minFreeGb: 0 })).start, true);
 });
 
+test('a project that chose its own agents says what became of them, and never leaves it to the common ones', () => {
+  const [on, off] = [{ name: 'On', enabled: true }, { name: 'Off', enabled: false }];
+  for (const own of [false, true]) assert.equal(nobodyOn([off, on], own), null);
+  assert.deepEqual(nobodyOn([off], false), { code: 'no_agent' });
+  assert.deepEqual(nobodyOn([off, { name: 'Away', enabled: false }], true), { code: 'chosen_off', agent: 'Off, Away' });
+  assert.deepEqual(nobodyOn([], true), { code: 'chosen_gone' });
+  assert.deepEqual(skipped({ nobody: nobodyOn([], true), agents: [] }), { code: 'chosen_gone' });
+
+  const agents = [{ id: 'a', common: true }, { id: 'b', common: false }, { id: 'c', common: true }];
+  const taken = (auto_agent_ids) => projectAgents(agents, { auto_agent_ids }).map((item) => item.id);
+  assert.deepEqual([taken(null), taken(undefined), taken(['b']), taken(['c', 'b']), taken(['gone']), taken([])], [['a', 'c'], ['a', 'c'], ['b'], ['c', 'b'], [], []], 'its own in the order they were chosen');
+  const projects = [{ name: 'common', auto_agent_ids: null }, { name: 'only b', auto_agent_ids: ['b', 'gone'] }, { name: 'b and c', auto_agent_ids: ['b', 'c'] }];
+  assert.deepEqual(['a', 'b', 'c'].map((id) => projectsLeftBy(id, agents, projects).map((item) => item.name)), [[], ['only b'], []]);
+});
+
 test('agents: folder, rest and slots', () => {
   assert.equal(skipped({ paused: true }).code, 'paused');
-  assert.equal(skipped({ hasAgents: false, agents: [] }).code, 'no_agent');
-  assert.equal(skipped({ agents: [] }).code, 'no_folder');
+  assert.deepEqual(skipped({ nobody: nobodyOn([], false), agents: [] }), { code: 'no_agent' });
+  assert.deepEqual(skipped({ agents: [] }), { code: 'no_folder', host: 'H1' });
+  assert.deepEqual(skipped({ agents: [], agent_hosts: ['H1', 'H2', 'H1', ''] }), { code: 'no_folder', host: 'H1, H2' });
+  assert.deepEqual(skipped({ agents: [], agent_hosts: [''] }), { code: 'no_folder' }, 'the host of the only agent was removed');
   assert.equal(skipped({ agents: [agent({ active: 1 })] }).code, 'no_slot');
   assert.deepEqual(skipped({ agents: [agent({ rest_until: NOW + HOUR, rest_code: 'limit', rest_reason: 'resets 9am' })] }),
     { code: 'agent_resting', agent: 'Night', until: iso(NOW + HOUR), what: 'limit', detail: 'resets 9am' });

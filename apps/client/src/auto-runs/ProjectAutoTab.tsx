@@ -7,8 +7,9 @@ import { t } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import type { Project, ProjectInput } from '../types';
 import { autoRunsApi } from './api';
-import { MAX_DAYS, RUN_KINDS, activeRun, daysOf, errorText, hoursOf, isActive, kindLabel, manualLine, mergeRuns, projectState } from './autoRuns.logic';
-import { LastCommit, LastRun, RunRow, SessionLink, Setting, StateText, Switch } from './parts';
+import { MAX_DAYS, RUN_KINDS, activeRun, agentsOf, chosenLabel, daysOf, errorText, hoursOf, isActive, isCommon, kindLabel, manualLine, mergeRuns, namesOf, projectState, skipLine } from './autoRuns.logic';
+import { LastCommit, LastRun, Names, RunRow, SessionLink, Setting, StateText, Switch } from './parts';
+import ProjectAgents, { projectAgentsHelp } from './ProjectAgents';
 import type { AutoProjectDetail, AutoRun, AutoRunKind } from './types';
 import { usePolled } from './usePolled';
 
@@ -18,7 +19,13 @@ const moving = (detail: AutoProjectDetail) => {
   return !!manual?.checking || running?.status === 'starting' || !!running?.stopping;
 };
 
-/** 프로젝트 화면의 "자동 실행" — 두 옵션과 최소 기간, 지금 상태, 지난 실행(docs/auto-runs.md). 누르면 바로 저장된다. */
+/** 이 프로젝트를 누가 맡는지 — 공통 에이전트를 따르면 그것이 누구인지까지. */
+function agentsText({ project, agents }: AutoProjectDetail): string {
+  const common = agents.filter(isCommon);
+  return !project.agents && common.length ? `${t('Common')} · ${namesOf(common)}` : chosenLabel(project);
+}
+
+/** 프로젝트 화면의 "자동 실행" — 두 옵션과 맡을 에이전트, 최소 기간, 지금 상태, 지난 실행(docs/auto-runs.md). 누르면 바로 저장된다. */
 export default function ProjectAutoTab({ project, onSaved }: { project: Project; onSaved(project: Project): void }) {
   useLocale();
   const { showToast } = useToast();
@@ -27,9 +34,10 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
   const [saving, setSaving] = useState<ProjectInput | null>(null);
   const [days, setDays] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [older, setOlder] = useState<{ runs: AutoRun[]; done: boolean }>({ runs: [], done: false });
 
-  useEffect(() => { setOlder({ runs: [], done: false }); }, [project.id]);
+  useEffect(() => { setOlder({ runs: [], done: false }); setChoosing(false); }, [project.id]);
 
   const shown: Project = { ...project, ...saving } as Project;
   const save = async (patch: ProjectInput, done?: string) => {
@@ -83,13 +91,22 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
   const state = data && projectState(data.project);
   const manual = data && manualLine(data.project);
   const running = data && activeRun(data.project);
+  const chosen = data?.project.agents;
+  const nobody = !!data && !agentsOf(data.project, data.agents).some((agent) => agent.enabled);
+  // 옵션이 켜져 있으면 고른 에이전트가 왜 맡지 못하는지를 "지금" 이 이미 말한다.
+  const tellNobody = nobody && !(chosen && (data.project.auto_improve || data.project.auto_qa));
   // 도는 실행은 "지금" 에 있으므로 아래 목록에는 끝난 것만 둔다.
   const history = runs.filter((run) => !isActive(run));
 
   return (
     <div className="ar-root ar-tab" data-testid="project-auto-tab">
       {data?.settings.paused && <div className="ui-callout" data-tone="warn">{t('All auto runs are stopped.')} <Link className="ui-link" to="/auto-runs">{t('Auto runs')}</Link></div>}
-      {data && !data.agents && <div className="ui-callout" data-tone="warn">{t('No agent does this work yet.')} <Link className="ui-link" to="/auto-runs">{t('Choose agents')}</Link></div>}
+      {tellNobody && (
+        <div className="ui-callout" data-tone="warn">
+          {chosen ? <>{skipLine(chosen.length ? { code: 'chosen_off', agent: namesOf(chosen) } : { code: 'chosen_gone' }).text} <button type="button" className="ui-link" onClick={() => setChoosing(true)}>{t('Choose agents')}</button></>
+            : <>{t('No agent does this work yet.')} <Link className="ui-link" to="/auto-runs">{t('Choose common agents')}</Link></>}
+        </div>
+      )}
 
       <div className="ar-settings">
         <Setting label={t('Auto improvement')} htmlFor="project-auto-improve"
@@ -99,6 +116,10 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
         <Setting label={t('Auto QA')} htmlFor="project-auto-qa"
           help={t('An agent runs the tests and QA scenarios, tries the project out, and fixes the defects it finds. With both on, one run does QA first and then the improvement.')}>
           <Switch id="project-auto-qa" checked={!!shown.auto_qa} disabled={!!saving} onChange={(next) => void save({ auto_qa: next })} />
+        </Setting>
+        <Setting label={t('Agents')} htmlFor="project-auto-agents" help={projectAgentsHelp()}>
+          <button id="project-auto-agents" type="button" className="ui-btn ar-small ar-agents-button" aria-haspopup="dialog" disabled={!data}
+            aria-label={data ? `${t('Agents')}: ${agentsText(data)}` : undefined} onClick={() => setChoosing(true)}>{data ? <Names text={agentsText(data)} /> : '…'}</button>
         </Setting>
         <Setting label={t('Minimum interval (days)')} htmlFor="project-auto-days" problem={daysOk ? '' : t('Enter a number of days up to {0}.', { 0: MAX_DAYS })}
           help={t('The project is skipped until this long has passed since its last commit and its last run. Leave it empty to use the common setting.')}>
@@ -128,7 +149,7 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
               <span>{t('Run now')}</span>
               {RUN_KINDS.map((kind) => (
                 <button key={kind} type="button" className="ui-btn ar-small" onClick={() => void runNow(kind)}
-                  disabled={asking || !!data.project.manual?.checking || data.settings.paused || !data.agents}>{kindLabel(kind)}</button>
+                  disabled={asking || !!data.project.manual?.checking || data.settings.paused || nobody}>{kindLabel(kind)}</button>
               ))}
               {(asking || manual) && <div className="ar-run-now-result" role="status"><StateText line={asking || !manual ? { tone: 'plan', text: t('Checking the hosts') } : manual} /></div>}
             </div>
@@ -141,6 +162,7 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
           </section>
         </>
       )}
+      {choosing && data && <ProjectAgents project={data.project} agents={data.agents} templates={data.templates} reload={reload} onClose={() => setChoosing(false)} />}
     </div>
   );
 }

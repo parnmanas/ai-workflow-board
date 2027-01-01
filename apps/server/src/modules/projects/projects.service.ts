@@ -8,12 +8,13 @@ import { RuntimeHost } from '../../entities/RuntimeHost';
 import { Ticket } from '../../entities/Ticket';
 import { OutreachChannel } from '../../entities/OutreachChannel';
 import { InventoryReservation } from '../../entities/InventoryReservation';
+import { AutoAgent } from '../../entities/AutoAgent';
 import { AutoProjectState } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
 import { parseClonePolicy, serializeClonePolicy, validateClonePolicyInput } from '../../common/clone-policy';
 import { normalizeRuntimeSpec, parseRuntimeSpec, RuntimeSpecError, type RuntimeSpec } from '../../common/runtime-spec';
 import { isAbsoluteHostPath } from '../../common/orchestration-member-spec';
-import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, autoIntervalHours } from '../../common/auto-run-options';
+import { AUTO_INTERVAL_MAX_HOURS, AUTO_INTERVAL_MIN_HOURS, autoIntervalHours, projectAgents } from '../../common/auto-run-options';
 import { parseTags, storedTags } from '../../common/tags';
 import {
   DEFAULT_PROJECT_COMPLETION,
@@ -57,6 +58,8 @@ export interface ProjectView {
   auto_qa: boolean;
   /** Hours between auto runs; null = the account's setting. */
   auto_min_interval_hours: number | null;
+  /** The auto-run agents chosen for this project alone; null = the common agents. [] = all of them were deleted. */
+  auto_agents: Array<{ id: string; name: string; enabled: boolean }> | null;
   host_folders: ProjectHostFolderView[];
   created_at: Date;
   updated_at: Date;
@@ -69,6 +72,9 @@ export interface ProjectSummary {
   repo_url: string;
   default_branch: string;
 }
+
+/** What only AutoRunsService may set, because it checks the agents first. */
+export type ProjectAutoAgents = Partial<Pick<Project, 'auto_agent_ids'>>;
 
 type Scope = DataSource | EntityManager;
 
@@ -119,6 +125,10 @@ export class ProjectsService {
       ? await this.dataSource.getRepository(RuntimeHost).find({ where: { id: In(hostIds) } })
       : [];
     const hostName = new Map(hosts.map((h) => [h.id, h.name]));
+    const agentIds = [...new Set(projects.flatMap((p) => p.auto_agent_ids ?? []))];
+    const agents = agentIds.length
+      ? await this.dataSource.getRepository(AutoAgent).find({ where: { id: In(agentIds) } })
+      : [];
     return projects.map((p) => ({
       id: p.id,
       account_id: p.account_id,
@@ -136,6 +146,9 @@ export class ProjectsService {
       auto_improve: !!p.auto_improve,
       auto_qa: !!p.auto_qa,
       auto_min_interval_hours: p.auto_min_interval_hours ?? null,
+      auto_agents: p.auto_agent_ids
+        ? projectAgents(agents, p).map(({ id, name, enabled }) => ({ id, name, enabled }))
+        : null,
       host_folders: folders
         .filter((f) => f.project_id === p.id)
         .map((f) => ({ host_id: f.host_id, host_name: hostName.get(f.host_id) || '', path: f.path }))
@@ -150,7 +163,7 @@ export class ProjectsService {
     return { id: project.id, name: project.name, repo_url: project.repo_url, default_branch: project.default_branch };
   }
 
-  async create(accountId: string, body: any): Promise<ProjectView> {
+  async create(accountId: string, body: any, auto: ProjectAutoAgents = {}): Promise<ProjectView> {
     if (!accountId) throw new ProjectInputError('account_id is required');
     const repo = this.dataSource.getRepository(Project);
     const entity = repo.create({
@@ -169,16 +182,19 @@ export class ProjectsService {
       auto_improve: false,
       auto_qa: false,
       auto_min_interval_hours: null,
+      auto_agent_ids: null,
     });
     await this.applyFields(entity, body, true);
+    Object.assign(entity, auto);
     const saved = await repo.save(entity);
     return this.view(saved);
   }
 
-  async update(id: string, accountId: string, body: any): Promise<ProjectView> {
+  async update(id: string, accountId: string, body: any, auto: ProjectAutoAgents = {}): Promise<ProjectView> {
     const project = await this.getInAccount(id, accountId);
     if (!project) throw new ProjectInputError('Project not found', 404, 'project_not_found');
     await this.applyFields(project, body, false);
+    Object.assign(project, auto);
     const saved = await this.dataSource.getRepository(Project).save(project);
     return this.view(saved);
   }

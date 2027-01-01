@@ -1,9 +1,11 @@
+import { projectsLeftBy } from '../../common/auto-run-options';
 import { cliDescriptor } from '../../common/cli-catalog';
 import { BadRequestException, Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { AgentTemplate } from '../../entities/AgentTemplate';
 import { AutoAgent } from '../../entities/AutoAgent';
+import { Project } from '../../entities/Project';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
@@ -41,14 +43,23 @@ export class AgentTemplatesController {
     });
   }
 
-  /** `auto_runs` — 이 템플릿을 따르는 자동 실행 에이전트가 있다(docs/auto-runs.md). 고치거나 지우면 그 에이전트도 바뀐다. */
+  /**
+   * `auto_runs` — 이 템플릿을 따르는 자동 실행 에이전트가 있다(docs/auto-runs.md). 고치거나 지우면 그 에이전트도 바뀐다.
+   * `auto_run_projects` — 그 에이전트만 골라 둔 프로젝트의 이름. 지우면 다시 고를 때까지 자동 실행이 시작하지 않는다.
+   */
   @Get()
   async list(@Req() req: any) {
     const hosts = await this.listHosts(req);
     const templates = await this.templates.find({ where: { host_id: In(hosts.map(h => h.id)) }, order: { name: 'ASC', id: 'ASC' } });
-    const followers = await this.templates.manager.find(AutoAgent, { where: { template_id: In(templates.map((item) => item.id)) }, select: ['id', 'template_id'] });
-    const followed = new Set(followers.map((agent) => agent.template_id));
-    return templates.map((item) => ({ ...item, auto_runs: followed.has(item.id) }));
+    const accounts = { account_id: In(req.accessibleAccountIds || []) };
+    const [agents, projects] = await Promise.all([
+      this.templates.manager.find(AutoAgent, { where: accounts, select: ['id', 'template_id'] }),
+      this.templates.manager.find(Project, { where: { ...accounts, auto_agent_ids: Not(IsNull()) }, select: ['id', 'name', 'auto_agent_ids'], order: { name: 'ASC' } }),
+    ]);
+    return templates.map((item) => {
+      const follower = agents.find((agent) => agent.template_id === item.id);
+      return { ...item, auto_runs: !!follower, auto_run_projects: follower ? projectsLeftBy(follower.id, agents, projects).map((project) => project.name) : [] };
+    });
   }
 
   /** 템플릿을 고치거나(`next`) 지운다(null) — 따르는 자동 실행 에이전트도 같은 트랜잭션에서 옮긴다. */

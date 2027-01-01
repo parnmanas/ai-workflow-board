@@ -62,7 +62,12 @@ export interface AutoAgent {
   credential_id: string | null;
   credential_name: string | null;
   max_concurrent: number;
+  /** 일을 맡는다 — 켜져 있고, 공통 에이전트이거나 이 에이전트를 고른 프로젝트가 있다. */
   enabled: boolean;
+  /** 공통 에이전트다 — 에이전트를 따로 고르지 않은 모든 프로젝트를 맡는다. */
+  common: boolean;
+  /** 이 에이전트를 따로 고른 프로젝트. */
+  projects: Array<{ id: string; name: string }>;
   active: number;
   /** 그 가운데 기다리는 실행 수. */
   waiting: number;
@@ -98,6 +103,10 @@ export interface AutoProject {
   auto_qa: boolean;
   min_interval_hours: number;
   own_interval_hours: number | null;
+  /** 이 프로젝트가 따로 고른 에이전트. null = 공통 에이전트를 따른다. 고른 것이 모두 삭제됐으면 []. */
+  agents: Array<{ id: string; name: string; enabled: boolean }> | null;
+  /** 이 프로젝트의 폴더가 있는 호스트의 id. */
+  folder_hosts: string[];
   last_commit: AutoCommit | null;
   last_run: AutoRun | null;
   running: AutoRun | null;
@@ -128,12 +137,8 @@ export interface AutoOverview {
 }
 
 /** 프로젝트 화면의 자동 실행 탭. */
-export interface AutoProjectDetail {
-  settings: AutoSettings;
-  /** 켜져 있는 에이전트 수. */
-  agents: number;
+export interface AutoProjectDetail extends Pick<AutoOverview, 'settings' | 'agents' | 'templates' | 'runs'> {
   project: AutoProject;
-  runs: AutoRun[];
 }
 
 export interface AutoAgentInput {
@@ -147,4 +152,5 @@ export interface AutoAgentInput {
   credential?: string;
   max_concurrent?: number;
   enabled?: boolean;
+  common?: boolean;
 }

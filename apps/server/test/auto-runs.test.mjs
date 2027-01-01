@@ -270,7 +270,7 @@ test('auto runs against fake Runtime Hosts: turns, skips and options', async (t)
     assert.deepEqual([sent.run.trigger, sent.run.kind, sent.run.id], ['manual', 'qa', started.body.run_id]);
     assert.equal((await run({ kind: 'qa' })).body.skip.code, 'running');
     const tab = (await account.http('GET', `auto-runs/projects/${project.id}`)).body;
-    assert.deepEqual([tab.project.running.id, tab.project.auto_qa, tab.agents], [sent.run.id, false, 1], 'the project tab shows it although both options are off');
+    assert.deepEqual([tab.project.running.id, tab.project.auto_qa, tab.agents.map((item) => [item.id, item.enabled])], [sent.run.id, false, [[sent.run.agent_id, true]]], 'the project tab shows it although both options are off');
     await lab.complete(host, project);
     assert.equal((await account.http('GET', `auto-runs/runs?project_id=${project.id}`)).body.runs.length, 1);
   });

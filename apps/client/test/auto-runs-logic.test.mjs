@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setLocale } from '../src/i18n/core.ts';
 import {
-  agentStateLine, clock, daysOf, enabledProjects, errorText, factsOf, hoursOf, kindLabel, manualLine, mergeRuns, optionsLabel, placeLine, problemText, projectState, runDuration, runErrorText, runProblem, runState, skipLine,
-  turnsLine,
+  agentStateLine, agentsOf, canWork, choseOnly, chosenLabel, clock, daysOf, enabledProjects, errorText, factsOf, hoursOf, kindLabel, leftAlone, manualLine, mergeRuns, missingFoldersLine, namesOf, onlyFor, optionsLabel, placeLine,
+  problemText, projectState, projectTurnsLine, runDuration, runErrorText, runProblem, runState, skipLine, turnsLine,
 } from '../src/auto-runs/autoRuns.logic.ts';
 
 const NOW = Date.parse('2026-05-10T03:00:00.000Z');
@@ -16,7 +16,8 @@ const run = (over = {}) => ({
 });
 const working = (over = {}) => run({ status: 'running', outcome: null, finished_at: null, ...over });
 const project = (over = {}) => ({
-  project_id: 'p1', name: 'Notes', auto_improve: true, auto_qa: false, min_interval_hours: 72, own_interval_hours: null, last_commit: null, last_run: null, running: null, skip: null, checked_at: null, manual: null, ...over,
+  project_id: 'p1', name: 'Notes', auto_improve: true, auto_qa: false, min_interval_hours: 72, own_interval_hours: null, agents: null, folder_hosts: ['h1'], last_commit: null, last_run: null, running: null, skip: null,
+  checked_at: null, manual: null, ...over,
 });
 
 /** `auto-run-text.ts` 의 영어 표에 있는 코드들 — 서버가 보낼 수 있는 것의 목록이다. */
@@ -49,7 +50,8 @@ async function eachLanguage(codes, write) {
 test('every reason the server can give for skipping has a sentence in the four languages', async () => {
   const facts = { until: later(20), host: 'box', agent: 'Night', what: 'session', title: 'A title', branch: 'topic', count: 3, files: ['a.txt'], detail: 'missing' };
   const codes = serverCodes('SKIP');
-  assert.ok(codes.length >= 19 && codes.includes('host_silent') && codes.includes('low_disk') && codes.includes('host_full'), codes.join(' '));
+  assert.ok(codes.length >= 21 && ['host_silent', 'low_disk', 'host_full', 'chosen_off', 'chosen_gone'].every((code) => codes.includes(code)), codes.join(' '));
+  await eachLanguage(['no_folder'], (code) => skipLine({ code }, NOW).text);
   await eachLanguage(codes, (code) => skipLine({ code, ...facts }, NOW).text);
   await eachLanguage(['session', 'recent_session', ...serverCodes('IN_USE')], (what) => skipLine({ code: 'in_use', ...facts, what }, NOW).text);
   await eachLanguage(serverCodes('REPO_STATE'), (detail) => skipLine({ code: 'repo_state', ...facts, detail }, NOW).text);
@@ -61,13 +63,13 @@ test('every reason an agent or a template cannot be used has a sentence in the f
   assert.deepEqual(codes.sort(), ['cli_not_on_host', 'cli_not_unattended', 'manager_too_old']);
   await eachLanguage(codes, problemText);
   await eachLanguage(codes, (what) => skipLine({ code: 'agent_unusable', agent: 'Night', host: 'box', what }, NOW).hint);
-  await eachLanguage(codes, (code) => errorText(Object.assign(new Error('server words'), { code })));
+  await eachLanguage([...codes, 'no_project_folder'], (code) => errorText(Object.assign(new Error('server words'), { code })));
   assert.deepEqual([problemText(null), problemText('something_new')], ['', '']);
 });
 
 test('every way a run can go wrong has a text in the four languages', async () => {
   const codes = serverCodes('ERROR');
-  assert.ok(codes.length >= 21 && codes.includes('server_restarted'), codes.join(' '));
+  assert.ok(codes.length >= 22 && codes.includes('server_restarted') && codes.includes('agent_changed'), codes.join(' '));
   await eachLanguage(codes, runErrorText);
 });
 
@@ -146,7 +148,8 @@ test('enabled projects: working first, then the ones a person has to fix, then b
 });
 
 const agent = (over = {}) => ({
-  id: 'a1', template_id: null, name: 'Night', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'max', enabled: true, active: 0, waiting: 0, max_concurrent: 2, rest: null, problem: null, ...over,
+  id: 'a1', template_id: null, name: 'Night', host_id: 'h1', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'max', enabled: true, common: true, projects: [], active: 0, waiting: 0, max_concurrent: 2,
+  rest: null, problem: null, ...over,
 });
 
 test('an agent says whether it works, rests, or cannot be reached', () => {
@@ -180,16 +183,51 @@ test('what an agent is: CLI and host, model, effort; a name that already says it
   assert.deepEqual(factsOf(agent({ host_name: '', model: '', effort: '' })), ['Claude Code'], 'without the host that was removed');
 });
 
-test('who takes the work: nobody, one, or several that take turns', () => {
+test('who takes the work: nobody, one, or several common agents that take turns', () => {
   const day = agent({ id: 'a2', name: 'Day' });
   const several = (text) => ({ tone: 'info', icon: '⇄', text });
+  const nobody = { tone: 'alert', text: 'No agent can take work, so nothing starts.' };
   assert.equal(turnsLine([], 1), null);
-  assert.deepEqual(turnsLine([agent({ enabled: false })], 1), { tone: 'alert', text: 'No agent can take work, so nothing starts.' });
+  assert.deepEqual(turnsLine([agent({ enabled: false })], 1), nobody);
   assert.equal(turnsLine([agent({ problem: 'cli_not_on_host' }), day], 1).tone, 'plan', 'one that cannot work takes no turn');
   assert.equal(turnsLine([agent({ host_name: '' }), day], 1).tone, 'plan');
-  assert.deepEqual(turnsLine([agent(), day, agent({ id: 'a3', enabled: false })], null), several('2 agents take turns'));
-  assert.deepEqual(turnsLine([agent(), day], 1), several('2 agents take turns · at most 1 at once per host'));
-  assert.deepEqual(turnsLine([agent({ host_online: false, rest: { until: later(1), code: 'limit', reason: '' } }), day], null), several('2 agents take turns'), 'one that rests or is off for now still has its turn');
+  assert.deepEqual(turnsLine([agent(), day, agent({ id: 'a3', enabled: false })], null), several('2 common agents take turns'));
+  assert.deepEqual(turnsLine([agent(), day], 1), several('2 common agents take turns · at most 1 at once per host'));
+  assert.deepEqual(turnsLine([agent({ host_online: false, rest: { until: later(1), code: 'limit', reason: '' } }), day], null), several('2 common agents take turns'), 'one that rests or is off for now still has its turn');
+  const only = agent({ id: 'a3', common: false, projects: [{ id: 'p1', name: 'Notes' }] });
+  assert.deepEqual(turnsLine([agent(), day, only], null), several('2 common agents take turns'), 'one that works for a single project takes no turn of the others');
+  assert.deepEqual(turnsLine([only, agent({ enabled: false })], 1), { tone: 'plan', text: 'No common agent is on. Only projects with agents of their own start.' });
+  assert.deepEqual(turnsLine([{ ...only, problem: 'cli_not_on_host' }], 1), nobody);
+});
+
+test('who takes one project: its own agents, or the common ones', () => {
+  const agents = [agent(), agent({ id: 'a2', name: 'Day', enabled: false }), agent({ id: 'a3', name: 'Far', common: false, projects: [{ id: 'p1', name: 'Notes' }] })];
+  const chosen = (...ids) => project({ agents: ids.map((id) => agents.find((agent) => agent.id === id)).map(({ id, name, enabled }) => ({ id, name, enabled })) });
+  assert.deepEqual(agentsOf(project(), agents).map(({ id }) => id), ['a1', 'a2'], 'the common ones, also those that are off');
+  assert.deepEqual(agentsOf(chosen('a3', 'a2'), agents).map(({ id }) => id), ['a3', 'a2'], 'in the order they were chosen');
+  assert.deepEqual(agentsOf(project({ agents: [] }), agents), [], 'all of them were deleted: nobody steps in');
+  assert.deepEqual([project(), chosen('a3'), chosen('a1', 'a3'), project({ agents: [] })].map(chosenLabel), ['Common agents', 'Far', 'Night, Far', 'Choose agents']);
+  assert.deepEqual([0, 1, 2].map((able) => projectTurnsLine(able)), [
+    { tone: 'alert', text: 'No agent can take this project, so nothing starts.' }, { tone: 'plan', text: 'One agent takes this project every time.' }, { tone: 'info', icon: '⇄', text: '2 agents take turns' },
+  ]);
+  assert.deepEqual([agents[2], agents[0], agent({ common: false }), agent({ projects: [{ id: 'p1', name: 'Notes' }] })].map(onlyFor), ['Only for Notes', '', '', ''], 'a common agent takes the others too');
+  const named = (...names) => names.map((name) => ({ name }));
+  assert.deepEqual([namesOf([]), namesOf(named('A', 'B', 'C')), namesOf(named('A', 'B', 'C', 'D'))], ['', 'A, B, C', 'A, B and 2 more'], 'never "and 1 more"');
+  const projects = [chosen('a1'), { ...chosen('a1', 'a2'), name: 'Both' }, project({ name: 'Common' })];
+  assert.deepEqual([choseOnly('a1', projects), choseOnly('a2', projects)], [['Notes'], []]);
+  assert.deepEqual([leftAlone(['Notes', 'Zebra']), leftAlone([])], ['Projects that chose only this agent will not start until you choose again: Notes, Zebra', '']);
+});
+
+test('a host without a folder of the project is named before anything is chosen', () => {
+  const missing = { tone: 'alert', text: 'No folder of this project on box' };
+  assert.deepEqual([placeLine(agent(), ['h2']), placeLine(agent(), ['h1']), placeLine(agent({ host_online: false }), ['h2'])], [missing, null, missing]);
+  assert.equal(placeLine(agent({ problem: 'cli_not_unattended' }), []).text, 'This CLI has no mode that works without asking.', 'a folder would not help');
+  assert.deepEqual([canWork(agent()), canWork(agent({ host_online: false }), ['h1']), canWork(agent(), ['h2']), canWork(agent({ host_name: '' }))], [true, true, false, false]);
+  const far = agent({ id: 'a2', host_id: 'h2', host_name: 'attic' });
+  assert.equal(missingFoldersLine([agent(), far], ['h1', 'h2']), null);
+  assert.equal(missingFoldersLine([], []), null);
+  assert.deepEqual(missingFoldersLine([agent(), far], ['h1']), { tone: 'plan', text: 'No folder of this project on attic' }, 'the other one still takes it');
+  assert.deepEqual(missingFoldersLine([agent(), agent(), far], []), { tone: 'alert', text: 'No folder of this project on box, attic' });
 });
 
 test('newer answers replace older ones without losing what was already read', () => {

@@ -10,6 +10,8 @@ import type { AutoCommit, AutoRun } from './types';
 /** 자동 실행 화면과 프로젝트 화면의 탭이 함께 쓰는 조각(docs/auto-runs.md). 색과 간격은 `design/ui.css` 를 따른다. */
 
 export const projectLink = (projectId: string) => `/projects?project=${encodeURIComponent(projectId)}&tab=auto`;
+/** 프로젝트의 호스트별 폴더를 등록하는 탭. */
+export const foldersLink = (projectId: string) => `/projects?project=${encodeURIComponent(projectId)}&tab=folders`;
 /** Agent 템플릿을 등록하고 고치는 화면 — `templateId` 를 주면 그 템플릿을 고치는 창까지 연다. 관리자만 볼 수 있다. */
 export const templatesLink = (templateId?: string) => `/hosts?tab=templates${templateId ? `&template=${encodeURIComponent(templateId)}` : ''}`;
 
@@ -27,6 +29,11 @@ export function Switch({ checked, label, describedBy, onChange, disabled, id }: 
     <input type="checkbox" role="switch" className="ar-switch" id={id} aria-label={label} aria-describedby={describedBy}
       checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
   );
+}
+
+/** 쉼표로 이은 이름들 — 좁으면 이름 가운데가 아니라 이름 사이에서 줄이 바뀐다. */
+export function Names({ text }: { text: string }) {
+  return <span>{text.split(', ').map((name, at) => <React.Fragment key={at}>{at > 0 && ', '}<span className="ar-name">{name}</span></React.Fragment>)}</span>;
 }
 
 /** "?" — 누르면 `controls` 가 가리키는 설명을 편다. */

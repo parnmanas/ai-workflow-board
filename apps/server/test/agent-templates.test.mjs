@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { AgentTemplate } = require('../dist/entities/AgentTemplate');
 const { AutoAgent } = require('../dist/entities/AutoAgent');
+const { Project } = require('../dist/entities/Project');
 const { RuntimeHost } = require('../dist/entities/RuntimeHost');
 const { Action } = require('../dist/entities/Action');
 const { runtimeIdentityKey } = require('../dist/common/runtime-spec');
@@ -21,7 +22,7 @@ test.after(() => rmSync(folder, { recursive: true, force: true }));
 let files = 0;
 
 async function database() {
-  const db = new DataSource({ type: 'sqljs', location: join(folder, `${++files}.db`), entities: [AgentTemplate, AutoAgent, RuntimeHost, ApiKey, Action], synchronize: true });
+  const db = new DataSource({ type: 'sqljs', location: join(folder, `${++files}.db`), entities: [AgentTemplate, AutoAgent, Project, RuntimeHost, ApiKey, Action], synchronize: true });
   await db.initialize(); return db;
 }
 

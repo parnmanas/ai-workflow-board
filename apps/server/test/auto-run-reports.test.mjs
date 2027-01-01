@@ -5,6 +5,7 @@
 //   2. 끝난 실행은 하루 한 번 묶어 operator 에게 간다. 같은 것을 두 번 보내지 않고, 전할 것이 없으면 보내지 않는다.
 //   3. 사용자가 정할 것이 있는 실행은 바로 간다. operator 가 없으면 그 한 줄을 직접 알린다.
 //   4. 아직 operator 에게 가지 못한 보고는 서버가 다시 떠도 남아 있다가 다시 간다.
+//   5. 하루 넘게 막혀 있는 프로젝트와, 고른 에이전트가 없어졌거나 꺼진 프로젝트도 하루 보고에 들어간다. 같은 것은 한 번만 알린다.
 //
 // 실행: node --test test/auto-run-reports.test.mjs (dist 필요)
 
@@ -134,6 +135,23 @@ test('auto run reports', async (t) => {
     await reports.sweep(stuck + 85 * HOUR + MINUTE);
     await until(() => jarvis.told().length === 3, 'the report about the agent');
     assert.match(jarvis.told()[2].text, /second-game: .*에이전트에 맡길 수 없습니다 — 이 CLI 에는 묻지 않고 일하는 모드가 없어/);
+    await jarvis.answer(jarvis.told()[2], '에이전트를 바꿔야 해요.');
+    const reported = async (what) => until(async () => (await lab.ds.getRepository('AutoRunSetting').findOneBy({ account_id: account.id })).digest_blocked?.endsWith(`:${what}`), `${what} to be marked`);
+    await reported('agent_unusable');
+
+    // 프로젝트가 고른 에이전트를 껐거나 지웠다 — 공통 에이전트가 대신 맡지 않으므로, 다른 프로젝트가 잘 도는 동안에도 혼자 서 있는 것을 알린다.
+    await lab.agents.update({ account_id: account.id }, { cli: 'claude' });
+    const own = await lab.agent(account, host, { name: 'Only here', common: false, enabled: false });
+    await lab.projects.update({ id: nothing.id }, { auto_agent_ids: [own.id] });
+    await reports.sweep(stuck + 110 * HOUR);
+    await until(() => jarvis.told().length === 4, 'the report about the agent that is off');
+    assert.match(jarvis.told()[3].text, /second-game: 이 프로젝트가 고른 에이전트가 꺼져 있습니다: Only here/);
+    await jarvis.answer(jarvis.told()[3], '에이전트가 꺼져 있어요.');
+    await reported('chosen_off');
+    await lab.agents.delete({ id: own.id });
+    await reports.sweep(stuck + 135 * HOUR);
+    await until(() => jarvis.told().length === 5, 'the report about the deleted agent');
+    assert.match(jarvis.told()[4].text, /second-game: 이 프로젝트가 고른 에이전트가 모두 삭제됐습니다/);
   });
 
   await t.test('a decision for the user is told at once, only once, and survives a restart of the server', async () => {

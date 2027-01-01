@@ -40,10 +40,12 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'get_auto_runs',
-    'Read the state of auto improvement and auto QA: whether everything is paused, the designated agents (the Agent template each follows in template_id, host, CLI, model, slots in use, why one is resting), ' +
-    'the Agent templates that can be designated (`templates`; agent_id = the agent that follows it, problem = why it cannot be used), ' +
-    'and each project that has an option on, with its last commit, last run and result, the run working on it now, and why it is being skipped (`reason`). ' +
-    'session_path opens a run\'s session in AWB. Options are changed with save_project (auto_improve, auto_qa, auto_min_interval_hours). ' + WHO,
+    'Read the state of auto improvement and auto QA: whether everything is paused, the agents (the Agent template each follows in template_id, host, CLI, model, slots in use, why one is resting; ' +
+    'common = it takes every project that has no agents of its own, projects = the projects that chose it), ' +
+    'the Agent templates that can be chosen (`templates`; agent_id = the agent that follows it, problem = why it cannot be used), ' +
+    'and each project that has an option on, with its agents (`agents`: null = the common ones, otherwise only those chosen for it), the Hosts that have its folder (`folder_hosts`), ' +
+    'its last commit, last run and result, the run working on it now, and why it is being skipped (`reason`). ' +
+    'session_path opens a run\'s session in AWB. Options are changed with save_project (auto_improve, auto_qa, auto_min_interval_hours, auto_agents). ' + WHO,
     {},
     READ,
     call(async (service, _args, who) => {
@@ -77,12 +79,13 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'save_auto_agent',
-    'Designate an agent for auto runs (omit agent_id) or change one. Normally give only `template`: the agent then follows that registered Agent template, later edits included, and if one already follows it, that one is turned on. ' +
+    'Designate a common agent for auto runs (omit agent_id) or change an agent. Normally give only `template`: the agent then follows that registered Agent template, later edits included, and if one already follows it, that one is turned on and made common. ' +
+    'The common agents take every project that has no agents of its own; to choose the agents of one project use save_project auto_agents instead. ' +
     'AWB opens its sessions in the project\'s folder on that Host, one project per slot. Changes count from the next run; a run that is working keeps what it started with. ' +
     'With several agents a project goes to one that did not do its last run, of another model if there is one; while that agent is off, resting or busy, another takes it at once. ' +
     `Only CLIs with a permission mode that never asks can be used. ${MORE} Turning an agent off (enabled=false alone) is always allowed; runs it already works on finish. ${WHO}`,
     {
-      agent_id: z.string().optional().describe('From get_auto_runs; omit to add an agent, or to turn on the one that follows `template`'),
+      agent_id: z.string().optional().describe('From get_auto_runs; omit to add a common agent, or to make the one that follows `template` common'),
       template: z.string().optional().describe('Agent template to follow: ID or exact name (`templates` in get_auto_runs). It sets the name, Host, CLI, model and effort, so leave those out. "" = stop following and keep the present values'),
       name: z.string().optional().describe('Without a template. Unique in the account; default "<CLI> · <Host>"'),
       host_id: z.string().optional().describe('Runtime Host (manager_id in list_session_hosts). Required for a new agent without a template'),
@@ -91,7 +94,8 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
       effort: z.string().optional().describe('Effort level; "" = the CLI default'),
       credential: z.string().optional().describe('Login: credential ID or exact name; "" = the login set for this CLI on the Host'),
       max_concurrent: z.number().int().min(1).max(AUTO_MAX_CONCURRENT_LIMIT).optional().describe('How many projects it may work on at once (default 1); set_auto_runs max_per_host limits all agents of a Host together'),
-      enabled: z.boolean().optional(),
+      enabled: z.boolean().optional().describe('false = it takes no project at all, not even those that chose it'),
+      common: z.boolean().optional().describe('false = take it out of the common agents; it goes on with the projects that chose it, and is off when there are none. true = make it common and turn it on'),
       end_rest: z.boolean().optional().describe('true = work again now although it is resting (usage limit, login problem, low disk)'),
     },
     call<{ agent_id?: string; end_rest?: boolean; enabled?: boolean } & Record<string, unknown>>(async (service, { agent_id, end_rest, ...input }, who, caller) => {
@@ -105,13 +109,13 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'delete_auto_agent',
-    `Remove a designated auto-run agent. Refused while it is working; its earlier runs stay in the history. ${MORE} ${WHO}`,
+    'Remove an auto-run agent. Refused while it is working; its earlier runs stay in the history. projects_left = projects that had chosen only this agent: ' +
+    `nothing starts there until you choose again with save_project auto_agents, so tell the user. ${MORE} ${WHO}`,
     { agent_id: z.string().describe('From get_auto_runs') },
     { destructiveHint: true, readOnlyHint: false },
     call<{ agent_id: string }>(async (service, { agent_id }, who, caller) => {
       await service.guardChange(caller, who.owner.id, true);
-      await service.deleteAgent(who.accountId, agent_id);
-      return { deleted: agent_id };
+      return { deleted: agent_id, projects_left: await service.deleteAgent(who.accountId, agent_id) };
     }),
   );
 

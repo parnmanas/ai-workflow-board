@@ -82,7 +82,7 @@ export default function AgentDialog({ agent, onClose, onSaved, onDelete }: {
 
   const save = async () => {
     if (saving || !key || !countOk) return;
-    const wanted: Required<Omit<AutoAgentInput, 'enabled' | 'template'>> = {
+    const wanted: Required<Omit<AutoAgentInput, 'enabled' | 'common' | 'template'>> = {
       name: name.trim(), host_id: runtime.host_id, cli: runtime.cli, model: runtime.model ?? '', effort: runtime.effort ?? '', credential, max_concurrent: count,
     };
     setSaving(true);

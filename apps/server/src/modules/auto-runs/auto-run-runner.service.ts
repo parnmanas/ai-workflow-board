@@ -8,7 +8,7 @@ import { AutoProjectState } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
 import { Project } from '../../entities/Project';
 import { RuntimeHost } from '../../entities/RuntimeHost';
-import { autoRunKind, type AutoRunKind } from '../../common/auto-run-options';
+import { autoRunKind, projectAgents, type AutoRunKind } from '../../common/auto-run-options';
 import { cliDescriptor } from '../../common/cli-catalog';
 import { normalizeProjectCompletion } from '../../common/project-completion';
 import { CLAUDE_ARTIFACTS_KEY } from '../../common/session-launch-options';
@@ -100,7 +100,7 @@ type SessionChoice = Pick<AutoAgent, 'credential_id' | 'model' | 'effort'>;
 const agentOf = (run: AutoRun): FindOptionsWhere<AutoAgent> => ({ id: run.agent_id, host_id: run.manager_id, cli: run.cli });
 
 /** 시작하지 않고 거둔 까닭 — 문장은 화면이 만든다. */
-type ReleaseCode = 'agent_gone' | 'agent_off' | 'option_off' | 'paused' | 'folder_busy' | 'host_offline' | 'server_restarted' | 'limit';
+type ReleaseCode = 'agent_gone' | 'agent_off' | 'agent_changed' | 'option_off' | 'paused' | 'folder_busy' | 'host_offline' | 'server_restarted' | 'limit';
 
 /** 이 프로세스가 보거나 보낸 턴. */
 interface TurnNote {
@@ -414,7 +414,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
       if (error?.code === 'host_offline') return this.release(run, 'host_offline');
       return this.failed(run, String(error?.message || error), true);
     }
-    // 여는 동안 옵션을 껐거나, 전체를 멈췄거나, 누가 그 폴더에서 일을 시작했을 수 있다.
+    // 여는 동안 옵션을 껐거나, 전체를 멈췄거나, 이 프로젝트의 에이전트를 바꿨거나, 누가 그 폴더에서 일을 시작했을 수 있다.
     const fresh = await this.runs.findOneBy({ id: run.id, boot_id: this.bootId, status: 'starting' });
     if (!fresh) return this.closeSession(run);
     fresh.session_id = run.session_id;
@@ -432,6 +432,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     if (settings.paused) return { release: 'paused' };
     if (!agent) return { release: 'agent_gone' };
     if (!agent.enabled) return { release: 'agent_off' };
+    if (project && !projectAgents([agent], project).length) return { release: 'agent_changed' };
     const kind = run.trigger === 'manual' ? run.kind as AutoRunKind : project && autoRunKind(project);
     if (!kind) return { release: 'option_off' };
     return this.observer.liveSessionIn(run.manager_id, run.cwd, run.session_id) ? { release: 'folder_busy' } : { kind };

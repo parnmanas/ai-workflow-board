@@ -79,6 +79,7 @@ export function runErrorText(code: string): string {
     case 'low_disk': return t('Not enough disk space');
     case 'agent_gone': return t('The agent no longer exists');
     case 'agent_off': return t('The agent was turned off');
+    case 'agent_changed': return t('The agents of the project were changed');
     case 'option_off': return t('The option was turned off');
     case 'paused': return t('All auto runs were stopped');
     case 'folder_busy': return t('Another session started using the folder');
@@ -157,6 +158,8 @@ export function problemText(code: string | null | undefined): string {
   }
 }
 
+const noFolder = (host: string) => t('No folder of this project on {0}', { 0: host });
+
 /** 한 호스트에서 동시에 돌 수가 찼다 — 새로 시작할 프로젝트도, 이어서 할 실행도 같은 것을 기다린다. */
 const hostFull = (host: string | undefined) => t('Waiting for another run on {0} to finish', { 0: host });
 
@@ -170,8 +173,10 @@ export function skipLine(skip: AutoSkip | null, now = Date.now()): StateLine {
     case 'run_waiting': return { tone: 'wait', text: skip.host ? hostFull(skip.host) : until ? t('Waiting · goes on at {0}', { 0: until }) : t('Waiting') };
     case 'paused': return { tone: 'plan', text: t('All auto runs are stopped') };
     case 'no_agent': return { tone: 'alert', text: t('No agent yet') };
+    case 'chosen_gone': return { tone: 'alert', text: t('The agents chosen for this project were deleted') };
+    case 'chosen_off': return { tone: 'alert', text: t('The agents chosen for this project are off: {0}', { 0: skip.agent }) };
     case 'base_branch': return { tone: 'alert', text: t('Base branch is not main or master: {0}', { 0: skip.branch }) };
-    case 'no_folder': return { tone: 'alert', text: t('No project folder on the host of an agent') };
+    case 'no_folder': return { tone: 'alert', text: skip.host ? noFolder(skip.host) : t('No project folder on the host of an agent') };
     case 'agent_unusable': return { tone: 'alert', text: t('{0} cannot do it', { 0: skip.agent }), hint: problemText(skip.what) };
     case 'recent_commit': return { tone: 'plan', text: t('Waiting after the last commit · until {0}', { 0: until }) };
     case 'recent_run': return { tone: 'plan', text: t('Waiting after the last run · until {0}', { 0: until }) };
@@ -244,12 +249,18 @@ export function hoursOf(days: string): number | null {
 
 // ─── 에이전트 ─────────────────────────────────────────────────────────────
 
-/** 일할 곳의 문제 — 맡길 수 없는 까닭이나, 호스트가 꺼져 있다는 것. 없으면 null. */
-export function placeLine({ host_name, host_online, problem }: Pick<AutoAgent, 'host_name' | 'host_online' | 'problem'>): StateLine | null {
+type Place = Pick<AutoAgent, 'host_id' | 'host_name' | 'host_online' | 'problem'>;
+
+/** 일할 곳의 문제 — 맡길 수 없는 까닭이나, 호스트가 꺼져 있다는 것. 없으면 null. `folders` 는 맡길 프로젝트의 폴더가 있는 호스트다. */
+export function placeLine({ host_id, host_name, host_online, problem }: Place, folders?: readonly string[]): StateLine | null {
   if (!host_name) return { tone: 'alert', text: t('Its host was removed') };
   if (problem) return { tone: 'alert', text: problemText(problem) || problem };
+  if (folders && !folders.includes(host_id)) return { tone: 'alert', text: noFolder(host_name) };
   return host_online ? null : { tone: 'wait', text: t('{0} is off', { 0: host_name }) };
 }
+
+/** 일을 맡길 수 있는 곳이다 — 호스트가 잠시 꺼져 있는 것은 괜찮다. */
+export const canWork = (place: Place, folders?: readonly string[]): boolean => placeLine(place, folders)?.tone !== 'alert';
 
 /** CLI · 호스트, 모델, effort. 이름을 적지 않은 에이전트는 이름이 곧 CLI 와 호스트라 되풀이하지 않는다. */
 export function factsOf({ name, cli, host_name, model, effort }: Pick<AutoAgent | AutoTemplate, 'name' | 'cli' | 'host_name' | 'model' | 'effort'>): string[] {
@@ -257,15 +268,66 @@ export function factsOf({ name, cli, host_name, model, effort }: Pick<AutoAgent 
   return [name === place ? '' : place, model, effort].filter(Boolean);
 }
 
-/** 누가 맡는지 한 줄 — 맡을 수 있는 에이전트가 둘 이상 켜져 있으면 번갈아 맡는다. 에이전트가 없으면 null. */
+/** 공통 에이전트로 일하고 있다. */
+export const isCommon = ({ common, enabled }: Pick<AutoAgent, 'common' | 'enabled'>): boolean => common && enabled;
+
+/** 이 프로젝트를 맡는 에이전트 — 따로 고른 것이 있으면 그것, 없으면 공통 에이전트다. 꺼진 것도 있다. */
+export function agentsOf({ agents: own }: Pick<AutoProject, 'agents'>, agents: readonly AutoAgent[]): AutoAgent[] {
+  return own ? own.flatMap(({ id }) => agents.find((agent) => agent.id === id) ?? []) : agents.filter((agent) => agent.common);
+}
+
+const taking = (text: string): StateLine => ({ tone: 'info', icon: '⇄', text });
+
+/** 공통 에이전트가 어떻게 맡는지 한 줄 — 맡을 수 있는 것이 둘 이상 켜져 있으면 번갈아 맡는다. 에이전트가 하나도 없으면 null. */
 export function turnsLine(agents: readonly AutoAgent[], maxPerHost: number | null): StateLine | null {
   if (!agents.length) return null;
-  const able = agents.filter((agent) => agent.enabled && agent.host_name && !agent.problem).length;
-  if (!able) return { tone: 'alert', text: t('No agent can take work, so nothing starts.') };
-  if (able === 1) return { tone: 'plan', text: t('One agent takes all the work. Turn on another and they take turns.') };
+  const takers = agents.filter((agent) => agent.enabled && canWork(agent));
+  const common = takers.filter(isCommon).length;
+  if (!takers.length) return { tone: 'alert', text: t('No agent can take work, so nothing starts.') };
+  if (!common) return { tone: 'plan', text: t('No common agent is on. Only projects with agents of their own start.') };
+  if (common === 1) return { tone: 'plan', text: t('One common agent takes the work. Turn on another and they take turns.') };
   const limit = maxPerHost === null ? '' : ` · ${t('at most {0} at once per host', { 0: maxPerHost })}`;
-  return { tone: 'info', icon: '⇄', text: `${t('{0} agents take turns', { 0: able })}${limit}` };
+  return taking(`${t('{0} common agents take turns', { 0: common })}${limit}`);
 }
+
+/** 한 프로젝트를 맡을 수 있는 에이전트가 몇인지 한 줄. */
+export function projectTurnsLine(able: number): StateLine {
+  if (!able) return { tone: 'alert', text: t('No agent can take this project, so nothing starts.') };
+  return able === 1 ? { tone: 'plan', text: t('One agent takes this project every time.') } : taking(t('{0} agents take turns', { 0: able }));
+}
+
+/** 공통 에이전트 가운데 이 프로젝트의 폴더가 없는 호스트의 것이 있으면 그 호스트. 모두 그러면 이 프로젝트는 시작하지 않는다. */
+export function missingFoldersLine(common: readonly AutoAgent[], folders: readonly string[]): StateLine | null {
+  const without = common.filter((agent) => agent.host_name && !folders.includes(agent.host_id));
+  if (!without.length) return null;
+  return { tone: without.length === common.length ? 'alert' : 'plan', text: noFolder([...new Set(without.map((agent) => agent.host_name))].join(', ')) };
+}
+
+/** 이름을 이만큼만 늘어놓고 나머지는 수로 적는다. */
+const NAMES_SHOWN = 2;
+
+export function namesOf(items: ReadonlyArray<{ name: string }>): string {
+  const names = items.map((item) => item.name);
+  // 하나만 남으면 수로 적는 것보다 이름이 낫다.
+  if (names.length <= NAMES_SHOWN + 1) return names.join(', ');
+  return t('{0} and {1} more', { 0: names.slice(0, NAMES_SHOWN).join(', '), 1: names.length - NAMES_SHOWN });
+}
+
+/** 프로젝트를 누가 맡는지 — 따로 고른 에이전트의 이름이나 "공통 에이전트". */
+export function chosenLabel({ agents }: Pick<AutoProject, 'agents'>): string {
+  if (!agents) return t('Common agents');
+  return agents.length ? namesOf(agents) : t('Choose agents');
+}
+
+/** 고른 프로젝트만 맡는 에이전트면 어느 프로젝트인지. 공통 에이전트거나 아무도 고르지 않았으면 ''. */
+export const onlyFor = ({ common, projects }: Pick<AutoAgent, 'common' | 'projects'>): string => (common || !projects.length ? '' : t('Only for {0}', { 0: namesOf(projects) }));
+
+/** 이 에이전트만 고른 프로젝트의 이름. */
+export const choseOnly = (agentId: string, projects: readonly AutoProject[]): string[] =>
+  projects.filter(({ agents }) => agents?.length === 1 && agents[0].id === agentId).map((project) => project.name);
+
+/** 에이전트를 지우면 맡을 에이전트가 하나도 남지 않는 프로젝트를 미리 알리는 문장. 없으면 ''. */
+export const leftAlone = (projects: readonly string[]): string => (projects.length ? t('Projects that chose only this agent will not start until you choose again: {0}', { 0: projects.join(', ') }) : '');
 
 export function agentStateLine(agent: AutoAgent, now = Date.now()): StateLine {
   const place = placeLine(agent);
@@ -289,6 +351,7 @@ export function errorText(error: unknown): string {
     case 'template_changed': return t('The template was just changed. Try again.');
     case 'template_taken': return t('Another agent already follows that template.');
     case 'follows_template': return t('This agent follows a template. Change the template.');
+    case 'no_project_folder': return t('The host of that agent has no folder of this project.');
     case 'agent_name_taken': return t('Another agent already has this name.');
     case 'agent_not_found': return t('The agent no longer exists');
     case 'agent_busy': return t('This agent is working. Stop its runs first.');

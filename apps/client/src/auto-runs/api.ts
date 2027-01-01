@@ -1,5 +1,5 @@
 import { request } from '../api';
-import type { AutoAgent, AutoAgentInput, AutoManualResult, AutoOverview, AutoProjectDetail, AutoRun, AutoRunKind, AutoSettings } from './types';
+import type { AutoAgent, AutoAgentInput, AutoManualResult, AutoOverview, AutoProject, AutoProjectDetail, AutoRun, AutoRunKind, AutoSettings } from './types';
 
 /** 자동 실행의 REST(docs/auto-runs.md). 프로젝트마다 켜고 끄는 옵션은 `api.updateProject` 다. 테스트가 바꿔 끼울 수 있게 한 객체에 둔다. */
 const BASE = '/auto-runs';
@@ -26,5 +26,7 @@ export const autoRunsApi = {
   },
   stopRun: (runId: string) => request<AutoRun>(`${BASE}/runs/${id(runId)}/stop`, json('POST')),
   project: (projectId: string) => request<AutoProjectDetail>(`${BASE}/projects/${id(projectId)}`),
+  /** 이 프로젝트를 번갈아 맡을 에이전트나 Agent 템플릿의 id. null = 공통 에이전트. */
+  saveProjectAgents: (projectId: string, agents: string[] | null) => request<AutoProject>(`${BASE}/projects/${id(projectId)}/agents`, json('PUT', { agents })),
   runNow: (projectId: string, kind: AutoRunKind) => request<AutoManualResult>(`${BASE}/projects/${id(projectId)}/run`, json('POST', { kind })),
 };

@@ -47,8 +47,13 @@ export class AutoAgent {
   @Column({ type: 'int', default: 1 })
   max_concurrent: number;
 
+  /** 꺼져 있으면 어느 프로젝트도 맡지 않는다. */
   @Column({ type: 'boolean', default: true })
   enabled: boolean;
+
+  /** 공통 에이전트다 — 에이전트를 따로 고르지 않은 모든 프로젝트를 맡는다. false = 자기를 고른 프로젝트(`Project.auto_agent_ids`)만 맡는다. */
+  @Column({ type: 'boolean', default: true })
+  common: boolean;
 
   /** 이때까지 새 실행을 맡지 않는다(사용 한도 · 로그인 문제 · 되풀이된 시작 실패 · 디스크 부족). */
   @Column({ type: Date, nullable: true, default: null })

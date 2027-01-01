@@ -6,7 +6,7 @@ import type { AutoAgent } from '../../entities/AutoAgent';
 import type { AutoSkipReason } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
 import { Project } from '../../entities/Project';
-import { autoRunKind, type AutoRunKind } from '../../common/auto-run-options';
+import { autoRunKind, projectAgents, type AutoRunKind } from '../../common/auto-run-options';
 import { flushSqljs } from '../../db';
 import { InstanceQuiesceService } from '../../services/instance-quiesce.service';
 import { LogService } from '../../services/log.service';
@@ -172,7 +172,7 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
     const eager = this.#eager.delete(accountId);
     const waiting = projects.filter((project) => needsHosts(this.observer.decide(facts, project, { now })));
     // 멈춰 두었거나 맡을 에이전트가 없으면 호스트를 깨우지 않는다.
-    const useful = !facts.settings.paused && facts.agents.some((agent) => agent.enabled);
+    const useful = !facts.settings.paused && projects.some((project) => projectAgents(facts.agents, project).some((agent) => agent.enabled));
     const due = waiting.some((project) => eager || now >= nextLook(facts, project) || this.observer.hostIsBack(facts, facts.states.get(project.id)?.skip))
       || projects.some((project) => now - lastLook(facts, project) >= LOOK_AGAIN_MS);
     if (!force && !(useful && due)) return;

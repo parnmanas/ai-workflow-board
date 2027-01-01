@@ -1,17 +1,18 @@
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
-import { PERMISSIONS } from '../../common/types/permissions';
+import { PERMISSIONS, hasPermission } from '../../common/types/permissions';
 import { AgentSessionError } from '../agent-sessions/agent-sessions.service';
 import { AutoRunError } from './auto-run-error';
 import { AutoRunsService } from './auto-runs.service';
 
 /**
  * 자동 개선 · 자동 QA 의 화면 표면(docs/auto-runs.md). 사용자의 호스트에 세션을 여는 일이라 네이티브 세션과 같은 권한을 쓴다. 계정은
- * AccountAccessService 가 확인해 `currentAccountId` 에 둔다. 프로젝트마다 켜고 끄는 옵션은 `PATCH /api/projects/:id` 다.
+ * AccountAccessService 가 확인해 `currentAccountId` 에 둔다. 프로젝트마다 켜고 끄는 옵션과 최소 기간은 `PATCH /api/projects/:id` 이고, 프로젝트를
+ * 맡을 에이전트는 골라도 되는지 확인해야 해서 여기(`PUT projects/:id/agents`)서 받는다.
  */
 @ApiBearerAuth('user-session')
 @ApiTags('auto-runs')
@@ -73,10 +74,7 @@ export class AutoRunsController {
 
   @Delete('agents/:id')
   deleteAgent(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
-    return this.run(req, res, 200, async (accountId) => {
-      await this.autoRuns.deleteAgent(accountId, id);
-      return { ok: true, id };
-    });
+    return this.run(req, res, 200, async (accountId) => ({ ok: true, id, projects_left: await this.autoRuns.deleteAgent(accountId, id) }));
   }
 
   @Post('agents/:id/wake')
@@ -98,6 +96,16 @@ export class AutoRunsController {
   @Get('projects/:id')
   project(@Param('id') id: string, @Req() req: Request, @Res() res: Response) {
     return this.run(req, res, 200, (accountId) => this.autoRuns.project(accountId, id));
+  }
+
+  /** `agents` — 에이전트나 Agent 템플릿의 id. null = 공통 에이전트. 프로젝트의 설정이므로 다른 옵션과 같은 권한도 있어야 한다. */
+  @Put('projects/:id/agents')
+  saveProjectAgents(@Param('id') id: string, @Body() body: any, @Req() req: Request, @Res() res: Response) {
+    const user = (req as any).currentUser;
+    if (!hasPermission(user.role, user.permissions, PERMISSIONS.MANAGE_RESOURCES)) {
+      return res.status(403).json({ error: 'permission_required', code: 'permission_required', message: `Permission required: ${PERMISSIONS.MANAGE_RESOURCES}` });
+    }
+    return this.run(req, res, 200, (accountId) => this.autoRuns.saveProjectAgents(accountId, id, body?.agents));
   }
 
   @Post('projects/:id/run')

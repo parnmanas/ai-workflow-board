@@ -7,6 +7,7 @@ import type { AutoSkipReason } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
 import { Credential } from '../../entities/Credential';
 import { Project } from '../../entities/Project';
+import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import {
   AUTO_INTERVAL_MAX_HOURS,
@@ -18,6 +19,8 @@ import {
   autoIntervalHours,
   autoRunKind,
   integerWithin,
+  projectAgents,
+  projectsLeftBy,
   type AutoRunKind,
 } from '../../common/auto-run-options';
 import { cliDescriptor } from '../../common/cli-catalog';
@@ -51,7 +54,7 @@ const HISTORY_MAX = 100;
 /** 적는 사이에 템플릿이 바뀌었을 때 처음부터 다시 하는 횟수. */
 const SAVE_ATTEMPTS = 3;
 /** 에이전트를 고치는 요청이 적을 수 있는 열. */
-const WRITTEN = ['template_id', ...FOLLOWED, 'credential_id', 'max_concurrent', 'enabled', 'rest_until', 'rest_code', 'rest_reason', 'start_failures'] as const;
+const WRITTEN = ['template_id', ...FOLLOWED, 'credential_id', 'max_concurrent', 'enabled', 'common', 'rest_until', 'rest_code', 'rest_reason', 'start_failures'] as const;
 
 export interface AutoRunView {
   id: string;
@@ -86,6 +89,12 @@ export interface AutoRunView {
   finished_at: Date | null;
 }
 
+/** 이름을 함께 적은 것 하나. */
+export interface Named {
+  id: string;
+  name: string;
+}
+
 export interface AutoAgentView {
   id: string;
   /** 따르는 Agent 템플릿 — 이름 · 호스트 · CLI · 모델 · effort 는 그 템플릿의 것이다. null = 직접 설정했다. */
@@ -102,7 +111,12 @@ export interface AutoAgentView {
   /** 지워진 로그인이면 null. */
   credential_name: string | null;
   max_concurrent: number;
+  /** 일을 맡는다 — 켜져 있고, 공통 에이전트이거나 이 에이전트를 고른 프로젝트가 있다. */
   enabled: boolean;
+  /** 공통 에이전트다 — 에이전트를 따로 고르지 않은 모든 프로젝트를 맡는다. */
+  common: boolean;
+  /** 이 에이전트를 따로 고른 프로젝트. */
+  projects: Named[];
   active: number;
   /** 그 가운데 사용 한도나 호스트의 자리를 기다리는 실행 수. */
   waiting: number;
@@ -136,6 +150,10 @@ export interface AutoProjectView {
   min_interval_hours: number;
   /** 프로젝트가 따로 정한 값(null = 계정의 기본값). */
   own_interval_hours: number | null;
+  /** 이 프로젝트가 따로 고른 에이전트. null = 공통 에이전트를 따른다. 고른 것이 모두 삭제됐으면 []. */
+  agents: Array<Named & { enabled: boolean }> | null;
+  /** 이 프로젝트의 폴더가 있는 호스트의 id. */
+  folder_hosts: string[];
   last_commit: { at: Date; sha: string; branch: string; host: string; exact: boolean } | null;
   /** 끝난 마지막 실행. */
   last_run: AutoRunView | null;
@@ -157,6 +175,11 @@ export interface AutoOverview {
   runs: AutoRunView[];
 }
 
+/** 프로젝트 화면의 자동 실행 탭. */
+export interface AutoProjectDetail extends Pick<AutoOverview, 'settings' | 'agents' | 'templates' | 'runs'> {
+  project: AutoProjectView;
+}
+
 export interface AutoAgentInput {
   /** 따를 Agent 템플릿의 id 나 이름. null · '' = 따르지 않고 지금 값을 직접 설정한 것으로 둔다. */
   template?: unknown;
@@ -169,7 +192,22 @@ export interface AutoAgentInput {
   credential?: unknown;
   max_concurrent?: unknown;
   enabled?: unknown;
+  common?: unknown;
 }
+
+/** `save_project` 로 받은 값 가운데 자동 실행이 보는 것. */
+export interface ProjectOptionsInput {
+  auto_improve?: boolean;
+  auto_qa?: boolean;
+  auto_min_interval_hours?: number | null;
+  /** 번갈아 맡을 에이전트나 Agent 템플릿의 id 또는 이름. null · [] = 공통 에이전트. */
+  auto_agents?: string[] | null;
+  /** 같은 호출로 등록하거나(`path`) 지우는('') 폴더. */
+  host_folders?: ReadonlyArray<{ host_id: string; path: string }>;
+}
+
+/** 프로젝트를 맡길 것 하나 — 있는 에이전트거나, 따르는 에이전트가 아직 없는 템플릿이다. */
+type Choice = { agent: AutoAgent; template?: undefined } | { agent?: undefined; template: AgentTemplate };
 
 export interface FinishInput {
   run_id: string;
@@ -191,8 +229,10 @@ export function runView(run: AutoRun): AutoRunView {
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+const listed = (items: readonly Named[]): string => items.map((item) => `${item.name} (${item.id})`).join(', ');
 const invalid = (message: string) => new AutoRunError(400, 'invalid_value', message);
 const noAgent = () => new AutoRunError(404, 'agent_not_found', 'Auto-run agent not found');
+const noProject = () => new AutoRunError(404, 'project_not_found', 'Project not found');
 
 /**
  * 자동 개선 · 자동 QA 를 화면과 MCP 가 다루는 곳(docs/auto-runs.md) — 상태 보기, 에이전트와 설정, 멈춤, 지금 실행, 세션이 남기는 결과.
@@ -225,24 +265,24 @@ export class AutoRunsService {
       this.observer.facts(accountId, now),
       this.runs.find({ where: { account_id: accountId, project_lock: IsNull() }, order: { created_at: 'DESC' }, take: RECENT_RUNS }),
     ]);
-    const [agents, templates] = await Promise.all([this.agentViews(facts, now), this.templatesOn([...facts.hosts.keys()])]);
+    const [agents, templates] = await Promise.all([this.agentViews(facts, now), this.templateViews(facts)]);
     return {
       settings: this.settingsView(facts),
       checking: this.scheduler.isChecking(accountId),
       agents,
-      templates: templates.map((template) => this.templateView(facts, template)),
+      templates,
       projects: facts.projects.map((project) => this.projectView(facts, project, now)),
       runs: recent.map(runView),
     };
   }
 
   /** 프로젝트 화면의 자동 실행 탭 — 옵션이 꺼져 있어도 지난 실행과 커밋을 보인다. */
-  async project(accountId: string, projectId: string, now = Date.now()): Promise<{ settings: AutoOverview['settings']; agents: number; project: AutoProjectView; runs: AutoRunView[] }> {
+  async project(accountId: string, projectId: string, now = Date.now()): Promise<AutoProjectDetail> {
     const facts = await this.observer.facts(accountId, now, [projectId]);
     const project = facts.projects.find((item) => item.id === projectId);
-    if (!project) throw new AutoRunError(404, 'project_not_found', 'Project not found');
-    const { runs } = await this.history(accountId, { project_id: projectId, limit: 10 });
-    return { settings: this.settingsView(facts), agents: facts.agents.filter((agent) => agent.enabled).length, project: this.projectView(facts, project, now), runs };
+    if (!project) throw noProject();
+    const [{ runs }, agents, templates] = await Promise.all([this.history(accountId, { project_id: projectId, limit: 10 }), this.agentViews(facts, now), this.templateViews(facts)]);
+    return { settings: this.settingsView(facts), agents, templates, project: this.projectView(facts, project, now), runs };
   }
 
   async history(accountId: string, { project_id, limit, before }: { project_id?: string; limit?: number; before?: string } = {}): Promise<{ runs: AutoRunView[]; next_before: string | null }> {
@@ -266,14 +306,17 @@ export class AutoRunsService {
     const ids = [...new Set(facts.agents.map((agent) => agent.credential_id).filter((id): id is string => !!id))];
     const names = new Map((ids.length ? await this.dataSource.getRepository(Credential).find({ where: { id: In(ids) }, select: ['id', 'name'] }) : []).map((item) => [item.id, item.name]));
     const activeOf = (agent: AutoAgent) => facts.active.filter((run) => run.agent_id === agent.id);
-    return facts.agents.map((agent) => ({
-      id: agent.id, template_id: agent.template_id, name: agent.name, ...this.placeView(facts, agent), model: agent.model, effort: agent.effort, credential_id: agent.credential_id,
-      credential_name: agent.credential_id ? names.get(agent.credential_id) ?? null : null,
-      max_concurrent: agent.max_concurrent, enabled: agent.enabled,
-      active: activeOf(agent).length, waiting: activeOf(agent).filter((run) => run.status === 'waiting').length,
-      rest: agent.rest_until && new Date(agent.rest_until).getTime() > now
-        ? { until: agent.rest_until, code: agent.rest_code ?? 'limit', reason: agent.rest_reason ?? '' } : null,
-    }));
+    return facts.agents.map((agent) => {
+      const projects = facts.projects.filter((project) => project.auto_agent_ids?.includes(agent.id)).map(({ id, name }) => ({ id, name }));
+      return {
+        id: agent.id, template_id: agent.template_id, name: agent.name, ...this.placeView(facts, agent), model: agent.model, effort: agent.effort, credential_id: agent.credential_id,
+        credential_name: agent.credential_id ? names.get(agent.credential_id) ?? null : null,
+        max_concurrent: agent.max_concurrent, enabled: agent.enabled && (agent.common || !!projects.length), common: agent.common, projects,
+        active: activeOf(agent).length, waiting: activeOf(agent).filter((run) => run.status === 'waiting').length,
+        rest: agent.rest_until && new Date(agent.rest_until).getTime() > now
+          ? { until: agent.rest_until, code: agent.rest_code ?? 'limit', reason: agent.rest_reason ?? '' } : null,
+      };
+    });
   }
 
   /** 에이전트와 템플릿이 일하는 곳. */
@@ -284,9 +327,11 @@ export class AutoRunsService {
     };
   }
 
-  private templateView(facts: AccountFacts, template: AgentTemplate): AutoTemplateView {
-    const { name, model, effort } = followedValues(template);
-    return { id: template.id, name, ...this.placeView(facts, template), model, effort, agent_id: facts.agents.find((agent) => agent.template_id === template.id)?.id ?? null };
+  private async templateViews(facts: AccountFacts): Promise<AutoTemplateView[]> {
+    return (await this.templatesOn([...facts.hosts.keys()])).map((template) => {
+      const { name, model, effort } = followedValues(template);
+      return { id: template.id, name, ...this.placeView(facts, template), model, effort, agent_id: facts.agents.find((agent) => agent.template_id === template.id)?.id ?? null };
+    });
   }
 
   private projectView(facts: AccountFacts, project: Project, now: number): AutoProjectView {
@@ -297,6 +342,8 @@ export class AutoRunsService {
     return {
       project_id: project.id, name: project.name, auto_improve: !!project.auto_improve, auto_qa: !!project.auto_qa,
       min_interval_hours: project.auto_min_interval_hours ?? facts.settings.min_interval_hours, own_interval_hours: project.auto_min_interval_hours ?? null,
+      agents: project.auto_agent_ids ? projectAgents(facts.agents, project).map(({ id, name, enabled }) => ({ id, name, enabled })) : null,
+      folder_hosts: [...facts.folders.get(project.id)?.keys() ?? []],
       last_commit: state?.last_commit_at
         ? { at: state.last_commit_at, sha: state.last_commit_sha, branch: state.last_commit_branch, host: state.last_commit_host, exact: state.last_commit_exact } : null,
       last_run: last ? runView(last) : null,
@@ -348,18 +395,22 @@ export class AutoRunsService {
 
   /**
    * 에이전트를 만들거나(`agentId` 없음) 고친다. `template` 을 주면 그 Agent 템플릿을 따르게 한다 — 이미 따르는 에이전트가 있으면 새로
-   * 만들지 않고 그것을 켠다. 도는 실행은 시작할 때의 값으로 끝까지 가므로 언제든 고칠 수 있다.
+   * 만들지 않고 그것을 공통 에이전트로 켠다. 도는 실행은 시작할 때의 값으로 끝까지 가므로 언제든 고칠 수 있다.
    */
   async saveAgent(accountId: string, input: AutoAgentInput, agentId?: string): Promise<AutoAgentView> {
+    return this.agentView(accountId, await this.writtenAgent(accountId, input, agentId));
+  }
+
+  private async writtenAgent(accountId: string, input: AutoAgentInput, agentId?: string, forProject = false): Promise<string> {
     for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
-      const id = await this.trySaveAgent(accountId, input, agentId);
-      if (id) return this.agentView(accountId, id);
+      const id = await this.trySaveAgent(accountId, input, agentId, forProject);
+      if (id) return id;
     }
     throw new AutoRunError(409, 'template_changed', 'This Agent template is being changed right now. Try again.');
   }
 
   /** 적는 사이에 템플릿이 바뀌었거나 다른 요청이 그 템플릿을 먼저 골랐으면 null — 처음부터 다시 본다. */
-  private async trySaveAgent(accountId: string, input: AutoAgentInput, agentId?: string): Promise<string | null> {
+  private async trySaveAgent(accountId: string, input: AutoAgentInput, agentId: string | undefined, forProject: boolean): Promise<string | null> {
     const template = text(input.template) ? await this.templateOf(accountId, text(input.template)) : null;
     const follower = template && await this.agents.findOneBy({ template_id: template.id, account_id: accountId });
     const existing = agentId ? await this.agentOf(accountId, agentId) : follower;
@@ -367,7 +418,7 @@ export class AutoRunsService {
       throw new AutoRunError(409, 'template_taken', `The agent ${follower.id} already follows the Agent template "${follower.name}". Change that one instead.`);
     }
 
-    const next = this.agents.create({ account_id: accountId, template_id: null, name: '', host_id: '', cli: '', model: '', effort: '', credential_id: null, max_concurrent: 1, enabled: true, ...existing });
+    const next = this.agents.create({ account_id: accountId, template_id: null, name: '', host_id: '', cli: '', model: '', effort: '', credential_id: null, max_concurrent: 1, enabled: true, common: true, ...existing });
     if (input.template !== undefined) next.template_id = template?.id ?? null;
     if (next.template_id) {
       if (template) Object.assign(next, followedValues(template));
@@ -382,15 +433,22 @@ export class AutoRunsService {
       if (max === null) throw invalid(`max_concurrent must be a whole number from 1 to ${AUTO_MAX_CONCURRENT_LIMIT}`);
       next.max_concurrent = max;
     }
-    if (input.enabled !== undefined) {
-      if (typeof input.enabled !== 'boolean') throw invalid('enabled must be true or false');
-      next.enabled = input.enabled;
-    } else if (template && !agentId) next.enabled = true;
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw invalid('enabled must be true or false');
+    if (input.common !== undefined && typeof input.common !== 'boolean') throw invalid('common must be true or false');
+    const designated = !!template && !agentId;
+    if (forProject) {
+      // 꺼져 있던 에이전트를 프로젝트에서 골랐다 — 켜되, 다른 프로젝트까지 맡기 시작하지 않게 공통 에이전트에서는 뺀다.
+      if (!existing?.enabled) Object.assign(next, { enabled: true, common: false });
+    } else {
+      next.enabled = input.enabled ?? (designated || input.common === true || next.enabled);
+      // 켰는데 고른 프로젝트도 없으면 맡을 일이 없다 — 켠다는 것은 공통 에이전트로 쓴다는 뜻이다.
+      next.common = input.common ?? (next.common || designated || (input.enabled === true && !await this.isChosen(accountId, existing?.id)));
+    }
 
     const moved = !existing || existing.host_id !== next.host_id || existing.cli !== next.cli;
     const host = isUuidShapedId(next.host_id) ? await this.dataSource.getRepository(RuntimeHost).findOneBy({ id: next.host_id, account_id: accountId, is_active: 1 }) : null;
     // 끄거나 다른 값만 고치는 것은 그 호스트와 CLI 를 지금 쓸 수 없어도 된다.
-    if (moved || (next.enabled && !existing.enabled)) this.requireUsable(host, next.cli);
+    if (moved || (next.enabled && (!existing.enabled || (next.common && !existing.common)))) this.requireUsable(host, next.cli);
 
     if (existing) Object.assign(next, movedValues(existing, next));
     if (input.credential !== undefined) {
@@ -420,8 +478,8 @@ export class AutoRunsService {
     const id = await this.writeAgent(next, existing, template);
     if (!id) return null;
     await flushSqljs(this.dataSource, true);
-    const { name, template_id, host_id, cli, max_concurrent, enabled } = next;
-    this.logService.info('AutoRun', `agent "${name}" ${existing ? 'changed' : 'added'}`, { agent_id: id, template_id, host_id, cli, max_concurrent, enabled });
+    const { name, template_id, host_id, cli, max_concurrent, enabled, common } = next;
+    this.logService.info('AutoRun', `agent "${name}" ${existing ? 'changed' : 'added'}`, { agent_id: id, template_id, host_id, cli, max_concurrent, enabled, common });
     this.scheduler.nudge(accountId);
     return id;
   }
@@ -458,16 +516,22 @@ export class AutoRunsService {
     return this.dataSource.getRepository(AgentTemplate).find({ where: { host_id: In(hostIds) }, order: { name: 'ASC', id: 'ASC' } });
   }
 
+  private hostsOf(accountId: string): Promise<RuntimeHost[]> {
+    return this.dataSource.getRepository(RuntimeHost).find({ where: { account_id: accountId, is_active: 1 } });
+  }
+
   private async templateOf(accountId: string, wanted: string): Promise<AgentTemplate> {
-    const hosts = await this.dataSource.getRepository(RuntimeHost).find({ where: { account_id: accountId, is_active: 1 }, select: ['id'] });
-    const templates = await this.templatesOn(hosts.map((host) => host.id));
-    const named = templates.filter((item) => item.name === wanted);
-    const found = templates.find((item) => item.id === wanted.toLowerCase()) ?? (named.length === 1 ? named[0] : null);
+    return this.oneOf(await this.templatesOn((await this.hostsOf(accountId)).map((host) => host.id)), wanted);
+  }
+
+  /** id 나 정확한 이름이 가리키는 것 하나. 이름이 겹치면 고르지 않고 id 를 알려 준다. */
+  private oneOf<T extends Named>(items: readonly T[], wanted: string): T {
+    const named = items.filter((item) => item.name === wanted);
+    const found = items.find((item) => item.id === wanted.toLowerCase()) ?? (named.length === 1 ? named[0] : null);
     if (found) return found;
-    const choices = (named.length ? named : templates).map((item) => `${item.name} (${item.id})`).join(', ');
     throw named.length
-      ? new AutoRunError(400, 'template_ambiguous', `Several Agent templates have that name. Use an ID: ${choices}.`)
-      : new AutoRunError(404, 'template_not_found', `No Agent template of this account has that ID or exact name.${choices ? ` Choose one of: ${choices}.` : ' Register one under Hosts, Agent templates.'}`);
+      ? new AutoRunError(400, 'template_ambiguous', `Several have the name "${wanted}". Use an ID: ${listed(named)}.`)
+      : new AutoRunError(404, 'template_not_found', `No Agent template of this account has the ID or exact name "${wanted}".${items.length ? ` Choose one of: ${listed(items)}.` : ' Register one under Hosts, Agent templates.'}`);
   }
 
   /** 이름은 계정 안에서 하나뿐이다. 적지 않으면 CLI 와 호스트로 짓는다. */
@@ -499,14 +563,18 @@ export class AutoRunsService {
     return view;
   }
 
-  async deleteAgent(accountId: string, agentId: string): Promise<void> {
+  /** 지운다. 돌려주는 것은 이 에이전트만 골라 둔 프로젝트다 — 다시 고를 때까지 아무것도 시작하지 않는다. */
+  async deleteAgent(accountId: string, agentId: string): Promise<Named[]> {
     const agent = await this.agentOf(accountId, agentId);
     if (await this.runs.existsBy({ agent_id: agent.id, project_lock: Not(IsNull()) })) {
       throw new AutoRunError(409, 'agent_busy', 'This agent is working. Stop its runs first, or turn it off and delete it later.');
     }
+    const [agents, projects] = await Promise.all([this.agents.find({ where: { account_id: accountId }, select: ['id'] }), this.choosingProjects(accountId)]);
     await this.agents.delete({ id: agent.id });
     await flushSqljs(this.dataSource, true);
-    this.logService.info('AutoRun', `agent "${agent.name}" deleted`, { agent_id: agent.id });
+    const left = projectsLeftBy(agent.id, agents, projects).map(({ id, name }) => ({ id, name }));
+    this.logService.info('AutoRun', `agent "${agent.name}" deleted`, { agent_id: agent.id, projects_left: left.map((project) => project.name) });
+    return left;
   }
 
   /** 쉬는 에이전트를 지금 다시 일하게 한다. */
@@ -514,6 +582,92 @@ export class AutoRunsService {
     await this.runner.wake(await this.agentOf(accountId, agentId));
     this.scheduler.nudge(accountId);
     return this.agentView(accountId, agentId);
+  }
+
+  // ─── 프로젝트가 따로 고른 에이전트 ────────────────────────────────────
+
+  /** 에이전트를 따로 고른 프로젝트. */
+  private choosingProjects(accountId: string): Promise<Project[]> {
+    return this.dataSource.getRepository(Project).find({ where: { account_id: accountId, auto_agent_ids: Not(IsNull()) }, select: ['id', 'name', 'auto_agent_ids'], order: { name: 'ASC' } });
+  }
+
+  private async isChosen(accountId: string, agentId: string | undefined): Promise<boolean> {
+    return !!agentId && (await this.choosingProjects(accountId)).some((project) => project.auto_agent_ids!.includes(agentId));
+  }
+
+  /** 이 프로젝트를 번갈아 맡을 에이전트를 정한다 — 에이전트나 Agent 템플릿의 id 또는 정확한 이름. null 이나 빈 목록이면 공통 에이전트로 되돌린다. */
+  async saveProjectAgents(accountId: string, projectId: string, wanted: unknown): Promise<AutoProjectView> {
+    const projects = this.dataSource.getRepository(Project);
+    const project = isUuidShapedId(projectId) ? await projects.findOneBy({ id: projectId, account_id: accountId }) : null;
+    if (!project) throw noProject();
+    const choices = await this.chooseAgents(accountId, project, wanted);
+    if (choices) {
+      await projects.update({ id: project.id }, { auto_agent_ids: await this.settleAgents(accountId, project, choices) });
+      await flushSqljs(this.dataSource, true);
+      this.lookSoon(accountId);
+    }
+    const now = Date.now();
+    const facts = await this.observer.facts(accountId, now, [project.id]);
+    return this.projectView(facts, facts.projects.find((item) => item.id === project.id) ?? project, now);
+  }
+
+  /**
+   * 고른 것을 확인한다. 읽기만 한다. 새로 고르는 것은 사람 없이 일할 수 있고 그 호스트에 이 프로젝트의 폴더가 있어야 한다. 이미 골라 둔 것은 지금 쓸 수
+   * 없어도 그대로 둘 수 있다. 달라지는 것이 없으면 null, 공통 에이전트로 되돌리면 [].
+   */
+  private async chooseAgents(accountId: string, project: Project | null, input: unknown, folders: ProjectOptionsInput['host_folders'] = []): Promise<Choice[] | null> {
+    if (input !== null && !(Array.isArray(input) && input.every((item) => text(item)))) throw invalid('agents must be a list of Agent template or auto-run agent IDs or exact names, or null for the common agents');
+    const had = project?.auto_agent_ids ?? null;
+    if (!input?.length) return had && [];
+    const [hosts, agents, places] = await Promise.all([
+      this.hostsOf(accountId),
+      this.agents.find({ where: { account_id: accountId } }),
+      project ? this.dataSource.getRepository(ProjectHostFolder).find({ where: { project_id: project.id } }) : [],
+    ]);
+    const templates = await this.templatesOn(hosts.map((host) => host.id));
+    // 따르는 에이전트는 템플릿과 이름이 같으므로, 이름으로는 템플릿과 직접 설정한 에이전트에서만 찾는다.
+    const named: Array<Named & { choice: Choice }> = [
+      ...templates.map((template): Named & { choice: Choice } => {
+        const agent = agents.find((item) => item.template_id === template.id);
+        return { id: template.id, name: template.name, choice: agent ? { agent } : { template } };
+      }),
+      ...agents.filter((agent) => !agent.template_id).map((agent) => ({ id: agent.id, name: agent.name, choice: { agent } })),
+    ];
+    const chosen = new Map<string, Choice>();
+    for (const item of input.map(text)) {
+      const agent = agents.find(({ id }) => id === item.toLowerCase());
+      const choice = agent ? { agent } : this.oneOf(named, item).choice;
+      chosen.set((choice.agent ?? choice.template).id, choice);
+    }
+    const kept = had ? [...chosen.keys()].filter((id) => had.includes(id)) : [];
+    if (had && kept.length === chosen.size && kept.length === agents.filter((agent) => had.includes(agent.id)).length) return null;
+
+    const folderHosts = new Set(places.map((place) => place.host_id));
+    for (const { host_id, path } of folders) {
+      if (path.trim()) folderHosts.add(host_id);
+      else folderHosts.delete(host_id);
+    }
+    for (const [id, { agent, template }] of chosen) {
+      if (kept.includes(id)) continue;
+      const { name, host_id, cli } = agent ?? template;
+      const host = hosts.find((item) => item.id === host_id) ?? null;
+      this.requireUsable(host, cli);
+      if (!folderHosts.has(host_id)) {
+        throw new AutoRunError(400, 'no_project_folder', `"${name}" works on ${host!.name}, where this project has no folder. Register its folder there first (save_project host_folders), or choose another agent.`);
+      }
+    }
+    return [...chosen.values()];
+  }
+
+  /** 새로 고른 것을 일할 수 있게 한다 — 템플릿이면 따르는 에이전트를 만들고, 꺼진 에이전트는 켠다. 돌려주는 것이 프로젝트에 적을 값이다. */
+  private async settleAgents(accountId: string, project: Project | null, choices: readonly Choice[]): Promise<string[] | null> {
+    const ids: string[] = [];
+    for (const { agent, template } of choices) {
+      if (agent && project?.auto_agent_ids?.includes(agent.id)) ids.push(agent.id);
+      else ids.push(await this.writtenAgent(accountId, template ? { template: template.id } : {}, agent?.id, true));
+    }
+    this.logService.info('AutoRun', `agents of project "${project?.name ?? '(new)'}" changed: ${ids.length ? ids.join(', ') : 'common'}`);
+    return ids.length ? ids : null;
   }
 
   // ─── 멈춤 · 지금 실행 ─────────────────────────────────────────────────
@@ -534,13 +688,18 @@ export class AutoRunsService {
   async runNow(accountId: string, projectId: string, kindInput?: unknown): Promise<AutoProjectView['manual']> {
     const kind = kindInput === undefined || kindInput === null || kindInput === '' ? undefined : AUTO_RUN_KINDS.find((item) => item === kindInput);
     if (kindInput && !kind) throw invalid(`kind must be one of: ${AUTO_RUN_KINDS.join(', ')}`);
-    if (!isUuidShapedId(projectId)) throw new AutoRunError(404, 'project_not_found', 'Project not found');
+    if (!isUuidShapedId(projectId)) throw noProject();
     const { checking, run, skip, error, at }: ManualResult = await this.scheduler.runNow(accountId, projectId, kind as AutoRunKind | undefined);
     return { checking, run_id: run?.id ?? null, skip, error, at: new Date(at) };
   }
 
   checkNow(accountId: string): void {
     this.scheduler.checkNow(accountId);
+  }
+
+  /** 다음 점검에서 간격을 기다리지 않고 본다 — 프로젝트를 맡을 에이전트가 바뀌었다. */
+  lookSoon(accountId: string): void {
+    this.scheduler.nudge(accountId);
   }
 
   // ─── MCP 를 부른 쪽 ───────────────────────────────────────────────────
@@ -570,13 +729,18 @@ export class AutoRunsService {
     }
   }
 
-  /** `save_project` 가 자동 실행 옵션을 바꾸려 한다 — 끄는 것은 언제든, 켜거나 간격을 바꾸는 것은 `more` 다. */
-  async guardProjectOptions(caller: McpAgentContext | undefined, accountId: string, next: Record<string, unknown>, current: Project | null): Promise<void> {
+  /**
+   * `save_project` 가 자동 실행 옵션을 바꾸려 한다 — 끄는 것은 언제든, 켜거나 간격 · 에이전트를 바꾸는 것은 `more` 다. 에이전트를 바꾸면 프로젝트와
+   * **함께** 적을 값을 돌려준다(아니면 undefined). 옵션을 먼저 켜고 따로 적으면 그 사이에 공통 에이전트가 맡을 수 있다.
+   */
+  async prepareProjectOptions(caller: McpAgentContext | undefined, accountId: string, next: ProjectOptionsInput, current: Project | null): Promise<string[] | null | undefined> {
     const turned = (['auto_improve', 'auto_qa'] as const).filter((key) => next[key] !== undefined && next[key] !== !!current?.[key]);
     const interval = next.auto_min_interval_hours !== undefined && next.auto_min_interval_hours !== (current?.auto_min_interval_hours ?? null);
-    if (!turned.length && !interval) return;
-    const more = interval || turned.some((key) => next[key] === true);
+    const choices = next.auto_agents === undefined ? null : await this.chooseAgents(accountId, current, next.auto_agents, next.host_folders);
+    if (!turned.length && !interval && !choices) return undefined;
+    const more = interval || !!choices || turned.some((key) => next[key] === true);
     await this.guardChange(caller, more ? (await sessionAccountOwner(this.dataSource, accountId)).id : '', more);
+    return choices ? this.settleAgents(accountId, current, choices) : undefined;
   }
 
   /** 자동 실행의 세션이 결과를 남긴다. 턴이 끝날 때까지는 다시 불러 고칠 수 있다. */

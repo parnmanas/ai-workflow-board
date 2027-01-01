@@ -8,7 +8,7 @@ import { Credential } from '../../entities/Credential';
 import { Project } from '../../entities/Project';
 import { ProjectHostFolder } from '../../entities/ProjectHostFolder';
 import { RuntimeHost } from '../../entities/RuntimeHost';
-import { autoRunKind } from '../../common/auto-run-options';
+import { autoRunKind, projectAgents } from '../../common/auto-run-options';
 import { LogService } from '../../services/log.service';
 import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
 import { inFolder } from '../agent-sessions/folder-path';
@@ -23,6 +23,7 @@ import {
   examined,
   failuresInRow,
   latestCommit,
+  nobodyOn,
   remoteKey,
   repositoryOf,
   runsOnHost,
@@ -60,7 +61,7 @@ export interface AccountFacts {
   projects: Project[];
   /** 활성 Host id → 이름. */
   hosts: Map<string, string>;
-  /** 프로젝트 id → host id → 폴더. */
+  /** 모든 프로젝트 id → host id → 폴더. */
   folders: Map<string, Map<string, string>>;
   states: Map<string, AutoProjectState>;
   /** 지금 도는 실행. */
@@ -151,13 +152,14 @@ export class AutoRunObserverService {
     const ids = watched.map((project) => project.id);
     const facts: AccountFacts = {
       account_id: accountId, settings, agents, projects, hosts,
-      folders: new Map(ids.map((id) => [id, new Map<string, string>()])), states: new Map(), active, history: new Map(), attempts: new Map(), starts: new Map(),
+      folders: new Map(projects.map((project) => [project.id, new Map<string, string>()])), states: new Map(), active, history: new Map(), attempts: new Map(), starts: new Map(),
       own_sessions: new Map(), activity: new Map(),
     };
+    const folders = projects.length ? await this.dataSource.getRepository(ProjectHostFolder).find({ where: { project_id: In([...facts.folders.keys()]) } }) : [];
+    for (const row of folders) if (hosts.has(row.host_id)) facts.folders.get(row.project_id)!.set(row.host_id, row.path);
     if (!ids.length) return facts;
 
-    const [folders, states, histories, attempts, starts, own] = await Promise.all([
-      this.dataSource.getRepository(ProjectHostFolder).find({ where: { project_id: In(ids) } }),
+    const [states, histories, attempts, starts, own] = await Promise.all([
       this.states.find({ where: { project_id: In(ids) } }),
       Promise.all(ids.map((id) => this.dataSource.getRepository(AutoRun).find({
         where: { project_id: id, project_lock: IsNull(), started_at: Not(IsNull()) }, order: { created_at: 'DESC' }, take: HISTORY_RUNS,
@@ -173,7 +175,6 @@ export class AutoRunObserverService {
         select: ['id', 'manager_id', 'cli', 'session_id', 'finished_at'],
       }),
     ]);
-    for (const row of folders) if (hosts.has(row.host_id)) facts.folders.get(row.project_id)!.set(row.host_id, row.path);
     for (const row of states) {
       facts.states.set(row.project_id, row);
       for (const [key, at] of Object.entries(row.released_sessions ?? {})) facts.own_sessions.set(key, at);
@@ -336,14 +337,16 @@ export class AutoRunObserverService {
     const state = facts.states.get(project.id);
     const history = facts.history.get(project.id) ?? [];
     const running = facts.active.find((run) => run.project_id === project.id);
-    const enabled = facts.agents.filter((agent) => agent.enabled);
+    const agents = projectAgents(facts.agents, project);
+    const enabled = agents.filter((agent) => agent.enabled);
     return decide({
       now,
       paused: facts.settings.paused,
       minFreeGb: facts.settings.min_free_gb,
       maxPerHost: facts.settings.max_per_host,
       project: ruleProject(project, facts.settings),
-      hasAgents: enabled.length > 0,
+      nobody: nobodyOn(agents, !!project.auto_agent_ids),
+      agent_hosts: enabled.map((agent) => facts.hosts.get(agent.host_id) ?? ''),
       agents: enabled.filter((agent) => folders.has(agent.host_id)).map((agent): RuleAgent => {
         const own = facts.active.filter((run) => run.agent_id === agent.id);
         return {

@@ -74,6 +74,13 @@ export class Project {
   @Column({ type: 'int', nullable: true, default: null })
   auto_min_interval_hours: number | null;
 
+  // AutoAgent ids that take turns on this project, and only they. null = the
+  // common agents (AutoAgent.common). Ids of deleted agents stay in the list and
+  // are ignored: a project that lost its agents says so instead of falling back
+  // to the common ones. Written only through AutoRunsService, which checks them.
+  @Column({ type: 'simple-json', nullable: true, default: null })
+  auto_agent_ids: string[] | null;
+
   @CreateDateColumn()
   created_at: Date;
 

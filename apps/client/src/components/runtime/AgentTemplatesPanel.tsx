@@ -7,6 +7,7 @@ import { cliDescriptor, useCliCatalog } from '../../cli/catalog';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import type { AgentTemplate } from '../../types';
 import { Button, Input, Modal } from '../common';
+import { leftAlone } from '../../auto-runs/autoRuns.logic';
 import { useRuntimeHosts } from '../../runtime/useRuntimeHosts';
 import { tokens } from '../../tokens';
 import RuntimeSelectionFields, { applyAgentTemplate, emptyRuntimeSelection, type RuntimeSelectionValue } from './RuntimeSelectionFields';
@@ -50,7 +51,7 @@ export default function AgentTemplatesPanel({ openId, onOpened }: {
   const remove = async (template: AgentTemplate) => {
     if (template.auto_runs && !await confirm({
       title: translate('Delete this template?'), confirmLabel: translate('Delete'),
-      message: translate('Auto runs use {0}. Deleting it also removes that agent from auto runs; work in progress is finished.', { 0: template.name }),
+      message: [translate('Auto runs use {0}. Deleting it also removes that agent from auto runs; work in progress is finished.', { 0: template.name }), leftAlone(template.auto_run_projects ?? [])].filter(Boolean).join('\n\n'),
     })) return;
     setBusy(true); setError('');
     try { await api.deleteAgentTemplate(template.id); await reload(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
