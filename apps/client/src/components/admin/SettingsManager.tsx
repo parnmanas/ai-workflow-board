@@ -26,7 +26,6 @@ export default function SettingsManager() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
-  const [dirty, setDirty] = useState(false);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -36,7 +35,6 @@ export default function SettingsManager() {
       const vals: Record<string, string> = {};
       list.forEach((s) => { vals[s.key] = s.value; });
       setFormValues(vals);
-      setDirty(false);
     } catch (err: any) {
       showToast(err?.message || translate('Failed to load settings'), 'error');
     } finally {
@@ -50,13 +48,18 @@ export default function SettingsManager() {
 
   const handleChange = (key: string, value: string) => {
     setFormValues((prev) => ({ ...prev, [key]: value }));
-    setDirty(true);
   };
+
+  // Only what was changed here is saved. The list also holds defaults nobody ever stored: saving those would pin them, and a
+  // later default of AWB would no longer arrive.
+  const stored = new Map(settings.map((s) => [s.key, s.value]));
+  const changes = Object.fromEntries(Object.entries(formValues).filter(([key, value]) => value !== (stored.get(key) ?? '')));
+  const dirty = Object.keys(changes).length > 0;
 
   const handleSave = async () => {
     setSaving(true);
     try {
-      await api.updateSettings(formValues);
+      await api.updateSettings(changes);
       showToast(translate('Settings saved.'), 'success');
       await loadSettings();
     } catch (err: any) {

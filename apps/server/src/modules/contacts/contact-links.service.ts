@@ -92,22 +92,23 @@ export class ContactLinksService {
   }
 
   /**
-   * How many people each connection and source has. Counted here and not by a join: ids are uuid in one table and text in the
-   * other, and right after a large import PostgreSQL would compare everybody with everybody.
+   * Who each connection and source has, and with how many entries: one person can have several business cards. Counted here and
+   * not by a join: ids are uuid in one table and text in the other, and right after a large import PostgreSQL would compare
+   * everybody with everybody.
    */
-  async people(accountId: string): Promise<{ connection: string; source: string; count: number }[]> {
+  async people(accountId: string): Promise<{ connection: string; source: string; entries: Map<string, number> }[]> {
     const active = new Set((await this.ds.getRepository(Contact).createQueryBuilder('c').select('c.id', 'id').where("c.account_id = :accountId AND c.state = 'active'", { accountId }).getRawMany()).map(row => row.id));
     const records = await this.ds.getRepository(ContactRecord).createQueryBuilder('r').select('r.contact_id', 'person').addSelect('r.connection_id', 'connection').addSelect('r.source', 'source')
       .where('r.account_id = :accountId AND r.dropped = :no AND r.missing_at IS NULL', { accountId, no: false }).getRawMany();
-    const people = new Map<string, { connection: string; source: string; ids: Set<string> }>();
+    const people = new Map<string, { connection: string; source: string; entries: Map<string, number> }>();
     for (const { person, connection, source } of records) {
       if (!active.has(person)) continue;
       const key = `${connection} ${source}`;
-      const known = people.get(key) ?? { connection, source, ids: new Set<string>() };
+      const known = people.get(key) ?? { connection, source, entries: new Map<string, number>() };
       people.set(key, known);
-      known.ids.add(person);
+      known.entries.set(person, (known.entries.get(person) ?? 0) + 1);
     }
-    return [...people.values()].map(({ connection, source, ids }) => ({ connection, source, count: ids.size }));
+    return [...people.values()];
   }
 }
 

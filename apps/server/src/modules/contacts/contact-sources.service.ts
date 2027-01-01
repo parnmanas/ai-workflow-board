@@ -38,18 +38,22 @@ export class ContactSourcesService implements OnModuleInit, OnModuleDestroy {
     const [settings, rows, people, latest, client] = [
       await this.books.settings(accountId), await this.links.rows().find({ where: { account_id: accountId }, order: { created_at: 'ASC' } }), await this.links.people(accountId), await this.imports.latest(accountId), await this.google.client(),
     ];
-    const count = (fits: (row: { connection: string; source: string }) => boolean) => people.filter(fits).reduce((sum, row) => sum + row.count, 0);
+    const count = (fits: (row: { connection: string; source: string }) => boolean) => people.filter(fits).reduce((sum, row) => sum + row.entries.size, 0);
     const view = (row: ContactConnection) => ({
       id: row.id, provider: row.provider, label: row.label, status: row.status, last_error: row.last_error, synced_at: row.synced_at, last_result: row.last_result, busy: row.lease_until > new Date().toISOString(),
       // The app finds the connection of its own phone by the id it made up.
       device_id: row.provider === 'phone' ? row.external_account : '', people: count(item => item.connection === row.id),
     });
     const google = rows.filter(row => row.provider === 'google');
+    // A card that came through Google and in a file is one card.
+    const cards = new Map<string, number>();
+    for (const row of people) if (row.source === 'remember') for (const [person, entries] of row.entries) cards.set(person, Math.max(cards.get(person) ?? 0, entries));
     const file = (source: 'phone' | 'remember' | 'file') => ({ people: count(item => item.connection === `file:${source}`), latest: latest.find(item => item.source === source) ?? null });
     return {
       google_ready: !!client, google: google.map(view), phones: rows.filter(row => row.provider === 'phone').map(view),
       files: { phone: file('phone'), remember: file('remember'), file: file('file') },
-      /** Cards of Remember that came by its group in Google. */
+      remember_cards: [...cards.values()].reduce((sum, entries) => sum + entries, 0),
+      /** People who came by Remember's group in Google. */
       remember_by_google: count(item => item.source === 'remember' && google.some(row => row.id === item.connection)),
       agent_access: settings.agent_access,
     };

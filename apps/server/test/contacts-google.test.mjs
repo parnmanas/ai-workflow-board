@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { JPEG, openContacts } from './helpers/contacts.mjs';
+import { csv, JPEG, openContacts } from './helpers/contacts.mjs';
 
 const { ContactGoogleService } = await import('../dist/modules/contacts/google/contact-google.service.js');
 const { LogService } = await import('../dist/services/log.service.js');
@@ -163,6 +163,11 @@ describe('Contacts from Google', { timeout: 180_000 }, () => {
     card('4', '새회사', '2026-12-01T00:00:00Z');
     await good(sync());
     assert.equal((await jobs())[0], '새회사');
+
+    // Four cards of one person. Remember's own file has one of them again, and somebody new.
+    await good(me('POST', '/import?source=remember', csv(['이름', '휴대폰', '회사'], ['정민', '010-0000-4444', '새회사'], ['박지훈', '010-0000-5678', '가람상사'])));
+    const { remember_by_google, remember_cards, files } = await sources();
+    assert.deepEqual([remember_by_google, files.remember.people, remember_cards], [1, 2, 5]);
   });
 
   test('a browser without our cookie is asked whose account it is for; only that page can answer, and a link works once', async () => {

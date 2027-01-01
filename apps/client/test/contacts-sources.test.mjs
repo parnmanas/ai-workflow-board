@@ -5,7 +5,7 @@ import { all, contactsPage, pathIs, press, run, shows, until } from './helpers/c
 
 const NONE = { added: 0, joined: 0, changed: 0, same: 0, trashed: 0, removed: 0, kept: 0 };
 const no = { people: 0, latest: null };
-const sources = fields => ({ google_ready: true, google: [], phones: [], files: { phone: no, remember: no, file: no }, remember_by_google: 0, agent_access: 'all', ...fields });
+const sources = fields => ({ google_ready: true, google: [], phones: [], files: { phone: no, remember: no, file: no }, remember_cards: 0, remember_by_google: 0, agent_access: 'all', ...fields });
 const connection = fields => ({
   id: 'g1', provider: 'google', label: 'me@example.com', status: 'connected', last_error: '', synced_at: new Date(Date.now() - 600_000).toISOString(), last_result: null, busy: false, device_id: '', people: 312, ...fields,
 });
@@ -56,6 +56,12 @@ test('disconnecting asks what becomes of the people', async t => {
   assert.deepEqual(asked('disconnect'), [['g1', false]]);
   await until('what is left', () => shows('.contact-origin', '312 people · Not connected'));
   assert.ok(shows('.contact-origin button', 'Connect'));
+});
+
+test('cards of Remember that come through Google are counted as cards', async t => {
+  await openWindow(t, sources({ google: [connection()], remember_cards: 97, remember_by_google: 96 }));
+  assert.ok(origin('Remember').textContent.includes('Comes through Google'));
+  assert.ok(origin('Remember').textContent.includes('97 cards · For older cards, upload the file Remember exports'));
 });
 
 test('their people go only when that is chosen', async t => {

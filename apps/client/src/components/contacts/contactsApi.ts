@@ -65,7 +65,9 @@ export interface ContactConnection {
 }
 export interface FileImport { id: string; source: FileSource; state: string; counts: ImportCounts; created_at: string; can_undo: boolean }
 export interface ContactSources {
-  google_ready: boolean; google: ContactConnection[]; phones: ContactConnection[]; files: Record<FileSource, { people: number; latest: FileImport | null }>; remember_by_google: number; agent_access: AgentAccess;
+  google_ready: boolean; google: ContactConnection[]; phones: ContactConnection[]; files: Record<FileSource, { people: number; latest: FileImport | null }>;
+  /** All business cards of Remember, and how many people came by its group in Google. */
+  remember_cards: number; remember_by_google: number; agent_access: AgentAccess;
 }
 
 export const COLUMN_FIELDS = ['name', 'family', 'given', 'nickname', 'company', 'department', 'title', 'mobile', 'work_phone', 'home_phone', 'main_phone', 'fax', 'phone', 'email', 'address', 'birthday', 'url', 'note', 'group', 'extra', 'skip'] as const;

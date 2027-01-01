@@ -116,7 +116,7 @@ export function ContactSources({ result, onClose, onChanged }: {
   const google = sources?.google.filter(item => item.status !== 'disconnected' || item.people) ?? [];
   const live = google.filter(item => item.status !== 'disconnected');
   const phones = sources?.phones.filter(item => item.status !== 'disconnected' || item.people) ?? [];
-  const cards = sources ? sources.remember_by_google + sources.files.remember.people : 0;
+  const cards = sources?.remember_cards ?? 0;
   return <ContactSheet title={t('Import and connect')} wide onClose={onClose}>
     {problem && <p className="contact-problem" role="alert">{problem}</p>}
     {result === 'done' && !problem && <p className="contact-callout" role="status">{t('Google is connected. Your people are coming in now.')}</p>}
