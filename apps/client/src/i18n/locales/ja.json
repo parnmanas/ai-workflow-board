@@ -8961,6 +8961,8 @@
   "The start of this session has not arrived, so its build and system are unknown.": "このセッションの開始記録が届いていないため、ビルドとシステムは不明です。",
   "Sections passed through": "通過した区間",
   "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.": "AWB が渡すログイン（git サーバー、npm など）を取得できなかったため（{0}）、ログインなしで実行しています。再起動すると取得し直します。",
+  "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.": "AWB が渡すログイン（git サーバー、npm など）を取得できなかったため（{0}）、ログインなしで実行しています。開き直すと取得し直します。",
+  "Open again": "開き直す",
   "This session reported no sections.": "このセッションには区間の記録がありません。",
   "Section (game)": "区間",
   "Entered at": "進入時点",

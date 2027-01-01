@@ -752,6 +752,7 @@ self-update·SIGTERM 으로 재시작하면(systemd 는 cgroup 전체에 신호�
 
 - 그래도 못 받으면 **세션은 그대로 연다.** 로그인이 필요 없는 일도 많고, 사람이 보고 정할 수 있다. 전사에 `system{code:'logins_missing'}` 이
   남고, 상태의 `logins_missing`(까닭)으로 화면 위쪽에 안내와 **다시 시작** 버튼이 뜬다. 로그인은 프로세스의 env 라 다시 띄워야 들어간다.
+  아직 대화가 없는 세션은 기록이 없어 CLI 가 다시 열지 못하므로 버튼이 **다시 열기**다: 같은 폴더와 설정으로 새 세션을 열고 빈 세션은 닫는다.
   MCP 의 `open_session` 과 `get_session_info` 도 같은 값을 준다.
 - **자동 실행은 시작 실패로 친다.** op `open`·`prompt` 에 `require_logins` 를 실으면 매니저가 프로세스를 띄우지 않고
   `logins_unavailable` 로 답한다. 안내를 볼 사람이 없고, 일을 다 해 놓고 push 에서 막히며, 까닭은 대개 곧 풀린다.

@@ -94,7 +94,7 @@ for (const timing of ['ready history', 'choose after turn end', 'choose before t
 }
 
 // 로그인은 프로세스의 env 라, 로그인 없이 뜬 세션은 다시 시작해야 받는다 — 까닭과 그 버튼을 함께 보인다.
-test('a session that started without its logins says why and offers the restart that fetches them again', async (t) => {
+for (const talked of [true, false]) test(`a session that started without its logins says why and offers the way to get them (${talked ? 'after a conversation' : 'nothing said yet'})`, async (t) => {
   const dom = setupDom();
   const previousStorage = globalThis.localStorage;
   globalThis.localStorage = window.localStorage;
@@ -111,7 +111,13 @@ test('a session that started without its logins says why and offers the restart 
   t.mock.method(api, 'getVoiceConfig', async () => null);
   t.mock.method(api, 'listSessionProposals', async () => ({ proposals: [] }));
   t.mock.method(api, 'getHostSessionUsageLimits', async () => ({ events: [] }));
-  t.mock.method(api, 'getHostSession', async () => ({ session: live, live, events: [] }));
+  const said = { id: 'said', seq: 1, turn_id: 't', type: 'user_prompt', payload: { text: 'Hello' }, created_at: live.updated_at };
+  const opened = { id: 'opened', seq: 0, type: 'system', payload: { text: 'Session opened.' }, created_at: live.updated_at };
+  t.mock.method(api, 'getHostSession', async () => ({ session: live, live, events: talked ? [opened, said] : [opened] }));
+  const calls = [];
+  t.mock.method(api, 'restartHostSession', async () => { calls.push('restart'); return { ...live, status: 'starting' }; });
+  t.mock.method(api, 'newHostConversation', async (...args) => { calls.push(['new', ...args]); return { ...live, session_id: 'opened-again' }; });
+  t.mock.method(api, 'closeHostSession', async (...args) => { calls.push(['close', ...args]); return live; });
   const view = mount(h(MemoryRouter, null, h(AuthProvider, null, h(BoardStreamProvider, null,
     h(SessionView, { accountId: 'account', managerId: 'host', cli: 'claude', sessionId: live.session_id, host: null, onNew() {} })))));
   t.after(() => { view.unmount(); uninstall(); dom.cleanup(); globalThis.localStorage = previousStorage; });
@@ -124,12 +130,21 @@ test('a session that started without its logins says why and offers the restart 
   await settle();
   assert.match(banner().textContent, /HTTP 503, 3 tries/);
   const restart = banner().querySelector('button');
-  assert.equal(restart.textContent, ui('Restart'));
+  // 대화가 없던 세션은 기록이 없어 CLI 가 다시 열지 못한다 — 재시작이 아니라 같은 폴더에 새로 연다.
+  assert.equal(restart.textContent, ui(talked ? 'Restart' : 'Open again'));
   assert.equal(restart.disabled, false);
   await update({ status: 'busy' });
   assert.equal(banner().querySelector('button').disabled, true, 'a restart would cut the turn that runs');
   await update({ status: 'idle' });
   assert.equal(Boolean(banner()), false, 'no process, nothing to warn about: the next one asks for the logins again');
+  await update({ status: 'ready' });
+  // The fake stream needs Node's Event, the page's own window event needs jsdom's.
+  const streamEvent = globalThis.Event;
+  globalThis.Event = window.Event;
+  click(banner().querySelector('button'));
+  await settle();
+  globalThis.Event = streamEvent;
+  assert.deepEqual(calls, talked ? ['restart'] : [['new', 'host', 'claude', 'logins-session', 'Logins'], ['close', 'host', 'claude', 'logins-session']]);
   await update({ status: 'ready', logins_missing: null });
   assert.equal(Boolean(banner()), false);
 });

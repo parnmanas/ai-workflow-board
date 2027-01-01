@@ -8961,6 +8961,8 @@
   "The start of this session has not arrived, so its build and system are unknown.": "尚未收到该会话的开始记录，因此构建和系统未知。",
   "Sections passed through": "经过的区段",
   "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.": "AWB 未能获取它提供的登录信息（git 服务器、npm 等）（{0}），此会话正在没有这些登录的情况下运行。重新启动即可再次获取。",
+  "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.": "AWB 未能获取它提供的登录信息（git 服务器、npm 等）（{0}），此会话正在没有这些登录的情况下运行。重新打开即可再次获取。",
+  "Open again": "重新打开",
   "This session reported no sections.": "该会话没有区段记录。",
   "Section (game)": "区段",
   "Entered at": "进入时间",

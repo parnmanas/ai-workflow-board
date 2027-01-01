@@ -975,6 +975,24 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
     }
   }, [managerId, cli, sessionId, showToast, confirm, setLive]);
 
+  // 대화가 없던 세션은 기록이 없어 CLI 가 다시 열지 못한다(claude: "Resource not found"). 같은 폴더와 설정으로 새로 연다.
+  // 기록을 아직 읽지 못했으면 있는 것으로 본다.
+  const hasConversation = loading || !!error || !!nextHistoryBefore || blocks.some((block) => block.kind === 'prompt');
+  const reopenEmpty = useCallback(async () => {
+    if (restartPendingRef.current) return;
+    restartPendingRef.current = true;
+    setRestarting(true);
+    try {
+      await runSessionCommand('new_conversation', title);
+      await api.closeHostSession(managerId, cli, sessionId).catch(() => undefined);
+    } catch (err: any) {
+      showToast(err?.message || translate('Failed to restart'), 'error');
+    } finally {
+      restartPendingRef.current = false;
+      setRestarting(false);
+    }
+  }, [runSessionCommand, title, managerId, cli, sessionId, showToast]);
+
   const missingCredential = (status === 'error' && live?.last_error_code === 'credential_not_found')
     || connectErrorCode === 'credential_not_found';
   const repairCredential = useCallback(async () => {
@@ -1253,8 +1271,11 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       {/* 로그인은 프로세스의 env 라, 없이 뜬 세션은 다시 시작할 때까지 그대로다. */}
       {canAnswerRequests && live?.logins_missing && (
         <div role="status" data-logins-missing style={{ padding: '8px 16px', fontSize: 12, color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warningBg, 0x66)}`, borderBottom: `1px solid ${tokens.colors.border}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <span style={{ flex: 1, minWidth: 0 }}>{translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.', { 0: live.logins_missing })}</span>
-          <Button variant="secondary" size="sm" disabled={controlsDisabled || busy} onClick={() => void restart()}>{translate('Restart')}</Button>
+          <span style={{ flex: 1, minWidth: 0 }}>{hasConversation
+            ? translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.', { 0: live.logins_missing })
+            : translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.', { 0: live.logins_missing })}</span>
+          <Button variant="secondary" size="sm" disabled={controlsDisabled || busy} onClick={() => void (hasConversation ? restart() : reopenEmpty())}>
+            {hasConversation ? translate('Restart') : translate('Open again')}</Button>
         </div>
       )}
 

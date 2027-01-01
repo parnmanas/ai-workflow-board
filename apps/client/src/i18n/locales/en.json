@@ -8961,6 +8961,8 @@
   "The start of this session has not arrived, so its build and system are unknown.": "The start of this session has not arrived, so its build and system are unknown.",
   "Sections passed through": "Sections passed through",
   "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.": "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.",
+  "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.": "This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.",
+  "Open again": "Open again",
   "This session reported no sections.": "This session reported no sections.",
   "Section (game)": "Section",
   "Entered at": "Entered at",
