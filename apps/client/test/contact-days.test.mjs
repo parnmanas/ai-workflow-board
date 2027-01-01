@@ -40,6 +40,11 @@ test('a line of the history says what it was before what it was about', async ()
   assert.deepEqual(call('ended', 'confirmed', 'Table for four at seven.'), ['Call by the AI', 'Confirmed · Table for four at seven.']);
   assert.deepEqual(call('no_answer', 'unconfirmed'), ['Call by the AI', 'No answer'], 'a call nobody took has no result');
   await inKorean(() => assert.deepEqual(words({ from: 'mail', kind: 'mail', way: 'in', text: '견적' }), ['받은 메일', '견적']));
+  // Everything of a day on the phone is one line.
+  const phone = (kind, count, seconds = 0, missed = 0) => words({ from: 'phone', kind, phone: { count, seconds, missed } });
+  assert.deepEqual([phone('call', 1, 42), phone('call', 3, 754, 1), phone('call', 1, 0, 1), phone('call', 2, 0, 2), phone('text', 1), phone('text', 4)],
+    [['Phone call', '42 sec'], ['2 phone calls', '13 min · 1 not answered'], ['Call without an answer', ''], ['2 calls without an answer', ''], ['Text message', ''], ['4 text messages', '']]);
+  await inKorean(() => assert.deepEqual([phone('call', 3, 754, 1), phone('text', 4)], [['전화 2번', '13분 · 연결 안 됨 1번'], ['문자 4건', '']]));
 });
 
 test('a day to come and a day that waits say when, why and how often', async () => {

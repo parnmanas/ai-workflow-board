@@ -1,16 +1,22 @@
 import { pictureType, MAX_PHOTO_BYTES } from '../contact-photos.service';
-import { PERSON_FIELDS, type GoogleGroup, type GooglePerson } from './google-people';
+import { AWB_KEY, PERSON_FIELDS, type GoogleGroup, type GooglePerson } from './google-people';
+import type { RawFields } from './google-write';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const PEOPLE_URL = 'https://people.googleapis.com/v1';
 export const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly';
+/** Reading and writing. Asked for only when the owner turns on that AWB writes at Google. */
+export const WRITE_SCOPE = 'https://www.googleapis.com/auth/contacts';
 /** `openid email` tells which Google account it is, for the owner to recognise it. */
-export const GOOGLE_SCOPES = `openid email ${CONTACTS_SCOPE}`;
+export const googleScopes = (write: boolean) => `openid email ${write ? WRITE_SCOPE : CONTACTS_SCOPE}`;
 
-/** What went wrong, in words of ours: Google's own text could name people or hold a token. */
-export type GoogleErrorCode = 'reconnect' | 'scope' | 'client' | 'api_disabled' | 'rate_limited' | 'unavailable' | 'sync_expired' | 'failed';
+/**
+ * What went wrong, in words of ours: Google's own text could name people or hold a token. Of one person: `gone` they are not there
+ * any more, `stale` somebody changed them since they were read, `refused` Google does not take these values.
+ */
+export type GoogleErrorCode = 'reconnect' | 'scope' | 'client' | 'api_disabled' | 'rate_limited' | 'unavailable' | 'sync_expired' | 'gone' | 'stale' | 'refused' | 'failed';
 export class GoogleError extends Error {
   constructor(readonly code: GoogleErrorCode, readonly retryAfterSeconds = 0) { super(`google_${code}`); }
 }
@@ -30,7 +36,7 @@ async function bytesOf(response: Response, limit: number): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-/** Google's OAuth and People API, as far as reading contacts needs them. */
+/** Google's OAuth and People API, as far as contacts need them. It has no way to delete anybody. */
 export class GoogleClient {
   constructor(private readonly key: GoogleClientKey, private readonly fetchImpl: typeof fetch) {}
 
@@ -72,6 +78,37 @@ export class GoogleClient {
     }
   }
 
+  /** One person as they are now. */
+  person(token: string, id: string): Promise<GooglePerson> { return this.one(`${id}?${new URLSearchParams({ personFields: PERSON_FIELDS })}`, token); }
+
+  /** Several people as they are now, each under the id that was asked for: Google can call them something else by now. Who is not there any more is not in it. */
+  async several(token: string, ids: string[]): Promise<Map<string, GooglePerson>> {
+    const people = new Map<string, GooglePerson>();
+    for (let at = 0; at < ids.length; at += 100) {
+      const query = new URLSearchParams([['personFields', PERSON_FIELDS], ...ids.slice(at, at + 100).map(id => ['resourceNames', id])]);
+      for (const { person, requestedResourceName: id } of (await this.get(`${PEOPLE_URL}/people:batchGet?${query}`, token)).responses ?? []) if (typeof person?.resourceName === 'string') people.set(id || person.resourceName, person);
+    }
+    return people;
+  }
+
+  /** Replaces these fields of a person. Google refuses it when they were changed since `person` was read. Writes of one owner go one after the other. */
+  update(token: string, { resourceName, etag, metadata }: GooglePerson, fields: RawFields): Promise<GooglePerson> {
+    return this.one(`${resourceName}:updateContact?${new URLSearchParams({ updatePersonFields: Object.keys(fields).join(','), personFields: PERSON_FIELDS })}`, token, 'PATCH', { resourceName, etag, metadata: { sources: metadata?.sources ?? [] }, ...fields });
+  }
+
+  /** Adds somebody. `contactId` is who they are here: if the answer is lost, the next import knows them by it. */
+  create(token: string, fields: RawFields, contactId: string): Promise<GooglePerson> {
+    return this.one(`people:createContact?${new URLSearchParams({ personFields: PERSON_FIELDS })}`, token, 'POST', {
+      ...fields, clientData: [{ key: AWB_KEY, value: contactId }], memberships: [{ contactGroupMembership: { contactGroupResourceName: 'contactGroups/myContacts' } }],
+    });
+  }
+
+  private async one(path: string, token: string, method = 'GET', body?: object): Promise<GooglePerson> {
+    const person = await this.request(`${PEOPLE_URL}/${path}`, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }, true);
+    if (typeof person?.resourceName !== 'string') throw new GoogleError('failed');
+    return person;
+  }
+
   /** A picture. It is public behind its address, so our token stays here; null when there is none to be had now. */
   async photo(address: string): Promise<Buffer | null> {
     try {
@@ -89,7 +126,7 @@ export class GoogleClient {
 
   private get(url: string, token: string): Promise<any> { return this.request(url, { headers: { Authorization: `Bearer ${token}` } }); }
 
-  private async request(url: string, init: RequestInit): Promise<any> {
+  private async request(url: string, init: RequestInit, onePerson = false): Promise<any> {
     let response: Response; let body: any;
     try {
       response = await this.fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(60_000) });
@@ -97,8 +134,16 @@ export class GoogleClient {
       try { body = JSON.parse(bytes.toString('utf8') || '{}'); } catch { body = null; }
     } catch (error) { throw error instanceof GoogleError ? error : new GoogleError('unavailable'); }
     if (response.ok && body) return body;
-    throw new GoogleError(codeOf(response.status, body), Math.min(86_400, Number(response.headers.get('retry-after')) || 0));
+    throw new GoogleError((onePerson && personCode(response.status, body)) || codeOf(response.status, body), Math.min(86_400, Number(response.headers.get('retry-after')) || 0));
   }
+}
+
+const reasonsIn = (error: any): string => [error?.status, ...(Array.isArray(error?.details) ? error.details.map((detail: any) => detail?.reason) : []), ...(Array.isArray(error?.errors) ? error.errors.map((detail: any) => detail?.reason) : [])].join(' ');
+
+function personCode(status: number, body: any): GoogleErrorCode | null {
+  if (status === 404) return 'gone';
+  if (status !== 400) return null;
+  return /FAILED_?PRECONDITION/i.test(reasonsIn(body?.error)) ? 'stale' : 'refused';
 }
 
 function codeOf(status: number, body: any): GoogleErrorCode {
@@ -106,7 +151,7 @@ function codeOf(status: number, body: any): GoogleErrorCode {
   const error = body?.error;
   if (error === 'invalid_grant') return 'reconnect';
   if (typeof error === 'string' && status < 500) return /client|redirect_uri/.test(error) ? 'client' : 'failed';
-  const reasons = [error?.status, ...(Array.isArray(error?.details) ? error.details.map((detail: any) => detail?.reason) : []), ...(Array.isArray(error?.errors) ? error.errors.map((detail: any) => detail?.reason) : [])].join(' ');
+  const reasons = reasonsIn(error);
   if (status === 410 || /EXPIRED_SYNC_TOKEN/.test(reasons)) return 'sync_expired';
   if (status === 401) return 'reconnect';
   if (status === 429 || /RATE_LIMIT|rateLimit|quotaExceeded|RESOURCE_EXHAUSTED/.test(reasons)) return 'rate_limited';

@@ -48,10 +48,19 @@ export function repeatName(repeat: Repeat): string {
 }
 
 /** What a line of the history says behind its day: what it was, and what about. */
-export function historyText({ from, kind, way, text, call }: HistoryItem): { what: string; about: string } {
+export function historyText({ from, kind, way, text, call, phone }: HistoryItem): { what: string; about: string } {
+  if (phone) return phoneText(kind, phone);
   if (from === 'mail') return { what: way === 'in' ? t('Mail received') : t('Mail sent'), about: text || t('(no subject)') };
   if (from === 'ai') return { what: t('Call by the AI'), about: [call && callResultText(call), text].filter(Boolean).join(' · ') };
   return { what: logKindName(kind), about: text };
+}
+
+/** A day on the owner's phone: "3 phone calls · 12 min, 1 not answered", "2 text messages". */
+function phoneText(kind: LogKind, { count, seconds, missed }: NonNullable<HistoryItem['phone']>): { what: string; about: string } {
+  if (kind === 'text') return { what: count === 1 ? t('Text message') : t('{n} text messages', { n: count }), about: '' };
+  const talked = count - missed, length = seconds < 60 ? t('{n} sec', { n: seconds }) : t('{n} min', { n: Math.round(seconds / 60) });
+  if (!talked) return { what: missed === 1 ? t('Call without an answer') : t('{n} calls without an answer', { n: missed }), about: '' };
+  return { what: talked === 1 ? t('Phone call') : t('{n} phone calls', { n: talked }), about: [length, missed > 0 && t('{n} not answered', { n: missed })].filter(Boolean).join(' · ') };
 }
 
 /** "Sat, Jan 9 · Estimate · Every month" */

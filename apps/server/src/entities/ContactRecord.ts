@@ -29,9 +29,20 @@ export class ContactRecord {
   /** Both sides of the business card this entry was read from. They are never shown as the picture of the person. */
   @Column({ type: 'varchar', nullable: true }) front_id: string | null;
   @Column({ type: 'varchar', nullable: true }) back_id: string | null;
+  /** When AWB last wrote into this entry at Google: what Google says from before that is old. */
+  @Column({ type: 'varchar', default: '' }) written_at: string;
+  /**
+   * What AWB said then (google/google-words.ts). Nothing is written twice, whatever Google or another program makes of it.
+   * `shown`: the owner has seen what will be written, and it is not there yet.
+   */
+  @Column({ type: 'varchar', default: '' }) written_mark: string;
+  /** JSON (WrittenFor by the key of a value): what AWB has put into this entry at Google. Of people who are one it can be about another one. */
+  @Column({ type: 'text', default: '{}' }) written_for: string;
   /** Since when the source no longer has this person. */
   @Column({ type: 'varchar', nullable: true }) missing_at: string | null;
   @Column({ type: 'boolean', default: false }) dropped: boolean;
+  /** An entry of AWB's that holds what a source said before it lost this person. The owner kept them, but has not written it. */
+  @Column({ type: 'boolean', default: false }) kept: boolean;
   @CreateDateColumn() created_at: Date;
   @UpdateDateColumn() updated_at: Date;
 }

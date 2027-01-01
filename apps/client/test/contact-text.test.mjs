@@ -64,13 +64,13 @@ test('the form sends only what was changed', () => {
   const edit = change => { const form = formOf(known); change(form); return changesOf(known, form); };
   assert.deepEqual(edit(() => {}), {}, 'nothing changed');
   assert.deepEqual(edit(form => { form.name = ' 김도현 '; }), {}, 'a space is no change');
-  assert.deepEqual(edit(form => { form.phones[0].type = 'home'; }), { phones: [{ value: '010-0000-1234', type: 'home' }], removed: ['phone:01000001234'] });
-  assert.deepEqual(edit(form => { form.phones[1].value = '02-0000-0001'; }), { phones: [{ value: '02-0000-0001', type: 'work' }], removed: ['phone:0200005678'] });
+  assert.deepEqual(edit(form => { form.phones[0].type = 'home'; }), { phones: [{ value: '010-0000-1234', type: 'home', was: 'phone:01000001234' }], removed: ['phone:01000001234'] });
+  assert.deepEqual(edit(form => { form.phones[1].value = '02-0000-0001'; }), { phones: [{ value: '02-0000-0001', type: 'work', was: 'phone:0200005678' }], removed: ['phone:0200005678'] }, 'on a card of two it is corrected for whose number it was');
   assert.deepEqual(edit(form => { form.phones.pop(); form.emails[0].value = ''; }), { removed: ['phone:0200005678', 'email:d'] });
   assert.deepEqual(edit(form => { form.phones.push({ ...newValue('phones'), value: '010-0000-7777' }); }), { phones: [{ value: '010-0000-7777', type: 'mobile' }] });
-  assert.deepEqual(edit(form => { form.jobs[0].title = 'Director'; form.jobs.push(newJob()); }), { jobs: [{ company: 'Garam', department: 'Sales', title: 'Director' }], removed: ['job:garam'] });
+  assert.deepEqual(edit(form => { form.jobs[0].title = 'Director'; form.jobs.push(newJob()); }), { jobs: [{ company: 'Garam', department: 'Sales', title: 'Director', was: 'job:garam' }], removed: ['job:garam'] });
   assert.deepEqual(edit(form => { form.nickname = ''; form.birthday = '1990-03-14'; }), { nickname: '', birthday: '1990-03-14', removed: ['nickname:dh'] });
-  assert.deepEqual(edit(form => { form.emails[0].type = 'home'; }), { emails: [{ value: 'd@example.com', type: 'home', label: 'Desk' }], removed: ['email:d'] });
+  assert.deepEqual(edit(form => { form.emails[0].type = 'home'; }), { emails: [{ value: 'd@example.com', type: 'home', label: 'Desk', was: 'email:d' }], removed: ['email:d'] });
 });
 
 test('somebody new has a line ready for the usual things; empty ones are not sent', () => {
@@ -95,6 +95,7 @@ test('a failure is said in words, and words of the server never replace them', (
   assert.equal(problem('contact_phone'), 'Check the phone number.');
   assert.equal(problem('contact_google_reconnect', 409), 'Google asks you to connect again.');
   assert.equal(problem('contact_google_many_gone', 409), 'More than half of the people are gone there, so nothing was changed here.');
+  assert.equal(problem('contact_taking_back', 409), 'What AWB saved to Google is still being taken back. Try again when that is done.');
   assert.equal(problem('contact_something_new'), 'That did not work. Try again.');
   assert.equal(problem('', 413), 'This file is too large.');
   assert.equal(contactProblem(new TypeError('Failed to fetch')), 'No connection to AWB.');

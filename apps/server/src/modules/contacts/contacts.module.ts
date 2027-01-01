@@ -13,6 +13,7 @@ import { ContactSearchService } from './contact-search.service';
 import { ContactSourcesService } from './contact-sources.service';
 import { ContactsController, ContactsPublicController } from './contacts.controller';
 import { ContactsService } from './contacts.service';
+import { ContactGoogleWriterService } from './google/contact-google-writer.service';
 import { ContactGoogleService } from './google/contact-google.service';
 
 /** Contacts (docs/contacts.md). The public controller comes first: its fixed paths must not be read as a person's id. */
@@ -20,7 +21,7 @@ import { ContactGoogleService } from './google/contact-google.service';
   imports: [SharedServicesModule],
   controllers: [ContactsPublicController, ContactsController],
   providers: [
-    AuthGuard, ContactBookService, ContactsService, ContactSearchService, ContactHistoryService, ContactDaysService, ContactPhotosService, ContactImportService, ContactLinksService, ContactGoogleService,
+    AuthGuard, ContactBookService, ContactsService, ContactSearchService, ContactHistoryService, ContactDaysService, ContactPhotosService, ContactImportService, ContactLinksService, ContactGoogleService, ContactGoogleWriterService,
     ContactPhoneService, ContactSourcesService, ContactCardService,
   ],
   exports: [ContactBookService, ContactsService, ContactSearchService],

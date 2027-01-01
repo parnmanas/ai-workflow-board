@@ -5,9 +5,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { bootApp, closeTestApp } from '../../server/test/helpers/boot.mjs';
+import { CLIENT, FakeGoogle } from '../../server/test/helpers/fake-google.mjs';
 import { createUser } from '../../server/test/helpers/fixtures.mjs';
 
-let boot, vite, origin, voiceSettings;
+let boot, vite, origin, voiceSettings, google;
 /** What AWB asked OpenAI for, and the next answer. Nothing leaves this computer. */
 const asked = [], nativeFetch = globalThis.fetch;
 let onCard;
@@ -30,9 +31,13 @@ test.beforeAll(async () => {
   const { encrypt } = await import('../../server/dist/services/encryption.service.js'), { invalidateVoiceConfig } = await import('../../server/dist/modules/voice/voice-config.js');
   const settings = boot.app.get(boot.modules.getDataSourceToken()).getRepository('SystemSetting');
   voiceSettings = async values => {
-    for (const [key, value] of Object.entries(values)) { const secret = /key|password/.test(key); await settings.save({ key, value: secret && value ? encrypt(value) : value, description: '', is_secret: secret ? 1 : 0 }); }
+    for (const [key, value] of Object.entries(values)) { const secret = /key|password|secret/.test(key); await settings.save({ key, value: secret && value ? encrypt(value) : value, description: '', is_secret: secret ? 1 : 0 }); }
     invalidateVoiceConfig();
   };
+  const googleModule = name => import(`../../server/dist/modules/contacts/google/${name}.service.js`);
+  const { ContactGoogleService } = await googleModule('contact-google'), { ContactGoogleWriterService } = await googleModule('contact-google-writer');
+  boot.app.get(ContactGoogleService).fetchImpl = (...request) => google.fetch(...request);
+  boot.app.get(ContactGoogleWriterService).pace = 0;
 });
 
 test.afterAll(async () => {
@@ -377,6 +382,75 @@ for (const [device, viewport] of Object.entries({ computer: { width: 1280, heigh
     await page.goBack();
     await expect.poll(() => path(page)).toBe('/contacts');
     await expect(rows).toHaveCount(2);
+    expect(problems).toEqual([]);
+  });
+}
+
+for (const [device, viewport] of Object.entries({ computer: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } })) {
+  test(`what is changed here is shown before Google gets it, and can be taken back (${device})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await voiceSettings({ 'contacts.google.client_id': CLIENT.id, 'contacts.google.client_secret': CLIENT.secret });
+    const long = '알렉산드리아 마르그레테 폰 호엔슈타인-카스티야', firm = '세계 해양 생태계 보전과 지속 가능한 어업을 위한 국제 협력 재단', address = 'https://example.com/a/very/long/address/that-has-no-space-at-all/0123456789012345678901234567890123456789';
+    google = new FakeGoogle();
+    google.put('1', '김도현', { phones: ['010-0000-1234'] });
+    google.put('2', '이수아', { phones: ['010-0000-2345'] });
+    google.put('3', long, { phones: ['+44 20 7946 0000'], org: firm });
+    /** Google's own page: what AWB wants to do is asked there. */
+    await page.route('https://accounts.google.com/**', route => { const url = route.request().url(); return route.fulfill({ contentType: 'text/html', body: `<p id="scope">${new URL(url).searchParams.get('scope')}</p><a href="${origin}/api/contacts/google/callback${google.consent(url).replaceAll('&', '&amp;')}">Allow</a>` }); });
+    const { problems, call, window } = await begin(page, null);
+    await page.locator('.contact-start').getByRole('button', { name: 'Import and connect' }).click();
+    const account = window('Import and connect').getByRole('region', { name: 'Google contacts' }), toggle = account.getByRole('switch', { name: 'Save my changes to Google too' });
+    await account.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.locator('#scope')).toHaveText('openid email https://www.googleapis.com/auth/contacts.readonly');
+    await page.getByRole('link', { name: 'Allow' }).click();
+    await expect(account).toContainText('me@example.com · 3 people', { timeout: 60_000 });
+    await expect(toggle).not.toBeChecked();
+
+    const change = async (name, changes) => { const { people: [{ id }] } = await call('POST', '/search', { q: name }); await call('PATCH', `/${id}`, changes); };
+    await change('김도현', { phones: [{ value: '010-0000-9999', type: 'mobile' }], removed: ['phone:01000001234'] });
+    await change('이수아', { name: '이수아 과장' });
+    await change(long, { urls: [{ value: address, type: 'work' }], jobs: [{ company: firm, department: '아시아 태평양 지역 대외 협력 및 공동 연구 지원 본부', title: '수석 파트너십 매니저' }] });
+    await call('POST', '', { name: '윤새봄', phones: [{ value: '010-0000-4401', type: 'mobile' }], memo: 'only here', tags: ['only here'] });
+
+    await toggle.click();
+    await account.getByRole('button', { name: 'Allow at Google' }).click();
+    await expect(page.locator('#scope')).toHaveText('openid email https://www.googleapis.com/auth/contacts');
+    await page.getByRole('link', { name: 'Allow' }).click();
+    const review = window('What would change at Google'), person = name => review.getByRole('checkbox', { name });
+    await expect(review.getByRole('checkbox')).toHaveCount(4, { timeout: 60_000 });
+    await expect(review.getByRole('listitem').filter({ hasText: '김도현' }).locator('del')).toHaveText('010-0000-1234');
+    await expect(review).not.toContainText('only here');
+    expect(await tooWide(page), 'what would change').toEqual([]);
+    // Not now: back leads to the window before, and nothing is on.
+    await page.goBack();
+    await expect(review).toHaveCount(0);
+    await expect(toggle).not.toBeChecked();
+    expect(google.writes).toEqual([]);
+
+    await toggle.click();
+    await person(/이수아/).uncheck();
+    await expect(review.getByRole('button', { name: 'Save 3 people to Google' })).toBeInViewport();
+    await review.getByRole('button', { name: 'Save 3 people to Google' }).click();
+    await expect(toggle).toBeChecked();
+    await expect(account).toContainText('What you change is there within a minute');
+    expect(google.all()).toEqual([`${long} | +44 20 7946 0000 | ${firm}`, '김도현 | 010-0000-9999', '윤새봄 | 010-0000-4401', '이수아 | 010-0000-2345'].sort());
+
+    await account.getByRole('button', { name: 'What was saved' }).click();
+    const saved = window('What AWB saved to Google'), line = saved.getByRole('listitem').filter({ hasText: '김도현' });
+    await expect(saved.getByRole('listitem')).toHaveCount(3);
+    await expect(saved.getByRole('link', { name: 'Open at Google' })).toHaveAttribute('href', /^https:\/\/contacts\.google\.com\/person\/new\d+\?authuser=me%40example\.com$/);
+    expect(await tooWide(page), 'what was saved').toEqual([]);
+    await line.getByRole('button', { name: 'Take back' }).click();
+    await page.locator('.awb-dialog').getByRole('button', { name: 'Take back' }).click();
+    await expect(line).toContainText('Taken back');
+    expect(google.all()).toContain('김도현 | 010-0000-1234');
+    await saved.getByText('Not saved to Google: 2 people').click();
+    await saved.getByRole('listitem').filter({ hasText: '이수아' }).getByRole('button', { name: 'Save again' }).click();
+    await expect(saved.getByText('Not saved to Google: 1 people')).toBeVisible();
+    await expect.poll(() => google.all()).toContain('이수아 과장 | 010-0000-2345');
+    await page.goBack();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
     expect(problems).toEqual([]);
   });
 }

@@ -1,5 +1,5 @@
 import type { Contact } from '../../entities/Contact';
-import type { ContactSource } from '../../entities/ContactRecord';
+import type { ContactRecord, ContactSource } from '../../entities/ContactRecord';
 import { companyKey, digest, groupOf, nameKey, searchForm, sortKey } from './contact-names';
 import { formatPhone, phoneClass, phoneKey } from './contact-phones';
 import { JOB_SOURCES, SOURCES, type PersonData, type PersonExtra, type PersonJob, type PersonPhone, type PersonPlace, type PhoneType, type PlaceType } from './contact-types';
@@ -32,20 +32,66 @@ export interface ContactView {
 
 export type NextColumns = Pick<Contact, 'next_on' | 'next_reason' | 'next_repeat' | 'next_from'>;
 
-/** What the owner decided about the sources' values. */
+/** What the owner decided about somebody. */
 export interface ContactOwn {
   /** Keys of values that a source has and the owner took away. */
   hidden?: string[];
-  /** The name chosen when two people were joined. */
+  /** The name the owner gave them. */
   name?: string;
-  /** What each person joined into this one added, and what was left out then, so that it can be taken apart again. `next`: whose day to get in touch was the sooner one, with the day it took the place of. */
+  /** While others are joined into them. */
+  joined?: Joined;
+  /** How the first version kept what each of the others had added (`ContactBook.renew`). */
   absorbed?: Record<string, { memo?: string; tags?: string[]; favorite?: boolean; hidden?: string[]; next?: NextColumns }>;
 }
 
-export interface SourceRecord { source: ContactSource; data: PersonData }
+/**
+ * A card of several people. Each of them keeps what is theirs in a row of their own, and what is decided about the card is kept with
+ * everybody it concerns: so any of them can be taken out again, in any order.
+ */
+export interface Joined {
+  /** Who was joined into this person, in the order in which they came. */
+  people: string[];
+  /** What they are called together. */
+  name?: string;
+  /** Values left out when the people of `of` were joined. They are back as soon as one of these goes. */
+  left?: { keys: string[]; of: string[] }[];
+  /** What was written about this person alone. */
+  base: Alone;
+  /** Whose day to get in touch the card has, when it is not this person's. */
+  day?: string;
+}
 
-const bySource = <T extends { source: ContactSource }>(records: T[], order: ContactSource[][]): T[] => {
-  const rank = ({ source }: T) => order.findIndex(equals => equals.includes(source));
+/** Who was joined into somebody, in the order in which they came. */
+export function joinedInto({ own }: Pick<Contact, 'own'>): string[] {
+  const { joined, absorbed = {} } = JSON.parse(own || '{}') as ContactOwn;
+  return joined?.people ?? Object.keys(absorbed);
+}
+
+/** What the owner wrote about one person alone. */
+export interface Alone { memo: string; tags: string[]; favorite: boolean; photo: string | null; next: NextColumns; google: string }
+
+/**
+ * What a card is called and what is taken away on it. Of several people also what is decided about each, and whose name it is.
+ * `strange`: values in its entries at Google that AWB wrote there about somebody who is not on the card any more; of a name, which
+ * one stood there before. They are in `hidden` as well.
+ */
+export interface Card { name?: string; hidden?: string[]; of?: Map<string, ContactOwn>; namesakes?: string[]; strange?: Map<string, string> }
+
+/** AWB wrote a value into an entry at Google, and about whom it is: `home`, one of those on the same card. `was`: the name that stood there before. */
+export interface WrittenFor { home: string; was?: string }
+export const writtenFor = ({ written_for }: Pick<ContactRecord, 'written_for'>): Record<string, WrittenFor> => JSON.parse(written_for || '{}');
+
+/** `kept`: the source does not have it any more, and the owner keeps it. */
+export interface SourceRecord { source: ContactSource; data: PersonData; kept?: boolean }
+type Origin = Pick<SourceRecord, 'source' | 'kept'>;
+/** Typed here by the owner. What a source once said and the owner kept is no word of their own. */
+export const isTyped = ({ source, kept }: Origin): boolean => source === 'manual' && !kept;
+/** Typed here, or read from a business card here. */
+export const isByAwb = (record: Origin): boolean => isTyped(record) || record.source === 'card';
+
+const bySource = (records: SourceRecord[], order: ContactSource[][]): SourceRecord[] => {
+  // What a source once said counts after everything that is said now.
+  const rank = ({ source, kept }: SourceRecord) => kept ? order.length : order.findIndex(equals => equals.includes(source));
   return [...records].sort((a, b) => rank(a) - rank(b));
 };
 
@@ -54,6 +100,8 @@ const PHONE_ORDER: PhoneType[] = ['mobile', 'work', 'main', 'home', 'other', 'wo
 
 const textKey = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 export const valueKey = {
+  name: (value: string) => `name:${nameKey(value)}`,
+  nickname: (value: string) => `nickname:${nameKey(value)}`,
   phone: (value: string) => `phone:${phoneKey(value)}`,
   email: (value: string) => `email:${value.trim().toLowerCase()}`,
   address: (value: string) => `address:${digest(textKey(value)).slice(0, 24)}`,
@@ -69,7 +117,7 @@ export const valueKey = {
  * Joins what the sources say. Every source is asked in order, so the first one decides how a value is written. `records` come
  * with the oldest first; a job is the newest entry's, for people change theirs.
  */
-export function buildView(records: SourceRecord[], own: ContactOwn = {}): ContactView {
+export function buildView(records: SourceRecord[], own: Pick<ContactOwn, 'hidden' | 'name'> = {}): ContactView {
   const hidden = new Set(own.hidden ?? []);
   const ordered = bySource(records, SOURCES.map(source => [source]));
   const collect = <T extends object>(pick: (data: PersonData) => T[], keyOf: (item: T) => string, join?: (found: T & Sourced, item: T) => void, from = ordered): (T & Sourced)[] => {
@@ -94,11 +142,11 @@ export function buildView(records: SourceRecord[], own: ContactOwn = {}): Contac
   const places = (pick: (data: PersonData) => PersonPlace[] | undefined, keyOf: (value: string) => string): ViewPlace[] =>
     collect<PersonPlace>(data => (pick(data) ?? []).map(item => ({ ...item })), item => keyOf(item.value), typed);
 
-  const names = text(data => data.name, value => `name:${nameKey(value)}`);
+  const names = text(data => data.name, valueKey.name);
   return {
     name: own.name || names[0]?.value || '',
     names,
-    nicknames: text(data => data.nickname, value => `nickname:${nameKey(value)}`),
+    nicknames: text(data => data.nickname, valueKey.nickname),
     reading: ordered.find(record => record.data.reading)?.data.reading ?? '',
     phones: collect<PersonPhone>(data => (data.phones ?? []).map(phone => ({
       ...phone, value: formatPhone(phone.value), type: phone.type === 'other' && !phone.label && phoneClass(phoneKey(phone.value)) === 'mobile' ? 'mobile' : phone.type,
@@ -119,6 +167,15 @@ export function buildView(records: SourceRecord[], own: ContactOwn = {}): Contac
     groups: collect(data => (data.groups ?? []).map(value => ({ value })), item => `group:${item.value.toLowerCase()}`),
   };
 }
+
+/** The keys of all that somebody says, before anything of it is hidden. */
+export const keysSaid = (records: { source: ContactSource; data: string }[]): Set<string> => new Set(records.flatMap(({ source, data }) => [...keysOf(buildView([{ source, data: JSON.parse(data) }]))]));
+
+/** The keys of everything a view shows; of a job also those of its department and title. */
+export const keysOf = (view: ContactView): Set<string> => new Set([
+  ...[view.names, view.nicknames, view.phones, view.emails, view.jobs, view.addresses, view.urls, view.extras, view.notes, view.groups, view.birthday ? [view.birthday] : []].flatMap((list: Sourced[]) => list.map(item => item.key)),
+  ...view.jobs.flatMap(job => [job.department, job.title].filter(Boolean).map(part => valueKey.jobPart(job.company, part))),
+]);
 
 /** The columns a list reads and searches, computed from the view. */
 export function listColumns(view: ContactView) {

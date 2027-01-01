@@ -170,8 +170,8 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'ReportTopic', 'ReportTopicShare', 'Report', 'ReportConversation',
   // Memos(docs/memos.md) — 평문 varchar 참조뿐(실FK 없음). 메모가 부모, 파일이 memo_id 로, 조각이 file_id 로 붙는다.
   'Memo', 'MemoFile', 'MemoFileChunk', 'MemoLock',
-  // Contacts(docs/contacts.md) — 평문 varchar 참조뿐(실FK 없음). 사람이 부모, 원본과 적어 둔 만남이 contact_id 로, 다른 사람 짝이 원본 둘로 붙는다.
-  'Contact', 'ContactRecord', 'ContactLog', 'ContactConnection', 'ContactSeparation', 'ContactImport', 'ContactPhoto', 'ContactSettings',
+  // Contacts(docs/contacts.md) — 평문 varchar 참조뿐(실FK 없음). 사람이 부모, 원본과 적어 둔 만남과 구글에 쓴 것이 contact_id 로, 다른 사람 짝이 원본 둘로, 휴대폰의 통화가 번호로 붙는다.
+  'Contact', 'ContactRecord', 'ContactLog', 'ContactConnection', 'ContactCall', 'ContactWrite', 'ContactSeparation', 'ContactImport', 'ContactPhoto', 'ContactSettings',
   // Play analytics(docs/play-analytics.md) — 평문 varchar 참조뿐(실FK 없음). 앱이 부모이고 키 · 구간 · 설치 · 세션 ·
   // 방문 · 원본 이벤트 · 집계가 app_id 로 붙는다. 다시 집계할 날짜 표시도 함께 옮겨야 이관 직후 집계가 빠지지 않는다.
   'PlayApp', 'PlayIngestKey', 'PlaySection', 'PlayInstall', 'PlaySession', 'PlaySectionVisit', 'PlayEvent',

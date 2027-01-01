@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { csv, JPEG, openContacts } from './helpers/contacts.mjs';
+import { CLIENT, FakeGoogle, googleSteps, READ } from './helpers/fake-google.mjs';
+import { until } from './helpers/until.mjs';
 
+const { ContactLinksService } = await import('../dist/modules/contacts/contact-links.service.js');
 const { ContactGoogleService } = await import('../dist/modules/contacts/google/contact-google.service.js');
 const { LogService } = await import('../dist/services/log.service.js');
 const { decryptRowForExport, reencryptRowForImport } = await import('../dist/modules/migration/migration-crypto.js');
@@ -10,89 +12,11 @@ const { setConfiguredPublicUrl } = await import('../dist/common/public-url.js');
 
 // docs/contacts.md — the Google address book, against a stand-in for Google: its OAuth and People API as their documents describe them.
 
-const READ = 'https://www.googleapis.com/auth/contacts.readonly';
-const CLIENT = { id: 'contacts-client.apps.googleusercontent.com', secret: 'client-secret-fixture' };
-const jwt = claims => `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
-
-class FakeGoogle {
-  people = new Map(); groups = new Map([['contactGroups/starred', { name: 'starred', groupType: 'SYSTEM_CONTACT_GROUP' }], ['contactGroups/r', { name: 'Remember', groupType: 'USER_CONTACT_GROUP' }], ['contactGroups/f', { name: '거래처', groupType: 'USER_CONTACT_GROUP' }]]);
-  log = []; version = 0; pageSize = 2; scope = `openid email ${READ}`; account = { sub: 'google-1', email: 'me@example.com' }; codes = new Map(); refresh = ''; access = ''; revoked = []; fail = null; wait = null; expired = false; photos = new Map();
-
-  /** What a browser does on Google's page: agree, and come back with a code. */
-  consent(url) {
-    const params = new URL(url).searchParams;
-    const code = `code-${this.codes.size + 1}`;
-    this.codes.set(code, { challenge: params.get('code_challenge'), redirect: params.get('redirect_uri') });
-    return `?${new URLSearchParams({ state: params.get('state'), code })}`;
-  }
-  put(id, name, { phones = [], emails = [], org, groups = [], photo, ...more } = {}) {
-    const metadata = { source: { type: 'CONTACT' } };
-    this.people.set(id, { at: ++this.version, person: {
-      resourceName: `people/${id}`, names: [{ metadata: { ...metadata, primary: true }, displayName: name, givenName: name }], phoneNumbers: phones.map(value => ({ metadata, value, type: 'mobile' })), emailAddresses: emails.map(value => ({ metadata, value, type: 'work' })),
-      ...(org ? { organizations: [{ metadata, name: org }] } : {}), memberships: groups.map(group => ({ metadata, contactGroupMembership: { contactGroupResourceName: `contactGroups/${group}` } })),
-      photos: [photo ? { metadata, url: `https://lh3.googleusercontent.com/${photo}=s100?x=1` } : { metadata, url: 'https://lh3.googleusercontent.com/letter', default: true }], ...more,
-    } });
-  }
-  remove(id) { this.people.set(id, { at: ++this.version, person: { resourceName: `people/${id}`, metadata: { deleted: true } } }); }
-
-  fetch = async (input, init = {}) => {
-    const url = new URL(input);
-    const headers = new Headers(init.headers);
-    const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
-    this.log.push({ url, headers, form });
-    const json = (body, status = 200, more = {}) => Response.json(body, { status, headers: more });
-    if (url.hostname === 'lh3.googleusercontent.com') {
-      assert.equal(headers.get('authorization'), null, 'a picture is asked for without our token');
-      const bytes = this.photos.get(url.pathname.slice(1).split('=')[0]);
-      return bytes ? new Response(bytes, { headers: { 'content-type': 'image/jpeg' } }) : new Response('', { status: 404 });
-    }
-    if (url.href === 'https://oauth2.googleapis.com/revoke') { this.revoked.push(form.token); return json({}); }
-    if (url.href === 'https://oauth2.googleapis.com/token') {
-      if (form.client_id !== CLIENT.id || form.client_secret !== CLIENT.secret) return json({ error: 'invalid_client', error_description: 'The OAuth client was not found.' }, 401);
-      const code = this.codes.get(form.code);
-      if (form.grant_type === 'authorization_code') {
-        this.codes.delete(form.code);
-        if (!code || code.redirect !== form.redirect_uri || createHash('sha256').update(form.code_verifier).digest('base64url') !== code.challenge) return json({ error: 'invalid_grant' }, 400);
-        this.refresh = `refresh-${this.log.length}`;
-      } else if (form.refresh_token !== this.refresh) return json({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
-      this.access = `access-${this.log.length}`;
-      return json({ access_token: this.access, expires_in: 3599, scope: this.scope, token_type: 'Bearer', ...(code ? { refresh_token: this.refresh, id_token: jwt(this.account) } : {}) });
-    }
-    if (headers.get('authorization') !== `Bearer ${this.access}`) return json({ error: { code: 401, status: 'UNAUTHENTICATED' } }, 401);
-    if (this.fail) return this.fail(json);
-    await this.wait;
-    if (url.pathname === '/v1/contactGroups') return json({ contactGroups: [...this.groups].map(([resourceName, group]) => ({ resourceName, ...group })) });
-    assert.equal(url.pathname, '/v1/people/me/connections');
-    const query = url.searchParams;
-    const since = query.get('syncToken');
-    assert.ok(Number(query.get('pageSize')) <= 1000 && query.get('requestSyncToken') === 'true');
-    if (since && this.expired) return json({ error: { code: 400, status: 'FAILED_PRECONDITION', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'EXPIRED_SYNC_TOKEN', domain: 'googleapis.com' }] } }, 400);
-    const list = [...this.people.values()].filter(({ at, person }) => since ? at > Number(since) : !person.metadata?.deleted).map(({ person }) => person);
-    const from = Number(query.get('pageToken') ?? 0);
-    const more = from + this.pageSize < list.length;
-    return json({ connections: list.slice(from, from + this.pageSize), ...(more ? { nextPageToken: String(from + this.pageSize) } : { nextSyncToken: String(this.version) }) });
-  };
-}
-
 describe('Contacts from Google', { timeout: 180_000 }, () => {
-  let lab, me, ds, google, service;
-  const good = async (answer, status = 200) => { const { status: got, body } = await answer; assert.equal(got, status, JSON.stringify(body).slice(0, 500)); return body; };
+  let lab, me, ds, google, service, good, sources, connection, begin, back, settled, connect, sync;
   const people = async (q = '', more = {}) => (await good(me('POST', '/search', { q, ...more }))).people;
   const names = async more => (await people('', more)).map(person => person.name);
-  const sources = () => good(me('GET', '/sources'));
-  const connection = async () => (await sources()).google[0];
   const settings = (user, values) => fetch(`${lab.base}/api/admin/settings`, { method: 'PATCH', headers: { Authorization: `Bearer ${lab.login(user)}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: values }) });
-  const begin = async () => {
-    const answer = await me('POST', '/google/start', { locale: 'ko' });
-    assert.equal(answer.status, 200);
-    const cookie = answer.headers.get('set-cookie');
-    assert.match(cookie, /^awb_contacts_google=.+; Max-Age=600; Path=\/api\/contacts\/google; Expires=.+; HttpOnly; SameSite=Lax$/);
-    return { url: answer.body.url, cookie: cookie.split(';')[0] };
-  };
-  const back = (query, cookie) => lab.as(null)('GET', `/google/callback${query}`, undefined, cookie ? { Cookie: cookie } : {});
-  const settled = async () => { for (let at = 0; at < 200; at++) { const row = await connection(); if (row && !row.busy && (row.synced_at || row.last_error)) return row; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error('the first import did not end'); };
-  const connect = async () => { const { url, cookie } = await begin(); const answer = await back(google.consent(url), cookie); assert.equal(answer.headers.get('location'), '/contacts?connect=done'); return settled(); };
-  const sync = async (confirm = false) => me('POST', `/connections/${(await connection()).id}/sync`, { confirm });
 
   before(async () => {
     lab = await openContacts();
@@ -100,6 +24,7 @@ describe('Contacts from Google', { timeout: 180_000 }, () => {
     setConfiguredPublicUrl(lab.base);
     service = lab.app.get(ContactGoogleService);
     service.fetchImpl = (...args) => google.fetch(...args);
+    ({ good, sources, connection, begin, back, settled, connect, sync } = googleSteps(lab, () => google));
   });
   beforeEach(async () => {
     google = new FakeGoogle();
@@ -273,9 +198,8 @@ describe('Contacts from Google', { timeout: 180_000 }, () => {
     assert.equal((await people('', { limit: 200 })).length, 4);
 
     // The consent ended. Connecting the same Google account again goes on with the same people.
-    google.refresh = 'another';
+    google.end();
     await ds.getRepository('ContactConnection').createQueryBuilder().update().set({ next_sync_at: new Date(0).toISOString() }).execute();
-    google.access = 'ended';
     await service.tick();
     assert.deepEqual([(await connection()).status, (await connection()).last_error, (await row()).next_sync_at], ['error', 'reconnect', null]);
     google.log = [];
@@ -302,13 +226,45 @@ describe('Contacts from Google', { timeout: 180_000 }, () => {
     let go;
     google.wait = new Promise(resolve => { go = resolve; });
     const running = sync();
-    while (!(await connection()).busy) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(async () => (await connection()).busy);
     assert.deepEqual([await me('DELETE', `/connections/${id}`).then(({ status, body }) => [status, body.error]), google.revoked], [[409, 'contact_syncing'], []]);
     go();
     await good(running);
     assert.deepEqual([(await connection()).status, await names()], ['connected', ['박지훈', '이수아']]);
     await good(me('DELETE', `/connections/${id}`));
     assert.deepEqual([(await connection()).status, google.revoked.length], ['disconnected', 1]);
+  });
+
+  test('connected anew while an import runs: the next one follows at once, and the connection is free afterwards', async () => {
+    const row = () => ds.getRepository('ContactConnection').findOneByOrFail({ provider: 'google' });
+    const hold = async () => {
+      let go;
+      google.wait = new Promise(resolve => { go = () => { google.wait = null; resolve(); }; });
+      const running = sync();
+      await until(async () => (await row()).lease_until);
+      return { go, running };
+    };
+    const again = async () => { const { url, cookie } = await begin(); assert.equal((await back(google.consent(url), cookie)).headers.get('location'), '/contacts?connect=done'); };
+    google.put('1', '이수아', { phones: ['010-0000-1234'] });
+    await connect();
+    const { id, synced_at } = await row();
+
+    const first = await hold();
+    await again();
+    // The import of this consent is refused now: another one is at it.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    first.go();
+    await good(first.running);
+    await settled();
+    assert.ok((await row()).synced_at > synced_at);
+
+    // One that ends just when the consent is noted lets go of the connection all the same.
+    const second = await hold();
+    const links = lab.app.get(ContactLinksService), { connect: note } = links;
+    links.connect = async (...values) => { second.go(); await second.running; return note.apply(links, values); };
+    try { await again(); } finally { delete links.connect; }
+    await settled();
+    assert.deepEqual([(await sources()).google.map(item => [item.id, item.status, item.busy]), await names()], [[[id, 'connected', false]], ['이수아']]);
   });
 
   test('disconnecting ends the consent; the people stay, or go to the trash', async () => {

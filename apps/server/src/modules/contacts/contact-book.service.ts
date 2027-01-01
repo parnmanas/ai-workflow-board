@@ -1,17 +1,22 @@
 import { ForbiddenException, HttpException, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, EntityTarget, In, ObjectLiteral } from 'typeorm';
+import { DataSource, EntityManager, EntityTarget, In, IsNull, ObjectLiteral } from 'typeorm';
 import { flushSqljs } from '../../db';
 import { Account } from '../../entities/Account';
 import { Contact } from '../../entities/Contact';
+import { ContactConnection } from '../../entities/ContactConnection';
 import { ContactLog } from '../../entities/ContactLog';
 import { ContactRecord } from '../../entities/ContactRecord';
 import { ContactSeparation } from '../../entities/ContactSeparation';
 import { ContactSettings } from '../../entities/ContactSettings';
+import { ContactWrite } from '../../entities/ContactWrite';
 import { User } from '../../entities/User';
 import { activityEvents } from '../../services/activity.service';
 import { ContactBook } from './contact-book';
 import { nowIn } from './contact-days';
+import { atGoogle } from './google/google-choice';
+import { sidesOf, stillSaid } from './google/google-words';
+import { keysTouched, type WriteStep } from './google/google-write';
 
 /** Rows per statement: well below what SQLite and PostgreSQL take, and few enough round trips for thousands of people. */
 const ROWS = 200;
@@ -111,6 +116,7 @@ export class ContactBookService {
         });
         const book = await this.load(accountId, only, manager);
         const value = await work(book, manager);
+        await this.part(manager, book);
         book.settle(false);
         if (await this.store(manager, book)) await manager.update(ContactSettings, { account_id: accountId }, { revision: settings.revision + 1 });
         return value;
@@ -136,6 +142,36 @@ export class ContactBookService {
     }, event);
   }
 
+  /**
+   * People who were one until now. What AWB has written into an entry at Google about somebody who is not on this card any more goes
+   * from there with the next change (`Card.strange`). Here those writes are taken back: where they took the place of something, that
+   * is there again. What was written there later about the same values goes back first, and AWB writes it again.
+   */
+  private async part(manager: EntityManager, book: ContactBook): Promise<void> {
+    const stepsOf = (write: ContactWrite) => JSON.parse(write.steps) as WriteStep[];
+    for (const person of book.changes.parted) {
+      const entries = book.recordsOf(person).filter(record => UUID.test(record.connection_id));
+      if (!entries.length) continue;
+      const writes = await manager.find(ContactWrite, { where: entries.map(({ connection_id, external_id }) => ({ connection_id, external_id, kind: 'change' as const, state: In(['done', 'sending']) })), order: { created_at: 'ASC', id: 'ASC' } });
+      const others = writes.filter(write => stepsOf(write).some(step => !book.isOn(person, step.for ?? '')));
+      const on = others.length ? await manager.findBy(ContactConnection, { id: In(others.map(write => write.connection_id)), write_mode: 'on' }) : [];
+      const sides = on.filter(({ id }) => atGoogle(person, id) !== 'no').flatMap(({ id }) => sidesOf(book.recordsOf(person), book.cardOf(person), id));
+      const back = sides.flatMap(({ record, said }) => {
+        const about = new Set<string>();
+        return writes.filter(write => {
+          if (write.connection_id !== record.connection_id || write.external_id !== record.external_id) return false;
+          const steps = stepsOf(write), keys = keysTouched(steps);
+          if (!(others.includes(write) && !stillSaid(book, person, said, steps)) && !keys.some(key => about.has(key))) return false;
+          for (const key of keys) about.add(key);
+          return true;
+        });
+      });
+      if (!back.length) continue;
+      await manager.update(ContactWrite, { id: In(back.map(write => write.id)) }, { state: 'undo' });
+      await manager.update(ContactConnection, { id: In(back.map(write => write.connection_id)), write_next_at: IsNull() }, { write_next_at: new Date().toISOString() });
+    }
+  }
+
   private async store(manager: EntityManager, { accountId, changes }: ContactBook): Promise<boolean> {
     for (const part of chunks([...changes.removedPeople])) {
       await manager.delete(Contact, { account_id: accountId, id: In(part) });
@@ -149,6 +185,8 @@ export class ContactBookService {
     for (const part of chunks([...changes.removedRecords])) await manager.delete(ContactRecord, { account_id: accountId, id: In(part) });
     await this.write(manager, Contact, [...changes.people]);
     await this.write(manager, ContactRecord, [...changes.records]);
+    const written = new Set(changes.renamed.size ? (await manager.createQueryBuilder(ContactWrite, 'w').select('DISTINCT w.connection_id', 'id').where('w.account_id = :accountId', { accountId }).getRawMany<{ id: string }>()).map(row => row.id) : []);
+    for (const { connection_id, from, to } of changes.renamed) if (written.has(connection_id)) await manager.update(ContactWrite, { connection_id, external_id: from }, { external_id: to });
     for (const key of changes.together) {
       const [record_a, record_b] = key.split('|');
       await manager.delete(ContactSeparation, { account_id: accountId, record_a, record_b });

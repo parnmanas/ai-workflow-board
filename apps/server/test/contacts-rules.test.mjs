@@ -140,6 +140,126 @@ describe('Contacts: rules', () => {
     assert.deepEqual(suggestPairs(contacts), []);
   });
 
+  test('taken apart, each has what was theirs: a number taken away from one only, their name, and whether they go to Google', () => {
+    const OFFICE = '02-0000-1000', key = valueKey.phone(OFFICE);
+    for (const sua_stays of [true, false]) {
+      let contacts = book();
+      const has = person => contacts.viewOf(person).phones.some(phone => phone.value === OFFICE);
+      const parted = (person, other) => contacts.split(person, contacts.recordsOf(person).filter(record => record.home_id === other.id).map(record => record.id));
+      contacts.apply(...google([['1', '이수아', [MOBILE, OFFICE]], ['2', '박지훈', [OTHER, OFFICE]], ['3', '정민', ['010-0000-9999', OFFICE]]]));
+      const [sua, jihun, min] = ['이수아', '박지훈', '정민'].map(name => only(contacts, name));
+      for (const person of [jihun, min]) contacts.hide(person, [key]);
+      contacts.call(jihun, jihun.id, '지훈 선배');
+      contacts.choose(jihun, 'g', 'no');
+      contacts.join(jihun, min);
+      assert.equal(has(jihun), false, 'taken away from both');
+      const [kept, dropped] = sua_stays ? [sua, jihun] : [jihun, sua];
+      contacts.join(kept, dropped);
+      assert.deepEqual([has(kept), kept.google], [true, '{"g":"no"}']);
+      parted(kept, min);
+      assert.deepEqual([has(kept), has(min)], [true, false]);
+      parted(kept, dropped);
+      contacts.settle(false);
+      assert.deepEqual([sua, jihun, min].map(has), [true, false, false]);
+      assert.deepEqual([sua, jihun, min].map(person => person.name), ['이수아', '지훈 선배', '정민']);
+      assert.deepEqual([sua.google, jihun.google], ['{}', '{"g":"no"}']);
+
+      // What is decided while they are one goes for both of them.
+      contacts = again(contacts);
+      const [one, other] = [sua, jihun].map(({ id }) => contacts.people.get(id));
+      contacts.allowTogether(one, other);
+      contacts.join(one, other);
+      contacts.takeAway(one, [key]);
+      contacts.choose(one, 'g', '');
+      parted(one, other);
+      contacts.settle(false);
+      assert.deepEqual([has(one), has(other), one.google, other.google], [false, false, '{}', '{}']);
+    }
+  });
+
+  const OWN = [
+    { name: '가람', memo: '첫 메모\n\n둘째 줄', tags: ['거래처', '서울'], favorite: false, photo: null, day: '' },
+    { name: '나래', memo: '', tags: ['거래처'], favorite: true, photo: 'photo-b', day: '2027-03-01' },
+    { name: '다솜', memo: '첫 메모', tags: [], favorite: false, photo: 'photo-c', day: '2027-02-01' },
+    { name: '라온', memo: '넷째', tags: ['부산'], favorite: true, photo: null, day: '' },
+  ];
+  /** Four people with an entry each, and what the owner wrote about them. */
+  const four = () => {
+    const contacts = book();
+    contacts.apply(...google(OWN.map(({ name }, n) => [String(n), name, [`010-0000-100${n}`]])));
+    const ids = OWN.map(({ name, memo, tags, favorite, photo, day }) => { const person = only(contacts, name); Object.assign(person, { memo, tags: JSON.stringify(tags), favorite, own_photo_id: photo, next_on: day, next_reason: day && name }); contacts.touch(person); return person.id; });
+    contacts.settle(false);
+    return { contacts: again(contacts), ids };
+  };
+  const written = person => ({ name: person.name, memo: person.memo, tags: JSON.parse(person.tags), favorite: !!person.favorite, photo: person.own_photo_id, day: person.next_on, phone: person.phone });
+  const ALONE = OWN.map((own, n) => ({ ...own, phone: `010-0000-100${n}` }));
+  /** Takes the entry of somebody out of the card on which it is, as the owner does it, and loads everybody anew. */
+  const takeOut = (contacts, ...ids) => {
+    const entries = [...contacts.records.values()].filter(record => ids.includes(record.home_id)), card = contacts.people.get(entries[0].contact_id);
+    contacts.split(card, entries.map(record => record.id));
+    contacts.settle(false);
+    return again(contacts);
+  };
+
+  test('whoever is taken out of a card of several people is as they were, in whatever order they came and go', () => {
+    const orders = items => items.length < 2 ? [items] : items.flatMap((item, at) => orders(items.toSpliced(at, 1)).map(rest => [item, ...rest]));
+    for (const joins of [[[0, 1], [0, 2], [0, 3]], [[0, 1], [2, 3], [0, 2]], [[2, 3], [1, 2], [0, 1]], [[3, 2], [3, 1], [3, 0]]]) for (const order of orders([0, 1, 2, 3])) {
+      let { contacts, ids } = four();
+      for (const [kept, dropped] of joins) { contacts.join(contacts.people.get(ids[kept]), contacts.people.get(ids[dropped])); contacts.settle(false); contacts = again(contacts); }
+      const [card] = contacts.active();
+      assert.deepEqual([contacts.active().length, [...new Set(card.memo.split('\n\n'))].sort(), JSON.parse(card.tags).sort(), card.favorite, card.next_on], [1, ['넷째', '둘째 줄', '첫 메모'], ['거래처', '부산', '서울'], true, '2027-02-01']);
+      for (const gone of order.slice(0, 3)) {
+        contacts = takeOut(contacts, ids[gone]);
+        assert.deepEqual(written(contacts.people.get(ids[gone])), ALONE[gone], `${joins} ${order}`);
+      }
+      assert.deepEqual(ids.map(id => written(contacts.people.get(id))), ALONE, `${joins} ${order}`);
+    }
+  });
+
+  test('those who leave a card together stay one, with the name of whose it is and what was left out between them', () => {
+    let { contacts, ids } = four();
+    const [a, b, c, d] = ids, at = id => contacts.people.get(id), left = valueKey.phone('010-0000-1002');
+    contacts.join(at(b), at(c), '다솜');
+    contacts.leaveOut(at(b), [left], [b, c]);
+    contacts.join(at(a), at(d), '가람');
+    contacts.join(at(a), at(b), '다솜');
+    contacts.settle(false);
+    contacts = takeOut(contacts, b, c);
+    const [pair] = contacts.active().filter(person => person.id !== a);
+    assert.deepEqual([contacts.active().length, pair.name, contacts.viewOf(pair).phones.map(phone => phone.value), pair.memo, pair.next_on], [2, '다솜', ['010-0000-1001'], '첫 메모', '2027-02-01']);
+    assert.deepEqual([at(a).memo.split('\n\n'), JSON.parse(at(a).tags), at(a).next_on, contacts.viewOf(at(a)).phones.length], [['첫 메모', '둘째 줄', '넷째'], ['거래처', '서울', '부산'], '', 2]);
+    contacts = takeOut(takeOut(contacts, c), d);
+    assert.deepEqual(ids.map(id => written(contacts.people.get(id))), ALONE, 'the number that was left out is there again');
+  });
+
+  test('a card of the first version comes apart as well: there the card had everything', () => {
+    const day = (on, reason) => ({ next_on: on, next_reason: reason, next_repeat: '', next_from: '' });
+    const office = valueKey.phone('02-0000-1000');
+    // 다솜 was joined into 나래, whose card then into 가람's, without a number that two of them have. Then the owner took another one away.
+    const make = () => {
+      const contacts = book();
+      contacts.apply(...google(OWN.slice(0, 3).map(({ name }, n) => [String(n), name, [`010-0000-100${n}`, ...(n ? [{ value: '02-0000-1000', type: 'work' }] : []), '010-0000-9999']])));
+      const [a, b, c] = OWN.slice(0, 3).map(({ name }) => only(contacts, name));
+      Object.assign(c, { memo: '첫 메모', own_photo_id: 'photo-c', ...day('2027-02-01', '다솜'), state: 'merged', merged_into: a.id });
+      Object.assign(b, { memo: '첫 메모', tags: '["거래처"]', favorite: true, own_photo_id: 'photo-c', ...day('2027-02-01', '다솜'), state: 'merged', merged_into: a.id, own: JSON.stringify({ name: '다솜', hidden: [office], absorbed: { [c.id]: { memo: '첫 메모', next: day('2027-03-01', '나래'), hidden: [office] } } }) });
+      Object.assign(a, {
+        memo: '둘째 줄\n\n첫 메모', tags: '["서울","거래처"]', favorite: true, own_photo_id: 'photo-c', ...day('2027-02-01', '다솜'),
+        own: JSON.stringify({ name: '다솜', hidden: [office, valueKey.phone('010-0000-9999')], absorbed: { [c.id]: { memo: '첫 메모', next: day('2027-03-01', '나래'), hidden: [office] }, [b.id]: { memo: '첫 메모', tags: ['거래처'], favorite: true, next: day('', '') } } }),
+      });
+      for (const record of contacts.records.values()) record.contact_id = a.id;
+      return { contacts: again(contacts), ids: [a, b, c].map(({ id }) => id) };
+    };
+    const was = [
+      { name: '가람', memo: '둘째 줄', tags: ['서울'], favorite: false, photo: null, day: '' }, { name: '나래', memo: '', tags: ['거래처'], favorite: true, photo: null, day: '2027-03-01' }, { name: '다솜', memo: '첫 메모', tags: [], favorite: false, photo: 'photo-c', day: '2027-02-01' },
+    ].map((own, n) => ({ ...own, phone: `010-0000-100${n}` }));
+    for (const order of [[0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1]]) {
+      let { contacts, ids } = make();
+      for (const gone of order) contacts = takeOut(contacts, ids[gone]);
+      assert.deepEqual(ids.map(id => written(contacts.people.get(id))), was, String(order));
+      assert.deepEqual(ids.map(id => contacts.viewOf(contacts.people.get(id)).phones.length), [1, 2, 2], 'the number that was left out is there again, and the one that was taken away is not');
+    }
+  });
+
   test('two people who were joined by an import are told apart with the entries of each', () => {
     let contacts = book();
     contacts.apply(...google([['g', '이수아', [MOBILE]]]));
@@ -246,11 +366,13 @@ describe('Contacts: rules', () => {
     const crowd = (file, count, one) => [from('file', Array.from({ length: count }, (_, n) => [`${file}-${n}`, ...one(n)])), { connection_id: 'file:file', mode: 'add', union: true }];
     assert.throws(() => book().apply(...crowd('a', 200, n => ['고객', [MOBILE], { emails: [{ value: `m${n}@example.com`, type: 'work' }] }])), /contact_file_unreadable/);
     const contacts = book();
-    const begun = performance.now();
+    // What it costs here, whatever else the computer is doing.
+    const begun = process.cpuUsage();
     contacts.apply(...crowd('a', 2000, n => ['고객', [number(n)]]));
     const counts = contacts.apply(...crowd('b', 2000, n => ['고객', [number(n + 2000)]]));
     assert.deepEqual([counts.added, contacts.active().length], [2000, 4000]);
-    assert.ok(performance.now() - begun < 2000, `${Math.round(performance.now() - begun)} ms`);
+    const { user, system } = process.cpuUsage(begun);
+    assert.ok(user + system < 2_000_000, `${Math.round((user + system) / 1000)} ms`);
   });
 
   test('deleting is the owner\'s word: another source does not undo it, and for good means for good', () => {

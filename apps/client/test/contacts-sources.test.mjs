@@ -7,7 +7,8 @@ const NONE = { added: 0, joined: 0, changed: 0, same: 0, trashed: 0, removed: 0,
 const no = { people: 0, latest: null };
 const sources = fields => ({ google_ready: true, google: [], phones: [], files: { phone: no, remember: no, file: no }, remember_cards: 0, remember_by_google: 0, agent_access: 'all', ...fields });
 const connection = fields => ({
-  id: 'g1', provider: 'google', label: 'me@example.com', status: 'connected', last_error: '', synced_at: new Date(Date.now() - 600_000).toISOString(), last_result: null, busy: false, device_id: '', people: 312, ...fields,
+  id: 'g1', provider: 'google', label: 'me@example.com', status: 'connected', last_error: '', synced_at: new Date(Date.now() - 600_000).toISOString(), last_result: null, busy: false, device_id: '', people: 312,
+  write: { mode: '', allowed: false, error: '', left: 0, busy: false, written: 0 }, ...fields,
 });
 const origin = title => all('.contact-origin').find(section => section.getAttribute('aria-label') === title);
 const choose = (select, value) => run(() => {
@@ -36,7 +37,7 @@ test('connecting leads to Google, and the way back says how it ended', async t =
   const { asked } = await openWindow(t, sources(), { answers: { startGoogle: async () => ({ url: `${window.location.href}#google` }) } });
   await press('.contact-origin button', 'Connect');
   await until('the way out', () => window.location.hash === '#google');
-  assert.deepEqual(asked('startGoogle'), [['en']]);
+  assert.deepEqual(asked('startGoogle'), [['en', undefined]], 'only to read');
 });
 
 test('back from Google without the permission, the window says so and the address is clean', async t => {

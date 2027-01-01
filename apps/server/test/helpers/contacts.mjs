@@ -1,12 +1,16 @@
 import { bootApp, closeTestApp } from './boot.mjs';
 import { createAccount, createAgent, createUser } from './fixtures.mjs';
 
+const { ContactSourcesService } = await import('../../dist/modules/contacts/contact-sources.service.js');
+
 /**
  * The real app with somebody who owns contacts, and an administrator who owns another account (docs/contacts.md).
  * Everybody in these tests is made up: 010-0000-xxxx, example.com.
  */
 export async function openContacts({ ownerRole = 'user' } = {}) {
   const { app, port, modules } = await bootApp({ port: 0 });
+  // What happens every minute happens when a test says so, and not in the middle of one that takes long.
+  app.get(ContactSourcesService).onModuleDestroy();
   const token = modules.getDataSourceToken;
   const ds = app.get(token());
   const base = `http://127.0.0.1:${port}`;
@@ -33,7 +37,7 @@ export async function openContacts({ ownerRole = 'user' } = {}) {
   };
   /** Nobody is here any more, in neither account. The lists in memory notice it by the revision. */
   const wipe = async () => {
-    for (const table of ['ContactSeparation', 'ContactImport', 'ContactConnection', 'ContactRecord', 'ContactLog', 'Contact', 'ContactPhoto']) await ds.getRepository(table).createQueryBuilder().delete().execute();
+    for (const table of ['ContactSeparation', 'ContactImport', 'ContactConnection', 'ContactCall', 'ContactWrite', 'ContactRecord', 'ContactLog', 'Contact', 'ContactPhoto']) await ds.getRepository(table).createQueryBuilder().delete().execute();
     await ds.getRepository('ContactSettings').createQueryBuilder().update().set({ revision: () => 'revision + 1' }).execute();
   };
   return { app, ds, modules, base, port, owner, admin, account, foreign, host, foreignHost, login, as, me: as(owner), wipe, close: () => closeTestApp(app) };

@@ -6,6 +6,7 @@ import type { ContactConnection } from '../../entities/ContactConnection';
 import { ContactRecord } from '../../entities/ContactRecord';
 import { keyedDigest } from '../../services/encryption.service';
 import type { Incoming } from './contact-book';
+import { sentCalls, storeCalls, type SentCalls } from './contact-calls';
 import { ContactLinkError, ContactLinksService } from './contact-links.service';
 import { ContactPhotosService, photoDigest } from './contact-photos.service';
 import { cleanPerson, contactInput, isEmptyPerson, type PersonData } from './contact-types';
@@ -23,10 +24,11 @@ const list = z.array(z.looseObject({})).max(200).optional();
 /** An id or mark of the phone, as a column can keep it. */
 const mark = (max: number) => z.string().max(max).regex(/^[^\u0000-\u001f\u007f]*$/);
 const person = z.looseObject({ id: mark(300).min(1), phones: list, emails: list, jobs: list, addresses: list, urls: list, extras: list, groups: z.array(z.string()).max(200).optional(), starred: z.boolean().optional(), photo: mark(200).optional() });
-/** The contract with the app (docs/contacts.md): everybody on the phone, in parts, and then the pictures the answer asks for. */
+/** The contract with the app (docs/contacts.md): everybody on the phone, in parts, then the pictures the answer asks for; and by itself when the phone was used to be in touch. */
 const sent = z.union([
   z.object({ version: z.literal(1), device: z.object({ name: z.string().max(80) }).optional(), snapshot: z.string().min(8).max(100), part: z.number().int().min(0).max(1000), last: z.boolean(), people: z.array(person).max(5000) }),
   z.object({ version: z.literal(1), photos: z.array(z.object({ id: mark(300).min(1), photo: mark(200).min(1), data: z.string().max(2_900_000) })).min(1).max(100) }),
+  sentCalls,
 ]);
 type Sent = z.output<typeof sent>;
 type Snapshot = Extract<Sent, { snapshot: string }>;
@@ -48,13 +50,12 @@ export class ContactPhoneService {
     const { device_id, label } = contactInput(z.object({ device_id: z.string().trim().min(8).max(100), label: z.string().trim().max(80).default('') }), input);
     const before = await this.links.rows().findOneBy({ account_id: accountId, provider: 'phone', external_account: device_id });
     const token = `awbc_${randomBytes(32).toString('base64url')}`;
-    const row = await this.links.rows().save({
-      ...before, account_id: accountId, provider: 'phone' as const, label: label || before?.label || '', external_account: device_id, encrypted_data: '', ingest_token_hash: keyedDigest('contact-ingest', token),
-      status: before?.synced_at ? 'connected' as const : 'pending' as const, auto_sync: false, last_error: '', failures: 0,
+    const id = await this.links.connect({ account_id: accountId, provider: 'phone', external_account: device_id }, before, {
+      label: label || before?.label || '', encrypted_data: '', ingest_token_hash: keyedDigest('contact-ingest', token), status: before?.synced_at ? 'connected' : 'pending', auto_sync: false, last_error: '', failures: 0,
     });
     await this.links.books.flush();
     await this.links.books.emit(accountId, 'connections');
-    return { id: row.id, token };
+    return { id, token };
   }
 
   /** The owner knows that most people are gone from the phone: the next snapshot may say so. */
@@ -71,7 +72,7 @@ export class ContactPhoneService {
     if (recent.length >= PER_MINUTE) throw new HttpException('contact_too_often', 429);
     this.hits.set(row.id, [...recent, Date.now()]);
     const input = contactInput(sent, body);
-    return 'photos' in input ? this.takePhotos(row, input.photos) : this.takePart(row, input);
+    return 'photos' in input ? this.takePhotos(row, input.photos) : 'snapshot' in input ? this.takePart(row, input) : this.takeCalls(row, input);
   }
 
   /** Snapshots whose next part never came. */
@@ -99,16 +100,16 @@ export class ContactPhoneService {
 
   private takeAll(row: ContactConnection, { people, marks }: Parts, device: string) {
     return this.links.alone(row, async () => {
-      const known = await this.links.pictures(row);
+      const known = await this.links.entries(row);
       const wanted: string[] = [];
       for (const item of people.values()) {
         const mark = marks.get(item.external_id)!;
         if (!mark) item.photo = { id: null, src: '' };
-        else if (mark !== known.get(item.external_id)) wanted.push(item.external_id);
+        else if (mark !== known.get(item.external_id)?.photo_src) wanted.push(item.external_id);
       }
       const confirmed = (this.links.read<PhoneData>(row).confirmed_until ?? 0) > Date.now();
       try {
-        const counts = await this.links.take(row, [...people.values()], null, confirmed, book => {
+        const counts = await this.links.take(row, [...people.values()], null, confirmed, book => ({ after: () => {
           // What a file from this phone said before is the same address book, only older.
           for (const record of [...book.records.values()]) {
             if (record.connection_id !== 'file:phone') continue;
@@ -117,7 +118,7 @@ export class ContactPhoneService {
             book.remove(record);
             book.touch(owner);
           }
-        });
+        } }));
         await this.links.rows().update({ id: row.id }, {
           status: 'connected', last_error: '', failures: 0, synced_at: new Date().toISOString(), last_result: { ...counts }, encrypted_data: '', ...(device && !row.label ? { label: device } : {}),
         });
@@ -129,6 +130,12 @@ export class ContactPhoneService {
         throw new HttpException(`contact_${code}`, code === 'many_gone' ? 409 : 500);
       }
     }).finally(() => this.links.books.emit(row.account_id, 'connections'));
+  }
+
+  private async takeCalls(row: ContactConnection, input: SentCalls) {
+    const stored = await storeCalls(this.links.ds, row, (await this.links.books.settings(row.account_id)).notice_zone, input);
+    if (stored) await this.links.books.emit(row.account_id, 'history');
+    return { ok: true, stored };
   }
 
   private async takePhotos(row: ContactConnection, photos: Extract<Sent, { photos: unknown }>['photos']) {

@@ -70,6 +70,8 @@ export function changesOf(person: Contact | null, form: ContactFormValues): Cont
   }
   if (birthday !== birthdayOf(before)) changes.birthday = birthday;
 
+  /** The value a line had before: of two people on one card it is the number of whose it was that is corrected. */
+  const inPlace = (key: string) => key ? { was: key } : {};
   const added = <T extends { key: string }>(old: T[], now: T[], same: (a: T, b: T) => boolean, filled: (item: T) => boolean): T[] => {
     const kept = new Map(now.filter(filled).map(item => [item.key, item]));
     for (const item of old) if (item.key && !(kept.has(item.key) && same(kept.get(item.key)!, item))) removed.push(item.key);
@@ -77,10 +79,10 @@ export function changesOf(person: Contact | null, form: ContactFormValues): Cont
   };
   for (const list of LISTS) {
     const items = added(before[list], form[list], (a, b) => a.value.trim() === b.value && a.type === b.type, item => !!item.value.trim());
-    if (items.length) changes[list] = items.map(({ value, type, label }) => ({ value: value.trim(), type: type as PhoneType & PlaceType, ...(label ? { label } : {}) }));
+    if (items.length) changes[list] = items.map(({ key, value, type, label }) => ({ value: value.trim(), type: type as PhoneType & PlaceType, ...(label ? { label } : {}), ...inPlace(key) }));
   }
   const jobs = added(before.jobs, form.jobs, (a, b) => a.company.trim() === b.company && a.department.trim() === b.department && a.title.trim() === b.title, item => !!(item.company + item.department + item.title).trim());
-  if (jobs.length) changes.jobs = jobs.map(({ company, department, title }) => ({ company: company.trim(), department: department.trim(), title: title.trim() }));
+  if (jobs.length) changes.jobs = jobs.map(({ key, company, department, title }) => ({ company: company.trim(), department: department.trim(), title: title.trim(), ...inPlace(key) }));
   if (form.memo.trim()) changes.memo = form.memo.trim();
   if (form.tags.length) changes.tags = form.tags;
   if (removed.length) changes.removed = removed;

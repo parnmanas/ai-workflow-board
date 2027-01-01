@@ -24,6 +24,10 @@ test/business-workflow.test.mjs
 test/chat-agent-settings.test.mjs
 test/contacts-agents.test.mjs
 test/contacts-cards.test.mjs
+test/contacts-google-back.test.mjs
+test/contacts-google-changes.test.mjs
+test/contacts-google-joined.test.mjs
+test/contacts-google-write.test.mjs
 test/contacts-google.test.mjs
 test/contacts-history.test.mjs
 test/contacts-imports.test.mjs

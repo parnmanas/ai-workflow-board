@@ -27,6 +27,19 @@ export class ContactConnection {
   @Column({ type: 'integer', default: 0 }) failures: number;
   /** Counts of the last import. */
   @Column({ type: 'simple-json', nullable: true }) last_result: Record<string, number> | null;
+
+  // ── What AWB writes at Google (google/contact-google-writer.service.ts) ──
+  /** `review`: the owner allowed it at Google and has not said yes to the list of changes yet. Only `on` writes. */
+  @Column({ type: 'varchar', default: '' }) write_mode: '' | 'review' | 'on';
+  /** There is something to do, not before this time. */
+  @Column({ type: 'varchar', nullable: true }) write_next_at: string | null;
+  @Column({ type: 'varchar', default: '' }) write_error: string;
+  /** How many people are waiting. */
+  @Column({ type: 'integer', default: 0 }) write_left: number;
+  /** The state of all contacts (contact_settings.revision) up to which everything is written. */
+  @Column({ type: 'integer', default: 0 }) write_revision: number;
+
+  /** Who is talking with the source now; `write:` in front of it while AWB writes there. */
   @Column({ type: 'varchar', default: '' }) lease_token: string;
   @Column({ type: 'varchar', default: '' }) lease_until: string;
   @CreateDateColumn() created_at: Date;

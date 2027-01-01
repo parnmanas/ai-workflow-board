@@ -18,6 +18,9 @@ export function phoneKey(value: string): string {
   return /^1[016789]\d{7,8}$/.test(digits) ? `0${digits}` : digits;
 }
 
+/** The digits of an extension; empty without one. Two extensions of one number are one number, but not the same value. */
+export const extensionOf = (value: string): string => (TAIL.exec(value.normalize('NFKC'))?.[0] ?? '').replace(/\D/g, '');
+
 export type PhoneClass = 'mobile' | 'landline' | 'main' | 'foreign' | 'other';
 
 export function phoneClass(key: string): PhoneClass {

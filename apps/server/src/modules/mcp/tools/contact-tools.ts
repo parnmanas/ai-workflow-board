@@ -124,7 +124,7 @@ function forAgent({ id, view, memo, tags, favorite, state, next, birthday_on }: 
     contact_id: id, ...(state === 'trash' ? { in_trash: true } : {}), name, other_names: some(names.filter(item => item.value !== name).map(item => item.value)), nicknames: some(nicknames.map(item => item.value)), ...(reading ? { reading } : {}),
     ...Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length).map(([field, items]) => [field, some((items as object[]).map(item => Object.fromEntries(Object.entries(item).map(([part, value]) => [part, typeof value === 'string' && part !== 'key' ? text(value) : value]))))])),
     ...(birthday ? { birthday: { ...birthday, next: birthday_on } } : {}), ...(next ? { next_contact: { on: next.on, ...(next.reason ? { reason: next.reason } : {}), ...(next.repeat ? { repeat: next.repeat } : {}) } } : {}),
-    ...(history.last ? { last_contact: history.last.day, history: history.items.map(({ day, from, kind, way, text: says, call }) => ({ day, from, kind, ...(way ? { way } : {}), ...(says ? { text: text(says) } : {}), ...(call ? { call } : {}) })) } : {}),
+    ...(history.last ? { last_contact: history.last.day, history: history.items.map(({ day, from, kind, way, text: says, call, phone }) => ({ day, from, kind, ...(way ? { way } : {}), ...(says ? { text: text(says) } : {}), ...(call ? { call } : {}), ...phone })) } : {}),
     notes: some(notes.map(({ value, sources }) => ({ value: text(value, MAX_LIST - 200), sources }))), groups: some(groups.map(item => item.value)),
     memo: text(memo, MAX_MEMO), tags, favorite, link: `${publicBaseUrl()}/contacts/${id}`,
   };

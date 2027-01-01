@@ -5,6 +5,7 @@ import { openContacts } from './helpers/contacts.mjs';
 
 const { addDays, nowIn } = await import('../dist/modules/contacts/contact-days.js');
 const { ContactDaysService } = await import('../dist/modules/contacts/contact-days.service.js');
+const { ContactSourcesService } = await import('../dist/modules/contacts/contact-sources.service.js');
 const { BusinessMailService } = await import('../dist/modules/business/business-mail.service.js');
 const { MAIL_CONNECTORS } = await import('../dist/modules/business/mail/mail-registry.js');
 const { encrypt } = await import('../dist/services/encryption.service.js');
@@ -57,11 +58,11 @@ describe('Contacts: in touch', { timeout: 180_000 }, () => {
     const other = await add({ name: '수아 회계사', phones: [{ value: '02-000-0000', type: 'work' }] });
     await good(me('POST', `/${other.id}/history`, { day: ago(10), note: '세금' }), 201);
     await refused(me('PATCH', `/${other.id}/history/${first.id}`, { note: 'x' }), 404, 'contact_entry_not_found');
-    const { joined_records } = await good(me('POST', '/merge', { ids: [sua.id, other.id] }));
+    const { joined } = await good(me('POST', '/merge', { ids: [sua.id, other.id] }));
     assert.deepEqual(lines(await history(sua.id)), [`${ago(1)} written meet 어제였다`, `${ago(10)} written meet 세금`, `${ago(40)} written call 견적`]);
     const tax = (await history(other.id)).items[1];
     await good(me('PATCH', `/${sua.id}/history/${tax.id}`, { note: '세금 신고' }));
-    await good(me('POST', `/${sua.id}/split`, { records: joined_records }));
+    await good(me('POST', `/${sua.id}/split`, { people: joined }));
     assert.deepEqual([lines(await history(sua.id)).length, lines(await history(other.id))], [2, [`${ago(10)} written meet 세금 신고`]]);
 
     await good(me('DELETE', `/${other.id}`));
@@ -69,6 +70,63 @@ describe('Contacts: in touch', { timeout: 180_000 }, () => {
     assert.equal(await ds.getRepository('ContactLog').countBy({ contact_id: other.id }), 0);
     assert.ok(events.some(event => event.name === 'contact_update' && event.change === 'history' && event.contact_id === sua.id));
     assert.ok(events.every(event => !/어제|세금|이수아/.test(JSON.stringify(event))), 'the other screens are told that something changed, not what');
+  });
+
+  test('a phone tells when it was used with people who are here: no words of a message, and no number of a stranger', async () => {
+    await lab.wipe();
+    const { id: phone, token } = await good(me('POST', '/connections', { device_id: 'made-up-phone', label: 'Galaxy' }), 201);
+    const send = (body, key = token) => lab.as(null)('POST', '/ingest', { version: 1, ...body }, { Authorization: `Bearer ${key}` });
+    const person = await add({ name: '박지훈', phones: [{ value: '010-0000-5678' }, { value: '+1 415 555 0100', type: 'other' }] });
+    const shared = await add({ name: '박민지', phones: [{ value: '010-0000-6789' }, { value: '+1 415 555 0100', type: 'other' }] });
+    /** So many days ago, at that time in Seoul. */
+    const moment = (days, time) => Date.parse(`${ago(days)}T${time}:00+09:00`);
+    const calls = [
+      { number: '+821000005678', at: moment(2, '00:10'), seconds: 60, direction: 'in' }, { number: '01000005678', at: moment(2, '23:50'), seconds: 540, direction: 'out' }, { number: '010-0000-5678', at: moment(2, '12:00'), seconds: 20, direction: 'missed' },
+      { number: '01000005678', at: moment(1, '09:00'), seconds: 0, direction: 'out' }, { number: '+14155550100', at: moment(5, '09:00'), seconds: 30, direction: 'in' },
+      { number: '01000009999', at: moment(1, '10:00'), seconds: 90, direction: 'in' }, { number: '', at: moment(1, '11:00'), seconds: 9, direction: 'in' }, { number: '01000005678', at: moment(-9, '09:00'), seconds: 9, direction: 'in' },
+    ];
+    const texts = [{ number: '01000005678', at: moment(3, '09:00') }, { number: '01000005678', at: moment(3, '09:01') }, { number: '01000009999', at: moment(3, '09:02') }];
+    events.length = 0;
+    assert.deepEqual(await good(send({ calls, texts })), { ok: true, stored: 7 });
+    assert.deepEqual(events.map(({ name, change, contact_id }) => [name, change, contact_id]), [['contact_update', 'history', '']]);
+    const told = ({ items }) => items.map(({ day, from, kind, phone }) => [day, from, kind, phone]);
+    const expected = [
+      [ago(1), 'phone', 'call', { count: 1, seconds: 0, missed: 1 }], [ago(2), 'phone', 'call', { count: 3, seconds: 600, missed: 1 }], [ago(3), 'phone', 'text', { count: 2, seconds: 0, missed: 0 }], [ago(5), 'phone', 'call', { count: 1, seconds: 30, missed: 0 }],
+    ];
+    const past = await history(person.id);
+    assert.deepEqual([told(past), past.total, past.last], [expected, 4, { day: ago(2), from: 'phone', kind: 'call' }], 'a call that nobody took is no contact');
+    assert.deepEqual(told(await history(shared.id)), [expected[3]], 'a number two people have is about both');
+    const rows = await ds.getRepository('ContactCall').find();
+    assert.ok(rows.length === 7 && rows.every(row => !row.number_key.includes('9999') && row.account_id === lab.account.id));
+
+    // The same month once more, with one call that is new: that one is added.
+    events.length = 0;
+    assert.deepEqual(await good(send({ calls: [...calls, { number: '01000005678', at: moment(0, '00:00'), seconds: 5, direction: 'in' }], texts })), { ok: true, stored: 1 });
+    assert.deepEqual([await good(send({ calls })), events.length], [{ ok: true, stored: 0 }, 1], 'the screens hear only of what is new');
+    // What a message says is refused with everything that came with it, and so is whatever has another shape.
+    for (const wrong of [
+      { texts: [{ number: '01000005678', at: moment(4, '09:00'), text: '비밀' }] }, { calls: [{ number: '01000005678', at: moment(4, '09:00'), seconds: 5, direction: 'in', name: '비밀' }] },
+      { calls: [{ number: '01000005678', at: '2027-01-01', seconds: 5, direction: 'in' }] }, { calls: [{ number: '01000005678', at: 5, seconds: -5, direction: 'in' }] }, {},
+    ]) await refused(send(wrong), 400, 'contact_input');
+    await refused(send({ calls }, `awbc_${'x'.repeat(43)}`), 401, 'contact_token');
+    assert.equal(await ds.getRepository('ContactCall').count(), 8);
+
+    // A number that the owner takes away is nobody's any more; deleted for good, a person takes their calls along.
+    const sources = lab.app.get(ContactSourcesService);
+    await good(me('PATCH', `/${shared.id}`, { removed: [shared.view.phones.find(phone => phone.value.startsWith('+1')).key] }));
+    await sources.sweep();
+    assert.equal(await ds.getRepository('ContactCall').count(), 8, 'somebody else still has it');
+    await good(me('DELETE', `/${person.id}`));
+    await sources.sweep();
+    assert.deepEqual([await ds.getRepository('ContactCall').count(), (await history(person.id)).total], [8, 5], 'in the trash nothing is lost yet');
+    await good(me('DELETE', `/trash/${person.id}`));
+    assert.equal(await ds.getRepository('ContactCall').count(), 0);
+
+    // With the phone goes what it told.
+    await add({ name: '박지훈', phones: [{ value: '010-0000-5678' }] });
+    await good(send({ texts }));
+    await good(me('DELETE', `/connections/${phone}?purge=1`));
+    assert.equal(await ds.getRepository('ContactCall').count(), 0);
   });
 
   test('calls by AWB and business mail are looked up where they are, with the right their own screens ask for', async t => {
@@ -203,10 +261,10 @@ describe('Contacts: in touch', { timeout: 180_000 }, () => {
     const [one, other] = [await add({ name: '이수아', memo: '첫 카드' }), await add({ name: '수아', phones: [{ value: '010-0000-1234' }] })];
     await good(me('PUT', `/${one.id}/next`, { on: ahead(30), reason: '먼 날' }));
     await good(me('PUT', `/${other.id}/next`, { on: ahead(5), reason: '가까운 날', repeat: 'month' }));
-    const { person, joined_records } = await good(me('POST', '/merge', { ids: [one.id, other.id] }));
+    const { person, joined } = await good(me('POST', '/merge', { ids: [one.id, other.id] }));
     assert.deepEqual([person.id, person.next.reason], [one.id, '가까운 날']);
     await good(me('PUT', `/${one.id}/next`, { on: ahead(6) }));
-    const apart = await good(me('POST', `/${one.id}/split`, { records: joined_records }));
+    const apart = await good(me('POST', `/${one.id}/split`, { people: joined }));
     assert.deepEqual([apart.person.next, apart.other.next], [{ on: ahead(30), reason: '먼 날', repeat: '' }, { on: ahead(6), reason: '가까운 날', repeat: 'month' }]);
   });
 

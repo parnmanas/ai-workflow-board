@@ -170,6 +170,8 @@ p.contact-quiet { margin: 0; font-size: 13px; line-height: 1.5; }
 .contact-pasts :is(a, button).contact-line:hover { background: var(--awb-surface-hover); }
 .contact-pasts :is(a, button).contact-line:focus-visible { outline-offset: -3px; }
 .contact-pasts > li:last-child > .contact-line { border-radius: 0 0 11px 11px; }
+/* A whole date in one line: of another year, or with its weekday. */
+:is(.contact-pasts, .contact-next) .contact-label { width: 78px; margin-right: -6px; }
 .contact-past { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; }
 .contact-past b { font-weight: 600; }
 .contact-next .contact-link { flex: none; }
@@ -307,6 +309,57 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
 .contact-sheet .contact-option select { height: 36px; margin-left: auto; padding: 0 10px; border-color: var(--awb-border); font-size: 13px; font-weight: 600; }
 .contact-option > .contact-help-text { flex: 1 0 100%; margin: 0; background: var(--awb-surface-card); }
 
+/* What is changed here, at Google as well. */
+.contact-write { margin: 7px 0 2px; padding-top: 4px; border-top: 1px solid var(--awb-border); }
+.contact-write-top { display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: 13.5px; font-weight: 600; }
+.contact-write-top label { cursor: pointer; }
+.contact-write > .contact-help-text { margin-top: 4px; }
+.contact-write-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--awb-text-secondary); font-size: 13px; line-height: 1.55; }
+.contact-write-state > :empty { display: none; }
+.contact-switch { appearance: none; position: relative; flex: none; width: 40px; height: 24px; margin: 0 0 0 auto; border: 1px solid var(--awb-text-muted); border-radius: 12px; background: var(--awb-surface-subtle); cursor: pointer; transition: background 120ms ease; }
+.contact-switch::before { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--awb-text-muted); content: ""; transition: transform 120ms ease; }
+.contact-switch::after { position: absolute; inset: -11px 0 -11px -8px; content: ""; }
+.contact-switch:checked { border-color: var(--awb-accent); background: var(--awb-accent); }
+.contact-switch:checked::before { background: #fff; transform: translateX(16px); }
+.contact-switch:disabled { opacity: .55; cursor: default; }
+.contact-sheet .contact-switch:focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .contact-switch, .contact-switch::before { transition: none; } }
+.contact-picks { margin: 0; padding: 0; list-style: none; }
+.contact-picks > li { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.contact-picks > li + li, :is(.contact-picks, .contact-pick-all) + .contact-picks, .contact-picks + .contact-pasts-more, summary + :is(.contact-picks, .contact-pick-all) { border-top: 1px solid var(--awb-border); }
+.contact-pick { display: flex; align-items: flex-start; gap: 12px; min-height: 42px; padding: 10px var(--edge); }
+label.contact-pick { cursor: pointer; }
+/* The button stands beside the name only, so that the values have all of the width. */
+li.contact-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+li.contact-pick > .contact-pick-text { display: contents; }
+li.contact-pick .contact-steps { grid-column: 1 / -1; grid-row: 2; }
+@media (hover: hover) { label.contact-pick:hover { background: var(--awb-surface-hover); } }
+.contact-pick > input { flex: none; width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--awb-accent); }
+.contact-sheet .contact-pick > input:focus-visible { outline-offset: 2px; }
+.contact-pick-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.contact-pick-text > strong { display: block; font-size: 14px; line-height: 1.5; }
+.contact-pick-text > strong small { margin-left: 7px; color: var(--awb-text-muted); font-size: 12.5px; font-weight: 500; }
+.contact-pick > :is(small, .contact-link) { flex: none; padding: 1px 0; font-size: 12.5px; line-height: 1.6; text-decoration-thickness: 1px; }
+.contact-pick > small { color: var(--awb-text-muted); }
+a.contact-link { text-decoration: none; }
+a.contact-link:hover { text-decoration: underline; }
+.contact-steps { display: grid; gap: 1px; margin-top: 2px; }
+.contact-step { display: flex; gap: 10px; font-size: 13px; line-height: 1.55; }
+.contact-step-field { flex: none; width: 58px; color: var(--awb-text-muted); font-size: 12px; line-height: 1.7; }
+.contact-step-field:lang(en) { width: 88px; }
+.contact-step > :last-child { flex: 1; min-width: 0; }
+.contact-step del, .contact-step small { color: var(--awb-text-muted); }
+.contact-step small { margin-left: 7px; font-size: 12px; }
+.contact-step ins { font-weight: 600; text-decoration: none; }
+/* Who stays as they are at Google. */
+:is(label.contact-pick:has(> input:not(:checked)), .contact-pick[data-over]) .contact-steps { opacity: .55; }
+.contact-pick-all, .contact-log-top { display: flex; align-items: center; gap: 12px; color: var(--awb-text-secondary); font-size: 13px; line-height: 1.5; }
+.contact-pick-all { padding: 7px var(--edge); }
+:is(.contact-pick-all, .contact-log-top) > span { flex: 1; min-width: 0; }
+:is(.contact-pick-all, .contact-log-top) > .contact-link { flex: none; }
+.contact-log-top { margin-bottom: 10px; }
+.contact-columns-card > .contact-find { margin: 2px var(--edge) 8px; }
+
 /* People to think of. */
 .contact-sheet-body > :is(.contact-waiting, .contact-foot) { margin-bottom: 12px; }
 .contact-waiting { padding: 0; list-style: none; }
@@ -433,6 +486,12 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
   .contact-phoning button[type="submit"] { width: 100%; font-size: 15px !important; }
   .contact-sheet .contact-card { --edge: 14px; }
   .contact-callout button:not(.contact-tool), .contact-waiting .contact-buttons button { min-height: 40px; }
+  .contact-write-top { min-height: 44px; }
+  .contact-write-state .contact-link, :is(.contact-pick-all, .contact-log-top) .contact-link { padding: 10px 0; }
+  .contact-pick { min-height: 48px; padding-block: 13px; }
+  .contact-pick > input { width: 20px; height: 20px; margin-top: 0; }
+  /* A word at the edge is hit from around it. */
+  .contact-pick > .contact-link { margin: -13px calc(-1 * var(--edge)) -13px -12px; padding: 14px var(--edge) 14px 12px; }
   .contact-near .contact-chip, .contact-sheet .contact-near input { height: 36px; min-height: 36px; }
   .contact-sheet .contact-setting :is(input, select) { min-height: 44px; }
   .contact-origins { margin: -14px; background: var(--awb-surface-card); }

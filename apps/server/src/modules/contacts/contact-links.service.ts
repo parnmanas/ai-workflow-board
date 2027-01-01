@@ -1,19 +1,24 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { DataSource, LessThanOrEqual } from 'typeorm';
+import { DataSource, type EntityManager, LessThanOrEqual } from 'typeorm';
 import { z } from 'zod';
 import { Contact } from '../../entities/Contact';
+import { ContactCall } from '../../entities/ContactCall';
 import { ContactConnection } from '../../entities/ContactConnection';
 import { ContactRecord } from '../../entities/ContactRecord';
+import { ContactWrite } from '../../entities/ContactWrite';
 import { decryptStrict, encrypt } from '../../services/encryption.service';
-import type { ApplyCounts, ContactBook, Incoming } from './contact-book';
+import type { ApplyCounts, ApplyOptions, ContactBook, Incoming } from './contact-book';
 import { ContactBookService } from './contact-book.service';
 
 /** A source that suddenly lacks most of its people is more likely in trouble than tidied up: then the owner is asked first. */
 const MANY = 20;
 const LEASE_MS = 10 * 60_000;
 const nowIso = (ms = 0) => new Date(Date.now() + ms).toISOString();
+
+/** What else an import does: `after` adds to the same change. */
+export interface TakeMore extends Pick<ApplyOptions, 'added' | 'changed' | 'gone'> { after?: (book: ContactBook) => void | Promise<void> }
 
 export class ContactLinkError extends Error { constructor(readonly code: 'many_gone') { super(code); } }
 
@@ -37,32 +42,40 @@ export class ContactLinksService {
 
   async ownerIsActive(accountId: string): Promise<boolean> { return !!await this.books.owner(accountId); }
 
-  /** Runs one import of a connection at a time. */
-  async alone<T>(row: ContactConnection, work: () => Promise<T>): Promise<T> {
-    const lease = randomUUID();
+  /** Connects a source, or the same one again. Only these values: an import can be at it now, and lets go of the connection by itself. */
+  async connect(key: Pick<ContactConnection, 'account_id' | 'provider' | 'external_account'>, before: ContactConnection | null, values: Partial<ContactConnection>): Promise<string> {
+    if (before && (await this.rows().update({ id: before.id }, values)).affected === 1) return before.id;
+    return (await this.rows().save({ ...key, ...values })).id;
+  }
+
+  /** Talks with a source: one import, or one run of writing there, at a time. */
+  async alone<T>(row: ContactConnection, work: () => Promise<T>, what: '' | 'write:' = ''): Promise<T> {
+    const lease = what + randomUUID();
     const taken = await this.rows().update({ id: row.id, lease_until: LessThanOrEqual(nowIso()) }, { lease_token: lease, lease_until: nowIso(LEASE_MS) });
     if (taken.affected !== 1) throw new HttpException('contact_syncing', 409);
     try { return await work(); }
     finally { await this.rows().update({ id: row.id, lease_token: lease }, { lease_token: '', lease_until: '' }); await this.books.flush(); }
   }
 
-  /** What a source says now: everybody it has, or with `deleted` only what changed. `after` may add to the same change. */
-  take(row: ContactConnection, incoming: Incoming[], deleted: string[] | null, confirmed: boolean, after?: (book: ContactBook) => void): Promise<ApplyCounts> {
-    return this.books.change(row.account_id, undefined, book => {
+  /** What a source says now: everybody it has, or with `deleted` only what changed. */
+  take(row: ContactConnection, incoming: Incoming[], deleted: string[] | null, confirmed: boolean, more: (book: ContactBook, row: ContactConnection, manager: EntityManager) => TakeMore | Promise<TakeMore> = () => ({})): Promise<ApplyCounts> {
+    return this.books.change(row.account_id, undefined, async (book, manager) => {
       const mine = recordsOf(book, row.id);
       const named = new Set(deleted ?? incoming.flatMap(item => [item.external_id, ...item.previous_ids ?? []]));
       const gone = mine.filter(record => named.has(record.external_id) === !!deleted).length;
       if (!confirmed && mine.length >= MANY && gone > mine.length / 2) throw new ContactLinkError('many_gone');
-      const counts = book.apply(incoming, { connection_id: row.id, mode: deleted ? 'changes' : 'full', ...(deleted ? { deleted } : {}) });
-      after?.(book);
+      // As the connection is now: the owner can have turned the writing on or off since the source was asked.
+      const { after, ...told } = await more(book, await manager.findOneBy(ContactConnection, { id: row.id }) ?? row, manager);
+      const counts = book.apply(incoming, { connection_id: row.id, mode: deleted ? 'changes' : 'full', ...(deleted ? { deleted } : {}), ...told });
+      await after?.(book);
       return counts;
     });
   }
 
-  /** Which picture each entry of a source has, by the source's id. */
-  async pictures(row: ContactConnection): Promise<Map<string, string>> {
-    const records = await this.ds.getRepository(ContactRecord).find({ where: { account_id: row.account_id, connection_id: row.id }, select: ['id', 'external_id', 'photo_src'] });
-    return new Map(records.map(record => [record.external_id, record.photo_src]));
+  /** The entries of a source by its own ids: whose they are, and which picture each has. */
+  async entries(row: ContactConnection): Promise<Map<string, Pick<ContactRecord, 'id' | 'external_id' | 'contact_id' | 'home_id' | 'photo_src' | 'written_at'>>> {
+    const records = await this.ds.getRepository(ContactRecord).find({ where: { account_id: row.account_id, connection_id: row.id }, select: ['id', 'external_id', 'contact_id', 'home_id', 'photo_src', 'written_at'] });
+    return new Map(records.map(record => [record.external_id, record]));
   }
 
   /**
@@ -73,13 +86,15 @@ export class ContactLinksService {
     const row = await this.owned(accountId, id);
     await this.alone(row, async () => {
       if (!purge) {
-        await this.rows().update({ id: row.id }, { status: 'disconnected', auto_sync: false, next_sync_at: null, encrypted_data: '', ingest_token_hash: null, last_error: '', failures: 0 });
+        await this.rows().update({ id: row.id }, { status: 'disconnected', auto_sync: false, next_sync_at: null, encrypted_data: '', ingest_token_hash: null, last_error: '', failures: 0, write_mode: '', write_next_at: null, write_error: '', write_left: 0 });
         return;
       }
       await this.books.change(accountId, undefined, async (book, manager) => {
         const people = new Set(recordsOf(book, row.id).map(record => book.people.get(record.contact_id)!));
         book.apply([], { connection_id: row.id, mode: 'full' });
         for (const person of people) if (person.notice === 'gone') book.keep(person);
+        await manager.delete(ContactWrite, { connection_id: row.id });
+        await manager.delete(ContactCall, { connection_id: row.id });
         await manager.delete(ContactConnection, { id: row.id });
       });
     });
@@ -107,4 +122,4 @@ export class ContactLinksService {
   }
 }
 
-const recordsOf = (book: ContactBook, connectionId: string) => [...book.records.values()].filter(record => record.connection_id === connectionId && !record.dropped && !record.missing_at);
+export const recordsOf = (book: ContactBook, connectionId: string) => [...book.records.values()].filter(record => record.connection_id === connectionId && !record.dropped && !record.missing_at);

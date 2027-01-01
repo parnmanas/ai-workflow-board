@@ -9,6 +9,7 @@ import { VoicePhoneCall, type PhoneOutcome, type PhoneStatus } from '../../entit
 import { mailWith } from '../business/mail/mail-people';
 import type { ContactBook } from './contact-book';
 import { ContactBookService } from './contact-book.service';
+import { callDays, type CallDay } from './contact-calls';
 import { addDays, isDay, nowIn, reached } from './contact-days';
 import { phoneKey } from './contact-phones';
 import { cleanNote, contactInput, LOG_KINDS, MAX_LOG_NOTE } from './contact-types';
@@ -17,8 +18,8 @@ import type { ContactView } from './contact-view';
 /** One time of being in touch with somebody. */
 export interface HistoryItem {
   id: string;
-  /** Written down by the owner, a call of AWB's voice assistant, or mail on the business screen. */
-  from: 'written' | 'ai' | 'mail';
+  /** Written down by the owner, a call of AWB's voice assistant, mail on the business screen, or the owner's own phone: all calls or messages of a day. */
+  from: 'written' | 'ai' | 'mail' | 'phone';
   kind: ContactLogKind;
   /** The day in the owner's time zone, and the moment when it is known. */
   day: string;
@@ -26,6 +27,7 @@ export interface HistoryItem {
   text: string;
   way?: 'in' | 'out';
   call?: { status: PhoneStatus; outcome: PhoneOutcome };
+  phone?: Pick<CallDay, 'count' | 'seconds' | 'missed'>;
   company_id?: string | null;
 }
 export interface ContactHistory {
@@ -61,9 +63,10 @@ export class ContactHistoryService {
       await this.written(accountId, person.id, limit),
       calls && may(PERMISSIONS.PLACE_VOICE_CALLS) ? await this.calls(accountId, owner!.id, zone, (phones ?? []).map(phone => phone.value), limit) : NOTHING,
       may(PERMISSIONS.MANAGE_BUSINESS) ? await this.mail(accountId, owner!.id, zone, (emails ?? []).map(mail => mail.value), limit) : NOTHING,
+      await this.phone(accountId, (phones ?? []).map(phone => phone.value)),
     ];
     const all = found.flatMap(part => part.items).sort((a, b) => a.day < b.day || (a.day === b.day && a.time < b.time) ? 1 : -1);
-    const last = all.find(({ call }) => !call || TALKED.includes(call.status));
+    const last = all.find(({ call, phone }) => (!call || TALKED.includes(call.status)) && (!phone || phone.count > phone.missed));
     return {
       items: all.slice(0, limit).map(({ time: _time, ...item }) => item), total: found.reduce((sum, part) => sum + part.total, 0),
       last: last ? { day: last.day, from: last.from, kind: last.kind, ...(last.way ? { way: last.way } : {}) } : null,
@@ -127,6 +130,11 @@ export class ContactHistoryService {
       select: ['id', 'status', 'outcome', 'summary', 'objective', 'created_at'],
     });
     return { total, items: calls.map(call => ({ id: call.id, from: 'ai', kind: 'call', ...moment(call.created_at, zone), text: cleanNote(call.summary || call.objective).slice(0, MAX_LOG_NOTE), way: 'out', call: { status: call.status, outcome: call.outcome } })) };
+  }
+
+  private async phone(accountId: string, phones: string[]): Promise<Part> {
+    const days = await callDays(this.ds, accountId, phones);
+    return { total: days.length, items: days.map(({ day, kind, at, ...phone }) => ({ id: `${day} ${kind}`, from: 'phone', kind, day, at, time: at, text: '', phone })) };
   }
 
   /** Date and subject, never the text. */

@@ -72,6 +72,25 @@ describe('Contacts', { timeout: 180_000 }, () => {
     await refused(me('GET', `/${sua.id}`), 404, 'contact_not_found');
   });
 
+  test('somebody typed once more is no second entry, and on a card of two each entry is under the name of whom it is about', async () => {
+    await lab.wipe();
+    const entries = ({ records }) => records.map(({ source, name, phone, email }) => [source, name || '-', phone || '-', email || '-'].join(' '));
+    const typed = { name: '이수아', phones: [{ value: '010-0000-1234' }], emails: [{ value: 'sua@example.com', type: 'work' }] };
+    const one = await add(typed), again = await add({ ...typed, memo: '다시 적음', tags: ['동창'] });
+    assert.deepEqual([again.existed, again.id, again.memo, again.tags, entries(again)], [true, one.id, '다시 적음', ['동창'], ['manual 이수아 010-0000-1234 sua@example.com']]);
+    const more = await add({ name: '이수아', phones: [{ value: '010-0000-1234' }, { value: '02-0000-1000', type: 'work' }] });
+    assert.deepEqual([more.existed, more.view.phones.length, entries(more)], [true, 2, ['manual 이수아 010-0000-1234 sua@example.com', 'manual - 010-0000-1234 -']], 'with something new in it it is one');
+
+    await good(me('POST', '/import', csv(['이름', '휴대폰'], ['김민지', '010-0000-2222'])));
+    const [{ id }] = (await good(me('POST', '/search', { q: '김민지' }))).people;
+    assert.deepEqual(entries(await good(me('PATCH', `/${id}`, { emails: [{ value: 'minji@example.com' }] }))), ['file 김민지 010-0000-2222 -', 'manual - - minji@example.com']);
+    const { person, joined } = await good(me('POST', '/merge', { ids: [id, one.id] }));
+    assert.deepEqual([person.id, joined], [one.id, [id]]);
+    assert.deepEqual(entries(person), ['manual 이수아 010-0000-1234 sua@example.com', 'manual 이수아 010-0000-1234 -', 'file 김민지 010-0000-2222 -', 'manual 김민지 - minji@example.com']);
+    const { other } = await good(me('POST', `/${one.id}/split`, { records: [person.records[2].id] }));
+    assert.deepEqual([other.id, entries(other)], [id, ['file 김민지 010-0000-2222 -', 'manual - - minji@example.com']], 'what was typed about them goes with them');
+  });
+
   test('nobody else, not even an administrator, and nothing stays in a browser or proxy', async () => {
     const person = await add({ name: '정민', phones: [{ value: '010-0000-4444' }] });
     const id = person.id;
@@ -101,15 +120,16 @@ describe('Contacts', { timeout: 180_000 }, () => {
     const asked = await good(me('GET', '/suggestions'));
     assert.deepEqual([asked.total, asked.pairs[0].reason, asked.pairs[0].people.map(person => person.name)], [1, 'phone', ['이수아', '이수아 회계사']]);
 
-    const { person, joined_records } = await good(me('POST', '/merge', { ids: [other.id, one.id], name: '이수아', drop: [other.view.jobs[0].key] }));
+    const { person, joined } = await good(me('POST', '/merge', { ids: [other.id, one.id], name: '이수아', drop: [other.view.jobs[0].key] }));
     assert.deepEqual([person.id, person.name, person.company, person.memo, person.records.length], [one.id, '이수아', '', '첫 카드', 2]);
     assert.equal((await good(me('GET', `/${other.id}`))).id, one.id, 'the old address leads to the joined person');
     assert.equal((await good(me('GET', '/suggestions'))).total, 0);
 
-    const apart = await good(me('POST', `/${one.id}/split`, { records: joined_records }));
+    const apart = await good(me('POST', `/${one.id}/split`, { people: joined }));
     assert.deepEqual([apart.person.name, apart.other.id, apart.other.name, apart.other.company], ['이수아', other.id, '이수아 회계사', '가람상사']);
     assert.equal((await good(me('GET', '/suggestions'))).total, 0, 'taken apart means different people');
-    await refused(me('POST', `/${one.id}/split`, { records: joined_records }), 400, 'contact_split');
+    await refused(me('POST', `/${one.id}/split`, { people: joined }), 400, 'contact_split');
+    for (const wrong of [{}, { people: [] }, { people: joined, records: joined }]) await refused(me('POST', `/${one.id}/split`, wrong), 400, 'contact_input');
     await refused(me('POST', '/merge', { ids: [one.id, '11111111-2222-4333-8444-555555555555'] }), 404, 'contact_not_found');
 
     const third = await add({ name: '이 수아', phones: [{ value: '010-0000-9999' }] });

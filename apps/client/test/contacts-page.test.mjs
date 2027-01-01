@@ -207,7 +207,7 @@ test('"is this the same person?" goes from pair to pair: later, different, one c
   const answers = {
     suggestions: async (offset = 0) => ({ total: open.length, pairs: open.slice(offset) }),
     separate: async ids => { open.splice(open.findIndex(({ people }) => people[0].id === ids[0]), 1); return { ok: true }; },
-    merge: async ids => { open.splice(open.findIndex(({ people }) => people[0].id === ids[0]), 1); return { person: person({ id: ids[0], name: 'c2' }), joined_records: ['c2-r0'] }; },
+    merge: async ids => { open.splice(open.findIndex(({ people }) => people[0].id === ids[0]), 1); return { person: person({ id: ids[0], name: 'c2' }), joined: ['c2'] }; },
     split: async () => ({}),
   };
   const { asked } = contactsPage(t, { people: both(), answers });
@@ -226,7 +226,7 @@ test('"is this the same person?" goes from pair to pair: later, different, one c
   await until('the end', () => shows('.contact-sheet', '1 are left for later.'));
   assert.deepEqual(asked('merge'), [[['c1', 'c2'], 'c2', ['email:c2@example.com']]]);
   await press('.awb-toasts [role="button"]', 'c2 is one contact now.');
-  assert.deepEqual(asked('split'), [['c1', ['c2-r0']]], 'the toast takes them apart again');
+  assert.deepEqual(asked('split'), [['c1', { people: ['c2'] }]], 'the toast takes them apart again');
 });
 
 test('search words, names and file names stand in no address', async t => {

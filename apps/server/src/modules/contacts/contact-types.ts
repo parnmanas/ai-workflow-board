@@ -79,6 +79,7 @@ export function cleanPerson(input: PersonData): PersonData {
     }).slice(0, LIMITS.items);
   };
   const type = <T extends string>(value: unknown, known: readonly T[]): T => known.includes(value as T) ? value as T : 'other' as T;
+  const withKind = (value: string, { type, label = '' }: { type: string; label?: string }) => `${value}\n${type}\n${label}`;
   const place = (multiline: boolean) => (item: PersonPlace): PersonPlace | null => {
     const value = multiline ? block(item.value) : cleanLine(item.value);
     const label = cleanLine(item.label, 60);
@@ -97,11 +98,11 @@ export function cleanPerson(input: PersonData): PersonData {
       const value = cleanLine(item.value, 60);
       const label = cleanLine(item.label, 60);
       return /\d/.test(value) ? { value, type: type(item.type, PHONE_TYPES), ...(label ? { label } : {}) } : null;
-    }, item => item.value),
-    emails: list(input.emails, item => { const found = place(false)(item); return found && /^[^\s@]+@[^\s@]+$/.test(found.value) ? found : null; }, item => item.value.toLowerCase()),
+    }, item => withKind(item.value, item)),
+    emails: list(input.emails, item => { const found = place(false)(item); return found && /^[^\s@]+@[^\s@]+$/.test(found.value) ? found : null; }, item => withKind(item.value.toLowerCase(), item)),
     jobs: list(input.jobs, job, item => JSON.stringify(item)),
-    addresses: list(input.addresses, place(true), item => item.value),
-    urls: list(input.urls, place(false), item => item.value),
+    addresses: list(input.addresses, place(true), item => withKind(item.value, item)),
+    urls: list(input.urls, place(false), item => withKind(item.value, item)),
     birthday: cleanBirthday(input.birthday),
     extras: list(input.extras, item => ({ label: cleanLine(item.label, 60), value: block(item.value) }), item => `${item.label}\n${item.value}`).filter(item => item.value),
     note: cleanNote(input.note),

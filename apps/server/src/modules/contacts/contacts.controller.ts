@@ -17,6 +17,7 @@ import { ContactPhotosService } from './contact-photos.service';
 import { ContactSearchService } from './contact-search.service';
 import { ContactSourcesService } from './contact-sources.service';
 import { ContactsService } from './contacts.service';
+import { ContactGoogleWriterService } from './google/contact-google-writer.service';
 import { ContactGoogleService } from './google/contact-google.service';
 import { returnPage } from './google/return-page';
 
@@ -38,7 +39,7 @@ export class ContactsController {
   constructor(
     private readonly books: ContactBookService, private readonly contacts: ContactsService, private readonly finder: ContactSearchService, private readonly sources: ContactSourcesService,
     private readonly imports: ContactImportService, private readonly phones: ContactPhoneService, private readonly google: ContactGoogleService, private readonly history: ContactHistoryService,
-    private readonly days: ContactDaysService, private readonly cards: ContactCardService,
+    private readonly days: ContactDaysService, private readonly cards: ContactCardService, private readonly writer: ContactGoogleWriterService,
   ) {}
 
   private account(req: any): Promise<string> { return this.books.assertOwner(req.currentAccountId, req.currentUser?.id); }
@@ -84,7 +85,7 @@ export class ContactsController {
 
   @Post('google/start') @HttpCode(200) @Header('Cache-Control', 'no-store')
   async startGoogle(@Body() body: any, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const { url, cookie, secure } = await this.google.start(await this.account(req), req.currentUser.id, requestOrigin(req), String(body?.locale ?? '').slice(0, 10));
+    const { url, cookie, secure } = await this.google.start(await this.account(req), req.currentUser.id, requestOrigin(req), String(body?.locale ?? '').slice(0, 10), String(body?.write ?? ''));
     res.cookie(FLOW_COOKIE, cookie, { httpOnly: true, sameSite: 'lax', secure, path: FLOW_PATH, maxAge: 600_000 });
     return { url };
   }
@@ -97,6 +98,26 @@ export class ContactsController {
 
   @Delete('connections/:id') @Header('Cache-Control', 'no-store')
   async disconnect(@Param('id') id: string, @Query('purge') purge: string, @Req() req: any) { return this.sources.disconnect(await this.account(req), id, purge === '1'); }
+
+  // ── What AWB writes at Google ──
+
+  @Get('connections/:id/writes') @Header('Cache-Control', 'no-store')
+  async listWrites(@Param('id') id: string, @Query('limit') limit: string, @Query('offset') offset: string, @Req() req: any) {
+    const number = (text: string, most: number, otherwise: number) => Math.min(most, Math.max(0, Math.trunc(Number(text)) || otherwise));
+    return this.writer.history(await this.account(req), id, number(limit, 5_000, 50), number(offset, 1_000_000, 0));
+  }
+
+  @Get('connections/:id/writes/review') @Header('Cache-Control', 'no-store')
+  async reviewWrites(@Param('id') id: string, @Req() req: any) { return this.writer.review(await this.account(req), id); }
+
+  @Put('connections/:id/writes') @Header('Cache-Control', 'no-store')
+  async setWrites(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { const account = await this.account(req); await this.writer.set(account, id, body); return this.sources.list(account); }
+
+  @Post('connections/:id/writes/undo') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  async undoWrites(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { const account = await this.account(req); await this.writer.undo(account, id, body); return this.sources.list(account); }
+
+  @Post('connections/:id/writes/back') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  async backToWrites(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { const account = await this.account(req); await this.writer.back(account, id, body); return this.sources.list(account); }
 
   // ── Files ── The body is the file itself; its name stays in the browser.
 
@@ -233,7 +254,7 @@ export class ContactsPublicController {
     this.closed(res);
     res.clearCookie(FLOW_COOKIE, { path: FLOW_PATH });
     // Only the browser that began goes back to the screen it came from.
-    if (result.step === 'done') return res.redirect(303, '/contacts?connect=done');
+    if (result.step === 'done') return res.redirect(303, `/contacts?connect=${result.write ? 'review' : 'done'}`);
     if (result.step === 'failed' && result.known) return res.redirect(303, `/contacts?connect=${result.reason}`);
     return res.status(result.step === 'failed' ? 400 : 200).type('html').send(returnPage(result, String(req.headers['accept-language'] ?? '')));
   }

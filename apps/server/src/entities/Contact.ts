@@ -38,7 +38,7 @@ export class Contact {
   @Column({ type: 'text', default: '{}' }) view: string;
 
   // ── What the owner wrote or chose in AWB ──
-  /** JSON (ContactOwn): values hidden here, the chosen name, what other people added when they were joined. */
+  /** JSON (ContactOwn): values hidden here, the chosen name, and who was joined into them. */
   @Column({ type: 'text', default: '{}' }) own: string;
   @Column({ type: 'text', default: '' }) memo: string;
   /** JSON array of names (docs/tags.md). */
@@ -50,6 +50,9 @@ export class Contact {
   @Column({ type: 'varchar', nullable: true }) trashed_at: string | null;
   /** `source`: the owner deleted the person in the source, not here. */
   @Column({ type: 'varchar', default: '' }) trash_reason: '' | 'owner' | 'source';
+
+  /** JSON: whether AWB writes about them at each Google account (google/google-choice.ts). */
+  @Column({ type: 'text', default: '{}' }) google: string;
 
   // ── When to think of them again (contact-days.ts). Days are `2027-01-02`. ──
   @Column({ type: 'varchar', default: '' }) next_on: string;

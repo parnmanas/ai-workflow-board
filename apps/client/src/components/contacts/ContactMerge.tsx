@@ -70,8 +70,8 @@ function usePair(people: [Contact, Contact] | null, onDone: (person: Contact | n
   return {
     busy,
     join: () => work('join', async () => {
-      const { person, joined_records } = await contactsApi.merge(people!.map(one => one.id), name, [...left]);
-      const undo = () => void contactsApi.split(person.id, joined_records).then(() => showToast(t('Split into two contacts again.'), 'success'), error => showToast(contactProblem(error), 'error'));
+      const { person, joined } = await contactsApi.merge(people!.map(one => one.id), name, [...left]);
+      const undo = () => void contactsApi.split(person.id, { people: joined }).then(() => showToast(t('Split into two contacts again.'), 'success'), error => showToast(contactProblem(error), 'error'));
       showToast(t('{name} is one contact now. Tap here to undo.', { name: person.name }), 'success', { durationMs: UNDO_MS, onClick: undo });
       return person;
     }),
@@ -139,7 +139,7 @@ export function ContactSplit({ person, onClose, onSplit }: { person: Contact; on
   async function split() {
     setBusy(true);
     setProblem('');
-    try { const { person: now, other } = await contactsApi.split(person.id, [...chosen]); onSplit(now, other); } catch (error) { setProblem(contactProblem(error)); setBusy(false); }
+    try { const { person: now, other } = await contactsApi.split(person.id, { records: [...chosen] }); onSplit(now, other); } catch (error) { setProblem(contactProblem(error)); setBusy(false); }
   }
   return <ContactSheet title={t('Split {name}', { name: person.name })} onClose={onClose}
     footer={<><Button variant="secondary" onClick={onClose}>{t('Cancel')}</Button><Button loading={busy} disabled={!chosen.size || chosen.size === person.records.length} onClick={() => void split()}>{t('Split')}</Button></>}>

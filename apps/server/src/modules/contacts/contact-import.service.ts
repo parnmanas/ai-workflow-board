@@ -189,7 +189,7 @@ const keysOf = (view: ContactView): string[] => [view.names, view.nicknames, vie
 /** Everything a card of a backup says is here already, or was taken away on purpose. */
 function covers(book: ContactBook, person: Contact, data: PersonData): boolean {
   const view = book.viewOf(person);
-  const here = new Set([...keysOf(view), ...book.ownOf(person).hidden ?? []]);
+  const here = new Set([...keysOf(view), ...book.cardOf(person).hidden ?? []]);
   const card = buildView([{ source: 'file', data }]);
   const bare = (text: string) => text.replace(/\s+/g, '');
   const notes = view.notes.map(note => bare(note.value)).join('');

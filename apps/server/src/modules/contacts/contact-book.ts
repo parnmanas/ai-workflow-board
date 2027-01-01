@@ -6,7 +6,8 @@ import type { ContactRecord, ContactSource } from '../../entities/ContactRecord'
 import { companyKey, digest, nameKey } from './contact-names';
 import { isPersonalPhone, phoneKey } from './contact-phones';
 import { cleanPerson, SOURCES, type PersonData, type PersonLog, type PersonNext } from './contact-types';
-import { buildView, listColumns, type ContactOwn, type ContactView, type NextColumns } from './contact-view';
+import { buildView, isTyped, joinedInto, keysSaid, listColumns, valueKey, writtenFor, type Alone, type Card, type ContactOwn, type ContactView, type Joined, type NextColumns } from './contact-view';
+import { joinChoices, leftOut, setAtGoogle, type GoogleChoice } from './google/google-choice';
 
 /** Mailboxes a company answers together say as little about a person as its main number does. */
 const SHARED_MAIL = /^(?:info|contact|sales|help|helpdesk|support|admin|office|webmaster|postmaster|master|mail|no-?reply|service|biz|pr|hr|cs|recruit|billing|accounts?|accounting|hello|team|marketing|tax)@/;
@@ -18,6 +19,8 @@ export interface Incoming {
   external_id: string;
   /** Ids the source used for the same person before. */
   previous_ids?: string[];
+  /** When it was last changed there, where the source tells. */
+  at?: string;
   source: ContactSource;
   data: PersonData;
   photo?: { id: string | null; src: string };
@@ -36,6 +39,12 @@ export interface ApplyOptions {
   union?: boolean;
   /** Told about everybody, for a preview; `person` is whom they belong to. */
   each?: (item: Incoming, outcome: ApplyOutcome, person: Contact) => void;
+  /** A new entry about somebody who is here, and the source does not know that it is them. */
+  added?: (person: Contact, record: ContactRecord) => void;
+  /** An entry says something else than before. */
+  changed?: (person: Contact, before: PersonData, now: PersonData, record: ContactRecord, item: Incoming) => void;
+  /** The source does not have this entry any more. */
+  gone?: (person: Contact, record: ContactRecord) => void;
 }
 export type ApplyOutcome = 'added' | 'joined' | 'changed' | 'same' | 'trashed';
 
@@ -53,7 +62,8 @@ export interface ImportUndo {
   created: string[];
   changed: { id: string; hash: string; data: string; before: string; photo_id: string | null; photo_src: string }[];
   people: string[];
-  joined: string[];
+  /** Who was joined into somebody, and with them those they were one with already. */
+  joined: (string | string[])[];
   /** What the import itself wrote about new people (`notesOf`): what a backup knew of the owner's own goes with it. */
   own?: Record<string, string>;
 }
@@ -72,7 +82,7 @@ const pair = (a: string, b: string): [string, string] => a < b ? [a, b] : [b, a]
 export class ContactBook {
   readonly people = new Map<string, Contact>();
   readonly records = new Map<string, ContactRecord>();
-  readonly changes = { people: new Set<Contact>(), records: new Set<ContactRecord>(), removedPeople: new Set<string>(), removedRecords: new Set<string>(), apart: new Set<string>(), together: new Set<string>(), logs: new Set<PersonLog & { contact_id: string }>() };
+  readonly changes = { people: new Set<Contact>(), records: new Set<ContactRecord>(), removedPeople: new Set<string>(), removedRecords: new Set<string>(), apart: new Set<string>(), together: new Set<string>(), logs: new Set<PersonLog & { contact_id: string }>(), renamed: new Set<{ connection_id: string; from: string; to: string }>(), parted: new Set<Contact>() };
   private readonly ofPerson = new Map<string, Set<ContactRecord>>();
   private readonly apart = new Map<string, Set<string>>();
   private readonly views = new Map<string, ContactView>();
@@ -99,6 +109,55 @@ export class ContactBook {
   recordsOf(person: Contact): ContactRecord[] { return [...this.ofPerson.get(person.id) ?? []].sort(byAgeAndSource); }
 
   ownOf(person: Contact): ContactOwn { return JSON.parse(person.own || '{}'); }
+
+  /** Those who are one with somebody, in the order in which they came. */
+  joinedWith(person: Contact): Contact[] { return joinedInto(person).flatMap(id => this.people.get(id) ?? []); }
+
+  isOn(card: Contact, id: string): boolean { return id === card.id || (!!id && this.people.get(id)?.merged_into === card.id); }
+
+  /** Whose an entry is: of several people on a card the one it came with. */
+  homeOf(record: ContactRecord): string { const card = this.people.get(record.contact_id); return card && this.isOn(card, record.home_id) ? record.home_id : record.contact_id; }
+
+  /**
+   * Who on a card says what. What AWB wrote at Google into the entry of another one is the word of whom it is about, and nobody's
+   * here when that one is not on the card any more.
+   */
+  sayersOf(person: Contact): Map<string, string[]> {
+    const sayers = new Map<string, string[]>();
+    for (const record of this.recordsOf(person)) {
+      const written = writtenFor(record), home = this.homeOf(record);
+      for (const key of keysSaid([record])) {
+        const who = written[key]?.home ?? home;
+        if (this.isOn(person, who) && !listIn(sayers, key).includes(who)) listIn(sayers, key).push(who);
+      }
+    }
+    return sayers;
+  }
+
+  /** What AWB wrote into the entries of a card about somebody who is not on it, and nobody here says (`Card.strange`). */
+  private strangeOn(person: Contact, called = ''): Map<string, string> {
+    const records = this.recordsOf(person), strange = new Map(records.flatMap(record => Object.entries(writtenFor(record)).filter(([, { home }]) => !this.isOn(person, home)).map(([key, { was = '' }]) => [key, was] as const)));
+    if (strange.size) for (const key of [valueKey.name(called), ...this.sayersOf(person).keys()]) strange.delete(key);
+    return strange;
+  }
+
+  /** Whose name it is: of whom the owner or an entry says it. */
+  private namesakes(person: Contact, name: string): string[] {
+    const key = valueKey.name(name);
+    return [...new Set([...this.sayersOf(person).get(key) ?? [], ...[person, ...this.joinedWith(person)].filter(one => valueKey.name(this.ownOf(one).name ?? '') === key).map(one => one.id)])];
+  }
+
+  /** What a card is called, and what is taken away on it. */
+  cardOf(person: Contact): Card {
+    const { hidden = [], joined, ...own } = this.ownOf(person), chosen = joined?.name || own.name, strange = this.strangeOn(person, chosen);
+    const called = chosen || [...strange].find(([key, was]) => was && key.startsWith('name:'))?.[1];
+    if (!joined) return { name: called, hidden: [...new Set([...hidden, ...strange.keys()])], strange };
+    const of = new Map([person, ...this.joinedWith(person)].map(one => [one.id, this.ownOf(one)]));
+    const gone = new Set([...of.values()].flatMap(own => own.hidden ?? []));
+    // What was taken away from one of them and not from another who has it is what they have.
+    if (gone.size) for (const [key, homes] of this.sayersOf(person)) if (homes.some(home => !of.get(home)?.hidden?.includes(key))) gone.delete(key);
+    return { name: called, hidden: [...new Set([...gone, ...joined.left?.flatMap(({ keys }) => keys) ?? [], ...strange.keys()])], of, namesakes: called ? this.namesakes(person, called) : [], strange };
+  }
 
   viewOf(person: Contact): ContactView {
     let view = this.views.get(person.id);
@@ -134,7 +193,7 @@ export class ContactBook {
     const person = {
       id: randomUUID(), account_id: this.accountId, state: 'active', merged_into: '', name: '', company: '', title: '', phone: '', email: '', sources: '', photo_id: null,
       group_key: '', sort_key: '', company_key: '', search_text: '', view: '{}', own: '{}', memo: '', tags: '[]', favorite: false, own_photo_id: null,
-      notice: '', trashed_at: null, trash_reason: '', next_on: '', next_reason: '', next_repeat: '', next_from: '', birthday_seen: '', revision: 1, created_at: this.now, updated_at: this.now,
+      notice: '', trashed_at: null, trash_reason: '', google: '{}', next_on: '', next_reason: '', next_repeat: '', next_from: '', birthday_seen: '', revision: 1, created_at: this.now, updated_at: this.now,
     } as Contact;
     this.people.set(person.id, person);
     this.touch(person);
@@ -146,7 +205,7 @@ export class ContactBook {
     const id = randomUUID();
     const record = {
       id, account_id: this.accountId, connection_id: connectionId, external_id: externalId || id, source, contact_id: '', home_id: '', data: '{}', hash: '',
-      photo_id: null, photo_src: '', front_id: null, back_id: null, missing_at: null, dropped: false, created_at: this.now, updated_at: this.now,
+      photo_id: null, photo_src: '', front_id: null, back_id: null, written_at: '', written_mark: '', written_for: '{}', missing_at: null, dropped: false, kept: false, created_at: this.now, updated_at: this.now,
     } as ContactRecord;
     this.records.set(id, record);
     this.write(record, data);
@@ -156,9 +215,58 @@ export class ContactBook {
   write(record: ContactRecord, data: PersonData): void {
     record.data = JSON.stringify(data);
     record.hash = digest(record.source + record.data);
+    if (record.written_for !== '{}') { const said = keysSaid([record]); record.written_for = JSON.stringify(Object.fromEntries(Object.entries(writtenFor(record)).filter(([key]) => said.has(key)))); }
     this.changes.records.add(record);
     const person = this.people.get(record.contact_id);
     if (person) this.touch(person);
+  }
+
+  /** The source calls an entry something else from now on. */
+  rename(record: ContactRecord, externalId: string): void {
+    this.changes.renamed.add({ connection_id: record.connection_id, from: record.external_id, to: externalId });
+    record.external_id = externalId;
+    this.changes.records.add(record);
+  }
+
+  /** What the owner decides about somebody, also as one of several on a card. */
+  decide(person: Contact, own: ContactOwn): void {
+    person.own = JSON.stringify(own);
+    for (const one of [person, this.people.get(person.merged_into)]) if (one) this.touch(one);
+  }
+
+  /** Values that sources have of somebody and that are not theirs, or that the owner took away. */
+  hide(person: Contact, keys: string[]): void {
+    const own = this.ownOf(person), more = keys.filter(key => !own.hidden?.includes(key));
+    if (more.length) this.decide(person, { ...own, hidden: [...own.hidden ?? [], ...more] });
+  }
+
+  /** They have these values after all. */
+  unhide(person: Contact, keys: ReadonlySet<string>): void {
+    const own = this.ownOf(person), without = (from: string[]) => from.filter(key => !keys.has(key));
+    if (own.hidden?.some(key => keys.has(key))) this.decide(person, { ...own, hidden: without(own.hidden) });
+    const card = this.people.get(person.merged_into) ?? person, { joined, ...rest } = this.ownOf(card);
+    if (joined?.left?.some(part => part.keys.some(key => keys.has(key)))) this.decide(card, { ...rest, joined: { ...joined, left: joined.left.map(part => ({ ...part, keys: without(part.keys) })).filter(part => part.keys.length) } });
+  }
+
+  /** What is taken away on a card is taken away from everybody on it. */
+  takeAway(card: Contact, keys: string[]): void { for (const one of [card, ...this.joinedWith(card)]) this.hide(one, keys); }
+
+  /** What somebody is called from now on, and with them the card they are on. */
+  call(card: Contact, id: string, name: string | undefined): void {
+    const one = this.people.get(id)!;
+    this.decide(one, { ...this.ownOf(one), name });
+    const { joined, ...own } = this.ownOf(card);
+    if (joined) this.decide(card, { ...own, joined: { ...joined, name } });
+  }
+
+  /** Whether AWB writes about somebody at a Google account: decided for all on a card, or only for the one (`about`) whose entry it is about. */
+  choose(card: Contact, connection: string, what: GoogleChoice | '', about = ''): void {
+    this.renew(card);
+    const { joined, ...own } = this.ownOf(card), others = this.joinedWith(card);
+    for (const one of others) if (!about || about === one.id) setAtGoogle(one, connection, what);
+    if (!about || about === card.id) setAtGoogle(joined?.base ?? card, connection, what);
+    if (joined) Object.assign(card, { own: JSON.stringify({ ...own, joined }), google: [joined.base, ...others].map(one => one.google).reduce(joinChoices) });
+    for (const one of [card, ...others]) this.changes.people.add(one);
   }
 
   attach(record: ContactRecord, person: Contact): void {
@@ -181,17 +289,28 @@ export class ContactBook {
     return first ? [first, ...same.filter(item => item !== first)] : same;
   }
 
-  /** Who a new record belongs to: `known`, the person it fits, or somebody new. */
+  /** Who a new record belongs to: `known`, also as one of several on a card, the person it fits, or somebody new. */
   place(record: ContactRecord, known = ''): { person: Contact; found: boolean } {
     const person = this.people.get(this.people.get(known)?.merged_into || known) ?? this.fits(record)[0];
+    if (person) record.home_id ||= this.people.has(known) ? known : this.homeFor(person, record);
     this.attach(record, person ?? this.newPerson());
     if (person?.state === 'trash' && person.trash_reason === 'source') this.revive(person);
     return { person: this.people.get(record.contact_id)!, found: !!person };
   }
 
+  /** Of people who are one by now, whom a new entry is about: the one with its name and number, or else the one whose card it is. */
+  homeFor(person: Contact, record: ContactRecord): string {
+    const others = this.joinedWith(person);
+    if (!others.length) return person.id;
+    const all = this.recordsOf(person), sayers = this.sayersOf(person), keys = [...keysSaid(all)];
+    const said = (records: ContactRecord[], hidden: string[] = []) => this.pairsOf(buildView(records.map(({ source, data }) => ({ source, data: JSON.parse(data) as PersonData })), { hidden }));
+    const pairs = new Set(said([record]));
+    return [person, ...others].find(({ id }) => said(all.filter(other => this.homeOf(other) === id), keys.filter(key => !sayers.get(key)?.includes(id))).some(pair => pairs.has(pair)))?.id ?? person.id;
+  }
+
   /** Brings everybody up to date, and joins who became the same person by it. */
-  settle(join = true): { kept: string; dropped: string }[] {
-    const joined: { kept: string; dropped: string }[] = [];
+  settle(join = true): string[][] {
+    const joined: string[][] = [];
     const open = [...this.stale];
     while (open.length) {
       const person = open.pop()!;
@@ -201,8 +320,8 @@ export class ContactBook {
       const twin = this.sameAs(this.viewOf(person)).find(other => other !== person && other.state === 'active' && !this.isApart(person, other));
       if (!twin) continue;
       const [kept, dropped] = this.first(person, twin);
+      joined.push([dropped, ...this.joinedWith(dropped)].map(one => one.id));
       this.join(kept, dropped);
-      joined.push({ kept: kept.id, dropped: dropped.id });
       open.push(dropped, kept);
     }
     return joined;
@@ -218,70 +337,142 @@ export class ContactBook {
     return !!(person.memo.trim() || parseTags(person.tags).length || person.favorite || person.own_photo_id || person.next_on || this.logs.get(person.id) || this.recordsOf(person).some(record => record.source === 'manual'));
   }
 
-  join(kept: Contact, dropped: Contact): void {
-    const [own, other] = [this.ownOf(kept), this.ownOf(dropped)];
-    const tags = parseTags(kept.tags);
-    const known = new Set(tags.map(tag => tag.toLowerCase()));
-    const newTags = parseTags(dropped.tags).filter(tag => !known.has(tag.toLowerCase())).slice(0, MAX_TAGS - tags.length);
-    const memo = dropped.memo.trim() && dropped.memo.trim() !== kept.memo.trim() ? dropped.memo.trim() : '';
-    // One person has one day to get in touch: of two the sooner one.
-    const sooner = !!dropped.next_on && (!kept.next_on || dropped.next_on < kept.next_on);
-    const earlier = Object.entries(other.absorbed ?? {}).map(([id, { next, ...part }]) => [id, { ...part, tags: part.tags?.filter(tag => newTags.includes(tag)), ...(sooner && next ? { next } : {}) }] as const);
-    own.absorbed = {
-      ...own.absorbed, ...Object.fromEntries(earlier),
-      [dropped.id]: { ...(memo ? { memo } : {}), ...(newTags.length ? { tags: newTags } : {}), ...(dropped.favorite && !kept.favorite ? { favorite: true } : {}), ...(sooner ? { next: nextOf(kept) } : {}) },
-    };
-    own.hidden = [...new Set([...own.hidden ?? [], ...other.hidden ?? []])];
-    own.name ??= other.name;
-    Object.assign(kept, {
-      own: JSON.stringify(own), memo: memo ? [kept.memo.trim(), memo].filter(Boolean).join('\n\n') : kept.memo, tags: JSON.stringify([...tags, ...newTags]),
-      favorite: kept.favorite || dropped.favorite, own_photo_id: kept.own_photo_id ?? dropped.own_photo_id, notice: '',
-      ...(sooner ? nextOf(dropped) : {}), birthday_seen: kept.birthday_seen > dropped.birthday_seen ? kept.birthday_seen : dropped.birthday_seen,
-    });
-    this.count(kept.id, this.logs.get(dropped.id) ?? 0);
-    for (const record of this.recordsOf(dropped)) this.attach(record, kept);
-    Object.assign(dropped, { state: 'merged', merged_into: kept.id });
-    for (const person of this.people.values()) if (person.merged_into === dropped.id) { person.merged_into = kept.id; this.changes.people.add(person); }
-    this.touch(dropped);
-    this.touch(kept);
+  /**
+   * Two people are one from now on, called `name`. Whoever was one with `dropped` comes along, one after the other: each of them
+   * keeps what is theirs.
+   */
+  join(kept: Contact, dropped: Contact, name = ''): void {
+    for (const one of [kept, dropped]) this.renew(one);
+    const [own, left = []] = [this.ownOf(kept), this.ownOf(dropped).joined?.left];
+    const called = name || this.cardOf(kept).name || this.cardOf(dropped).name;
+    const { people, ...joined }: Joined = own.joined ?? { people: [], base: aloneOf(kept) };
+    const coming = [dropped, ...this.joinedWith(dropped)];
+    for (const one of coming.slice(1)) this.leave(dropped, one);
+    for (const one of coming) {
+      const tags = parseTags(kept.tags), memo = one.memo.trim();
+      // One person has one day to get in touch: of two the sooner one.
+      const sooner = !!one.next_on && (!kept.next_on || one.next_on < kept.next_on);
+      if (sooner) joined.day = one.id;
+      Object.assign(kept, {
+        memo: hasPart(kept.memo, memo) ? kept.memo : [kept.memo.trim(), memo].filter(Boolean).join('\n\n'), tags: JSON.stringify([...tags, ...parseTags(one.tags).filter(tag => !hasTag(tags, tag))].slice(0, MAX_TAGS)),
+        favorite: !!(kept.favorite || one.favorite), own_photo_id: kept.own_photo_id ?? one.own_photo_id, notice: '', google: joinChoices(kept.google, one.google),
+        ...(sooner ? nextOf(one) : {}), birthday_seen: kept.birthday_seen > one.birthday_seen ? kept.birthday_seen : one.birthday_seen,
+      });
+      this.count(kept.id, this.logs.get(one.id) ?? 0);
+      for (const record of this.recordsOf(one)) this.attach(record, kept);
+      Object.assign(one, { state: 'merged', merged_into: kept.id });
+      this.touch(one);
+    }
+    const out = [...joined.left ?? [], ...left];
+    this.decide(kept, { ...own, joined: { ...joined, people: [...people, ...coming.map(one => one.id)], ...(called ? { name: called } : {}), ...(out.length ? { left: out } : {}) } });
   }
 
-  /** Takes records out of a person again. The person they came from returns with its memo and tags, or a new one begins. */
-  split(person: Contact, recordIds: string[]): Contact {
-    const all = this.recordsOf(person);
-    let [moving, staying] = [all.filter(record => recordIds.includes(record.id)), all.filter(record => !recordIds.includes(record.id))];
+  /** Values that are not shown as long as all of these people are on the card. */
+  leaveOut(person: Contact, keys: string[], of: string[]): void {
+    const { joined, ...own } = this.ownOf(person);
+    if (joined) this.decide(person, { ...own, joined: { ...joined, left: [...joined.left ?? [], { keys, of }] } });
+  }
+
+  /** Takes somebody out of a card of several people. They are who they were, with what was decided about them since; the others keep what is theirs. */
+  private leave(person: Contact, one: Contact): void {
+    const { joined, ...own } = this.ownOf(person);
+    if (!joined) return;
+    const stay = this.joinedWith(person).filter(other => other !== one), theirs = aloneOf(one);
+    const rest = [{ id: person.id, ...joined.base }, ...stay.map(other => ({ id: other.id, ...aloneOf(other) }))];
+    const records = this.recordsOf(person).filter(record => this.homeOf(record) === one.id);
+    // A name goes with whose name it is.
+    const { name = '', day } = joined, namesakes = name ? this.namesakes(person, name) : [];
+    const called = namesakes.length === 1 && namesakes[0] === one.id ? '' : name;
+    // And so does the day, wherever it has moved since.
+    const next = day === one.id ? rest.filter(other => other.next.next_on).sort((a, b) => a.next.next_on.localeCompare(b.next.next_on))[0] : undefined;
+    if (day === one.id) { Object.assign(one, nextOf(person)); Object.assign(person, next?.next ?? { next_on: '', next_reason: '', next_repeat: '', next_from: '' }); }
+    const holder = day === one.id ? next?.id : day, left = joined.left?.filter(({ of }) => !of.includes(one.id)) ?? [];
+    Object.assign(person, {
+      memo: withoutPart(person.memo, theirs.memo, rest.map(other => other.memo)),
+      tags: JSON.stringify(parseTags(person.tags).filter(tag => !hasTag(theirs.tags, tag) || rest.some(other => hasTag(other.tags, tag)))),
+      favorite: !!person.favorite && (!theirs.favorite || rest.some(other => other.favorite)),
+      own_photo_id: theirs.photo && person.own_photo_id === theirs.photo ? rest.find(other => other.photo)?.photo ?? null : person.own_photo_id,
+      google: rest.map(other => other.google).reduce(joinChoices),
+    });
+    this.count(person.id, -(this.logs.get(one.id) ?? 0));
+    Object.assign(one, { state: 'active', merged_into: '' });
+    for (const record of records) this.attach(record, one);
+    this.touch(one);
+    this.decide(person, !stay.length ? own : { ...own, joined: {
+      people: stay.map(other => other.id), base: joined.base, ...(called ? { name: called } : {}), ...(holder && holder !== person.id ? { day: holder } : {}), ...(left.length ? { left } : {}),
+    } });
+  }
+
+  /**
+   * Takes records out of a person again: these, or all of somebody who was joined into them (`ids` names either). Whose records these
+   * all are returns as they were, or a new person begins. What was typed here about one of them goes where their other entries go.
+   */
+  split(person: Contact, ids: string[]): Contact {
+    this.renew(person);
+    const all = this.recordsOf(person), homes = new Map(all.map(record => [record, this.homeOf(record)]));
+    const ticked = (record: ContactRecord) => ids.includes(record.id) || ids.includes(homes.get(record)!);
+    const goes = (record: ContactRecord) => {
+      const others = isTyped(record) ? all.filter(other => homes.get(other) === homes.get(record) && !isTyped(other)) : [];
+      return others.length && (others.every(ticked) || !others.some(ticked)) ? ticked(others[0]) : ticked(record);
+    };
+    const sides = (moves: (record: ContactRecord) => boolean) => [all.filter(moves), all.filter(record => !moves(record))];
+    let [moving, staying] = sides(goes);
+    if (!moving.length || !staying.length) [moving, staying] = sides(ticked);
     if (!moving.length || !staying.length) throw new HttpException('contact_split', 400);
+    const has = (records: ContactRecord[], id: string) => records.some(record => homes.get(record) === id);
     // The same parting either way; the person's own records stay with its page, memo and tags.
-    if (moving.some(record => record.home_id === person.id) && !staying.some(record => record.home_id === person.id)) [moving, staying] = [staying, moving];
-    const before = this.people.get(moving[0].home_id);
-    const returns = before?.state === 'merged' && before.merged_into === person.id && !staying.some(record => record.home_id === before.id);
-    const other = returns ? before : this.newPerson();
-    const own = this.ownOf(person);
-    const part = own.absorbed?.[other.id];
-    if (returns) {
-      Object.assign(other, { state: 'active', merged_into: '' });
-      if (part?.memo) person.memo = person.memo.replace(part.memo, '').replace(/\n{3,}/g, '\n\n').trim();
-      if (part?.tags) person.tags = JSON.stringify(parseTags(person.tags).filter(tag => !part.tags!.includes(tag)));
-      if (part?.favorite) person.favorite = false;
-      if (part?.hidden) own.hidden = own.hidden?.filter(key => !part.hidden!.includes(key));
-      // The day goes back to whom it was set for, wherever it has moved since.
-      if (part?.next) { Object.assign(other, nextOf(person)); Object.assign(person, part.next); }
-      if (person.own_photo_id === other.own_photo_id) person.own_photo_id = null;
-      if (own.absorbed) delete own.absorbed[other.id];
-    } else other.own = JSON.stringify({ hidden: own.hidden });
-    for (const record of moving) {
-      const home = this.people.get(record.home_id);
-      if (home && home !== other && home.state === 'merged' && home.merged_into === person.id && !staying.some(item => item.home_id === home.id)) home.merged_into = other.id;
-      if (!returns && (record.home_id === person.id || !home)) record.home_id = other.id;
-      if (home) this.changes.people.add(home);
-      this.attach(record, other);
-    }
-    const names = new Set(staying.map(record => (JSON.parse(record.data) as PersonData).name));
-    if (own.name && !names.has(own.name)) delete own.name;
-    person.own = JSON.stringify(own);
-    this.touch(person);
+    if (has(moving, person.id) && !has(staying, person.id)) [moving, staying] = [staying, moving];
+    const leaving = this.joinedWith(person).filter(one => has(moving, one.id) && !has(staying, one.id)), gone = leaving.map(one => one.id);
+    const { name = '' } = this.cardOf(person), { joined } = this.ownOf(person);
+    const theirs = name && this.namesakes(person, name).some(id => gone.includes(id)) ? name : '';
+    for (const one of leaving) this.leave(person, one);
+    // Of several who leave together, the others are joined into the first again.
+    const other = leaving.length ? leaving.reduce((a, b) => this.first(a, b)[0]) : this.newPerson();
+    if (!leaving.length) Object.assign(other, { own: JSON.stringify({ hidden: this.ownOf(person).hidden }), google: leftOut(person) });
+    for (const record of moving) if (record.contact_id === person.id) { record.home_id = other.id; this.attach(record, other); }
+    for (const one of leaving) if (one !== other) this.join(other, one, theirs);
+    for (const { keys, of } of joined?.left ?? []) if (of.every(id => gone.includes(id))) this.leaveOut(other, keys, of);
+    // A name that was typed here goes with the entry it was typed into.
+    const { name: typed, ...own } = this.ownOf(person), says = (record: ContactRecord) => (JSON.parse(record.data) as PersonData).name === typed;
+    if (typed && moving.some(says) && !staying.some(says)) { this.decide(person, own); this.decide(other, { name: typed, ...this.ownOf(other) }); }
+    // What they say is not what AWB wrote for both of them.
+    for (const record of all) if (record.written_mark) { record.written_mark = ''; this.changes.records.add(record); }
+    for (const one of [person, other]) this.changes.parted.add(one);
     for (const a of moving) for (const b of staying) this.separate(a.id, b.id);
     return other;
+  }
+
+  /** People who were joined by the first version: there the card had everything, and `absorbed` says what each of them had added. */
+  private renew(person: Contact): void {
+    if (!this.ownOf(person).absorbed) return;
+    const { name, hidden = [] } = this.ownOf(person), others = this.joinedWith(person), all = [person, ...others], sayers = this.sayersOf(person);
+    const absorbed = new Map(all.map(one => [one.id, this.ownOf(one).absorbed ?? {}]));
+    /** Who was joined into somebody, without those who came along with another one. */
+    const partsOf = ({ id }: Contact) => Object.entries(absorbed.get(id)!).flatMap(([other, part]) => Object.keys(absorbed.get(id)!).some(between => absorbed.get(between)?.[other]) ? [] : others.filter(one => one.id === other).map(one => ({ one, part })));
+    const before = (one: Contact): Alone => {
+      const had = aloneOf(one), parts = partsOf(one), longest = parts.map(({ part }) => part.memo ?? '').sort((a, b) => b.length - a.length);
+      return {
+        ...had, memo: longest.reduce((memo, part) => withoutPart(memo, part), had.memo), tags: had.tags.filter(tag => !parts.some(({ part }) => part.tags?.includes(tag))), favorite: had.favorite && !parts.some(({ part }) => part.favorite),
+        photo: parts.some(({ one }) => one.own_photo_id === had.photo) ? null : had.photo, next: parts.find(({ part }) => part.next)?.part.next ?? had.next,
+      };
+    };
+    const dayOf = (one: Contact): string => { const last = partsOf(one).reverse().find(({ part }) => part.next); return last ? dayOf(last.one) : one.id; };
+    const left = all.flatMap(one => partsOf(one).map(({ one: other, part }) => ({ keys: part.hidden?.filter(key => hidden.includes(key)) ?? [], of: [one.id, other.id] }))).filter(({ keys }) => keys.length);
+    const stay = (keys: string[] = []) => keys.filter(key => !left.some(part => part.keys.includes(key)));
+    /** The name that two of them had together is not that of the one. */
+    const theirs = (one: Contact, name = '') => sayers.get(valueKey.name(name))?.includes(one.id) ? { name } : {};
+    const [alone, day] = [new Map(all.map(one => [one, before(one)])), dayOf(person)];
+    for (const one of others) {
+      const { absorbed: parts, ...own } = this.ownOf(one), { memo, tags, favorite, photo, next } = alone.get(one)!;
+      if (parts) Object.assign(one, { memo, tags: JSON.stringify(tags), favorite, own_photo_id: photo, ...next, own: JSON.stringify({ hidden: stay(own.hidden), ...theirs(one, own.name) }) });
+      one.google = joinChoices(one.google, person.google);
+      this.hide(one, stay(hidden).filter(key => sayers.get(key)?.includes(one.id)));
+      this.changes.people.add(one);
+    }
+    this.decide(person, {
+      hidden: stay(hidden), ...theirs(person, name),
+      ...(others.length ? { joined: { people: others.map(one => one.id), base: alone.get(person)!, left, ...(name ? { name } : {}), ...(day !== person.id ? { day } : {}) } } : {}),
+    });
   }
 
   separate(a: string, b: string): void {
@@ -322,7 +513,7 @@ export class ContactBook {
   /** The source no longer has somebody, but the owner keeps them: from now on they are an entry of AWB. */
   keep(person: Contact): void {
     for (const record of this.recordsOf(person)) if (record.missing_at) {
-      Object.assign(record, { connection_id: 'manual', external_id: record.id, source: 'manual', missing_at: null });
+      Object.assign(record, { connection_id: 'manual', external_id: record.id, source: 'manual', missing_at: null, kept: true });
       this.changes.records.add(record);
     }
     this.revive(person);
@@ -332,12 +523,23 @@ export class ContactBook {
   purge(person: Contact): void {
     for (const record of this.recordsOf(person)) {
       if (this.isLive(record)) {
-        Object.assign(record, { data: '{}', hash: '', contact_id: '', home_id: '', photo_id: null, photo_src: '', dropped: true });
+        Object.assign(record, { data: '{}', hash: '', contact_id: '', home_id: '', photo_id: null, photo_src: '', written_for: '{}', dropped: true });
         this.assign(record, '');
         this.changes.records.add(record);
       } else this.drop(record);
     }
     for (const other of this.people.values()) if (other === person || other.merged_into === person.id) this.forget(other);
+  }
+
+  /** Somebody deleted here for good is typed in again, and the source still has them: its entry is theirs once more. */
+  again(record: ContactRecord, { source, data }: Incoming, among: ReadonlySet<string>): boolean {
+    const person = this.sameAs(buildView([{ source, data }])).find(item => item.state === 'active' && among.has(item.id));
+    if (!person) return false;
+    Object.assign(record, { source, dropped: false });
+    this.write(record, data);
+    record.home_id = this.homeFor(person, record);
+    this.attach(record, person);
+    return true;
   }
 
   /** An entry goes, its person stays: whom the owner called different people stay that by the entries that are left. */
@@ -373,9 +575,8 @@ export class ContactBook {
     const count = (outcome: ApplyOutcome, item: Incoming, person: Contact) => { counts[outcome]++; options.each?.(item, outcome, person); };
     const renamed = (record: ContactRecord, externalId: string) => {
       known.delete(record.external_id);
-      record.external_id = externalId;
+      this.rename(record, externalId);
       known.set(externalId, record);
-      this.changes.records.add(record);
     };
     const update = (record: ContactRecord, item: Incoming) => {
       seen.add(record);
@@ -396,6 +597,7 @@ export class ContactBook {
       }
       if (photo) Object.assign(record, { photo_id: item.photo!.id, photo_src: item.photo!.src });
       this.write(record, data);
+      if (record.data !== before.data) options.changed?.(person, JSON.parse(before.data), data, record, item);
       undo?.changed.push({ id: record.id, hash: record.hash, data: before.data, before: before.hash, photo_id: before.photo_id, photo_src: before.photo_src });
       count(person.state === 'trash' ? 'trashed' : 'changed', item, person);
     };
@@ -432,6 +634,7 @@ export class ContactBook {
       known.set(item.external_id, created);
       seen.add(created);
       undo?.created.push(created.id);
+      if (found && person.state === 'active' && !item.contact_id) options.added?.(person, created);
       if (!found) {
         undo?.people.push(person.id);
         const { memo = '', tags = [], favorite = false, next, logs = [] } = item.own ?? {};
@@ -449,9 +652,9 @@ export class ContactBook {
     const leaving = new Set(gone);
     for (const record of gone) {
       if (record.dropped) this.remove(record);
-      else if (!record.missing_at) counts[this.lose(record, leaving)]++;
+      else if (!record.missing_at) { options.gone?.(this.people.get(record.contact_id)!, record); counts[this.lose(record, leaving)]++; }
     }
-    for (const { dropped } of this.settle()) undo?.joined.push(dropped);
+    for (const [dropped, ...with_them] of this.settle()) undo?.joined.push(with_them.length ? [dropped, ...with_them] : dropped);
     return counts;
   }
 
@@ -475,14 +678,13 @@ export class ContactBook {
 
   /** Takes an import back: what it joined, changed and added. Somebody with a memo or tag since then stays; answers how many did. */
   undo(undo: ImportUndo): { removed: number; kept: number } {
-    for (const id of [...undo.joined].reverse()) {
-      const person = this.people.get(id);
+    for (const joined of [...undo.joined].reverse()) {
+      const ids = [joined].flat(), person = this.people.get(ids[0]);
       const kept = person?.state === 'merged' ? this.people.get(person.merged_into) : undefined;
-      const back = kept && this.recordsOf(kept).filter(record => record.home_id === id).map(record => record.id);
-      if (!kept || !back?.length || back.length === this.recordsOf(kept).length) continue;
-      this.split(kept, back);
+      const theirs = kept ? this.recordsOf(kept).filter(record => ids.includes(this.homeOf(record))) : [];
+      if (!kept || !theirs.length || theirs.length === this.recordsOf(kept).length) continue;
       // Nobody decided that these two are different people.
-      this.allowTogether(kept, this.people.get(id)!);
+      this.allowTogether(kept, this.split(kept, ids));
     }
     for (const { id, hash, data, before, photo_id, photo_src } of undo.changed) {
       const record = this.records.get(id);
@@ -541,7 +743,7 @@ export class ContactBook {
     const records = this.recordsOf(person);
     const present = records.filter(record => !record.missing_at);
     const used = present.some(record => record.source !== 'manual') ? present : records;
-    return buildView(used.map(record => ({ source: record.source, data: JSON.parse(record.data) })), this.ownOf(person));
+    return buildView(used.map(record => ({ source: record.source, data: JSON.parse(record.data), kept: record.kept })), this.cardOf(person));
   }
 
   /** Computes the columns of a changed person. */
@@ -583,6 +785,18 @@ const listIn = <T>(lists: Map<string, T[]>, key: string): T[] => { let list = li
 
 /** When to get in touch again, as the columns of a person hold it. */
 const nextOf = ({ next_on, next_reason, next_repeat, next_from }: Contact): NextColumns => ({ next_on, next_reason, next_repeat, next_from });
+const aloneOf = (person: Contact): Alone => ({ memo: person.memo, tags: parseTags(person.tags), favorite: !!person.favorite, photo: person.own_photo_id, next: nextOf(person), google: person.google });
+
+const hasTag = (tags: string[], tag: string): boolean => tags.some(other => other.toLowerCase() === tag.toLowerCase());
+const paragraphs = (memo: string): string[] => memo.split(/\n\s*\n/).map(text => text.trim()).filter(Boolean);
+/** Where one memo stands within another, from the end. */
+const placesOf = (memo: string, part: string): number[] => { const [all, some] = [memo, part].map(paragraphs); return some.length ? all.map((_, at) => at).filter(at => some.every((text, n) => all[at + n] === text)).reverse() : []; };
+const hasPart = (memo: string, part: string): boolean => !part.trim() || placesOf(memo, part).length > 0;
+/** A memo without a part of it, as far as everything of the others that is in it stays whole. */
+const withoutPart = (memo: string, part: string, others: string[] = []): string => {
+  const whole = others.filter(other => hasPart(memo, other)), count = paragraphs(part).length;
+  return placesOf(memo, part).map(at => paragraphs(memo).filter((_, n) => n < at || n >= at + count).join('\n\n')).find(left => whole.every(other => hasPart(left, other))) ?? memo;
+};
 
 /** The numbers and mail addresses of an entry that are one person's alone. */
 const ownKeys = (data: PersonData): string[] => [...(data.phones ?? []).filter(phone => isPersonalPhone(phoneKey(phone.value), phone.type)).map(phone => phoneKey(phone.value)),
