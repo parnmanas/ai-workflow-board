@@ -39,12 +39,15 @@ export interface AcpClientSpawnOptions extends JsonRpcPeerOptions {
   env?: NodeJS.ProcessEnv;
   spawnOptions?: Omit<SpawnOptionsWithoutStdio, 'cwd' | 'env' | 'shell'>;
   onEvent?: (event: RuntimeEvent) => void;
+  /** `withdrawn` 은 어댑터가 이 요청을 거두면(`$/cancel_request`) 중단된다 — 그래도 답은 한다. */
   onPermissionRequest?: (
     request: AcpPermissionRequest,
+    withdrawn: AbortSignal,
   ) => AcpPermissionOutcome | Promise<AcpPermissionOutcome>;
   /** `elicitation/create` — 없으면 `cancel` 로 답한다(어댑터는 client capability 를 보고만 보낸다). */
   onElicitation?: (
     request: AcpElicitationRequest,
+    withdrawn: AbortSignal,
   ) => AcpElicitationOutcome | Promise<AcpElicitationOutcome>;
   /** `_auth/status_update` — 어댑터가 자기 로그인 신원을 알려 줄 때. 모르면 아예 오지 않는다. */
   onAuthStatus?: (status: AcpAuthStatus) => void;
@@ -310,9 +313,9 @@ export class AcpClient {
       onNotification: (method, params) => {
         if (client) client.#handleNotification(method, params);
       },
-      onRequest: (method, params) => {
+      onRequest: (method, params, signal) => {
         if (!client) throw new Error('ACP client is not ready');
-        return client.#handleRequest(method, params);
+        return client.#handleRequest(method, params, signal);
       },
     });
     client = new AcpClient(peer, options);
@@ -373,8 +376,8 @@ export class AcpClient {
     return this.request('authenticate', { methodId }, options);
   }
 
-  async closeSession(sessionId: string): Promise<void> {
-    await this.request('session/close', { sessionId });
+  async closeSession(sessionId: string, options?: JsonRpcRequestOptions): Promise<void> {
+    await this.request('session/close', { sessionId }, options);
   }
 
   close(): void {
@@ -400,17 +403,17 @@ export class AcpClient {
     });
   }
 
-  async #handleRequest(method: string, params: unknown): Promise<unknown> {
+  async #handleRequest(method: string, params: unknown, withdrawn: AbortSignal): Promise<unknown> {
     if (method === 'session/request_permission') {
       const request = params as AcpPermissionRequest;
       const outcome = this.#onPermissionRequest
-        ? await this.#onPermissionRequest(request)
+        ? await this.#onPermissionRequest(request, withdrawn)
         : { outcome: 'cancelled' as const };
       return { outcome };
     }
     if (method === 'elicitation/create' || method === 'elicitation/request') {
       const request = params as AcpElicitationRequest;
-      return this.#onElicitation ? await this.#onElicitation(request) : { action: 'cancel' as const };
+      return this.#onElicitation ? await this.#onElicitation(request, withdrawn) : { action: 'cancel' as const };
     }
     throw new Error(`Unsupported ACP client request: ${method}`);
   }

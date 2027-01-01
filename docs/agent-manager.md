@@ -424,10 +424,15 @@ prefix, producing `CLOUDFLARE_API_TOKEN` for
   CLI credential and harness env — so it cannot shadow them. The manager also
   drops `AWB_*` and the adapter's own `authEnvKeys()`, which covers a CLI the
   server-side list has not caught up with.
-- **Failure**: a failed or missing route (an older server answers 404) is
-  logged and the run spawns without the env; the agent then sees the variable
-  missing. A credential that cannot be decrypted is listed in `skipped` and
-  logged on both sides.
+- **Failure**: a lookup that fails for a passing reason (no answer within 5 s,
+  a broken connection, 5xx, 408, 429) is tried three times in all, pausing 0.5 s
+  and 1.5 s. What still fails, and a refusal (401, 403), is logged with its kind
+  only, never with the answer. Tickets, chat and missions then start without the
+  env, and the agent sees the variable missing. An Agent Session says so on its
+  page, and an auto run does not start
+  ([로그인을 받지 못한 세션](agent-sessions.md#로그인을-받지-못한-세션)). An older
+  server answers 404: nothing to add, not a failure. A credential that cannot be
+  decrypted is listed in `skipped` and logged on both sides.
 - **Timing**: a process keeps the env it started with. An edited credential
   reaches a persistent ticket/chat session or an Agent Session the next time
   that process starts. Hermes (one long-lived process per agent) is not

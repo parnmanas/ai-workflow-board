@@ -63,7 +63,8 @@ export interface JsonRpcPeerOptions {
   /** 버려진 줄을 알린다(skipOversizedLines 일 때만). 사용자에게 보여 줄 근거가 된다. */
   onOversizedLine?: (bytes: number) => void;
   onNotification?: (method: string, params: unknown) => void | Promise<void>;
-  onRequest?: (method: string, params: unknown) => unknown | Promise<unknown>;
+  /** `signal` aborts when the peer withdraws this request (`$/cancel_request`). It still gets an answer. */
+  onRequest?: (method: string, params: unknown, signal: AbortSignal) => unknown | Promise<unknown>;
   onStderr?: (line: string) => void;
 }
 
@@ -73,6 +74,7 @@ export interface JsonRpcRequestOptions {
   signal?: AbortSignal;
 }
 
+const CANCEL_REQUEST_METHOD = '$/cancel_request';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_LINE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -96,6 +98,8 @@ export class JsonRpcPeer {
     Pick<JsonRpcPeerOptions, 'requestTimeoutMs' | 'maxLineBytes' | 'maxMessageBytes'>
   > & JsonRpcPeerOptions;
   readonly #pending = new Map<JsonRpcId, PendingRequest>();
+  /** Requests from the peer that we have not answered yet. */
+  readonly #incoming = new Map<JsonRpcId, AbortController>();
   #nextId = 1;
   #stdoutBuffer = Buffer.alloc(0);
   /** 한도를 넘겨 버리는 중인 줄의 누적 바이트 — 개행을 만나면 0 으로 돌아간다. */
@@ -325,6 +329,9 @@ export class JsonRpcPeer {
           message.method,
           message.params,
         );
+      } else if (message.method === CANCEL_REQUEST_METHOD) {
+        const { requestId } = (message.params ?? {}) as { requestId?: JsonRpcId };
+        if (requestId !== undefined) this.#incoming.get(requestId)?.abort();
       } else {
         void Promise.resolve(
           this.#options.onNotification?.(message.method, message.params),
@@ -363,6 +370,8 @@ export class JsonRpcPeer {
     method: string,
     params: unknown,
   ): Promise<void> {
+    const withdrawal = new AbortController();
+    this.#incoming.set(id, withdrawal);
     try {
       if (!this.#options.onRequest) {
         this.#write({
@@ -372,7 +381,7 @@ export class JsonRpcPeer {
         });
         return;
       }
-      const result = await this.#options.onRequest(method, params);
+      const result = await this.#options.onRequest(method, params, withdrawal.signal);
       this.#write({ jsonrpc: '2.0', id, result: result ?? null });
     } catch (error) {
       this.#write({
@@ -383,6 +392,8 @@ export class JsonRpcPeer {
           message: error instanceof Error ? error.message : 'Client request handler failed',
         },
       });
+    } finally {
+      if (this.#incoming.get(id) === withdrawal) this.#incoming.delete(id);
     }
   }
 

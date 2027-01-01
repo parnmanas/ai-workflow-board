@@ -494,7 +494,7 @@ credential을 참조하는 기존 세션에는 오류 배너의 `Reconnect using
   6시간(`turnStallMs`) 내내 증거가 하나도 없을 때만 `system{code:'turn_stalled'}` 를 남기고 `session/cancel` 을 보낸다.
   어댑터가 1분 안에 답하지 않으면 멎은 것이므로 프로세스를 내린다(`error{code:'turn_stalled'}`, 상태 idle — 다음 prompt 가
   `--resume`). 사용자 결정(권한·질문)을 기다리는 동안과 판정이 실패한 경우는 멈추지 않는다. 어느 경로든 AWB 가 "끝났다" 고
-  말하는 턴은 실제로 끝난 턴이다.
+  말하는 턴은 실제로 끝난 턴이다. 사용자가 멈춘 턴은 6시간을 기다리지 않는다 — [멈춤](#멈춤).
 - **클라이언트 `components/sessions`** — 호스트 목록 → 호스트×CLI 세션 목록(장비의 기록) → 트랜스크립트(history + 라이브
   스트림) + 컴포저. 목록은 최근 3일(`SESSION_RECENCY_WINDOW_MS`)을 기준으로 접는다 — **세션 행과 작업 폴더 그룹이 같은 창**을
   쓴다(`splitRecentSessions` / `splitRecentCwdGroups`). 사이드바가 폴더는 전부 펼쳐 놓고 세션만 접던 어긋남을 없앤 것이고,
@@ -670,10 +670,12 @@ Claude Code/Codex 데스크탑처럼 에이전트가 일하는 중에 보낸 말
 - 경로: 화면 `POST …/prompt` → 서버(`prompt(…, { duringTurn: true })`, 상태는 그대로) → 매니저 `op: 'prompt'` →
   `#promptDuringTurn` → ACP 확장 `_session/steering`. 서버가 대신 보내는 프롬프트(`promptOnBehalf`)는 `duringTurn` 이 없다.
 - 지원 여부는 CLI 이름이 아니라 어댑터가 정한다 — initialize 응답의 `_meta.steering.supported`(claude-agent-acp 0.84+/0.91,
-  codex-acp 1.13+/2.2 실측 true). 대기 중인 권한·질문이 있으면 claude 어댑터가 그 결정 뒤로 미룬다.
+  codex-acp 1.13+/2.2 실측 true).
+- 권한 요청이나 질문이 열려 있으면 매니저가 그 결정까지 들고 있다가(`prompt_queued`) 도는 턴에 넣는다. 에이전트는 결정 전에는
+  아무것도 읽지 못하고, claude 어댑터에 맡기면 멈출 때 그 턴과 함께 버린다.
 - 끼워 넣지 못하면 **매니저가** 들고 있다가 턴이 끝나는 즉시 새 턴으로 보낸다: 어댑터가 steering 을 광고하지 않음 ·
-  slash command(새 프롬프트로 받아야 명령으로 실행된다) · 어댑터의 턴이 이미 끝나 남은 출력만 흘려보내는 중. 앞의 둘은
-  전사에 `system{code:'prompt_queued'}` 로 남고, 프로세스가 그 전에 죽으면 각 행에 `error{code:'prompt_dropped'}` 가 남는다.
+  slash command(새 프롬프트로 받아야 명령으로 실행된다) · 사용자가 멈춘 턴 · 어댑터의 턴이 이미 끝나 남은 출력만 흘려보내는 중.
+  앞의 셋은 전사에 `system{code:'prompt_queued'}` 로 남고, 프로세스가 그 전에 죽으면 각 행에 `error{code:'prompt_dropped'}` 가 남는다.
 - steer 는 `_meta.steering.idleBehavior: 'promptRequired'` 를 싣는다 — 보내는 사이 턴이 끝나면 claude 는 `promptRequired`
   로 돌려주고 매니저가 새 턴으로 보낸다. codex 는 이 옵션을 모르고 `startedNewTurn`(어댑터가 따로 연 턴)으로 답하는데,
   그 턴은 AWB 가 끝을 모르므로 `system{code:'steer_new_turn'}` 로 알린다. 그 틈을 좁히려고 매니저는 `session/prompt` 답이
@@ -724,6 +726,38 @@ self-update·SIGTERM 으로 재시작하면(systemd 는 cgroup 전체에 신호�
   흐르지 않았다. 화면 쪽도 짝을 이룬다: SSE 가 끊겼다 붙으면 세션 화면이 스스로 다시 읽어(`isConnected` 전이) 끊긴
   동안의 기록을 매니저에서 메꾸고 driver 를 되찾는다.
 - 사이드바·호스트 목록은 driver 전용 `agent_session_update` 로 행을 고치고, 매니저 인스턴스가 등록/제거되면 그 장비 목록을 다시 묻는다.
+
+### 멈춤
+
+화면의 Cancel 과 자동 실행의 멈춤은 모두 op `cancel` 로 온다. 매니저(`#stopTurn`)는 `session/cancel` 을 보내고, **열려 있는 권한
+요청과 질문에 모두 취소로 답한다.** ACP 가 취소한 쪽에 정한 일이다. 카드는 `decided_by: 'stop'` 으로 닫히고, 턴이 끝나면 `ready` 가
+되어 기다리던 메시지가 나간다.
+
+- **기다리는 한도는 45초(`STOP_TURN_GRACE_MS`)다.** 보통은 1초 안에 끝난다. claude 어댑터는 CLI 가 답하지 않으면 30초 뒤에 스스로 턴을
+  끝내므로, 그보다 짧으면 살릴 수 있는 프로세스를 죽인다. 15초는 그 답이 오는 여유다. 다시 눌러도 한도는 늘지 않는다.
+- 한도가 지나면 프로세스를 내린다(닫기의 5초를 더해 길어야 50초쯤). 턴은 취소로 끝나고 전사에 까닭이 남는다. 사용자가 이미 버린 턴이라
+  진행 증거는 묻지 않는다. 턴이 끝나기를 기다리던 메시지는 다시 연 세션으로 보낸다.
+- 멈추는 동안 온 메시지는 턴에 끼워 넣지 않고 다음 턴으로 보낸다. 이미 턴에 들어간 메시지는 그 턴과 함께 멈춘다.
+- 멈추는 턴이 새로 보낸 요청은 묻지 않고 취소로 답한다.
+- Codex 의 비동기 질문은 남긴다. 턴을 막지 않고, 답하면 새 턴으로 간다.
+- **어댑터가 요청을 거두면(`$/cancel_request`) 그 요청만 닫는다** — `decided_by: 'agent'`. 예전에는 로그에 적기만 해서 카드가 남았다.
+- 결정 뒤의 상태는 남은 요청과 도는 턴에서 다시 읽는다. 예전에는 무조건 `busy` 로 적었다. 멈춤이 카드를 닫지 않았으므로, 남은 카드를
+  나중에 누르거나 그 카드의 시간이 다 되면 끝낼 턴도 없는 세션이 "작업 중" 에 묶이고 그 뒤의 메시지가 전달되지 않았다.
+- 회귀: `agent-session-stop.test.mjs`(가짜 어댑터로 Claude · Codex · OpenCode · Hermes).
+
+### 로그인을 받지 못한 세션
+
+매니저는 프로세스를 띄우기 전에 계정의 로그인(git · npm 등, [Credential env](agent-manager.md#credential-env-for-agent-runs))을 서버에
+묻는다. 답이 없거나 연결이 끊기거나 서버 오류면 짧게 세 번까지 묻는다(한 번에 5초, 사이 0.5초와 1.5초 — 길어야 17초).
+
+- 그래도 못 받으면 **세션은 그대로 연다.** 로그인이 필요 없는 일도 많고, 사람이 보고 정할 수 있다. 전사에 `system{code:'logins_missing'}` 이
+  남고, 상태의 `logins_missing`(까닭)으로 화면 위쪽에 안내와 **다시 시작** 버튼이 뜬다. 로그인은 프로세스의 env 라 다시 띄워야 들어간다.
+  MCP 의 `open_session` 과 `get_session_info` 도 같은 값을 준다.
+- **자동 실행은 시작 실패로 친다.** op `open`·`prompt` 에 `require_logins` 를 실으면 매니저가 프로세스를 띄우지 않고
+  `logins_unavailable` 로 답한다. 안내를 볼 사람이 없고, 일을 다 해 놓고 push 에서 막히며, 까닭은 대개 곧 풀린다.
+  쉬었다가 다시 하는 편이 낫다([자동 실행](auto-runs.md)).
+- 까닭에는 실패의 종류만 적는다(`no answer within 5s, 3 tries`, `HTTP 503, 3 tries`). 답의 내용은 로그에도 남기지 않는다.
+- 회귀: `agent-env-credentials.test.mjs`, `agent-session-logins.test.mjs`, 서버 `session-open.test.mjs` · `auto-runs-ends.test.mjs`.
 
 ### 세션을 닫을 때 도는 턴
 

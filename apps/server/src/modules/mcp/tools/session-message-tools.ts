@@ -85,7 +85,7 @@ export function registerSessionMessageTools(server: McpServer, ctx: ToolContext)
   );
   server.tool(
     'open_session',
-    `Create a CLI session with cwd or resume by session_id. Override saved credential, model or effort for this session only. Returns address and UI path. Use send_session_message separately. ${SESSION_TOOL_AUTH}`,
+    `Create a CLI session with cwd or resume by session_id. Override saved credential, model or effort for this session only. Returns address, UI path and logins_missing (why it runs without AWB logins) if any. Use send_session_message separately. ${SESSION_TOOL_AUTH}`,
     {
       manager_id: z.string().uuid().optional().describe('Target Host UUID from list_session_hosts. Required for account apps; defaults to the calling Host for native callers.'),
       cli: z.string().trim().min(1).max(40).describe('Installed session CLI, e.g. codex or claude.'),

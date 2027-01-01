@@ -2,6 +2,8 @@
 // GET /api/agent-manager/agent-env). Pinned here:
 //   - the REST contract: path, account_id query, X-Agent-Key; an older server
 //     (404) or a failing one yields no env instead of a refused spawn
+//   - a passing failure is tried again, a refusal is not, and the reason is
+//     reported without a word of the answer
 //   - names the spawn owns never come from a credential: AWB_* and the CLI's
 //     own auth vars are dropped, and the merge order keeps AWB_API_KEY ours
 //   - the production spawn paths (persistent session + one-shot) actually
@@ -16,6 +18,7 @@ import test, { after, afterEach } from 'node:test';
 
 import {
   agentCredentialEnvFor,
+  agentCredentials,
   filterAgentEnv,
   setAgentEnvFetcherForTests,
 } from '../dist/lib/agent-env-credentials.js';
@@ -88,16 +91,61 @@ test('two Host keys on the same server and account cannot reuse a cached login e
   assert.deepEqual(await get('granted'), {}, 'the next launch sees a revoked grant immediately');
 });
 
-test('an older server (404) or a failing one yields no env; no account → no request', async () => {
+test('an older server (404) has no logins to give: no env, no failure, one request; no account → no request', async () => {
   let hits = 0;
-  for (const status of [404, 500]) {
-    await withServer((_req, res) => { hits += 1; res.statusCode = status; res.end('{}'); }, async (url) => {
-      assert.deepEqual(await agentCredentialEnvFor({ url, apiKey: 'k' }, 'acc-1', [], '[t]'), {});
-      assert.deepEqual(await agentCredentialEnvFor({ url, apiKey: 'k' }, '', [], '[t]'), {});
-    });
-  }
-  assert.equal(hits, 2);
+  await withServer((_req, res) => { hits += 1; res.statusCode = 404; res.end('{}'); }, async (url) => {
+    assert.deepEqual(await agentCredentials({ url, apiKey: 'k' }, 'acc-1', [], '[t]'), { env: {}, failure: null });
+    assert.deepEqual(await agentCredentialEnvFor({ url, apiKey: 'k' }, '', [], '[t]'), {});
+  });
+  assert.equal(hits, 1);
 });
+
+/** Each step answers one request; the last one answers all that follow. */
+async function lookup(steps, { timeoutMs = 2_000 } = {}) {
+  setAgentEnvFetcherForTests(null, { timeoutMs, pausesMs: [5, 10] });
+  const lines = [];
+  const original = process.stderr.write;
+  process.stderr.write = (chunk, ...rest) => { lines.push(String(chunk)); return original.call(process.stderr, chunk, ...rest); };
+  let hits = 0;
+  try {
+    const result = await withServer((req, res) => { steps[Math.min(hits++, steps.length - 1)](req, res); },
+      (url) => agentCredentials({ url, apiKey: 'k' }, 'acc-1', [], '[t]'));
+    return { ...result, hits, logged: lines.join('') };
+  } finally {
+    process.stderr.write = original;
+  }
+}
+const status = (code) => (_req, res) => { res.statusCode = code; res.end('{}'); };
+const silent = () => {};
+const hangUp = (req) => req.socket.destroy();
+const answer = (_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ env: { EXAMPLE_KEY: 'value-of-the-login' } })); };
+
+for (const [name, first] of [['503', status(503)], ['a dropped connection', hangUp], ['no answer', silent]]) {
+  test(`logins survive ${name}: the next try gets them`, async () => {
+    const got = await lookup([first, answer], { timeoutMs: 300 });
+    assert.deepEqual([got.env, got.failure, got.hits], [{ EXAMPLE_KEY: 'value-of-the-login' }, null, 2]);
+    assert.match(got.logged, /trying again/);
+    assert.doesNotMatch(got.logged, /value-of-the-login/);
+  });
+}
+
+for (const [name, step, hits, reason] of [
+  ['5xx', status(502), 3, 'HTTP 502, 3 tries'],
+  ['no answer', silent, 3, 'no answer within 0.15s, 3 tries'],
+  ['a dropped connection', hangUp, 3, /^connection failed \(\w+\), 3 tries$/],
+  ['401', status(401), 1, 'HTTP 401'],
+  ['403', status(403), 1, 'HTTP 403'],
+  ['an answer cut in the middle', (_req, res) => { res.end('{"env":{"EXAMPLE_KEY":"value-of-the-login"'); }, 1, 'unreadable answer'],
+]) {
+  test(`logins that cannot be fetched (${name}) leave a reason, never a value`, async () => {
+    const got = await lookup([step], { timeoutMs: 150 });
+    assert.deepEqual([got.env, got.hits], [{}, hits]);
+    if (reason instanceof RegExp) assert.match(got.failure, reason);
+    else assert.equal(got.failure, reason);
+    assert.ok(got.logged.includes(`credential env fetch failed for account acc-1: ${got.failure}`), got.logged);
+    assert.doesNotMatch(got.logged + got.failure, /value-of-the-login/);
+  });
+}
 
 async function makeBin(name) {
   await mkdir(fixtureRoot, { recursive: true });

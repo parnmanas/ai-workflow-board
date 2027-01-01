@@ -1411,6 +1411,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         elicitation_content: event.elicitation_content,
         credential_id: event.credential_id ?? null,
         operator_instructions: event.operator_instructions,
+        require_logins: event.require_logins,
         force: event.force,
         project_check: event.project_check,
         session_cleanup: event.session_cleanup,

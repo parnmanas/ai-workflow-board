@@ -1250,6 +1250,14 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
         </div>
       )}
 
+      {/* 로그인은 프로세스의 env 라, 없이 뜬 세션은 다시 시작할 때까지 그대로다. */}
+      {canAnswerRequests && live?.logins_missing && (
+        <div role="status" data-logins-missing style={{ padding: '8px 16px', fontSize: 12, color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warningBg, 0x66)}`, borderBottom: `1px solid ${tokens.colors.border}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 0 }}>{translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.', { 0: live.logins_missing })}</span>
+          <Button variant="secondary" size="sm" disabled={controlsDisabled || busy} onClick={() => void restart()}>{translate('Restart')}</Button>
+        </div>
+      )}
+
       <SessionProposalCards
         proposals={proposals}
         showTarget={(p) => !(p.target.manager_id === managerId && p.target.cli === cli && p.target.session_id === sessionId)}

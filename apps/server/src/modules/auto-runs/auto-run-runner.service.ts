@@ -396,6 +396,8 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
       const live = await this.sessions.openSession(run.account_id, userId, run.manager_id, run.cli, {
         cwd: run.cwd,
         title: autoRunTitle(run.kind, run.project_name, await this.language()),
+        // 로그인 없이 시작한 실행은 일을 다 해 놓고 push 에서 막힌다. 알려 줄 사람도 없으니 시작하지 않고 30분 뒤에 다시 한다.
+        require_logins: true,
         ...(agent.credential_id ? { credential_id: agent.credential_id } : {}),
         config_overrides: {
           __permission_mode: mode, __git_workflow: sessionWorkflow(project),
@@ -485,6 +487,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
       const userId = (await sessionAccountOwner(this.dataSource, run.account_id)).id;
       await this.sessions.promptOnBehalf(run.account_id, userId, run.manager_id, run.cli, run.session_id!, text, {
         turnId,
+        requireLogins: true,
         beforeDispatch: () => {
           if (this.#stopping || !this.sessions.hostReachable(run.manager_id)) throw new AgentSessionError(404, 'host_offline', 'This Runtime Host is not connected right now.');
           note.step = 'sent';

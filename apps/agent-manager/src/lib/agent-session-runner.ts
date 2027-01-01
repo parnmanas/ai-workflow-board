@@ -62,7 +62,7 @@ import {
   type AwbConfig,
 } from './rest.js';
 import { createRuntimeCliAdapter } from './runtime/runtime-registry.js';
-import { agentCredentialEnvFor, stripPersonalLoginEnv } from './agent-env-credentials.js';
+import { agentCredentialEnvFor, agentCredentials, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   runtimeCredentialEnv,
   startRuntimeProfile,
@@ -149,6 +149,11 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
    *  경우다 — 그쪽은 이 세션 하나가 아니라 그 앱의 다른 대화까지 함께 내려가므로,
    *  화면이 주인의 이름·PID 를 보여 주고 확인을 받은 뒤에만 켜서 보낸다. */
   force?: boolean;
+  /**
+   * open/prompt — 계정의 로그인(agent-env)을 받지 못하면 프로세스를 띄우지 않고 실패로 답한다. 지켜보는 사람이 없는
+   * 자동 실행이 싣는다(docs/agent-sessions.md "로그인을 받지 못한 세션"). 없으면 그대로 열고 그 사실을 보인다.
+   */
+  require_logins?: boolean;
   driver_user_id: string;
   issued_at: string;
 }
@@ -172,6 +177,8 @@ export interface AgentSessionRunnerOptions {
   turnStallMs?: number;
   /** 세션을 닫을 때, 취소한 턴이 끝나기를 기다리는 시간(`CLOSE_TURN_GRACE_MS`). */
   closeTurnGraceMs?: number;
+  /** 사용자가 멈춘 턴이 끝나기를 기다리는 시간(`STOP_TURN_GRACE_MS`). */
+  stopTurnGraceMs?: number;
   /** 턴이 아무 이벤트도 못 내보낸 채 이만큼 지나면 트랜스크립트에 한 줄 알린다. */
   silenceWarnMs?: number;
   flushIntervalMs?: number;
@@ -255,7 +262,12 @@ interface PendingElicitation {
   resolve: (outcome: AcpElicitationOutcome) => void;
   timer: NodeJS.Timeout;
   event: StampedEvent;
+  /** 이 폼의 답을 기다리는 어댑터 요청의 수 — 같은 질문을 다시 보낸 요청은 폼 하나를 함께 기다린다. */
+  waiting: number;
 }
+
+/** 결정 행의 `decided_by` — `agent` 는 어댑터가 요청을 거둔 것, `stop` 은 사용자가 턴을 멈춘 것이다. */
+type DecidedBy = 'user' | 'timeout' | 'agent' | 'stop' | 'system';
 
 type CommandPatch = { name: string; description: string; input_hint?: string };
 
@@ -266,6 +278,8 @@ interface QueuedPrompt {
   text: string;
   images?: PromptImageInput[];
   request?: AgentSessionRequest;
+  /** 열린 권한 요청·질문 때문에 들고 있다 — 결정이 나면 도는 턴에 넣는다(`#releasePrompts`). */
+  awaitsDecision?: true;
 }
 
 interface LiveSession {
@@ -291,7 +305,7 @@ interface LiveSession {
   pendingPermissions: Map<string, PendingPermission>;
   pendingElicitations: Map<string, PendingElicitation>;
   /** A retried ACP request shares the original answer instead of opening another form. */
-  elicitationResults: Map<string, Promise<AcpElicitationOutcome>>;
+  elicitationResults: Map<string, { elicitationId: string; result: Promise<AcpElicitationOutcome> }>;
   asyncQuestions: Map<string, { question: CliAsyncQuestion; event: StampedEvent; timer: NodeJS.Timeout }>;
   nativeWatcher: CliNativeWatcher | null;
   usageLimitsWatcher: CliSessionWatcher | null;
@@ -306,15 +320,21 @@ interface LiveSession {
   availableModes: Array<{ id: string; name: string; description?: string }>;
   /** `sawUsage` — 이 턴에 어댑터가 사용량을 보고했는가(안 했으면 기록에서 메꾼다).
    *  `settled` — 어댑터가 `session/prompt` 에 답했다(남은 출력만 흘려보내는 중). 이때부터는 끼워 넣을 턴이 없다.
+   *  `finished` — 끝난 행과 그 상태가 보낼 줄에 섰다. 전송을 기다리느라 턴이 남아 있어도 더는 일하는 중이 아니다.
+   *  `stopping` — 사용자가 멈췄다(`#stopTurn`).
    *  `stalled` — 진행 증거 없이 창이 지나 매니저가 취소했다(`#stopStalledTurn`).
-   *  `ended` — 이 턴의 끝(finished 행)이 보낼 줄에 섰다. */
-  turn: { turnId: string; startedAt: number; ended: Promise<void>; sawUsage?: boolean; settled?: boolean; stalled?: boolean } | null;
+   *  `ended` — 이 턴의 끝(finished 행)이 보낼 줄에 섰다.
+   *  `request` — 이 턴을 연 요청. 멈춤에 답하지 않아 프로세스를 내리면 들고 있던 입력을 이것으로 다시 연다. */
+  turn: {
+    turnId: string; startedAt: number; ended: Promise<void>; request?: AgentSessionRequest;
+    sawUsage?: boolean; settled?: boolean; finished?: boolean; stopping?: boolean; stalled?: boolean;
+  } | null;
   textBuffer: string;
   reasoningBuffer: string;
   flushTimer: NodeJS.Timeout | null;
   /** 턴이 조용한 동안 도는 감시 타이머 — 이벤트가 하나라도 나오면 꺼진다. */
   silenceTimer: NodeJS.Timeout | null;
-  /** 턴 진행 확인 타이머(`#armTurnWatch`) — 멎은 턴을 취소한 뒤에는 취소 유예 타이머가 된다. */
+  /** 턴 진행 확인 타이머(`#armTurnWatch`) — 멎은 턴을 취소하거나 사용자가 턴을 멈춘 뒤에는 취소 유예 타이머가 된다. */
   turnWatchTimer: NodeJS.Timeout | null;
   idleTimer: NodeJS.Timeout | null;
   postChain: Promise<void>;
@@ -338,6 +358,8 @@ interface LiveSession {
   authSource: 'credential' | 'operator';
   /** 어댑터가 `_auth/status_update` 로 알려 준 신원. 안 알려 주면 null("모른다"). */
   authStatus: AgentSessionAuthPatch | null;
+  /** 이 프로세스가 계정의 로그인(agent-env) 없이 떴으면 그 까닭. 로그인은 프로세스의 env 라 다시 띄워야 채워진다. */
+  loginsMissing: string | null;
   /** backend profile lease — 프로세스를 회수할 때 같이 반납한다. */
   runtimeLease: RuntimeLease | null;
   /** 이미 발행한 이미지(`<tool_call_id>:<ref>`) — 같은 tool 결과가 업데이트로 다시 와도 한 번만. */
@@ -410,6 +432,12 @@ const TURN_CANCEL_GRACE_MS = 60_000;
  * 내려갈 때도 거치므로 짧아야 한다 — 25초가 지나면 강제로 끝난다(self-update.ts `shutdownForNpmGlobalUpdate`).
  */
 const CLOSE_TURN_GRACE_MS = 5_000;
+/**
+ * 사용자가 멈춘 턴이 끝나기를 기다리는 시간. 보통은 1초 안에 끝난다. claude 어댑터는 CLI 가 답하지 않으면 30초 뒤에 스스로 턴을
+ * 끝내므로(`DEFAULT_FORCE_CANCEL_GRACE_MS`) 그보다 짧으면 살릴 수 있는 프로세스를 죽인다. 15초는 그 답이 오는 여유다.
+ * 그래도 끝나지 않으면 프로세스를 내린다 — 사용자가 이미 버린 턴이라 진행 증거(6시간 감시)는 묻지 않는다.
+ */
+const STOP_TURN_GRACE_MS = 45_000;
 
 function formatSpan(ms: number): string {
   if (ms >= 3_600_000) return `${Math.round((ms / 3_600_000) * 10) / 10}h`;
@@ -447,7 +475,6 @@ function imageRefOf(base64: string): string {
  * 413 을 56번 받는 동안 화면은 매번 40초 타임아웃만 봤다.
  */
 const HISTORY_RETRY_BYTES = [2 * 1024 * 1024, 512 * 1024, 128 * 1024] as const;
-const ALLOW_KINDS = new Set(['allow_once', 'allow_always', 'allow_session']);
 /** Agent Session 을 열 수 있는 CLI(세션 슬라이스를 선언한 모듈). */
 export const ACP_SESSION_CLIS: readonly string[] = cliModulesWith('sessions').map((m) => m.id);
 
@@ -624,7 +651,7 @@ export class AgentSessionRunner {
   readonly #config: AwbConfig;
   /** 진행 중인 이미지 파일 쓰기 — 이벤트를 먼저 보내므로 읽기가 이걸 기다린다. */
   readonly #imageWrites = new Map<string, Promise<void>>();
-  readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'closeTurnGraceMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
+  readonly #options: Required<Pick<AgentSessionRunnerOptions, 'idleMinutes' | 'permissionTimeoutMs' | 'requestTimeoutMs' | 'turnStallMs' | 'closeTurnGraceMs' | 'stopTurnGraceMs' | 'flushIntervalMs' | 'sessionHomesDir' | 'silenceWarnMs'>>
     & Pick<AgentSessionRunnerOptions, 'commandResolver' | 'baseEnv' | 'clientVersion' | 'mcpServers' | 'getManagerId' | 'credentialFetcher' | 'maxLineBytes' | 'activeWorktreeSlugs'>;
   readonly #store: AgentSessionStore;
   readonly #cleanup: SessionCleanup;
@@ -632,6 +659,8 @@ export class AgentSessionRunner {
   #workspaceBrowser?: FsBrowser;
   readonly #live = new Map<string, LiveSession>();
   readonly #opening = new Map<string, Promise<LiveSession>>();
+  /** 내려가는 중인 프로세스 — 그 사이 온 프롬프트는 다 내려간 뒤에 연다(같은 기록을 두 프로세스가 쓰지 않게). */
+  readonly #closing = new Map<string, Promise<void>>();
   /** 프로세스가 먼저 죽어 #live 에서 빠진 세션 — stopAll 이 마지막 상태 전송까지 기다린다. */
   readonly #exited: LiveSession[] = [];
   /** 매니저가 내려가는 중이면 그 이유 — `noteShutdown`. */
@@ -655,6 +684,7 @@ export class AgentSessionRunner {
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       turnStallMs: options.turnStallMs ?? DEFAULT_TURN_STALL_MS,
       closeTurnGraceMs: options.closeTurnGraceMs ?? CLOSE_TURN_GRACE_MS,
+      stopTurnGraceMs: options.stopTurnGraceMs ?? STOP_TURN_GRACE_MS,
       silenceWarnMs: options.silenceWarnMs ?? SILENT_TURN_WARN_MS,
       flushIntervalMs: options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS,
       commandResolver: options.commandResolver,
@@ -792,7 +822,7 @@ export class AgentSessionRunner {
         }
         case 'cancel': {
           const live = this.#live.get(this.#key(cli, sessionId));
-          if (live) await live.client.cancel(live.acpSessionId).catch(() => undefined);
+          if (live) this.#stopTurn(live);
           return;
         }
         case 'set_mode': {
@@ -844,7 +874,7 @@ export class AgentSessionRunner {
       log(`${tag} ${request.op} failed: ${message}`);
       const live = this.#live.get(this.#key(cli, sessionId));
       const failure: AgentSessionEventInput = { type: 'error', payload: { message, code: err?.code ?? undefined }, turn_id: request.turn_id };
-      const state: AgentSessionStatePatch = { status: live?.turn ? 'busy' : 'error', last_error: message, reason: `${request.op}_failed`, turn_id: request.turn_id };
+      const state: AgentSessionStatePatch = { status: live?.turn && !live.turn.finished ? this.#statusOf(live) : 'error', last_error: message, reason: `${request.op}_failed`, turn_id: request.turn_id };
       if (live) {
         this.#enqueue(live, [failure], state);
         await live.postChain;
@@ -1164,6 +1194,8 @@ export class AgentSessionRunner {
       return this.#ensureLive(cli, sessionId, cwd, title, request);
     }
     const opening = (async () => {
+      const closing = this.#closing.get(key);
+      if (closing) await closing.catch(() => undefined);
       const existing = this.#live.get(key);
       if (existing && !existing.exited && !existing.closing) {
         if (existing.turn) return existing;
@@ -1217,15 +1249,18 @@ export class AgentSessionRunner {
     const { command, args, env: commandEnv } = await resolver(cli);
     const nativeId = requestedSessionId && cli === 'codex'
       ? await this.#store.nativeSessionId(cli, requestedSessionId) : requestedSessionId;
+    const logins = await agentCredentials(this.#config, request.account_id, this.#authEnvKeys(cli), tag);
+    if (logins.failure && request.require_logins) {
+      throw Object.assign(new Error(`AWB could not get this account's logins for the session (${logins.failure}), so it was not started.`), { code: 'logins_unavailable' });
+    }
     const auth = await this.#prepareAuth(cli, cwd, request);
     log(`${tag} spawning ACP adapter cmd=${command} ${args.join(' ')} cwd=${cwd} auth=${auth.label}`);
-    const agentEnv = await agentCredentialEnvFor(this.#config, request.account_id, this.#authEnvKeys(cli), tag);
 
     let live: LiveSession | null = null;
     // initialize's response and auth push can share a stdout chunk: notifications
     // run before the awaiting continuation creates live. Keep the latest identity.
     let pendingAuthStatus: AcpAuthStatus | null = null;
-    const env = this.#buildEnv(cli, requestedSessionId || 'new', auth, agentEnv, request.config_defaults);
+    const env = this.#buildEnv(cli, requestedSessionId || 'new', auth, logins.env, request.config_defaults);
     // 명령이 정한 env(claude 의 `CLAUDE_CODE_EXECUTABLE`)는 운영자 env 아래에 깐다 — 이미 있는 키는 그대로.
     for (const [key, value] of Object.entries(commandEnv ?? {})) {
       if (env[key] === undefined) env[key] = value;
@@ -1238,8 +1273,8 @@ export class AgentSessionRunner {
       env,
       requestTimeoutMs: this.#options.requestTimeoutMs,
       onEvent: (event) => { if (live) this.#onEvent(live, event); },
-      onPermissionRequest: (permission) => (live ? this.#onPermission(live, permission) : Promise.resolve({ outcome: 'cancelled' as const })),
-      onElicitation: (elicitation) => (live ? this.#onElicitation(live, elicitation) : Promise.resolve({ action: 'cancel' as const })),
+      onPermissionRequest: (permission, withdrawn) => (live ? this.#onPermission(live, permission, withdrawn) : Promise.resolve({ outcome: 'cancelled' as const })),
+      onElicitation: (elicitation, withdrawn) => (live ? this.#onElicitation(live, elicitation, withdrawn) : Promise.resolve({ action: 'cancel' as const })),
       onAuthStatus: (status) => {
         if (live) this.#onAuthStatus(live, status);
         else pendingAuthStatus = status;
@@ -1339,6 +1374,7 @@ export class AgentSessionRunner {
         credentialId: request.credential_id || '',
         authSource: auth.source,
         authStatus: null,
+        loginsMissing: logins.failure,
         runtimeLease: auth.runtimeLease ?? null,
         cliHome: auth.cliHome,
         lastOutputAtMs: null,
@@ -1450,7 +1486,14 @@ export class AgentSessionRunner {
           text: resumed ? `Session resumed (${cli}, ${cwd}).` : `Session opened (${cli}, ${cwd}).`,
           cli, cwd, resumed, command: `${command} ${args.join(' ')}`.trim(),
         },
-      }], {
+      }, ...(live.loginsMissing ? [{
+        type: 'system',
+        payload: {
+          text: `AWB could not get this account's logins (${live.loginsMissing}), so this session runs without them: `
+            + 'git hosts, npm and other logins AWB adds are missing. Restart the session to fetch them again.',
+          code: 'logins_missing',
+        },
+      }] : [])], {
         status: 'ready',
         cwd,
         ...(live.title ? { title: live.title } : {}),
@@ -1460,6 +1503,7 @@ export class AgentSessionRunner {
         available_commands: live.availableCommands,
         // 어댑터가 initialize 직후 신원을 밀어 주면 여기 이미 차 있다 — 없으면 나중 push 가 채운다.
         ...(live.authStatus ? { auth: live.authStatus } : {}),
+        logins_missing: live.loginsMissing,
         resume_supported: loadSupported,
         last_error: null,
         reason: resumed ? 'resumed' : 'opened',
@@ -2024,7 +2068,7 @@ export class AgentSessionRunner {
     if (live.exited || live.closing) return 'idle';
     if (live.pendingPermissions.size > 0) return 'awaiting_permission';
     if (live.pendingElicitations.size > 0) return 'awaiting_input';
-    if (live.turn) return 'busy';
+    if (live.turn && !live.turn.finished) return 'busy';
     return 'ready';
   }
 
@@ -2052,6 +2096,7 @@ export class AgentSessionRunner {
       ...this.#reportedState(live),
       resume_supported: live.loadSupported,
       auth: live.authStatus,
+      logins_missing: live.loginsMissing,
       current_mode: live.currentMode,
       available_modes: live.availableModes,
       config_options: live.configOptions,
@@ -2137,7 +2182,11 @@ export class AgentSessionRunner {
     if (!content) return;
     const { blocks, validImages } = content;
     let markEnded!: () => void;
-    live.turn = { turnId, startedAt: Date.now(), ended: new Promise((resolve) => { markEnded = resolve; }), sawUsage: false };
+    live.turn = { turnId, startedAt: Date.now(), ended: new Promise((resolve) => { markEnded = resolve; }), request, sawUsage: false };
+    const finish = (events: AgentSessionEventInput[], state: AgentSessionStatePatch) => {
+      if (live.turn?.turnId === turnId) live.turn.finished = true;
+      this.#enqueue(live, events, state);
+    };
     this.#clearIdle(live);
     if (!live.title && live.allowPromptTitle) {
       const titleText = text.trim() || (validImages.length ? `${validImages.length} image(s)` : '');
@@ -2179,7 +2228,7 @@ export class AgentSessionRunner {
         totalTokens: response?.usage?.totalTokens,
       });
       if (responseUsage) {
-        live.turn = live.turn ? { ...live.turn, sawUsage: true } : live.turn;
+        if (live.turn) live.turn.sawUsage = true;
         events.push({ type: 'usage', payload: usageEventPayload(responseUsage), turn_id: turnId });
       }
       // ACP 어댑터가 사용량을 아예 보고하지 않는 CLI 가 있다(claude-agent-acp). 그때는
@@ -2193,7 +2242,7 @@ export class AgentSessionRunner {
       events.push({ type: 'turn', payload: { phase: 'finished', stop_reason: response?.stopReason || 'end_turn' }, turn_id: turnId });
       await live.nativeWatcher?.poll();
       await live.usageLimitsWatcher?.poll();
-      this.#enqueue(live, events, { status: 'ready', last_error: null, reason: 'turn_finished' });
+      finish(events, { status: 'ready', last_error: null, reason: 'turn_finished' });
       await this.#store.touchAwbSession(live.cli, live.sessionId).catch(() => undefined);
     } catch (err: any) {
       const stalled = live.turn?.turnId === turnId && live.turn.stalled;
@@ -2205,7 +2254,7 @@ export class AgentSessionRunner {
       this.#flushBuffers(live, turnId);
       if (cut) {
         log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] turn ${turnId.slice(0, 8)} cut by stopping the session (${err?.code ?? 'no answer to the cancel'})`);
-        this.#enqueue(live, [{ type: 'turn', payload: { phase: 'finished', stop_reason: 'cancelled' }, turn_id: turnId }],
+        finish([{ type: 'turn', payload: { phase: 'finished', stop_reason: 'cancelled' }, turn_id: turnId }],
           { status: live.exited ? 'idle' : 'ready', last_error: null, reason: 'turn_finished' });
         return;
       }
@@ -2216,7 +2265,7 @@ export class AgentSessionRunner {
         ? `The turn made no progress for ${formatSpan(this.#options.turnStallMs)} and ${live.cli} did not stop when cancelled — `
           + 'AWB stopped the agent process. The next prompt resumes the session.'
         : redactSecrets(describeSessionFailure(err instanceof Error ? err : { message: String(err) }, native));
-      this.#enqueue(live, [
+      finish([
         { type: 'error', payload: { message, code: stalled ? 'turn_stalled' : err?.code ?? undefined }, turn_id: turnId },
         { type: 'turn', payload: { phase: 'finished', stop_reason: 'error' }, turn_id: turnId },
       ], { status: live.exited ? 'idle' : 'error', last_error: message, reason: 'turn_failed' });
@@ -2292,8 +2341,8 @@ export class AgentSessionRunner {
   /**
    * 턴 중에 온 프롬프트 — Claude Code/Codex 데스크탑처럼 진행 중인 턴에 바로 넣는다(`_session/steering`).
    * 에이전트는 다음 틈(도구 호출 사이, 또는 지금 생성을 끊고)에 읽고 **같은 턴 안에서** 답한다 — 그 출력은
-   * 진행 중인 턴의 이벤트로 흐른다. 대기 중인 권한·질문이 있으면 어댑터가 그 결정 뒤로 미룬다.
-   * 끼워 넣을 수 없을 때(어댑터가 steering 을 광고하지 않음, slash command, 어댑터의 턴이 이미 끝나
+   * 진행 중인 턴의 이벤트로 흐른다. 대기 중인 권한·질문이 있으면 그 결정 뒤에 넣는다.
+   * 끼워 넣을 수 없을 때(어댑터가 steering 을 광고하지 않음, slash command, 사용자가 멈춘 턴, 어댑터의 턴이 이미 끝나
    * 남은 출력만 흘려보내는 중)는 이 매니저가 들고 있다가 턴이 끝나는 즉시 새 턴으로 보낸다 — 화면이
    * 붙잡아 두지 않으므로 무엇이 어디서 기다리는지 전사에 남긴다.
    */
@@ -2304,17 +2353,27 @@ export class AgentSessionRunner {
       live.queuedPrompts.push(prompt);
       return;
     }
+    // 멈추는 턴에 끼워 넣으면 그 턴과 함께 버려진다.
+    if (turn.stopping) {
+      this.#queuePrompt(live, prompt, 'The current turn is being stopped — this message goes in as soon as it ends.');
+      return;
+    }
     if (!live.steeringSupported) {
-      this.#queuePrompt(live, prompt, `${live.cli} cannot take a message in the middle of a turn`);
+      this.#queuePrompt(live, prompt, `${live.cli} cannot take a message in the middle of a turn — this message goes in as soon as the current turn ends.`);
       return;
     }
     // slash command 는 어댑터가 새 프롬프트로 받을 때만 명령으로 실행한다 — 턴에 끼워 넣으면 그냥 글자다.
     if (text.trimStart().startsWith('/')) {
-      this.#queuePrompt(live, prompt, 'A slash command runs as its own turn');
+      this.#queuePrompt(live, prompt, 'A slash command runs as its own turn — this message goes in as soon as the current turn ends.');
+      return;
+    }
+    // 에이전트는 결정이 날 때까지 아무것도 읽지 못한다. 어댑터에 맡기면 멈출 때 그 턴과 함께 버린다(claude 실측).
+    if (this.#hasOpenRequests(live)) {
+      this.#queuePrompt(live, { ...prompt, awaitsDecision: true }, 'The agent is waiting for a decision — this message goes in as soon as that is settled.');
       return;
     }
     if (live.claudeSessionChanged && await live.claudeSessionChanged()) {
-      if (live.turn) this.#queuePrompt(live, prompt, 'Claude switched conversations during this turn');
+      if (live.turn) this.#queuePrompt(live, prompt, 'Claude switched conversations during this turn — this message goes in as soon as the turn ends.');
       else {
         const key = this.#key(live.cli, live.sessionId);
         const current = this.#live.get(key);
@@ -2367,13 +2426,24 @@ export class AgentSessionRunner {
     }
   }
 
-  #queuePrompt(live: LiveSession, prompt: QueuedPrompt, reason: string): void {
+  #queuePrompt(live: LiveSession, prompt: QueuedPrompt, text: string): void {
     live.queuedPrompts.push(prompt);
-    this.#enqueue(live, [{
-      type: 'system',
-      payload: { text: `${reason} — this message goes in as soon as the current turn ends.`, code: 'prompt_queued' },
-      turn_id: prompt.turnId,
-    }]);
+    this.#enqueue(live, [{ type: 'system', payload: { text, code: 'prompt_queued' }, turn_id: prompt.turnId }]);
+  }
+
+  #hasOpenRequests(live: LiveSession): boolean {
+    return live.pendingPermissions.size > 0 || live.pendingElicitations.size > 0;
+  }
+
+  /** 결정을 기다리던 입력을 도는 턴에 넣는다. 그 턴이 끝났거나 멈추는 중이면 줄에 그대로 두어 새 턴으로 가게 한다. */
+  #releasePrompts(live: LiveSession): void {
+    if (!live.turn || live.turn.settled || live.turn.stopping || this.#hasOpenRequests(live)) return;
+    const released = live.queuedPrompts.filter((prompt) => prompt.awaitsDecision);
+    if (!released.length) return;
+    live.queuedPrompts = live.queuedPrompts.filter((prompt) => !prompt.awaitsDecision);
+    void (async () => {
+      for (const prompt of released) await this.#promptDuringTurn(live, { ...prompt, awaitsDecision: undefined });
+    })().catch((err) => log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] held message failed: ${redactSecrets(err?.message ?? String(err))}`));
   }
 
   /**
@@ -2437,11 +2507,11 @@ export class AgentSessionRunner {
   }
 
   async #checkTurnProgress(live: LiveSession, turnId: string): Promise<void> {
-    const current = () => live.turn?.turnId === turnId && !live.turn.settled && !live.closing && !live.exited;
+    const current = () => live.turn?.turnId === turnId && !live.turn.settled && !live.turn.stopping && !live.closing && !live.exited;
     if (!current()) return;
     const turn = live.turn!;
     const windowMs = this.#options.turnStallMs;
-    if (live.pendingPermissions.size > 0 || live.pendingElicitations.size > 0) {
+    if (this.#hasOpenRequests(live)) {
       this.#armTurnWatch(live, turnId);
       return;
     }
@@ -2494,6 +2564,40 @@ export class AgentSessionRunner {
       void this.#closeLive(live.cli, live.sessionId, 'idle', 'stalled');
     }, Math.min(TURN_CANCEL_GRACE_MS, windowMs));
     live.turnWatchTimer.unref?.();
+  }
+
+  /**
+   * 사용자가 멈춤을 눌렀다. 취소를 알리고 열려 있는 권한 요청과 질문에 모두 취소로 답한다 — ACP 가 취소한 쪽에 정한 일이고,
+   * 그대로 두면 카드가 끝난 턴의 답을 계속 기다린다. 도는 턴의 끝은 어댑터의 답이 정하고(곧 `ready`), 유예 안에 답이
+   * 없으면 프로세스를 내린다.
+   *
+   * 비동기 질문(`asyncQuestions`)은 남긴다. 턴을 막지 않고, 답하면 새 턴으로 간다.
+   */
+  #stopTurn(live: LiveSession): void {
+    const turn = live.turn;
+    void live.client.cancel(live.acpSessionId).catch(() => undefined);
+    // 다시 눌러도 유예를 늘리지 않는다.
+    if (turn && !turn.settled && !turn.stopping) {
+      turn.stopping = true;
+      this.#clearTurnWatch(live);
+      live.turnWatchTimer = setTimeout(() => {
+        live.turnWatchTimer = null;
+        if (live.turn !== turn || turn.settled || live.closing || live.exited) return;
+        void this.#closeUnstoppedTurn(live, turn.request);
+      }, this.#options.stopTurnGraceMs);
+      live.turnWatchTimer.unref?.();
+    }
+    this.#cancelOpenRequests(live, 'stop', 'stop');
+  }
+
+  /** 어댑터가 멈춤에 답하지 않았다 — 프로세스를 내리고, 턴이 끝나기를 기다리던 입력은 다시 연 세션으로 보낸다. */
+  async #closeUnstoppedTurn(live: LiveSession, request: AgentSessionRequest | undefined): Promise<void> {
+    log(`[agent-session ${live.cli} ${live.sessionId.slice(0, 8)}] the turn did not end within ${formatSpan(this.#options.stopTurnGraceMs)} of Stop — stopping the process`);
+    // 세션을 다시 열 요청이 없는 것(비동기 질문의 답)은 줄에 남겨, 프로세스와 함께 사라졌다고 알린다.
+    const held = live.queuedPrompts.filter((prompt) => prompt.request ?? request);
+    live.queuedPrompts = live.queuedPrompts.filter((prompt) => !held.includes(prompt));
+    await this.#closeLive(live.cli, live.sessionId, 'idle', 'stop_unanswered');
+    for (const prompt of held) await this.#dispatchDeferredPrompt(live, prompt, request);
   }
 
   // ─── ACP 스트림 → 서버 ───────────────────────────────────────────────
@@ -2671,8 +2775,13 @@ export class AgentSessionRunner {
     }
   }
 
-  async #onPermission(live: LiveSession, permission: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
-    if (live.loading) return { outcome: 'cancelled' };
+  /** 멈추는 중인 턴에 새로 온 요청은 묻지 않고 취소로 답한다 — 사용자가 이미 버린 턴이다. */
+  #isStopping(live: LiveSession): boolean {
+    return !!live.turn?.stopping && !live.turn.settled;
+  }
+
+  async #onPermission(live: LiveSession, permission: AcpPermissionRequest, withdrawn: AbortSignal): Promise<AcpPermissionOutcome> {
+    if (live.loading || this.#isStopping(live)) return { outcome: 'cancelled' };
     const turnId = live.turn?.turnId;
     this.#flushBuffers(live, turnId);
     const requestId = randomUUID();
@@ -2694,48 +2803,66 @@ export class AgentSessionRunner {
       turn_id: turnId,
     }], { status: 'awaiting_permission', reason: 'permission' });
     return new Promise<AcpPermissionOutcome>((resolve) => {
-      const timer = setTimeout(() => {
-        live.pendingPermissions.delete(requestId);
-        this.#enqueue(live, [{
-          type: 'permission_decision',
-          payload: { request_id: requestId, outcome: 'cancelled', option_id: null, decided_by: 'timeout' },
-          turn_id: live.turn?.turnId,
-        }], { status: 'busy', reason: 'permission_timeout' });
-        resolve({ outcome: 'cancelled' });
-      }, this.#options.permissionTimeoutMs);
+      const cancel = (decidedBy: DecidedBy, reason: string) => () => this.#decide(live, reason, this.#settlePermission(live, requestId, { outcome: 'cancelled' }, decidedBy));
+      const timer = setTimeout(cancel('timeout', 'permission_timeout'), this.#options.permissionTimeoutMs);
       timer.unref?.();
       live.pendingPermissions.set(requestId, { resolve, timer, event: requestEvent });
+      withdrawn.addEventListener('abort', cancel('agent', 'permission_withdrawn'), { once: true });
     });
   }
 
+  /** 권한 요청 하나를 답으로 풀고, 카드를 닫을 결정 행을 돌려준다. 이미 끝난 요청이면 null. */
+  #settlePermission(live: LiveSession, requestId: string, outcome: AcpPermissionOutcome, decidedBy: DecidedBy): AgentSessionEventInput | null {
+    const pending = live.pendingPermissions.get(requestId);
+    if (!pending) return null;
+    clearTimeout(pending.timer);
+    live.pendingPermissions.delete(requestId);
+    pending.resolve(outcome);
+    return {
+      type: 'permission_decision',
+      payload: { request_id: requestId, outcome: outcome.outcome, option_id: outcome.outcome === 'selected' ? outcome.optionId : null, decided_by: decidedBy },
+      turn_id: live.turn?.turnId,
+    };
+  }
+
+  /** 질문 하나를 답으로 풀고, 카드를 닫을 결정 행을 돌려준다. 이미 끝난 질문이면 null. */
+  #settleElicitation(live: LiveSession, elicitationId: string, outcome: AcpElicitationOutcome, decidedBy: DecidedBy): AgentSessionEventInput | null {
+    const pending = live.pendingElicitations.get(elicitationId);
+    if (!pending) return null;
+    clearTimeout(pending.timer);
+    live.pendingElicitations.delete(elicitationId);
+    pending.resolve(outcome);
+    return {
+      type: 'elicitation_decision',
+      payload: {
+        elicitation_id: elicitationId, action: outcome.action,
+        ...(outcome.action === 'accept' ? { content: boundedValue(outcome.content ?? {}) } : {}), decided_by: decidedBy,
+      },
+      turn_id: live.turn?.turnId,
+    };
+  }
+
   /**
-   * 미결 permission 을 전부 cancelled 로 푼다(프로세스 종료·close·credential 재오픈). 결정 행을
-   * 같이 중계해야 화면의 권한 카드가 "대기 중" 으로 영원히 남지 않는다 — 결정자는 사용자가
-   * 아니므로 `decided_by: 'system'`.
+   * 결정 행을 그 뒤의 상태와 함께 보낸다. 상태는 남은 요청과 턴에서 다시 읽는다 — 결정이 늘 도는 턴의 것은 아니다(백그라운드
+   * 서브에이전트의 요청은 턴이 끝난 뒤에도 남는다). 예전엔 무조건 `busy` 로 적어서, 턴이 없는 세션이 끝낼 턴도 없이
+   * "작업 중" 에 묶이고 그 뒤에 보낸 메시지가 전달되지 않았다.
    */
-  #cancelPendingPermissions(live: LiveSession): void {
-    const events: AgentSessionEventInput[] = [];
-    for (const [requestId, pending] of live.pendingPermissions) {
-      clearTimeout(pending.timer);
-      live.pendingPermissions.delete(requestId);
-      events.push({
-        type: 'permission_decision',
-        payload: { request_id: requestId, outcome: 'cancelled', option_id: null, decided_by: 'system' },
-        turn_id: live.turn?.turnId,
-      });
-      pending.resolve({ outcome: 'cancelled' });
-    }
-    for (const [elicitationId, pending] of live.pendingElicitations) {
-      clearTimeout(pending.timer);
-      live.pendingElicitations.delete(elicitationId);
-      events.push({
-        type: 'elicitation_decision',
-        payload: { elicitation_id: elicitationId, action: 'cancel', decided_by: 'system' },
-        turn_id: live.turn?.turnId,
-      });
-      pending.resolve({ action: 'cancel' });
-    }
-    if (events.length) this.#enqueue(live, events);
+  #decide(live: LiveSession, reason: string, event: AgentSessionEventInput | null): void {
+    if (!event) return;
+    this.#enqueue(live, [event], { status: this.#statusOf(live), reason });
+    this.#releasePrompts(live);
+  }
+
+  /**
+   * 열려 있는 권한 요청과 질문을 모두 취소로 푼다. 결정 행을 같이 중계해야 화면의 카드가 "대기 중" 으로 남지 않는다.
+   * `reason` 이 없으면(프로세스 종료·close·credential 재오픈) 상태는 부르는 쪽이 따로 보낸다.
+   */
+  #cancelOpenRequests(live: LiveSession, decidedBy: DecidedBy, reason?: string): void {
+    const events = [
+      ...[...live.pendingPermissions.keys()].map((id) => this.#settlePermission(live, id, { outcome: 'cancelled' }, decidedBy)),
+      ...[...live.pendingElicitations.keys()].map((id) => this.#settleElicitation(live, id, { action: 'cancel' }, decidedBy)),
+    ].filter((event): event is AgentSessionEventInput => event !== null);
+    if (events.length) this.#enqueue(live, events, reason ? { status: this.#statusOf(live), reason } : undefined);
   }
 
   /**
@@ -2743,8 +2870,8 @@ export class AgentSessionRunner {
    * AskUserQuestion, codex 의 질문 등). form 은 JSON Schema 를 그대로 카드로 넘기고 답이 올 때까지
    * 요청을 연다. url 은 링크 카드만 남기고 바로 accept 한다(완료는 `elicitation/complete` 로 온다).
    */
-  async #onElicitation(live: LiveSession, request: AcpElicitationRequest): Promise<AcpElicitationOutcome> {
-    if (live.loading) return { action: 'cancel' };
+  async #onElicitation(live: LiveSession, request: AcpElicitationRequest, withdrawn: AbortSignal): Promise<AcpElicitationOutcome> {
+    if (live.loading || this.#isStopping(live)) return { action: 'cancel' };
     if (live.nativeWatcher?.ownsElicitation?.(request)) return { action: 'cancel' };
     const turnId = live.turn?.turnId;
     this.#flushBuffers(live, turnId);
@@ -2755,7 +2882,7 @@ export class AgentSessionRunner {
     ])).digest('hex');
     if (requestKey) {
       const existing = live.elicitationResults.get(requestKey);
-      if (existing) return existing;
+      if (existing) return this.#awaitElicitation(live, existing, requestKey, withdrawn);
     }
     const elicitationId = (mode === 'url' && typeof request.elicitationId === 'string' && request.elicitationId) ? request.elicitationId : randomUUID();
     const payload: Record<string, unknown> = {
@@ -2773,22 +2900,42 @@ export class AgentSessionRunner {
     const [requestEvent] = this.#enqueue(live, [{ type: 'elicitation_request', payload, turn_id: turnId }], { status: 'awaiting_input', reason: 'elicitation' });
     const result = new Promise<AcpElicitationOutcome>((resolve) => {
       const timer = setTimeout(() => {
-        live.pendingElicitations.delete(elicitationId);
-        this.#enqueue(live, [{
-          type: 'elicitation_decision',
-          payload: { elicitation_id: elicitationId, action: 'cancel', decided_by: 'timeout' },
-          turn_id: live.turn?.turnId,
-        }], { status: this.#statusOf(live) === 'awaiting_input' ? 'busy' : this.#statusOf(live), reason: 'elicitation_timeout' });
-        resolve({ action: 'cancel' });
+        this.#decide(live, 'elicitation_timeout', this.#settleElicitation(live, elicitationId, { action: 'cancel' }, 'timeout'));
       }, this.#options.permissionTimeoutMs);
       timer.unref?.();
-      live.pendingElicitations.set(elicitationId, { resolve, timer, event: requestEvent });
+      live.pendingElicitations.set(elicitationId, { resolve, timer, event: requestEvent, waiting: 0 });
     });
+    const form = { elicitationId, result };
     if (requestKey) {
       if (live.elicitationResults.size >= 256) live.elicitationResults.delete(live.elicitationResults.keys().next().value!);
-      live.elicitationResults.set(requestKey, result);
+      live.elicitationResults.set(requestKey, form);
     }
-    return result;
+    return this.#awaitElicitation(live, form, requestKey, withdrawn);
+  }
+
+  /**
+   * 요청 하나가 폼의 답을 기다린다. 어댑터가 그 요청을 거두면 그 요청에만 취소로 답하고, 폼을 기다리는 요청이 더 없을 때
+   * 카드를 닫는다. 거둔 질문을 다시 보내면 새로 묻게 그 답은 남기지 않는다.
+   */
+  #awaitElicitation(
+    live: LiveSession,
+    { elicitationId, result }: { elicitationId: string; result: Promise<AcpElicitationOutcome> },
+    requestKey: string,
+    withdrawn: AbortSignal,
+  ): Promise<AcpElicitationOutcome> {
+    const pending = live.pendingElicitations.get(elicitationId);
+    if (!pending) return result;
+    pending.waiting += 1;
+    return new Promise((resolve) => {
+      void result.then(resolve);
+      withdrawn.addEventListener('abort', () => {
+        resolve({ action: 'cancel' });
+        pending.waiting -= 1;
+        if (pending.waiting > 0 || live.pendingElicitations.get(elicitationId) !== pending) return;
+        live.elicitationResults.delete(requestKey);
+        this.#decide(live, 'elicitation_withdrawn', this.#settleElicitation(live, elicitationId, { action: 'cancel' }, 'agent'));
+      }, { once: true });
+    });
   }
 
   #resolveElicitation(cli: string, sessionId: string, elicitationId: string, action: 'accept' | 'decline' | 'cancel', content: Record<string, unknown> | null): void {
@@ -2809,19 +2956,9 @@ export class AgentSessionRunner {
       }
       return;
     }
-    const pending = live.pendingElicitations.get(elicitationId);
-    if (!pending) {
-      log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] elicitation ${elicitationId.slice(0, 8)} not pending (late or duplicate answer)`);
-      return;
-    }
-    clearTimeout(pending.timer);
-    live.pendingElicitations.delete(elicitationId);
-    this.#enqueue(live, [{
-      type: 'elicitation_decision',
-      payload: { elicitation_id: elicitationId, action, ...(action === 'accept' ? { content: boundedValue(content ?? {}) } : {}), decided_by: 'user' },
-      turn_id: live.turn?.turnId,
-    }], { status: live.pendingPermissions.size > 0 ? 'awaiting_permission' : 'busy', reason: `elicitation_${action}` });
-    pending.resolve(action === 'accept' ? { action: 'accept', content: content ?? {} } : { action });
+    const event = this.#settleElicitation(live, elicitationId, action === 'accept' ? { action, content: content ?? {} } : { action }, 'user');
+    if (!event) log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] elicitation ${elicitationId.slice(0, 8)} not pending (late or duplicate answer)`);
+    this.#decide(live, `elicitation_${action}`, event);
   }
 
   #onAsyncQuestion(live: LiveSession, question: CliAsyncQuestion): void {
@@ -2847,20 +2984,9 @@ export class AgentSessionRunner {
   #resolvePermission(cli: string, sessionId: string, requestId: string, optionId: string | null): void {
     const live = this.#live.get(this.#key(cli, sessionId));
     if (!live) return;
-    const pending = live.pendingPermissions.get(requestId);
-    if (!pending) {
-      log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] permission ${requestId.slice(0, 8)} not pending (late or duplicate decision)`);
-      return;
-    }
-    clearTimeout(pending.timer);
-    live.pendingPermissions.delete(requestId);
-    const allowed = !!optionId && (ALLOW_KINDS.size > 0);
-    this.#enqueue(live, [{
-      type: 'permission_decision',
-      payload: { request_id: requestId, outcome: optionId ? 'selected' : 'cancelled', option_id: optionId, decided_by: 'user' },
-      turn_id: live.turn?.turnId,
-    }], { status: 'busy', reason: allowed ? 'permission_allowed' : 'permission_denied' });
-    pending.resolve(optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' });
+    const event = this.#settlePermission(live, requestId, optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }, 'user');
+    if (!event) log(`[agent-session ${cli} ${sessionId.slice(0, 8)}] permission ${requestId.slice(0, 8)} not pending (late or duplicate decision)`);
+    this.#decide(live, optionId ? 'permission_allowed' : 'permission_denied', event);
   }
 
   // ─── 버퍼/전송 ────────────────────────────────────────────────────────
@@ -3143,7 +3269,7 @@ export class AgentSessionRunner {
     this.#closeAsyncQuestions(live);
     this.#clearIdle(live);
     if (live.closing) {
-      this.#cancelPendingPermissions(live);
+      this.#cancelOpenRequests(live, 'system');
       return;
     }
     this.#live.delete(key);
@@ -3153,7 +3279,7 @@ export class AgentSessionRunner {
     const shutdown = this.#shutdownReason;
     const detail = shutdown ? `Agent process stopped (${shutdown}).` : exit;
     this.#flushBuffers(live, live.turn?.turnId);
-    this.#cancelPendingPermissions(live);
+    this.#cancelOpenRequests(live, 'system');
     // 프로세스가 없으니 상태는 무조건 idle 이다 — 턴 중이었어도 마찬가지(#runPrompt 의 catch 가
     // 곧 error 행 + turn(finished) 을 덧붙이고 같은 idle 을 다시 보낸다). 예전엔 턴 중이면 상태를
     // 안 보냈고, 그 사이 매니저가 종료되면 서버에 busy/awaiting_permission 이 그대로 남았다.
@@ -3166,8 +3292,16 @@ export class AgentSessionRunner {
     if (this.#exited.length > 50) this.#exited.splice(0, this.#exited.length - 50);
   }
 
-  async #closeLive(cli: string, sessionId: string, finalStatus: 'closed' | 'idle', reason: string = finalStatus): Promise<void> {
+  #closeLive(cli: string, sessionId: string, finalStatus: 'closed' | 'idle', reason: string = finalStatus): Promise<void> {
     const key = this.#key(cli, sessionId);
+    const closing = this.#closeProcess(key, cli, sessionId, finalStatus, reason).finally(() => {
+      if (this.#closing.get(key) === closing) this.#closing.delete(key);
+    });
+    this.#closing.set(key, closing);
+    return closing;
+  }
+
+  async #closeProcess(key: string, cli: string, sessionId: string, finalStatus: 'closed' | 'idle', reason: string): Promise<void> {
     const live = this.#live.get(key);
     if (!live) {
       if (finalStatus === 'closed') {
@@ -3184,13 +3318,17 @@ export class AgentSessionRunner {
     live.closing = true;
     this.#closeAsyncQuestions(live);
     this.#clearIdle(live);
-    this.#cancelPendingPermissions(live);
+    this.#cancelOpenRequests(live, 'system');
     const turn = live.turn;
     if (turn) await live.client.cancel(live.acpSessionId).catch(() => undefined);
     this.#flushBuffers(live, turn?.turnId);
-    if (!live.exited) await live.client.closeSession(live.acpSessionId).catch(() => undefined);
-    // 닫기에 답했어도 턴은 아직 끝나지 않았을 수 있다(`CLOSE_TURN_GRACE_MS`). 멎은 턴은 이미 기다려 봤다.
-    if (turn && !turn.stalled && !live.exited) {
+    // 취소에 답하지 않은 어댑터는 닫기에도 답하지 않는다 — 이미 기다려 봤으니 요청 기한(1분)을 다 쓰지 않는다.
+    const unanswered = turn?.stalled || reason === 'stop_unanswered';
+    if (!live.exited) {
+      await live.client.closeSession(live.acpSessionId, unanswered ? { timeoutMs: this.#options.closeTurnGraceMs } : undefined).catch(() => undefined);
+    }
+    // 닫기에 답했어도 턴은 아직 끝나지 않았을 수 있다(`CLOSE_TURN_GRACE_MS`).
+    if (turn && !unanswered && !live.exited) {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([turn.ended, new Promise<void>((resolve) => { timer = setTimeout(resolve, this.#options.closeTurnGraceMs); })]);
       clearTimeout(timer);
@@ -3212,6 +3350,8 @@ export class AgentSessionRunner {
           + '— agent process stopped. The next prompt reopens the session.'
         : reason === 'credential_changed'
           ? 'CLI settings changed — reopening the session with the new credential.'
+          : reason === 'stop_unanswered'
+            ? `${cli} did not end the turn within ${formatSpan(this.#options.stopTurnGraceMs)} of Stop — agent process stopped. The next prompt reopens the session.`
           : `Agent process stopped (${reason}). The next prompt reopens the session.`;
     this.#enqueue(live, [{ type: 'system', payload: { text } }], { status: finalStatus, reason });
     await live.postChain;

@@ -71,6 +71,8 @@ export interface SessionPromptOptions {
   duringTurn?: boolean;
   userPrompt?: boolean;
   hostCheck?: boolean;
+  /** 프로세스를 새로 띄워야 하는데 계정의 로그인을 받지 못하면 실패로 끝낸다. 지켜보는 사람이 없는 실행이 준다. */
+  requireLogins?: boolean;
   messageChainDepth?: number;
   /** 호출자가 미리 정한 턴 id — 넘기기 전에 그 id 를 저장해 두려는 쪽(작업 제안의 배달)이 준다. */
   turnId?: string;
@@ -161,6 +163,7 @@ export interface ManagerStatePatch {
   config_options?: AgentSessionConfigOption[] | null;
   available_commands?: AgentSessionCommand[] | null;
   auth?: AgentSessionAuth | null;
+  logins_missing?: string | null;
   resume_supported?: boolean;
   last_error?: string | null;
   /** last_error 의 기계용 코드(`resume_locked_external` 등). 화면이 그 코드로 할 수 있는 일
@@ -184,6 +187,7 @@ interface LiveState {
   config_options: AgentSessionConfigOption[];
   available_commands: AgentSessionCommand[];
   auth: AgentSessionAuth | null;
+  logins_missing: string | null;
   resume_supported: boolean;
   last_error: string | null;
   last_error_code: string | null;
@@ -453,6 +457,7 @@ export interface AgentSessionInfoLive {
   current_mode: string | null;
   available_modes: AgentSessionModeOption[];
   config_options: AgentSessionConfigOption[];
+  logins_missing: string | null;
 }
 
 /** 턴이 진행 중일 때만 나오는 이벤트 타입 — 서버가 세션을 처음 보는 배치에서 상태를 추정하는 근거. */
@@ -1547,6 +1552,7 @@ export class AgentSessionsService implements OnModuleDestroy {
             .map((m: any) => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id }))
           : [],
         config_options: normalizeConfigOptions(live.config_options),
+        logins_missing: str(live.logins_missing, 200) || null,
       } : null,
     };
   }
@@ -1642,6 +1648,7 @@ export class AgentSessionsService implements OnModuleDestroy {
         ...(Array.isArray(reportedLive.config_options) ? { config_options: reportedLive.config_options as AgentSessionConfigOption[] } : {}),
         ...(Array.isArray(reportedLive.available_commands) ? { available_commands: reportedLive.available_commands as AgentSessionCommand[] } : {}),
         ...(reportedLive.auth !== undefined ? { auth: reportedLive.auth as AgentSessionAuth | null } : {}),
+        ...(reportedLive.logins_missing !== undefined ? { logins_missing: reportedLive.logins_missing as string | null } : {}),
         ...(typeof reportedLive.resume_supported === 'boolean' ? { resume_supported: reportedLive.resume_supported } : {}),
       });
     }
@@ -1864,7 +1871,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     userId: string,
     managerId: string,
     cli: string,
-    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown; settings_from?: string | null; credential_id?: unknown }
+    input: { session_id?: string | null; cwd?: string; title?: string; force?: boolean; config_overrides?: unknown; settings_from?: string | null; credential_id?: unknown; require_logins?: boolean }
       | { new_conversation_from: string; title?: string },
   ): Promise<AgentSessionLiveSnapshot> {
     const rec = this.requireHost(accountId, managerId, cli);
@@ -1924,6 +1931,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       result = await this.rpc<Record<string, any>>(managerId, cli, sourceId ? 'new_conversation' : 'open', {
         account_id: accountId, session_id: sourceId ?? sessionId, cwd, title, credential_id: credentialId,
         config_defaults: configDefaults, runtime_profile: runtimeProfile, force: 'force' in input && input.force === true,
+        ...('require_logins' in input && input.require_logins ? { require_logins: true } : {}),
         // 새 대화(new_conversation)는 다른 세션 id 로 열린다 — operator 로 등록된 것은 원래 세션이다.
         ...(sessionId ? { operator_instructions: await this.operatorInstructions(managerId, cli, sessionId) } : {}),
       }, userId);
@@ -1982,6 +1990,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       ...(Array.isArray(result?.config_options) ? { config_options: result.config_options } : {}),
       ...(Array.isArray(result?.available_commands) ? { available_commands: result.available_commands } : {}),
       ...(result?.auth !== undefined ? { auth: result.auth } : {}),
+      logins_missing: result?.logins_missing ?? null,
       resume_supported: result?.resume_supported === true,
       last_error: null,
     });
@@ -2098,6 +2107,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       config_defaults: execution.config_defaults,
       runtime_profile: execution.runtime_profile,
       operator_instructions: operatorInstructions,
+      ...(options.requireLogins ? { require_logins: true } : {}),
       driver_user_id: userId,
     });
     return { turn_id: turnId, live };
@@ -2962,6 +2972,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       config_options: [],
       available_commands: [],
       auth: null,
+      logins_missing: null,
       resume_supported: false,
       last_error: null,
       last_error_code: null,
@@ -3049,6 +3060,7 @@ export class AgentSessionsService implements OnModuleDestroy {
     }
     if (patch.available_commands !== undefined) state.available_commands = normalizeCommands(patch.available_commands);
     if (patch.auth !== undefined) state.auth = normalizeAuth(patch.auth);
+    if (patch.logins_missing !== undefined) state.logins_missing = str(patch.logins_missing, 200) || null;
     if (patch.resume_supported !== undefined) state.resume_supported = !!patch.resume_supported;
     if (patch.last_error !== undefined) {
       state.last_error = patch.last_error ? String(patch.last_error).slice(0, 4000) : null;
@@ -3082,6 +3094,7 @@ export class AgentSessionsService implements OnModuleDestroy {
       config_options: state.config_options,
       available_commands: state.available_commands,
       auth: state.auth,
+      logins_missing: state.logins_missing,
       resume_supported: state.resume_supported,
       last_error: state.last_error,
       last_error_code: state.last_error_code,

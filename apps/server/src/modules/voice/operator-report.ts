@@ -76,7 +76,7 @@ export interface ReportedDecision {
   title: string;
   /** 고른 선택지 이름 · 답한 값 · 거절/취소. */
   outcome: string;
-  /** 매니저의 decided_by — 'user'(화면 또는 operator 가 전한 사용자의 답) · 'timeout' · 'system' · 'agent'. */
+  /** 매니저의 decided_by — 'user'(화면 또는 operator 가 전한 사용자의 답) · 'timeout' · 'system' · 'agent' · 'stop'(사용자가 턴을 멈춤). */
   by: string;
 }
 
@@ -353,8 +353,8 @@ export function composeReportPrompt(
 }
 
 const DECIDED_BY: Record<AnnouncementLanguage, Record<string, string>> = {
-  ko: { user: '사용자', timeout: '시간 초과', system: '중단', agent: '에이전트' },
-  en: { user: 'the user', timeout: 'timed out', system: 'interrupted', agent: 'the agent' },
+  ko: { user: '사용자', timeout: '시간 초과', system: '중단', agent: '에이전트', stop: '작업을 멈춤' },
+  en: { user: 'the user', timeout: 'timed out', system: 'interrupted', agent: 'the agent', stop: 'the turn was stopped' },
 };
 
 /** "'Run npm publish' → Allow once (사용자)". */

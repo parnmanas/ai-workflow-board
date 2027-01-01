@@ -104,7 +104,7 @@ export interface PermissionOptionView {
 export interface PermissionDecisionView {
   outcome: 'selected' | 'cancelled' | string;
   option_id: string | null;
-  decided_by: 'user' | 'policy' | 'timeout' | 'system' | string;
+  decided_by: 'user' | 'policy' | 'timeout' | 'agent' | 'stop' | 'system' | string;
 }
 
 /** ACP ElicitationPropertySchema 의 화면용 투영 — primitive 타입만(문자열/숫자/불리언/다중선택). */
@@ -133,7 +133,7 @@ export interface ElicitationSchemaView {
 export interface ElicitationDecisionView {
   action: 'accept' | 'decline' | 'cancel' | string;
   content: Record<string, unknown> | null;
-  decided_by: 'user' | 'agent' | 'timeout' | 'system' | string;
+  decided_by: 'user' | 'agent' | 'timeout' | 'stop' | 'system' | string;
 }
 
 export interface PlanEntryView {
@@ -1122,6 +1122,19 @@ export function describeSessionAuth(auth: AgentSessionAuth | null | undefined, c
       : translate('Uses the Runtime Host\'s own CLI login{0}', { 0: org ? ` (${org})` : '' }),
     tone: auth.kind === 'none' ? 'danger' : 'muted',
   };
+}
+
+/** 권한·질문 카드의 "누가 정했나". 모르는 값(더 새로운 매니저)은 그대로 보인다. */
+export function decidedByLabel(decidedBy: string | undefined): string {
+  switch (decidedBy) {
+    case 'user': return translate('by you');
+    case 'policy': return translate('by session policy');
+    case 'agent': return translate('by the agent');
+    case 'timeout': return translate('timed out');
+    case 'stop': return translate('turn stopped');
+    case 'system': return translate('agent process stopped');
+    default: return decidedBy ?? '';
+  }
 }
 
 /**

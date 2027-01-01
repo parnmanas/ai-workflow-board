@@ -3339,6 +3339,8 @@ export interface AgentSessionLiveSnapshot {
   available_commands: AgentSessionCommand[];
   /** 어댑터가 알려 주지 않으면 null — "모른다" 이고, 로그아웃(`kind:'none'`)과는 다르다. */
   auth: AgentSessionAuth | null;
+  /** 도는 프로세스가 계정의 로그인 없이 떴으면 그 까닭 — 다시 시작해야 채워진다. 구버전 서버는 없음. */
+  logins_missing?: string | null;
   resume_supported: boolean;
   last_error: string | null;
   /** last_error 의 기계용 코드. `resume_locked_external` 이면 "강제로 열기" 를 낸다. 구버전 서버는 없음. */

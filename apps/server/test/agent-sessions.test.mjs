@@ -806,6 +806,13 @@ test('interactive contract: config options + commands in the snapshot, set_confi
   assert.equal((await relay({ state: { auth: { kind: 'account', label: 'no source' }, reason: 'auth' } })).live.auth, null, 'a payload without a source is not trustworthy — treat it as unknown');
   assert.equal((await relay({ state: { auth: { source: 'credential', kind: 'api_key', label: 'Anthropic API key' }, reason: 'auth' } })).live.auth.source, 'credential');
 
+  // 3a3. 로그인을 받지 못하고 시작한 세션 — 까닭이 화면까지 가고, 로그인을 받은 다음 프로세스가 지운다
+  assert.equal(detail.body.live.logins_missing, null, 'a manager that does not know the field reports nothing');
+  assert.equal((await relay({ state: { status: 'ready', reason: 'opened', logins_missing: 'HTTP 503, 3 tries' } })).live.logins_missing, 'HTTP 503, 3 tries');
+  await stream.waitFor('agent_session_update', (d) => d?.session?.session_id === sid && d.session.logins_missing === 'HTTP 503, 3 tries', 4000);
+  assert.equal((await relay({ state: { status: 'ready', reason: 'config' } })).live.logins_missing, 'HTTP 503, 3 tries', 'other state changes keep it');
+  assert.equal((await relay({ state: { status: 'ready', reason: 'opened', logins_missing: null } })).live.logins_missing, null);
+
   // 3b. 프로세스가 없는 세션의 설정 변경은 409 가 아니라 매니저가 열게 한다(starting) — 첫 프롬프트 전에 모델을 고른다
   const idleSid = 'codex-thread-idle';
   const idleSet = await call(`${sessionsUrl}/${idleSid}/config-option`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ config_id: 'model', value: 'gpt-smart' }) });

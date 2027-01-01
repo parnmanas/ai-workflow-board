@@ -67,6 +67,7 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
   const events = [];
   const rpcErrors = [];
   let nextError = null;
+  let missing = null;
   let inspectOpening;
   const respond = async (p) => {
     if (!hosts.has(p.manager_id)) return;
@@ -77,7 +78,7 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     nextError = null;
     const reply = error ? { ok: false, error: error.message, code: error.code } : { ok: true, result: {
       session_id: p.session_id || `created-${events.length}`, cwd: p.cwd || '/repo', title: p.title || 'Native session', status: 'ready',
-      config_options: CONFIG_OPTIONS,
+      config_options: CONFIG_OPTIONS, ...(missing ? { logins_missing: missing } : {}),
     } };
     void fetch(`${base}/api/agent/sessions/rpc/${p.request_id}`, {
       method: 'POST', headers: { 'X-Agent-Key': hosts.get(p.manager_id).key, 'Content-Type': 'application/json' },
@@ -379,6 +380,16 @@ test('MCP open_session uses native open RPC, owner settings, and same-account ex
     denied(await open({ session_id: source.session_id }), 'session_driver_mismatch');
     denied(await client.callTool('update_session_settings', { cli: 'codex', session_id: source.session_id, model: 'saved-model' }), 'session_driver_mismatch');
     assert.equal(events.length, before);
+  });
+
+  await t.test('a session that started without its logins says so to the agent that opened it', async () => {
+    missing = 'no answer within 5s, 3 tries';
+    const made = await open({ cwd: '/without-logins' });
+    missing = null;
+    assert.equal(made.status, 'ready', JSON.stringify(made));
+    assert.equal(made.logins_missing, 'no answer within 5s, 3 tries');
+    assert.equal(events.at(-1).require_logins, undefined, 'only unattended runs refuse to start');
+    assert.equal('logins_missing' in await open({ cwd: '/with-logins' }), false);
   });
 
   await t.test('native lock errors propagate and never retry with force', async () => {

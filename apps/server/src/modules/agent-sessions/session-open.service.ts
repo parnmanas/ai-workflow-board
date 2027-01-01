@@ -89,6 +89,7 @@ export class SessionOpenService {
       manager_id: live.manager_id, cli: live.cli, session_id: live.session_id,
       status: live.status, cwd: live.cwd, title: live.title,
       ...(credential ? { credential } : {}),
+      ...(live.logins_missing ? { logins_missing: live.logins_missing } : {}),
       path: `/sessions/${encodeURIComponent(live.manager_id)}/${encodeURIComponent(live.cli)}/${encodeURIComponent(live.session_id)}`,
     };
     if (!input.model?.trim() && !input.effort?.trim()) return opened;

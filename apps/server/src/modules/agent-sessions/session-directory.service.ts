@@ -469,6 +469,7 @@ export class SessionDirectoryService {
       ...(summary?.size_bytes !== undefined ? { size_bytes: summary.size_bytes } : {}),
       ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
       status,
+      ...(running?.logins_missing ? { logins_missing: running.logins_missing } : {}),
       ...(memory?.last_error ? { last_error: memory.last_error } : {}),
       settings,
       record: info?.settings ?? null,

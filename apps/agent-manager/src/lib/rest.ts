@@ -1374,6 +1374,8 @@ export interface AgentSessionStatePatch {
   available_commands?: Array<{ name: string; description: string; input_hint?: string }> | null;
   /** 이 세션이 어떤 계정으로 도는지 — 서버 스냅샷 `auth`. */
   auth?: AgentSessionAuthPatch | null;
+  /** 계정의 로그인(agent-env)을 받지 못한 채 떴으면 그 까닭 — 서버 스냅샷 `logins_missing`. */
+  logins_missing?: string | null;
   resume_supported?: boolean;
   last_error?: string | null;
   reason?: string;

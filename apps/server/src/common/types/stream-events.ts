@@ -1079,6 +1079,8 @@ export interface AgentSessionRequestPayload {
    * 필드가 아예 없으면(다른 op · 구버전 서버) 매니저는 아무것도 바꾸지 않는다.
    */
   operator_instructions?: { version: string; text: string } | null;
+  /** open/prompt — 계정의 로그인을 받지 못하면 프로세스를 띄우지 않고 실패로 답한다(docs/agent-sessions.md "로그인을 받지 못한 세션"). */
+  require_logins?: boolean;
   /** open — 세션 잠금을 쥔 **외부** 프로세스까지 종료하고 연다.
    *
    *  기본(false)에서도 매니저는 AWB 가 띄운 유령 ACP 어댑터를 알아서 정리한다. 이 플래그가
@@ -1116,6 +1118,8 @@ export interface AgentSessionLiveSnapshot {
   resume_supported: boolean;
   /** 이 세션이 어떤 계정으로 도는지 — 어댑터가 알려 주지 않으면 null. */
   auth: AgentSessionAuth | null;
+  /** 도는 프로세스가 계정의 로그인(`Credential.agent_env`) 없이 떴으면 그 까닭. 다시 시작해야 채워진다. */
+  logins_missing: string | null;
   last_error: string | null;
   /** last_error 의 기계용 코드(`resume_locked_external` 이면 화면이 "강제로 열기" 를 낸다). */
   last_error_code: string | null;

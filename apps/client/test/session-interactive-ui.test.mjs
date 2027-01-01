@@ -93,6 +93,72 @@ for (const timing of ['ready history', 'choose after turn end', 'choose before t
   });
 }
 
+// 로그인은 프로세스의 env 라, 로그인 없이 뜬 세션은 다시 시작해야 받는다 — 까닭과 그 버튼을 함께 보인다.
+test('a session that started without its logins says why and offers the restart that fetches them again', async (t) => {
+  const dom = setupDom();
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = window.localStorage;
+  localStorage.setItem('auth_token', 'logins-test');
+  const { FakeEventSource, uninstall } = installFakeEventSource();
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  };
+  const stamp = Date.now();
+  let live = { manager_id: 'host', manager_name: 'Host', cli: 'claude', session_id: 'logins-session', cwd: '/repo', title: 'Logins',
+    status: 'ready', config_options: [], available_modes: [], available_commands: [], current_mode: null, logins_missing: 'HTTP 503, 3 tries',
+    updated_at: new Date(stamp).toISOString() };
+  t.mock.method(api, 'getMe', async () => ({ id: 'u', status: 'active', role: 'admin', resolved_permissions: [], accounts: [{ id: 'account', name: 'Account' }] }));
+  t.mock.method(api, 'getVoiceConfig', async () => null);
+  t.mock.method(api, 'listSessionProposals', async () => ({ proposals: [] }));
+  t.mock.method(api, 'getHostSessionUsageLimits', async () => ({ events: [] }));
+  t.mock.method(api, 'getHostSession', async () => ({ session: live, live, events: [] }));
+  const view = mount(h(MemoryRouter, null, h(AuthProvider, null, h(BoardStreamProvider, null,
+    h(SessionView, { accountId: 'account', managerId: 'host', cli: 'claude', sessionId: live.session_id, host: null, onNew() {} })))));
+  t.after(() => { view.unmount(); uninstall(); dom.cleanup(); globalThis.localStorage = previousStorage; });
+  const update = async (patch) => {
+    live = { ...live, ...patch, updated_at: new Date(new Date(live.updated_at).getTime() + 1000).toISOString() };
+    act(() => FakeEventSource.instances.at(-1).emit('agent_session_update', { session: live }));
+    await settle();
+  };
+  const banner = () => view.container.querySelector('[data-logins-missing]');
+  await settle();
+  assert.match(banner().textContent, /HTTP 503, 3 tries/);
+  const restart = banner().querySelector('button');
+  assert.equal(restart.textContent, ui('Restart'));
+  assert.equal(restart.disabled, false);
+  await update({ status: 'busy' });
+  assert.equal(banner().querySelector('button').disabled, true, 'a restart would cut the turn that runs');
+  await update({ status: 'idle' });
+  assert.equal(Boolean(banner()), false, 'no process, nothing to warn about: the next one asks for the logins again');
+  await update({ status: 'ready', logins_missing: null });
+  assert.equal(Boolean(banner()), false);
+});
+
+// 멈추면 매니저가 열린 카드를 닫는다 — 화면은 누가 닫았는지 말하고 버튼을 치운다.
+test('a request closed by Stop or taken back by the agent is shown as cancelled, not as waiting or denied', () => {
+  const dom = setupDom();
+  const event = (id, type, payload) => ({ id, seq: Number(id), turn_id: 't', type, payload, created_at: '2026-09-17T00:00:00.000Z' });
+  const ask = (id) => event(String(id), 'permission_request', { request_id: `p${id}`, tool_call_id: `c${id}`, title: 'Run', options: [{ option_id: 'a', name: 'Allow', kind: 'allow_once' }] });
+  const blocks = buildTranscript([
+    ask(1), event('2', 'permission_decision', { request_id: 'p1', outcome: 'cancelled', decided_by: 'stop' }),
+    ask(3), event('4', 'permission_decision', { request_id: 'p3', outcome: 'cancelled', decided_by: 'agent' }),
+    event('5', 'elicitation_request', { elicitation_id: 'e1', mode: 'form', message: 'Where?', schema: { type: 'object', properties: { env: { type: 'string' } } } }),
+    event('6', 'elicitation_decision', { elicitation_id: 'e1', action: 'cancel', content: null, decided_by: 'stop' }),
+  ]);
+  const view = mount(h(MemoryRouter, null, h(SessionTranscript, { blocks, decidingRequestId: null, permissionsEnabled: true, onDecidePermission() {}, onAnswerElicitation() {} })));
+  try {
+    const text = view.container.textContent;
+    assert.equal(text.split(`${ui('Cancelled')} · ${ui('turn stopped')}`).length - 1, 2, text);
+    assert.ok(text.includes(`${ui('Cancelled')} · ${ui('by the agent')}`), text);
+    assert.equal(text.includes(ui('Denied')), false);
+    assert.equal(view.container.querySelectorAll('button[type="submit"], form').length, 0);
+    assert.equal([...view.container.querySelectorAll('button')].some((button) => button.textContent.includes('Allow')), false);
+  } finally {
+    view.unmount();
+    dom.cleanup();
+  }
+});
+
 test('Cancel and Send stay adjacent; Cancel stops a running turn without clearing the draft', async () => {
   const dom = setupDom({ width: 390 });
   let cancelled = 0;

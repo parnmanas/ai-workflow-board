@@ -213,4 +213,17 @@ test('work the user asked an operator for goes straight to the session, and its 
   assert.ok(!promptsTo('sess-work').some((r) => r.text.includes('배포해 줘')));
   const proposed = await friday.callTool('propose_session_prompt', { ...target, text: '배포해 줘' });
   assert.equal(proposed.proposal?.status, 'pending', 'it can still propose — the user decides');
+
+  // 7. 승인을 기다리는 세션에 쌓인 작업 — 사용자가 멈추면 매니저가 카드를 닫고 턴을 끝낸다. 그때 나간다(agent-sessions.md "멈춤").
+  const held = await send(jarvis, target, '멈춘 뒤에 이걸 해 줘');
+  assert.equal(held.status, 'queued', JSON.stringify(held));
+  const before = promptsTo('sess-work').length;
+  const stop = await call(`${base}/api/agent-sessions/hosts/${host.id}/codex/sessions/sess-work/cancel`, { method: 'POST', headers: userHeaders });
+  assert.equal(stop.status, 202, stop.text);
+  assert.equal(requests.at(-1).op, 'cancel');
+  await relay('codex', 'sess-work', [{ type: 'permission_decision', turn_id: second.turn_id, payload: { request_id: 'perm-1', outcome: 'cancelled', option_id: null, decided_by: 'stop' } }], { status: 'busy', reason: 'stop' });
+  assert.equal(promptsTo('sess-work').length, before, 'the stopped turn has not ended yet');
+  await relay('codex', 'sess-work', [{ type: 'turn', turn_id: second.turn_id, payload: { phase: 'finished', stop_reason: 'cancelled' } }], { status: 'ready', last_error: null, reason: 'turn_finished' });
+  const freed = await waitFor(() => promptsTo('sess-work')[before], 'the held task reaches the stopped session');
+  assert.ok(freed.text.endsWith('멈춘 뒤에 이걸 해 줘'), freed.text);
 });

@@ -11,7 +11,7 @@ import Markdown, { type MarkdownLinkRenderer } from '../common/Markdown';
 import { Link } from 'react-router-dom';
 import { useHostNames } from '../../runtime/useHostNames';
 import { sessionPath } from './sessionList.logic';
-import { formatReceivedAt, runtimeLabel, usageSummaryParts } from './sessionTranscript.logic';
+import { decidedByLabel, formatReceivedAt, runtimeLabel, usageSummaryParts } from './sessionTranscript.logic';
 import type { ElicitationFieldView, OperatorInstructionsNote, PermissionOptionView, PromptOrigin, PromptSender, TranscriptBlock } from './sessionTranscript.logic';
 import { type ImageTarget, isRemoteVideoUrl, splitMarkdownImages } from './markdownImages';
 import { useSessionGallery, type ReadMedia, type RegisterMedia } from './sessionGallery';
@@ -569,8 +569,8 @@ function PermissionBlock({
         <div style={{ marginTop: 8, fontSize: 12, color: decided.outcome === 'selected' && optionTone(decidedOption ?? { option_id: '', name: '', kind: 'reject' }) === 'allow' ? tokens.colors.successLight : tokens.colors.textSecondary }}>
           {decided.outcome === 'selected'
             ? `${decidedOption?.name || decided.option_id || translate('Selected')}`
-            : translate('Denied')}
-          <span style={{ color: tokens.colors.textMuted }}> · {decided.decided_by === 'user' ? translate('by you') : decided.decided_by === 'policy' ? translate('by session policy') : decided.decided_by === 'timeout' ? translate('timed out') : decided.decided_by === 'system' ? translate('agent process stopped') : decided.decided_by}</span>
+            : decided.decided_by === 'agent' || decided.decided_by === 'stop' ? translate('Cancelled') : translate('Denied')}
+          <span style={{ color: tokens.colors.textMuted }}> · {decidedByLabel(decided.decided_by)}</span>
         </div>
       ) : (
         <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -780,7 +780,6 @@ function ElicitationBlock({ block, tool, deciding, enabled, onAnswer }: {
   const message = block.message.trim();
   const repeatsFields = fields.some((f) => f.title.trim() === message)
     || fields.filter((f) => f.required).map((f) => f.title.trim()).join('\n') === message;
-  const decidedByLabel = decided?.decided_by === 'user' ? translate('by you') : decided?.decided_by === 'agent' ? translate('by the agent') : decided?.decided_by === 'timeout' ? translate('timed out') : decided?.decided_by === 'system' ? translate('agent process stopped') : decided?.decided_by;
   return (
     <div
       data-block="elicitation"
@@ -813,7 +812,7 @@ function ElicitationBlock({ block, tool, deciding, enabled, onAnswer }: {
             <a href={block.url} target="_blank" rel="noopener noreferrer" style={{ color: tokens.colors.accentLight, fontSize: 12.5, wordBreak: 'break-all' }}>{block.url}</a>
           )}
           <span style={{ fontSize: 11.5, color: tokens.colors.textMuted }}>
-            {decided ? translate('Completed · {0}', { 0: decidedByLabel }) : translate('Waiting for you to finish there…')}
+            {decided ? translate('Completed · {0}', { 0: decidedByLabel(decided.decided_by) }) : translate('Waiting for you to finish there…')}
           </span>
         </div>
       ) : decided ? (
@@ -823,7 +822,7 @@ function ElicitationBlock({ block, tool, deciding, enabled, onAnswer }: {
               ? Object.entries(decided.content).map(([k, v]) => `${fields.find((f) => f.name === k)?.title || k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`).join(' · ')
               : translate('Submitted'))
             : decided.action === 'decline' ? translate('Declined') : translate('Cancelled')}
-          <span style={{ color: tokens.colors.textMuted }}> · {decidedByLabel}</span>
+          <span style={{ color: tokens.colors.textMuted }}> · {decidedByLabel(decided.decided_by)}</span>
         </div>
       ) : (
         <form

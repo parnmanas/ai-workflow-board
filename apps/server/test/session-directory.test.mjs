@@ -310,6 +310,11 @@ test('MCP session directory finds remote native sessions by Host, folder and set
     assert.ok(opened.awb.first_opened_at);
     assert.equal('context_tokens' in opened, false, 'unknown context size is omitted, not reported as 0');
 
+    assert.equal('logins_missing' in info, false);
+    liveAdapters['cx-repo-1'].logins_missing = 'HTTP 503, 3 tries';
+    assert.equal((await client.callTool('get_session_info', { session_id: 'cx-repo-1' })).logins_missing, 'HTTP 503, 3 tries', 'its pushes may be refused: say why');
+    delete liveAdapters['cx-repo-1'].logins_missing;
+
     assert.equal((await client.callTool('get_session_info', { session_id: 'cl-repo-3' })).is_you, true);
   });
 

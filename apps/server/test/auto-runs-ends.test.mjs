@@ -6,6 +6,7 @@
 //   2. 하나만 멈추기 · 모두 멈추기. 로그인 문제는 바로 알리고, 답할 사람이 없는 요청은 거절한다.
 //   3. 결과를 남기지 않았거나 변경을 남긴 채 끝나면 다시 시킨다. 이어진 실패와 사용자가 정할 것은 바로 알린다.
 //   4. 커밋했다는 말은 폴더와 견준다.
+//   5. 계정의 로그인을 받지 못한 세션은 시작하지 않은 것으로 거두고 다시 시도한다.
 //
 // 실행: node --test test/auto-runs-ends.test.mjs (dist 필요)
 
@@ -118,6 +119,39 @@ test('auto runs: usage limits, stopping and the end of a run', async (t) => {
     const login = await lab.ds.getRepository('Credential').save({ account_id: account.id, name: 'Second login', provider: 'claude_oauth_token', encrypted_data: '{}' });
     const renewed = await account.http('PATCH', `auto-runs/agents/${agent.id}`, { credential: login.id });
     assert.deepEqual([renewed.status, renewed.body.credential_name, renewed.body.rest], [200, 'Second login', null], JSON.stringify(renewed.body));
+  });
+
+  // docs/agent-sessions.md "로그인을 받지 못한 세션" — 로그인 없이 시작한 실행은 일을 다 하고 push 에서 막힌다.
+  await t.test('a session without its logins is not started: the agent rests half an hour and the project is not charged for it', async () => {
+    const account = await lab.account('no-logins');
+    const host = await lab.host(account, 'sigma');
+    const project = await lab.project(account, 'needs-push', [[host, '/needs-push']], { auto_improve: true });
+    await lab.agent(account, host);
+    const unavailable = (reason) => ({ code: 'logins_unavailable', message: `AWB could not get this account's logins for the session (${reason}), so it was not started.` });
+    host.open_error = unavailable('no answer within 5s, 3 tries');
+    await lab.sweep(account);
+    const failed = await until(async () => (await lab.lastRun(project.id))?.finished_at && lab.lastRun(project.id), 'the run to end');
+    await runner.settled();
+    assert.equal(host.opens[0].require_logins, true, 'the host is told not to start without them');
+    assert.deepEqual([failed.status, failed.error_code, failed.started_at, failed.notice_due], ['failed', 'start_failed', null, false]);
+    assert.match(failed.error, /no answer within 5s, 3 tries/);
+    const { rest } = (await account.overview()).agents[0];
+    const minutes = (new Date(rest.until).getTime() - Date.now()) / 60_000;
+    assert.ok(rest.code === 'start_failed' && minutes > 25 && minutes <= 30, JSON.stringify(rest));
+
+    host.open_error = null;
+    await host.beat();
+    await lab.sweep(account, Date.now() + 31 * 60_000);
+    const { run, prompt } = await lab.sent(project, host);
+    assert.equal(prompt.require_logins, true, 'an order that has to start the process again keeps the rule');
+    await lab.halt(host, { run, prompt });
+
+    // 거절(401·403)은 기다려도 풀리지 않는다 — 로그인 문제로 오래 쉬고 바로 알린다.
+    host.open_error = unavailable('HTTP 403');
+    await lab.sweep(account, Date.now() + 4 * DAY);
+    const refused = await until(async () => { const row = await lab.lastRun(project.id); return row.id !== run.id && row.finished_at ? row : null; }, 'the second run to end');
+    await runner.settled();
+    assert.deepEqual([refused.error_code, refused.notice_due], ['login', true]);
   });
 
   await t.test('the end of a run: a missing result and leftover changes are asked for, a repeated failure is told', async () => {
