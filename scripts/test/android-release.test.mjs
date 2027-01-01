@@ -23,6 +23,8 @@ test('only native APK inputs count, including build dependencies and wrapper', (
 test('fingerprints compare contents: web/test edits and native reverts skip, native deletion changes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'awb-apk-test-'));
   const previous = process.cwd();
+  // Started by a git hook, git would take the repository of that hook for this one.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete process.env[name];
   const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
   try {
     git('init'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');

@@ -597,10 +597,13 @@ function writeStamp(check, changed, blobs, root = ROOT) {
  * Environment for a check: what CI has, not what this shell happens to carry.
  * An agent session exports its own identity and server address; several
  * agent-manager tests read them and fail. Each run also gets its own temp
- * directory so test leftovers are removed with it.
+ * directory so test leftovers are removed with it. A push from a linked
+ * worktree hands its hooks GIT_DIR, and a test that makes a repository of its
+ * own in that directory would write to this one instead.
  */
 export function checkEnv(env, { tmp, postgres = null, managerHome }) {
   const out = { ...env };
+  for (const name of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX']) delete out[name];
   for (const name of ['AWB_SESSION_ID', 'AWB_SESSION_CLI', 'AWB_MANAGER_ID', 'AWB_API_KEY', 'AWB_URL']) delete out[name];
   out.TMPDIR = tmp;
   out.TMP = tmp;

@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
   CI_JOBS,
@@ -438,6 +438,29 @@ test('checkEnv gives a check what CI has: no session identity, its own temp dire
   assert.equal(env.AWB_AGENT_MANAGER_HOME, '/scratch/run/home');
   assert.equal(env.PATH, '/bin');
   assert.equal(env.DB_TYPE, undefined, 'postgres settings are added only to the postgres step');
+});
+
+test('a check that makes a repository of its own leaves the one that is being pushed alone', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-preflight-git-'));
+  const git = (cwd, args, env = process.env) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const plain = checkEnv(process.env, { tmp, managerHome: tmp });
+  try {
+    const main = path.join(tmp, 'main'), linked = path.join(tmp, 'linked'), own = path.join(tmp, 'own');
+    for (const dir of [main, own]) fs.mkdirSync(dir);
+    git(main, ['init', '-q'], plain);
+    git(main, ['-c', 'user.name=a', '-c', 'user.email=a@example.com', 'commit', '-q', '--allow-empty', '-m', 'first'], plain);
+    git(main, ['worktree', 'add', '-q', '--detach', linked], plain);
+    const before = [fs.readFileSync(path.join(main, '.git/config'), 'utf8'), git(linked, ['rev-parse', 'HEAD'], plain)];
+    // What git gives the hooks of a linked worktree.
+    const gitDir = git(linked, ['rev-parse', '--absolute-git-dir'], plain);
+    const env = checkEnv({ ...process.env, GIT_DIR: gitDir, GIT_INDEX_FILE: path.join(gitDir, 'index'), GIT_PREFIX: '', GIT_CONFIG_COUNT: '0' }, { tmp, managerHome: tmp });
+    git(own, ['init', '-q'], env);
+    git(own, ['config', 'user.name', 'Test'], env);
+    git(own, ['-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'of the check'], env);
+    assert.deepEqual([fs.readFileSync(path.join(main, '.git/config'), 'utf8'), git(linked, ['rev-parse', 'HEAD'], plain)], before);
+    assert.equal(git(own, ['log', '--format=%s'], plain), 'of the check');
+    assert.equal(env.GIT_CONFIG_COUNT, '0', 'the settings a session hands to git stay: it reads the remote with them');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('a temporary folder below which a browser cannot open its socket is told apart', () => {
