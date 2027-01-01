@@ -44,8 +44,10 @@ export interface ContactOwn {
 
 export interface SourceRecord { source: ContactSource; data: PersonData }
 
-const bySource = <T extends { source: ContactSource }>(records: T[], order: ContactSource[]): T[] =>
-  [...records].sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source));
+const bySource = <T extends { source: ContactSource }>(records: T[], order: ContactSource[][]): T[] => {
+  const rank = ({ source }: T) => order.findIndex(equals => equals.includes(source));
+  return [...records].sort((a, b) => rank(a) - rank(b));
+};
 
 /** The number somebody wants first. */
 const PHONE_ORDER: PhoneType[] = ['mobile', 'work', 'main', 'home', 'other', 'work_fax', 'home_fax', 'pager'];
@@ -69,7 +71,7 @@ export const valueKey = {
  */
 export function buildView(records: SourceRecord[], own: ContactOwn = {}): ContactView {
   const hidden = new Set(own.hidden ?? []);
-  const ordered = bySource(records, SOURCES);
+  const ordered = bySource(records, SOURCES.map(source => [source]));
   const collect = <T extends object>(pick: (data: PersonData) => T[], keyOf: (item: T) => string, join?: (found: T & Sourced, item: T) => void, from = ordered): (T & Sourced)[] => {
     const found = new Map<string, T & Sourced>();
     for (const { source, data } of from) for (const item of pick(data)) {

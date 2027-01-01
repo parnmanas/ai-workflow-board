@@ -7,12 +7,13 @@ import { t } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import { Button } from '../common/Button';
 import PageHeader from '../PageHeader';
+import { usePhoneLine } from './ContactCall';
 import { ContactDetail } from './ContactDetail';
 import { ContactDue } from './ContactDue';
 import { ContactForm } from './ContactForm';
 import { ContactList } from './ContactList';
 import { ContactCheck, ContactJoin, ContactSplit } from './ContactMerge';
-import { Icon } from './contactParts';
+import { HISTORY_MS, Icon } from './contactParts';
 import { contactProblem, contactsApi, type Contact, type ContactFilters } from './contactsApi';
 import { ContactSources } from './ContactSources';
 import { EVERYBODY, useContactList, usePerson, type ListQuery } from './useContacts';
@@ -22,7 +23,6 @@ const SEARCH_AFTER_MS = 150;
 /** Filters and pairs to ask about are worth a moment's wait: the list comes first. */
 const READ_REST_MS = 800;
 const UNDO_MS = 15_000;
-const HISTORY_MS = 50;
 /** A change made on this page is told to it as well, before the page has shown it. */
 const TOLD_MS = 300;
 
@@ -49,6 +49,7 @@ export default function ContactsPage() {
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const list = useContactList(query);
   const open = usePerson(isNew ? '' : contactId);
+  const line = usePhoneLine();
   const { person } = open;
   const { readAgain } = list;
   const failed = (error: unknown) => showToast(contactProblem(error), 'error');
@@ -189,7 +190,7 @@ export default function ContactsPage() {
       {!showsOne && <Link className="contact-fab" {...{ to: '/contacts/new', state: { contactList: true } as PageState }}>+ {t('New contact')}</Link>}
       <div className="contact-side">
         {form ? <ContactForm key={form.person?.id ?? 'new'} person={form.person} tag={form.person ? '' : query.tag} onDirty={onDirty} onCancel={() => void closeForm()} onSaved={onSaved} />
-          : person ? <ContactDetail key={person.id} person={person} onPerson={put} onBack={back} onMoved={onMoved}
+          : person ? <ContactDetail key={person.id} person={person} line={line} onPerson={put} onBack={back} onMoved={onMoved}
             onEdit={() => navigate(location.pathname, { state: { ...history, editing: true } })} onMerge={() => setSheet({ kind: 'join', person })} onSplit={() => setSheet({ kind: 'split', person })} />
             : open.problem ? <div className="contact-empty"><p role="alert">{open.problem}</p><Button variant="secondary" onClick={back}>{t('Back')}</Button></div>
               : contactId ? <p className="contact-quiet contact-wait" role="status">{t('Loading…')}</p>

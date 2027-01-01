@@ -24,7 +24,7 @@ export type ContactChange = 'people' | 'history' | 'connections';
 
 /** What holds until the owner sets something else; the columns' defaults say the same. */
 const DEFAULTS: Omit<ContactSettings, 'account_id' | 'updated_at'> = {
-  agent_access: 'all', revision: 0, notice_time: '09:00', notice_zone: 'Asia/Seoul', notice_birthdays: 'all', notice_ahead: 0, notice_since: '', noticed_on: '',
+  agent_access: 'all', revision: 0, notice_time: '09:00', notice_zone: 'Asia/Seoul', notice_birthdays: 'all', notice_ahead: 0, notice_since: '', noticed_on: '', cards_on: '', cards_read: 0,
 };
 
 /** The last change of each account under way. The screen and the agents' tools build services of their own and share it. */

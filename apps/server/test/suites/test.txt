@@ -109,6 +109,7 @@ test/comment-tools-dedupe.test.mjs
 test/comment-tools-user-author-uuid-guard.test.mjs
 test/contact-days.test.mjs
 test/contacts-agents.test.mjs
+test/contacts-cards.test.mjs
 test/contacts-files.test.mjs
 test/contacts-google.test.mjs
 test/contacts-history.test.mjs

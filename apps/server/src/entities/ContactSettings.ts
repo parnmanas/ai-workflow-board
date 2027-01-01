@@ -23,5 +23,10 @@ export class ContactSettings {
   @Column({ type: 'varchar', default: '' }) notice_since: string;
   /** The last day the notice went out, or had nothing to say. Who moves it sends it. */
   @Column({ type: 'varchar', default: '' }) noticed_on: string;
+
+  // ── Business cards that AI has read (contact-card.service.ts) ──
+  @Column({ type: 'varchar', default: '' }) cards_on: string;
+  /** So many on that day. */
+  @Column({ type: 'integer', default: 0 }) cards_read: number;
   @UpdateDateColumn() updated_at: Date;
 }

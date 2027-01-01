@@ -15,11 +15,11 @@
 
 | 위치 | 경로 |
 | --- | --- |
-| 서버 | `apps/server/src/modules/contacts` (`contact-book.ts` 합치기 · 나누기 · 가져오기 규칙, `contact-suggest.ts` 같은 사람 후보, `contact-find.ts` 찾기, `contact-phones.ts` 번호, `contact-names.ts` 이름, `contact-days.ts` 생일과 날짜 규칙, `contact-days.service.ts` 챙길 사람과 하루 한 번 알림, `contact-history.service.ts` 지난 연락, `files/` VCF · CSV · 엑셀, `google/` 구글, `contact-phone.service.ts` 휴대폰이 보내는 곳, `contacts.controller.ts` REST) |
+| 서버 | `apps/server/src/modules/contacts` (`contact-book.ts` 합치기 · 나누기 · 가져오기 규칙, `contact-suggest.ts` 같은 사람 후보, `contact-find.ts` 찾기, `contact-phones.ts` 번호, `contact-names.ts` 이름, `contact-days.ts` 생일과 날짜 규칙, `contact-days.service.ts` 챙길 사람과 하루 한 번 알림, `contact-history.service.ts` 지난 연락, `contact-card.ts` · `contact-card.service.ts` 명함, `files/` VCF · CSV · 엑셀, `google/` 구글, `contact-phone.service.ts` 휴대폰이 보내는 곳, `contacts.controller.ts` REST) |
 | 엔티티 | `Contact` 사람, `ContactRecord` 원본, `ContactConnection` 구글 계정과 휴대폰, `ContactSeparation` 다른 사람이라고 한 짝, `ContactImport` 가져온 기록, `ContactPhoto` 사진, `ContactLog` 적어 둔 연락, `ContactSettings` 계정 설정 |
 | MCP 도구 | `apps/server/src/modules/mcp/tools/contact-tools.ts`, 누가 쓸 수 있는지는 `mcp/shared/contact-access.ts` 한 곳 |
 | 화면 | `apps/client/src/components/contacts` (라우트 `/contacts`, `/contacts/:contactId`, 새 연락처 `/contacts/new`) |
-| 테스트 | 서버 `test/contacts` · `contacts-rules` · `contacts-imports` · `contacts-files` · `contacts-google` · `contacts-agents` · `contacts-history` · `contact-days`, 클라이언트 `test/contacts-page` · `contacts-sources` · `contacts-history` · `contact-text` · `contact-days` · `contact-colors` · `command-palette` (`.test.mjs`), 브라우저 `test/contacts.e2e.mjs` |
+| 테스트 | 서버 `test/contacts` · `contacts-rules` · `contacts-imports` · `contacts-files` · `contacts-google` · `contacts-agents` · `contacts-history` · `contacts-cards` · `contact-days`, 클라이언트 `test/contacts-page` · `contacts-sources` · `contacts-history` · `contacts-cards` · `contact-text` · `contact-days` · `contact-colors` · `command-palette` (`.test.mjs`), 브라우저 `test/contacts.e2e.mjs` |
 
 ## 화면
 
@@ -27,14 +27,15 @@
 - **찾기**: 이름, 초성(`ㄱㄷㅎ`, `김ㄷㅎ`), 회사, 메일, 번호와 번호 뒷자리, 메모, 태그(`#태그`)에서 찾는다. 낱말을 여러 개 쓰면 모두 맞는 사람만
   나온다. 가장 잘 맞는 사람이 먼저이고, 같으면 즐겨찾기가 먼저다. 명령 검색(⌘K / Ctrl+K)에서도 사람 이름으로 찾는다.
 - **한 사람**: 전화 · 문자 · 메일 단추는 각각 `tel:` · `sms:` · `mailto:` 주소다. 번호와 메일 옆에는 복사 단추가 있다. 값마다 출처를 보여 주고,
-  출처끼리 이름이 다르면 `다른 이름`으로 함께 남긴다. 값은 AWB, 구글, 휴대폰, 리멤버, 파일 순서로 앞에 온다. 직장만 리멤버가 구글보다
-  먼저이고, 한 출처에 명함이 여러 장이면 최근 것이 먼저다(구글은 바뀐 때로 알고, 파일은 앞에 나온 것을 최근으로 본다).
+  출처끼리 이름이 다르면 `다른 이름`으로 함께 남긴다. 값은 AWB, 구글, 휴대폰, 명함, 리멤버, 파일 순서로 앞에 온다. 직장만 명함과 리멤버가
+  구글보다 먼저이고, 명함이 여러 장이면 최근 것이 먼저다(구글은 바뀐 때로 알고, 파일은 앞에 나온 것을 최근으로 본다).
 - **메모와 태그**: AWB 에서 적는 것이고 출처의 메모와 따로 보인다. 태그는 다른 항목과 같은 낱말을 쓴다([tags.md](tags.md)).
 - **함께 고칠 때**: 저장은 읽었던 `revision` 을 함께 보낸다. 그사이 다른 화면이나 operator 가 고쳤으면 서버가 거절하고(409), 화면은 한 번 더
   저장하라고 알린다. 다시 저장하면 새 값 위에 더하고, 이 화면에서 지운 것만 지운다.
 - **휴지통**: 지운 사람은 30일 뒤 완전히 지운다. 그 전에는 되돌릴 수 있다.
 
 한도: 이름 200자, 값 500자, 메모 20,000자, 지난 연락 한 건 500자, 연락할 까닭 200자, 번호 · 메일 · 주소는 사람마다 50개씩, [태그](tags.md) 30개(각 60자), 사진 2 MB(JPEG · PNG · GIF · WebP).
+명함은 하루에 100장까지 읽는다.
 가져올 수 있는 사람은 한 번에 20,000명이다.
 
 ## 지난 연락과 챙길 사람
@@ -96,6 +97,39 @@
 - 서버가 그 시각에 꺼져 있었으면 그날 다시 뜬 뒤 보낸다. 보낸 날을 `contact_settings.noticed_on` 에 먼저 적은 쪽만 보내므로, 서버를 다시 띄우거나
   프로세스가 둘이어도 한 번만 간다. 며칠 꺼져 있었으면 그사이의 연락할 날을 함께 알린다.
 - 놓친 것은 **챙길 사람**에 남는다.
+
+## 명함 사진
+
+**새 연락처 → 명함 사진**에서 앞면과 뒷면을 고르고 **명함 읽기**를 누른다. 읽은 값으로 채운 폼이 사진 옆에 나온다. 저장은 사용자가 누른다.
+
+- **견주기**: 좁은 화면에서는 사진이 폼 위에 붙어 있다. 사진을 누르면 누른 자리가 커지고, 다시 누르면 전체가 보인다.
+- **자신 없는 칸**에는 `사진과 견줘 보세요` 가 붙고, 고치면 사라진다. 모델이 잘 보이지 않는다고 한 값만이 아니다. 서버는 인쇄된 글을 줄 그대로도 받아
+  두 번 옮긴 값을 견준다. 둘이 다르거나, 자릿수가 모자란 번호이거나, 주소의 끝이 이상하면 표시한다.
+- **이미 있는 사람**: [저절로 합칠 때](#저절로-합칠-때)와 같은 규칙으로 찾으면 그 사람의 명함인지 먼저 묻는다. **다른 사람**이라고 하면 카드를 따로 만들고 다시 묻지 않는다.
+- **남는 것**: 출처는 `명함` 이고, 직장은 리멤버처럼 앞세운다. 사진은 사람 카드의 **명함** 줄에서 다시 보고 지운다. 사진을 지워도 읽은 값은 남는다. 얼굴 사진으로는
+  쓰지 않고, 백업 파일에도 넣지 않는다.
+
+| 무엇 | 어떻게 |
+| --- | --- |
+| 보내기 전 | 브라우저가 사진을 다시 그린다. 위치와 찍은 때(EXIF)가 사라지고, 긴 변은 읽을 때 2,048px, 남길 때 1,600px 이다 |
+| 읽는 곳 | OpenAI 의 Responses API, 모델 `gpt-6.1-terra`. `store: false` 와 정해진 JSON 형식을 쓴다. 명함의 글은 데이터이지 지시가 아니라고 알린다 |
+| 키 | 음성 설정의 OpenAI 키(`voice.openai.api_key`). 주소가 공식 주소일 때만 쓴다. 계정의 소유자에게 `voice.use` 가 있어야 한다. 없으면 화면이 무엇이 필요한지 알린다 |
+| OpenAI 에 남는 것 | 학습에 쓰지 않는다. 오용을 살피려고 30일까지 남길 수 있다([OpenAI 의 설명](https://developers.openai.com/api/docs/guides/your-data)) |
+| 값 | 한 면에 약 0.9센트, 두 면에 약 1.3센트 |
+
+값은 [공식 요금](https://developers.openai.com/api/docs/pricing)(2027-01-02, 백만 토큰에 입력 1달러, 출력 5달러)으로 계산했다. 2,048×1,536 사진 한 장이 약 3,700 토큰, 지시와 형식이 약 800, 답이 약 1,000
+토큰이다. 답이 한도(12,000 토큰)까지 길어져도 7센트를 넘지 않는다.
+
+Android 앱 2.3 에는 카메라 권한이 없어 찍어 둔 사진을 고른다. 브라우저에서는 기기가 주는 대로 바로 찍을 수도 있다.
+
+## AI가 대신 전화
+
+사람 카드에서 번호를 고르고 용건을 적으면 [AWB 의 전화 기능](voice-operator.md#모델과-발신-설정)이 대신 건다. **전화 걸기**를 누르기 전에는 걸지 않는다. 전화하는 동안 지난 연락이 10초마다 새로 읽히고,
+끝나면 결과와 요약이 거기에 남는다.
+
+- 전화 회선이 연결되기 전에는 `⋯` 메뉴에 있고, 누르면 무엇이 필요한지 알린다. 연결되면 전화 · 문자 · 메일 옆의 네 번째 단추가 된다.
+- `voice.call` 권한이 있는 소유자에게만 보인다. 번호가 없는 사람과 휴지통에 있는 사람에게는 없다.
+- `010-…` 처럼 적힌 번호는 `+82…` 로 바꾸어 건다. 내선은 빼고, 팩스와 호출기 번호는 고를 수 없다.
 
 ## 합치기
 
@@ -210,7 +244,7 @@
 ### 백업
 
 - **VCF**: 모든 사람과 사진, AWB 의 메모 · 태그 · 즐겨찾기 · 적어 둔 연락 · 연락할 날 · 음력 생일이 들어 있다. 다시 올리면 같은 사람들이 나온다. 카드의
-  AWB id 로 사람을 찾는다.
+  AWB id 로 사람을 찾는다. 명함은 읽은 값만 들어 있고 사진은 없다.
 - **엑셀**: 사람마다 한 줄이다. 음력 생일은 `1990-08-15 (음력)` 처럼 적는다. 적어 둔 연락과 연락할 날은 넣지 않는다. 모든 칸을 글자로 저장하므로 `=` · `+` · `-` · `@` 로 시작하는 값이 수식으로 실행되지 않는다.
 
 ## 에이전트 (MCP)
@@ -246,6 +280,7 @@ Google · ElevenLabs)에 전달된다.
 | `GET /filters` | 쓰고 있는 회사와 태그 |
 | `POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id` | 만들기, 읽기, 고치기, 휴지통으로 옮기기 |
 | `PUT /:id/photo`, `DELETE /:id/photo`, `GET /photos/:photo` | 사진. 읽기는 로그인 쿠키로 한다 |
+| `GET /card`, `POST /card/read {pictures}`, `POST /card {person, pictures, to?}`, `DELETE /:id/cards/:record` | 명함: 읽을 수 있는지와 오늘 남은 수, 읽기, 저장, 사진 지우기. 사진은 base64 로 앞면, 뒷면 순서다. 같은 사람이 있으면 저장하지 않고 `{same}` 으로 답하고, `to` 에 그 사람의 id 나 `new` 를 넣어 다시 보낸다 |
 | `GET /suggestions`, `POST /merge`, `POST /separate`, `POST /:id/split` | 같은 사람 후보, 합치기, 다른 사람이라고 적기, 나누기 |
 | `POST /:id/keep` | 출처에서 사라진 사람을 그대로 두기 |
 | `GET /:id/history` (`?limit=`), `POST /:id/history {day?, kind?, note?}`, `PATCH` · `DELETE /:id/history/:entry` (`?undo=1` 연락함 취소) | 지난 연락. 날짜를 비우면 오늘이다 |

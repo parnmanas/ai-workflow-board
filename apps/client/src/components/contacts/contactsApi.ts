@@ -4,7 +4,7 @@ import { addressWithLogin } from '../../loginCookie';
 import { getApiBase } from '../../serverConfig';
 import type { VoicePhoneCall } from '../../types';
 
-export type ContactSource = 'manual' | 'google' | 'phone' | 'remember' | 'file';
+export type ContactSource = 'manual' | 'google' | 'phone' | 'card' | 'remember' | 'file';
 export const PHONE_TYPES = ['mobile', 'work', 'home', 'main', 'work_fax', 'home_fax', 'pager', 'other'] as const;
 export const PLACE_TYPES = ['home', 'work', 'other'] as const;
 export type PhoneType = typeof PHONE_TYPES[number];
@@ -35,8 +35,8 @@ export interface ContactValues {
   name: string; names: TextValue[]; nicknames: TextValue[]; reading: string; phones: PhoneValue[]; emails: PlaceValue[]; jobs: JobValue[]; addresses: PlaceValue[]; urls: PlaceValue[];
   birthday: TextValue | null; extras: ExtraValue[]; notes: TextValue[]; groups: TextValue[];
 }
-/** What one source says about a person. */
-export interface SourceEntry { id: string; source: ContactSource; from: string; missing: boolean; name: string; company: string; phone: string; email: string }
+/** What one source says about a person. `card`: the pictures of a business card, front and back. */
+export interface SourceEntry { id: string; source: ContactSource; from: string; missing: boolean; added_at: string; card: string[]; name: string; company: string; phone: string; email: string }
 export interface Contact {
   id: string; state: 'active' | 'trash'; revision: number; name: string; company: string; title: string; phone: string; email: string; view: ContactValues;
   memo: string; tags: string[]; favorite: boolean; photo: string | null; own_photo: boolean; notice: '' | 'gone'; trashed_at: string | null; trash_reason: string; records: SourceEntry[];
@@ -80,6 +80,19 @@ export interface ContactChanges {
   revision?: number;
 }
 
+/** `needs`: what is missing to have business cards read. */
+export interface CardStatus { needs: '' | 'right' | 'key'; left: number; limit: number }
+type Read<T> = T & { unsure: boolean };
+/** What is printed on a business card. An unsure value has to be compared with the picture. */
+export interface CardReading {
+  name: Read<{ value: string }>; phones: Read<{ value: string; type: PhoneType }>[]; emails: Read<{ value: string; type: PlaceType }>[];
+  jobs: Read<{ company?: string; department?: string; title?: string }>[]; addresses: Read<{ value: string; type: PlaceType }>[]; urls: Read<{ value: string; type: PlaceType }>[];
+}
+/** Somebody with the name and number of a card. */
+export type SamePerson = Pick<Contact, 'id' | 'name' | 'company' | 'title' | 'phone' | 'photo'>;
+/** Somebody after they were added. `existed`: what was sent went to a person who was here. */
+export type AddedPerson = Contact & { existed: boolean; same?: undefined };
+
 /** Two people who may be one; the first stays when they are joined. */
 export interface SamePair { people: [Contact, Contact]; reason: 'phone' | 'email' | 'name' }
 
@@ -108,6 +121,11 @@ const call = <T>(path: string, method = 'GET', body?: unknown) => request<T>(`/c
 const one = (id: string) => `/${encodeURIComponent(id)}`;
 /** A file as it is. Its name may name a person, so it is not sent. */
 const sendBytes = async <T>(path: string, method: string, bytes: Blob): Promise<T> => (await fetchOk(`/contacts${path}`, { method, body: bytes, contentType: 'application/octet-stream' })).json();
+const base64 = async (picture: Blob): Promise<string> => {
+  let bytes = '';
+  for (const byte of new Uint8Array(await new Response(picture).arrayBuffer())) bytes += String.fromCharCode(byte);
+  return btoa(bytes);
+};
 const fileQuery = (source: FileSource, columns: Map<number, ColumnField>) =>
   `?${new URLSearchParams({ source, ...(columns.size ? { map: [...columns].map(([index, field]) => `${index}:${field}`).join(',') } : {}) })}`;
 
@@ -117,10 +135,18 @@ export const contactsApi = {
   filters: () => call<ContactFilters>('/filters'),
   get: (id: string) => call<Contact>(one(id)),
   /** `existed`: the same name and number were here already, and the values were added to that person. */
-  create: (fields: ContactChanges) => call<Contact & { existed: boolean }>('', 'POST', fields),
+  create: (fields: ContactChanges) => call<AddedPerson>('', 'POST', fields),
   update: (id: string, changes: ContactChanges) => call<Contact>(one(id), 'PATCH', changes),
   setPhoto: (id: string, picture: Blob | null) => picture ? sendBytes<Contact>(`${one(id)}/photo`, 'PUT', picture) : call<Contact>(`${one(id)}/photo`, 'DELETE'),
   photoUrl: (photo: string) => addressWithLogin(`${getApiBase()}/contacts/photos/${photo}`),
+
+  cardStatus: () => call<CardStatus>('/card'),
+  /** Has AI read both sides of a business card. Nothing is saved by it. */
+  readCard: async (pictures: Blob[]) => call<CardReading>('/card/read', 'POST', { pictures: await Promise.all(pictures.map(base64)) }),
+  /** Saves who is on a card. `same` names somebody who is here already; then `to` says whether it is them (their id) or somebody else (`new`). */
+  addCard: async (fields: ContactChanges, pictures: Blob[], to?: string) => call<AddedPerson | { same: SamePerson }>('/card', 'POST', { person: fields, pictures: await Promise.all(pictures.map(base64)), ...(to ? { to } : {}) }),
+  /** The pictures go, what was read from them stays. */
+  removeCard: (id: string, record: string) => call<Contact>(`${one(id)}/cards${one(record)}`, 'DELETE'),
 
   trash: (id: string) => call<{ ok: true }>(one(id), 'DELETE'),
   restore: (id: string) => call<Contact>(`/trash${one(id)}/restore`, 'POST'),
@@ -173,6 +199,13 @@ export function contactProblem(error: unknown): string {
     case 'contact_email': return t('Check the mail address.');
     case 'contact_birthday': return t('Check the birthday.');
     case 'contact_photo': return t('This picture cannot be used.');
+    case 'contact_photo_not_found': return t('This picture was deleted.');
+    case 'contact_card_right': case 'contact_card_key': return t('Business cards cannot be read yet.');
+    case 'contact_card_limit': return t('All the cards a day allows are read. Go on tomorrow.');
+    case 'contact_card_refused': return t('OpenAI does not accept the key, or the key may not use the model. Check it in the voice settings.');
+    case 'contact_card_quota': return t('The OpenAI usage limit was reached or the credit ran out. Check billing on the OpenAI platform.');
+    case 'contact_card_blank': return t('There is nothing to read in this picture. Try one with sharp letters.');
+    case 'contact_card_failed': return t('The card could not be read. Try again.');
     case 'contact_day': return t('Check the date.');
     case 'contact_future_day': return t('This day has not come yet.');
     case 'contact_next_day': return t('Choose a day from today on.');

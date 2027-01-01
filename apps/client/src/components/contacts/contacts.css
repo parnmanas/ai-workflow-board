@@ -5,7 +5,7 @@
 .contact-avatar, .contact-source, .contact-origin-mark, .contact-outcome { --tone: var(--awb-text-secondary); --pale: var(--awb-surface-hover); background: color-mix(in srgb, var(--tone) 18%, var(--awb-surface-card)); color: var(--tone); }
 :root[data-theme="light"] :is(.contact-avatar, .contact-source, .contact-origin-mark, .contact-outcome) { background: var(--pale); }
 .contact-avatar[data-tone="1"] { --tone: var(--awb-cat-1); --pale: #ede9fe; }
-.contact-avatar[data-tone="2"] { --tone: var(--awb-cat-2); --pale: #fce7f3; }
+.contact-avatar[data-tone="2"], [data-source="card"] { --tone: var(--awb-cat-2); --pale: #fce7f3; }
 .contact-avatar[data-tone="3"], .contact-source[data-source="file"], .contact-outcome[data-outcome="joined"] { --tone: var(--awb-cat-3); --pale: #e0f2fe; }
 .contact-avatar[data-tone="4"], [data-source="google"] { --tone: var(--awb-cat-4); --pale: #e0e7ff; }
 .contact-avatar[data-tone="5"], [data-source="phone"], .contact-outcome[data-outcome="added"] { --tone: var(--awb-cat-5); --pale: #dcfce7; }
@@ -131,8 +131,10 @@ p.contact-quiet { margin: 0; font-size: 13px; line-height: 1.5; }
 .contact-menu-item:hover { background: var(--awb-surface-hover); }
 .contact-menu-item[data-tone="danger"] { color: var(--awb-danger); }
 .contact-actions { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 8px; margin: 18px 0 16px; }
-.contact-actions a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 58px; border: 1px solid var(--awb-border); border-radius: 10px; background: var(--awb-surface-card); color: var(--awb-text-primary); font-size: 12.5px; font-weight: 600; text-decoration: none; }
-.contact-actions a:hover { border-color: var(--awb-border-strong); background: var(--awb-surface-hover); }
+.contact-actions > * { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 58px; border: 1px solid var(--awb-border); border-radius: 10px; background: var(--awb-surface-card); color: var(--awb-text-primary); font-family: inherit; font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
+/* The long name of the last button, or the short one where four share a small screen. */
+.contact-actions > button > :last-child { display: none; }
+.contact-actions > :hover { border-color: var(--awb-border-strong); background: var(--awb-surface-hover); }
 .contact-actions a[data-main] { border-color: var(--awb-accent); background: var(--awb-accent); color: #fff; }
 .contact-actions a[data-main]:hover { filter: brightness(1.12); }
 .contact-card { --edge: 16px; margin: 0 0 12px; border: 1px solid var(--awb-border); border-radius: 12px; background: var(--awb-surface-card); }
@@ -141,6 +143,11 @@ p.contact-quiet { margin: 0; font-size: 13px; line-height: 1.5; }
 .contact-card-top h3 { margin: 0; font-size: 13px; }
 .contact-line { display: flex; align-items: center; gap: 4px 12px; min-height: 44px; padding: 7px var(--edge); }
 .contact-line + .contact-line { border-top: 1px solid var(--awb-border); }
+/* The kept business card. */
+.contact-kept { width: 100%; border: 0; border-radius: 0 0 11px 11px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.contact-kept:hover { background: var(--awb-surface-hover); }
+.contact-kept img { flex: none; width: 54px; height: 34px; object-fit: cover; border: 1px solid var(--awb-border); border-radius: 5px; background: var(--awb-surface-hover); }
+.contact-kept small { color: var(--awb-text-muted); font-size: 12.5px; }
 .contact-label { flex: none; width: 72px; color: var(--awb-text-muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .contact-known { display: flex; flex: 1; align-items: center; gap: 4px 12px; min-width: 0; }
 .contact-value { flex: 1 1 auto; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; word-break: keep-all; }
@@ -200,6 +207,45 @@ p.contact-quiet { margin: 0; font-size: 13px; line-height: 1.5; }
 .contact-entry:not(:has(button)) { grid-template-columns: minmax(96px, 130px) minmax(0, 1fr); }
 .contact-entry.contact-job { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
 .contact-more { padding: 8px 0; }
+.contact-form-top h2:focus { outline: none; }
+
+/* ─── A business card: its pictures are chosen, read, and then stand beside what was read. ─── */
+.contact-ways { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.contact-ways .contact-chip { max-width: none; }
+.contact-scan { display: grid; gap: 14px; }
+.contact-scan > .contact-problem { margin: 0; }
+.contact-scan-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
+.contact-scan figure { margin: 0; overflow: hidden; border: 1px solid var(--awb-border); border-radius: 12px; background: var(--awb-surface-card); }
+.contact-scan figure img { display: block; width: 100%; height: 190px; object-fit: contain; background: var(--awb-surface-hover); }
+.contact-scan figcaption { display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px 14px; font-size: 13px; font-weight: 600; }
+.contact-scan figcaption .contact-tool:first-of-type { margin-left: auto; }
+.contact-scan-add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 120px; border: 1.5px dashed var(--awb-border-strong); border-radius: 12px; background: none; color: var(--awb-text-secondary); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.contact-scan-add:hover:not(:disabled) { border-color: var(--awb-accent); background: var(--awb-surface-card); color: var(--awb-text-primary); }
+.contact-scan-add:disabled { opacity: .6; cursor: default; }
+.contact-scan-add small { color: var(--awb-text-muted); font-size: 12px; font-weight: 500; }
+.contact-scan-go { display: flex; align-items: center; gap: 12px; }
+.contact-scan-go > button:not(.contact-help) { min-height: 40px; }
+.contact-scan > .contact-help-text { margin: 0; }
+.contact-view-pane { overflow: auto; overscroll-behavior: contain; border: 1px solid var(--awb-border); border-radius: 12px; background: var(--awb-surface-hover); }
+.contact-view-pane button { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.contact-view-pane[data-large] button { width: 230%; cursor: zoom-out; }
+.contact-view-pane img { display: block; width: 100%; height: auto; }
+:is(.contacts-page, .contact-sheet) .contact-view-pane button:focus-visible { outline-offset: -3px; }
+.contact-view-tools { display: flex; align-items: center; gap: 6px; min-height: 36px; padding-top: 6px; }
+.contact-view-tools > .contact-link { margin-left: auto; margin-right: 0; }
+.contact-sheet .contact-view-pane { max-height: calc(100dvh - 230px); }
+/* The picture stays in sight while the fields below it are gone through. */
+.contact-form > .contact-beside { --card: clamp(110px, 27vh, 250px); max-width: 1120px; }
+.contact-beside > .contact-view { position: sticky; top: 64px; z-index: 2; margin: -4px 0 14px; padding-bottom: 6px; background: var(--awb-surface); }
+.contact-beside .contact-view-pane { height: var(--card); }
+.contact-form:has(.contact-beside) { scroll-padding: calc(122px + clamp(110px, 27vh, 250px)) 0 24px; }
+.contacts-page .contact-beside .contact-entry > :is(input[type="tel"], input[type="email"]) { font-family: var(--awb-font-mono); font-size: 16px; }
+.contacts-page .contact-beside [data-check] :is(input, textarea) { border-color: var(--awb-warning); box-shadow: 0 0 0 1px var(--awb-warning); }
+.contact-entry > .contact-check { grid-column: 1 / -1; }
+.contact-entry > select ~ .contact-check { grid-column: 2 / -1; }
+.contact-check { display: block; margin: -2px 0 4px; color: var(--awb-warning-light); font-size: 12px; font-weight: 600; }
+.contact-named[data-check] > .contact-field { margin-bottom: 6px; }
+.contact-named > .contact-check { margin: 0 0 14px; }
 
 /* ─── Windows over the page ─── */
 .contact-layer { position: fixed; inset: 0; z-index: 1400; display: flex; align-items: center; justify-content: center; padding: 24px; background: #0000007a; }
@@ -215,6 +261,9 @@ p.contact-quiet { margin: 0; font-size: 13px; line-height: 1.5; }
 .contact-sheet-bar { display: grid; flex: none; grid-template-columns: 1fr 1.3fr; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--awb-border); }
 .contact-sheet-bar button { min-height: 44px; border-radius: 10px !important; font-size: 14.5px !important; }
 .contact-lead { margin: 0 0 12px; font-size: 14px; line-height: 1.5; }
+
+/* AI phones somebody: the panel of the voice page in a window. */
+.contact-phoning { font-size: 14px; line-height: 1.5; }
 
 /* Two people who may be one. */
 .contact-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
@@ -318,6 +367,10 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
   .contact-form { padding: 0 16px 40px; }
   .contact-form-top { margin: 0 -16px 14px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--awb-border); background: var(--awb-surface-card); }
   .contact-form-top button { min-height: 44px; }
+  .contact-ways .contact-chip { height: 38px; padding: 0 16px; }
+  .contact-scan figcaption .contact-tool { width: 44px; height: 44px; }
+  .contact-scan-go > button:not(.contact-help) { flex: 1; min-height: 48px; font-size: 15px !important; }
+  .contact-beside > .contact-view { top: 61px; margin-inline: -16px; padding-inline: 16px; }
   .contacts-page :is(.contact-field, .contact-entry, .contact-inline-row) > :is(input, textarea, select), .contacts-page .contact-inline > input { min-height: 44px; }
   .contact-pasts .contact-line { min-height: 46px; padding-block: 11px; }
   .contact-near .contact-chip, :is(.contacts-page, .contact-sheet) .contact-near input { height: 36px; }
@@ -337,7 +390,9 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
   .contact-tags:has([data-open]) { flex: none; }
   .contact-tags .awb-tags { justify-content: center; }
   .contact-actions { margin: 14px 0; }
-  .contact-actions a { height: 64px; font-size: 13px; }
+  .contact-actions > * { height: 64px; font-size: 13px; }
+  .contact-actions > button > :last-child { display: inline; }
+  .contact-actions > button > :nth-last-child(2) { display: none; }
   .contact-card { --edge: 14px; }
   .contact-line { padding: 8px var(--edge); gap: 4px 8px; }
   .contact-label { width: 60px; }
@@ -345,8 +400,18 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
   .contact-known { flex-wrap: wrap; }
   .contact-known .contact-sources { max-width: 100%; }
   .contact-entry.contact-job { grid-template-columns: minmax(0, 1fr) auto; }
+  /* A mail address is compared letter by letter: all of it has to be seen. */
+  .contact-beside .contact-entry:has(> input[type="email"]) { grid-template-columns: minmax(0, 1fr) auto; }
+  .contact-beside .contact-entry > :is(input[type="email"], input[type="email"] ~ .contact-check) { grid-column: 1 / -1; }
+  .contact-beside .contact-entry > input[type="email"] { order: 1; }
+  .contact-beside .contact-entry > input[type="email"] ~ .contact-check { order: 2; }
   .contact-job > input { grid-column: 1; }
   .contact-job > button { grid-area: 1 / 2; }
+}
+/* Side by side where both have room. */
+@container contact (min-width: 860px) {
+  .contact-beside { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 28px; }
+  .contact-beside .contact-view-pane { height: auto; max-height: calc(100vh - 190px); }
 }
 @media (hover: none) {
   .contact-copy { width: 40px; height: 40px; margin: -14px 0 -12px -40px; }
@@ -364,6 +429,8 @@ section.contact-choices label + label { border-top: 1px solid var(--awb-border);
   .contact-sheet-bar { padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); background: var(--awb-surface-card); }
   .contact-sheet-bar button { min-height: 48px; font-size: 15px !important; }
   .contact-pair-one { background: var(--awb-surface-card); }
+  .contact-phoning :is(select, button[type="submit"]) { min-height: 44px; }
+  .contact-phoning button[type="submit"] { width: 100%; font-size: 15px !important; }
   .contact-sheet .contact-card { --edge: 14px; }
   .contact-callout button:not(.contact-tool), .contact-waiting .contact-buttons button { min-height: 40px; }
   .contact-near .contact-chip, .contact-sheet .contact-near input { height: 36px; min-height: 36px; }

@@ -37,6 +37,12 @@ type Changes = z.output<typeof changes>;
 
 /** What is written in the same change as the values: all of it or nothing. */
 type Also = (person: Contact, book: ContactBook, manager: EntityManager) => void | Promise<void>;
+/** The business card somebody new was read from, and whose it is: a person who is here, or `new` for somebody else who only looks the same. */
+interface Card { sides: Buffer[]; to?: string }
+/** Somebody with the same name and number is here: only the owner knows whether the card is theirs. */
+export class SamePerson extends Error {
+  constructor(readonly person: Pick<Contact, 'id' | 'name' | 'company' | 'title' | 'phone'> & { photo: string | null }) { super('contact_same'); }
+}
 
 const uuid = z.string().uuid();
 const merging = z.strictObject({ ids: z.array(uuid).min(2).max(20), name: z.string().trim().max(200).default(''), drop: z.array(z.string().max(700)).max(500).default([]) });
@@ -61,13 +67,13 @@ export class ContactsService {
     return { ...known, ...daysOf(person, known.view, await this.books.settings(accountId)) };
   }
 
-  /** Somebody new, unless the same name and number are here already: then it is added to that person. */
-  async create(accountId: string, input: unknown, also?: Also) {
+  /** Somebody new, unless the same name and number are here already: then it is added to that person. With a card `SamePerson` asks first. */
+  async create(accountId: string, input: unknown, { also, card }: { also?: Also; card?: Card } = {}) {
     const { memo = '', tags = [], favorite = false, ...values } = contactInput(fields, input);
     const data = typed(values);
     if (isEmptyPerson(data)) throw new HttpException('contact_empty', 400);
     const { id, found } = await this.books.change(accountId, await this.alike(accountId, data), async (book, manager) => {
-      const { person, found } = book.place(book.newRecord('manual', 'manual', data));
+      const { person, found } = card ? await this.placeCard(data, card, book, manager) : book.place(book.newRecord('manual', 'manual', data));
       Object.assign(person, {
         memo: [person.memo, memo && !person.memo.includes(memo) ? memo : ''].filter(Boolean).join('\n\n'), favorite: person.favorite || favorite,
         tags: JSON.stringify(normalizeTags([...parseTags(person.tags), ...tags])), ...(found ? { revision: person.revision + 1 } : {}),
@@ -95,6 +101,17 @@ export class ContactsService {
       if (photo === undefined) throw new HttpException('contact_photo', 400);
       person.own_photo_id = photo;
       book.touch(person);
+    });
+    return this.find(accountId, id);
+  }
+
+  /** The pictures of a business card go, what was read from it stays. */
+  async removeCard(accountId: string, id: string, record: string) {
+    await this.edit(accountId, id, (person, book) => {
+      const card = book.recordsOf(person).find(entry => entry.id === record && entry.front_id);
+      if (!card) throw new HttpException('contact_photo_not_found', 404);
+      Object.assign(card, { front_id: null, back_id: null });
+      book.changes.records.add(card);
     });
     return this.find(accountId, id);
   }
@@ -218,6 +235,25 @@ export class ContactsService {
 
   // ── Inside ──
 
+  private async placeCard(data: PersonData, { sides, to }: Card, book: ContactBook, manager: EntityManager): Promise<{ person: Contact; found: boolean }> {
+    const ids = await this.photos.store(book.accountId, sides, manager);
+    const [front, back = null] = sides.map(side => ids.get(photoDigest(side)));
+    if (!front || (sides[1] && !back)) throw new HttpException('contact_photo', 400);
+    const record = Object.assign(book.newRecord('card', 'card', data), { front_id: front, back_id: back });
+    const same = book.fits(record);
+    if (to === 'new') {
+      const person = book.newPerson();
+      book.attach(record, person);
+      for (const other of same) book.separatePeople(person, other);
+      return { person, found: false };
+    }
+    if (same.length && !same.some(person => person.id === to)) {
+      const { id, name, company, title, phone, photo_id: photo } = same[0];
+      throw new SamePerson({ id, name, company, title, phone, photo });
+    }
+    return book.place(record, to);
+  }
+
   /** One change by the owner or the operator, of one person. */
   private edit(accountId: string, id: string, work: (person: Contact, book: ContactBook, manager: EntityManager) => void | Promise<void>): Promise<void> {
     return this.books.edit(accountId, id, async (person, book, manager) => {
@@ -255,7 +291,9 @@ function personView(person: Contact, records: ContactRecord[], labels: Map<strin
     records: records.map(record => {
       const data = JSON.parse(record.data) as PersonData;
       return {
-        id: record.id, source: record.source, from: labels.get(record.connection_id) ?? '', missing: !!record.missing_at,
+        id: record.id, source: record.source, from: labels.get(record.connection_id) ?? '', missing: !!record.missing_at, added_at: record.created_at,
+        /** Pictures of the business card, front and back. */
+        card: [record.front_id, record.back_id].filter((side): side is string => !!side),
         name: data.name ?? '', company: data.jobs?.[0]?.company ?? '', phone: data.phones?.[0]?.value ?? '', email: data.emails?.[0]?.value ?? '',
       };
     }),

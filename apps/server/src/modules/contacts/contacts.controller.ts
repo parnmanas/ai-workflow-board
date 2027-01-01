@@ -8,6 +8,7 @@ import { headerToken, loginToken } from '../../common/login-token';
 import { requestOrigin } from '../../common/public-url';
 import { AuthService } from '../../services/auth.service';
 import { ContactBookService } from './contact-book.service';
+import { ContactCardService } from './contact-card.service';
 import { ContactDaysService } from './contact-days.service';
 import { ContactHistoryService } from './contact-history.service';
 import { ContactImportService, MAX_IMPORT_BYTES } from './contact-import.service';
@@ -37,7 +38,7 @@ export class ContactsController {
   constructor(
     private readonly books: ContactBookService, private readonly contacts: ContactsService, private readonly finder: ContactSearchService, private readonly sources: ContactSourcesService,
     private readonly imports: ContactImportService, private readonly phones: ContactPhoneService, private readonly google: ContactGoogleService, private readonly history: ContactHistoryService,
-    private readonly days: ContactDaysService,
+    private readonly days: ContactDaysService, private readonly cards: ContactCardService,
   ) {}
 
   private account(req: any): Promise<string> { return this.books.assertOwner(req.currentAccountId, req.currentUser?.id); }
@@ -121,6 +122,17 @@ export class ContactsController {
     res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(await this.imports.xlsx(await this.account(req), locale));
   }
 
+  // ── Business cards ── The pictures come in a JSON body, for the two sides of a card belong together.
+
+  @Get('card') @Header('Cache-Control', 'no-store')
+  async cardStatus(@Req() req: any) { return this.cards.status(await this.account(req)); }
+
+  @Post('card/read') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  async readCard(@Body() body: unknown, @Req() req: any) { return this.cards.read(await this.account(req), body); }
+
+  @Post('card') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  async addCard(@Body() body: unknown, @Req() req: any) { return this.cards.save(await this.account(req), body); }
+
   // ── Trash ──
 
   @Delete('trash') @Header('Cache-Control', 'no-store')
@@ -180,6 +192,9 @@ export class ContactsController {
 
   @Delete(':id/photo') @Header('Cache-Control', 'no-store')
   async removePhoto(@Param('id') id: string, @Req() req: any) { return this.contacts.setPhoto(await this.account(req), id, null); }
+
+  @Delete(':id/cards/:record') @Header('Cache-Control', 'no-store')
+  async removeCard(@Param('id') id: string, @Param('record') record: string, @Req() req: any) { return this.contacts.removeCard(await this.account(req), id, record); }
 
   @Post(':id/split') @HttpCode(200) @Header('Cache-Control', 'no-store')
   async split(@Param('id') id: string, @Body() body: unknown, @Req() req: any) { return this.contacts.split(await this.account(req), id, body); }

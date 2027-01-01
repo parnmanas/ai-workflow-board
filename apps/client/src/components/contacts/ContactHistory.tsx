@@ -4,6 +4,7 @@ import { useConfirm } from '../../contexts/ConfirmContext';
 import { useToast } from '../../contexts/ToastContext';
 import { t } from '../../i18n/core';
 import { localDay } from '../../inventory/logic';
+import { awaitsResult } from '../../voice/phoneText';
 import { companyPath } from '../business/CompanyContext';
 import { Button } from '../common/Button';
 import { addDays, awayText, dayText, historyText, logKindName, nextMonth, nextText, repeatName } from './contactDays';
@@ -13,6 +14,8 @@ import { contactProblem, contactsApi, LOG_KINDS, REPEATS, type Contact, type Con
 /** The last ones are what matters most of the time. */
 const FEW = 5, MORE = 50;
 const UNDO_MS = 15_000;
+/** While a call of the AI goes on. */
+const CALL_MS = 10_000;
 
 /** One change at a time; what goes wrong is said where it was made. */
 export function useChange() {
@@ -96,12 +99,19 @@ export function ContactHistory({ person, onPerson }: { person: Contact; onPerson
   /** What is being written: something new, the next day, or the entry with this id. */
   const [open, setOpen] = useState('');
   const turn = useRef(0);
+  const [again, setAgain] = useState(0);
   const { id, next, state } = person;
   // Every change made here or elsewhere brings another `person`.
   useEffect(() => {
     const mine = ++turn.current;
     contactsApi.history(id, shown).then(found => { if (mine === turn.current) { setFound(found); setProblem(''); } }, error => { if (mine === turn.current) setProblem(contactProblem(error)); });
-  }, [id, shown, person]);
+  }, [id, shown, person, again]);
+  const calling = found?.items.some(({ call }) => call && awaitsResult(call.status));
+  useEffect(() => {
+    if (!calling) return;
+    const timer = setTimeout(() => setAgain(again => again + 1), CALL_MS);
+    return () => clearTimeout(timer);
+  }, [calling, found]);
 
   const close = useCallback(() => setOpen(''), []);
   const form = { person, onPerson, onClose: close };

@@ -1,9 +1,9 @@
 // contactText.ts, contactForm.ts: what a contact card says and links to, and what its form sends (docs/contacts.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changesOf, formOf, newJob, newValue, typedBirthday } from '../src/components/contacts/contactForm.ts';
+import { changesOf, formOf, formOfCard, newJob, newValue, typedBirthday } from '../src/components/contacts/contactForm.ts';
 import { countsText } from '../src/components/contacts/ContactImport.tsx';
-import { birthdayText, callLink, dialNumber, extraName, initialOf, jobLine, mailLink, mainNumbers, sourceList, textLink, timeAgo, toneOf, webLink } from '../src/components/contacts/contactText.ts';
+import { birthdayText, callLink, callNumber, dialNumber, extraName, initialOf, jobLine, mailLink, mainNumbers, sourceList, textLink, timeAgo, toneOf, webLink } from '../src/components/contacts/contactText.ts';
 import { contactProblem } from '../src/components/contacts/contactsApi.ts';
 
 const both = ['manual', 'google'];
@@ -18,6 +18,8 @@ test('a number is dialled without its decoration, with an extension after a paus
   ]) assert.equal(dialNumber(written), dialled, written);
   assert.equal(callLink('02-0000-5678 내선 12'), 'tel:0200005678,12');
   assert.equal(textLink('02-0000-5678 내선 12'), 'sms:0200005678', 'a message has no extension');
+  // The form in which AWB's phone line takes a number and writes it down (voice-phone-providers.ts dialNumber).
+  for (const [written, called] of [['010-0000-1234', '+821000001234'], ['02-000-5678 (내선 12)', '+8220005678'], ['+44 20 7946 0000', '+442079460000'], ['1588-0000', '15880000']]) assert.equal(callNumber(written), called, written);
 });
 
 test('mail and web addresses become links, and nothing that would run does', () => {
@@ -79,6 +81,13 @@ test('somebody new has a line ready for the usual things; empty ones are not sen
   form.phones[0].value = '010-0000-4401';
   assert.deepEqual(changesOf(null, form), { name: '윤새봄', birthday: '--03-14', phones: [{ value: '010-0000-4401', type: 'mobile' }], memo: 'met in May', tags: ['서울'] });
   for (const [written, day] of [['3-14', '--03-14'], ['12/1', '--12-01'], ['1990-01-02', '1990-01-02'], ['', '']]) assert.equal(typedBirthday(written), day);
+});
+
+test('a business card fills in what is on it, leaves the usual lines and keeps what was written besides', () => {
+  const read = { name: { value: '서하람', unsure: true }, phones: [{ value: '010-0000-4821', type: 'mobile', unsure: false }], emails: [], jobs: [], addresses: [], urls: [{ value: 'example.com', type: 'work', unsure: true }] };
+  const form = formOfCard(read, { ...formOf(null), memo: '전시회에서 만남', tags: ['전시회'] });
+  assert.deepEqual([form.name, form.checkName, form.memo, form.emails.length, form.jobs.length, form.urls[0].check, form.phones[0].check], ['서하람', true, '전시회에서 만남', 1, 1, true, false]);
+  assert.deepEqual(changesOf(null, form), { name: '서하람', phones: [{ value: '010-0000-4821', type: 'mobile' }], urls: [{ value: 'example.com', type: 'work' }], memo: '전시회에서 만남', tags: ['전시회'] });
 });
 
 test('a failure is said in words, and words of the server never replace them', () => {

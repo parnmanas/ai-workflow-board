@@ -10,9 +10,9 @@ export const PLACE_TYPES = ['home', 'work', 'other'] as const;
 export type PhoneType = typeof PHONE_TYPES[number];
 export type PlaceType = typeof PLACE_TYPES[number];
 
-/** Whose word counts when sources disagree. The owner's own entry comes first; a business card knows a job best. */
-export const SOURCES: ContactSource[] = ['manual', 'google', 'phone', 'remember', 'file'];
-export const JOB_SOURCES: ContactSource[] = ['manual', 'remember', 'google', 'phone', 'file'];
+/** Whose word counts when sources disagree. The owner's own entry comes first; a business card knows a job best, and of two cards the newer one. */
+export const SOURCES: ContactSource[] = ['manual', 'google', 'phone', 'card', 'remember', 'file'];
+export const JOB_SOURCES: ContactSource[][] = [['manual'], ['card', 'remember'], ['google'], ['phone'], ['file']];
 
 export interface PersonPhone { value: string; type: PhoneType; label?: string }
 export interface PersonPlace { value: string; type: PlaceType; label?: string }

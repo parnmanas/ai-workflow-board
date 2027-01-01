@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
-export type ContactSource = 'google' | 'phone' | 'remember' | 'file' | 'manual';
+export type ContactSource = 'google' | 'phone' | 'card' | 'remember' | 'file' | 'manual';
 
 /**
  * What one source says about one person (docs/contacts.md), as it arrived. Importing again replaces `data`, never the person.
@@ -12,7 +12,7 @@ export type ContactSource = 'google' | 'phone' | 'remember' | 'file' | 'manual';
 export class ContactRecord {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ type: 'varchar' }) account_id: string;
-  /** A ContactConnection, or `file:phone`, `file:remember`, `file:file`, `manual`. */
+  /** A ContactConnection, or `file:phone`, `file:remember`, `file:file`, `card`, `manual`. */
   @Column({ type: 'varchar' }) connection_id: string;
   /** The source's own id of the person; for a file without ids, a digest of what it says. */
   @Column({ type: 'varchar' }) external_id: string;
@@ -26,6 +26,9 @@ export class ContactRecord {
   @Column({ type: 'varchar', nullable: true }) photo_id: string | null;
   /** Which picture of the source `photo_id` is; another one is fetched when the source names another. */
   @Column({ type: 'varchar', default: '' }) photo_src: string;
+  /** Both sides of the business card this entry was read from. They are never shown as the picture of the person. */
+  @Column({ type: 'varchar', nullable: true }) front_id: string | null;
+  @Column({ type: 'varchar', nullable: true }) back_id: string | null;
   /** Since when the source no longer has this person. */
   @Column({ type: 'varchar', nullable: true }) missing_at: string | null;
   @Column({ type: 'boolean', default: false }) dropped: boolean;

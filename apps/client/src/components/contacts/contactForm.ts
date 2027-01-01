@@ -1,10 +1,10 @@
-import type { Contact, ContactChanges, PhoneType, PlaceType } from './contactsApi';
+import type { CardReading, Contact, ContactChanges, PhoneType, PlaceType } from './contactsApi';
 
-/** A line of the form. `key` is the value it was before; empty for a new line. */
-export interface FormValue { id: number; key: string; value: string; type: string; label: string }
-export interface FormJob { id: number; key: string; company: string; department: string; title: string }
+/** A line of the form. `key` is the value it was before; empty for a new line. `check`: to be compared with the card it was read from. */
+export interface FormValue { id: number; key: string; value: string; type: string; label: string; check?: boolean }
+export interface FormJob { id: number; key: string; company: string; department: string; title: string; check?: boolean }
 export interface ContactFormValues {
-  name: string; nickname: string; birthday: string; calendar: BirthdayCalendar; memo: string; tags: string[];
+  name: string; checkName?: boolean; nickname: string; birthday: string; calendar: BirthdayCalendar; memo: string; tags: string[];
   phones: FormValue[]; emails: FormValue[]; addresses: FormValue[]; urls: FormValue[]; jobs: FormJob[];
 }
 const LISTS = ['phones', 'emails', 'addresses', 'urls'] as const;
@@ -30,6 +30,17 @@ export function formOf(person: Contact | null): ContactFormValues {
   return {
     name: view?.name ?? '', nickname: view?.nicknames[0]?.value ?? '', birthday, calendar: calendar as BirthdayCalendar, memo: '', tags: [],
     phones: lines('phones', true), emails: lines('emails', true), addresses: lines('addresses', false), urls: lines('urls', false), jobs: jobs.length ? jobs : [newJob()],
+  };
+}
+
+/** The form as a business card fills it in. What was written besides stays. */
+export function formOfCard({ name, jobs, ...card }: CardReading, form: ContactFormValues): ContactFormValues {
+  const lines = (list: FormList): FormValue[] => card[list].map(({ value, type, unsure }) => ({ ...newValue(list), value, type, check: unsure }));
+  const [phones, emails] = [lines('phones'), lines('emails')];
+  return {
+    ...form, name: name.value, checkName: name.unsure, addresses: lines('addresses'), urls: lines('urls'),
+    phones: phones.length ? phones : [newValue('phones')], emails: emails.length ? emails : [newValue('emails')],
+    jobs: jobs.length ? jobs.map(({ company = '', department = '', title = '', unsure }) => ({ ...newJob(), company, department, title, check: unsure })) : [newJob()],
   };
 }
 
@@ -76,24 +87,45 @@ export function changesOf(person: Contact | null, form: ContactFormValues): Cont
   return changes;
 }
 
-const PICTURE_EDGE = 640;
-/** The middle of a picture as a square, small enough to keep. Rejects when the browser cannot read it. */
-export async function squarePicture(file: Blob): Promise<Blob> {
+/** Draws a picture anew: what the camera wrote into the file besides, such as the place, is not in it. Rejects when the browser cannot read it. */
+async function drawn(file: Blob, paint: (image: HTMLImageElement, canvas: HTMLCanvasElement) => void): Promise<Blob> {
   const src = URL.createObjectURL(file);
   try {
     const image = new Image();
     image.src = src;
     await image.decode();
-    const side = Math.min(image.naturalWidth, image.naturalHeight);
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = Math.min(side, PICTURE_EDGE);
-    const draw = canvas.getContext('2d')!;
-    // JPEG has no transparency; without this it would turn black.
-    draw.fillStyle = '#fff';
-    draw.fillRect(0, 0, canvas.width, canvas.height);
-    draw.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
+    paint(image, canvas);
     return await new Promise((resolve, reject) => canvas.toBlob(jpeg => jpeg ? resolve(jpeg) : reject(new Error('picture')), 'image/jpeg', 0.88));
   } finally {
     URL.revokeObjectURL(src);
   }
 }
+/** An empty picture to draw on. JPEG has no transparency; without the white it would turn black. */
+function sheet(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D {
+  Object.assign(canvas, { width, height });
+  const draw = canvas.getContext('2d')!;
+  draw.imageSmoothingQuality = 'high';
+  draw.fillStyle = '#fff';
+  draw.fillRect(0, 0, width, height);
+  return draw;
+}
+
+const PICTURE_EDGE = 640;
+/** The middle of a picture as a square, small enough to keep. */
+export const squarePicture = (file: Blob): Promise<Blob> => drawn(file, (image, canvas) => {
+  const side = Math.min(image.naturalWidth, image.naturalHeight), edge = Math.min(side, PICTURE_EDGE);
+  sheet(canvas, edge, edge).drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, edge, edge);
+});
+
+/** The longer edge of a business card's picture: to be read, and to be kept. */
+export const READ_EDGE = 2048, KEEP_EDGE = 1600;
+/** All of a picture, turned by so many quarters. */
+export const cardPicture = (file: Blob, turns: number, longest: number): Promise<Blob> => drawn(file, (image, canvas) => {
+  const scale = Math.min(1, longest / Math.max(image.naturalWidth, image.naturalHeight));
+  const [width, height] = [Math.round(image.naturalWidth * scale), Math.round(image.naturalHeight * scale)];
+  const draw = turns % 2 ? sheet(canvas, height, width) : sheet(canvas, width, height);
+  draw.translate(canvas.width / 2, canvas.height / 2);
+  draw.rotate(turns * Math.PI / 2);
+  draw.drawImage(image, -width / 2, -height / 2, width, height);
+});

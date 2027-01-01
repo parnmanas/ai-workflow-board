@@ -99,7 +99,7 @@ export function registerContactTools(server: McpServer, ctx: ToolContext): void 
       };
       if (!contact_id) {
         if (remove) throw new HttpException('remove needs a contact_id.', 400);
-        const { existed, ...person } = await contacts.create(account, { ...values, ...(append_memo ? { memo: append_memo } : {}) }, also);
+        const { existed, ...person } = await contacts.create(account, { ...values, ...(append_memo ? { memo: append_memo } : {}) }, { also });
         return { existed, ...await whole(account, full, person) };
       }
       const before = append_memo ? await contacts.find(account, contact_id) : null;

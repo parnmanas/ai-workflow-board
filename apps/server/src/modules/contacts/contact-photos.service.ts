@@ -58,7 +58,7 @@ export class ContactPhotosService {
    * still be taken back may bring back the picture it replaced.
    */
   async removeUnused(before: Date): Promise<number> {
-    const used = [[ContactRecord, 'photo_id'], [Contact, 'photo_id'], [Contact, 'own_photo_id']] as const;
+    const used = [[ContactRecord, 'photo_id'], [ContactRecord, 'front_id'], [ContactRecord, 'back_id'], [Contact, 'photo_id'], [Contact, 'own_photo_id']] as const;
     const unused = await used.reduce((query, [entity, column]) => query.andWhere(`CAST(p.id AS VARCHAR) NOT IN (SELECT u.${column} FROM ${this.ds.getMetadata(entity).tablePath} u WHERE u.${column} IS NOT NULL)`),
       this.ds.getRepository(ContactPhoto).createQueryBuilder('p').select(['p.id']).where('p.created_at < :before', { before }))
       .andWhere(`p.account_id NOT IN (SELECT i.account_id FROM ${this.ds.getMetadata(ContactImport).tablePath} i WHERE i.undo <> '')`).getMany();

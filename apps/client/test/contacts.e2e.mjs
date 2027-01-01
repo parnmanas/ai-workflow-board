@@ -7,7 +7,10 @@ import { createServer } from 'vite';
 import { bootApp, closeTestApp } from '../../server/test/helpers/boot.mjs';
 import { createUser } from '../../server/test/helpers/fixtures.mjs';
 
-let boot, vite, origin;
+let boot, vite, origin, voiceSettings;
+/** What AWB asked OpenAI for, and the next answer. Nothing leaves this computer. */
+const asked = [], nativeFetch = globalThis.fetch;
+let onCard;
 
 test.beforeAll(async () => {
   test.setTimeout(180_000);
@@ -19,9 +22,21 @@ test.beforeAll(async () => {
   });
   await vite.listen();
   origin = 'http://127.0.0.1:' + vite.httpServer.address().port;
+  globalThis.fetch = async (input, init) => {
+    if (!String(input).startsWith('https://api.openai.com/')) return nativeFetch(input, init);
+    asked.push({ address: String(input), body: JSON.parse(init.body) });
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(onCard) }] }] });
+  };
+  const { encrypt } = await import('../../server/dist/services/encryption.service.js'), { invalidateVoiceConfig } = await import('../../server/dist/modules/voice/voice-config.js');
+  const settings = boot.app.get(boot.modules.getDataSourceToken()).getRepository('SystemSetting');
+  voiceSettings = async values => {
+    for (const [key, value] of Object.entries(values)) { const secret = /key|password/.test(key); await settings.save({ key, value: secret && value ? encrypt(value) : value, description: '', is_secret: secret ? 1 : 0 }); }
+    invalidateVoiceConfig();
+  };
 });
 
 test.afterAll(async () => {
+  globalThis.fetch = nativeFetch;
   await vite?.close();
   if (boot) await closeTestApp(boot.app);
 });
@@ -30,9 +45,9 @@ const csv = (...rows) => Buffer.from(rows.map(row => row.join(',')).join('\n') +
 const vcf = people => Buffer.from(people.map(([name, phone]) => `BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${name}\r\nTEL;TYPE=CELL:${phone}\r\nEND:VCARD\r\n`).join(''));
 
 /** The contacts page of somebody who has `people` already. `call` reaches the same contacts from somewhere else. */
-async function begin(page, people) {
+async function begin(page, people, role = 'user') {
   const { getDataSourceToken, AuthService } = boot.modules;
-  const user = await createUser(boot.app, getDataSourceToken, { role: 'user' });
+  const user = await createUser(boot.app, getDataSourceToken, { role });
   const token = boot.app.get(AuthService).createSession(user.id, true);
   const call = async (method, path, body) => {
     const binary = Buffer.isBuffer(body);
@@ -273,6 +288,129 @@ test('on a phone a person lies over the list, and the back button goes one step 
   await expect(page.getByText('151 people')).toBeVisible();
   expect(problems).toEqual([]);
   await context.close();
+});
+
+/** A photo as a phone takes it, with the place in it. */
+async function photoOf(page, words) {
+  const jpeg = Buffer.from(await page.evaluate(words => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 3000, height: 2250 }), draw = canvas.getContext('2d');
+    for (const [colour, ...box] of [['#8b6543', 0, 0, 3000, 2250], ['#fbfaf6', 300, 450, 2400, 1350]]) { draw.fillStyle = colour; draw.fillRect(...box); }
+    Object.assign(draw, { fillStyle: '#1d2530', font: '90px sans-serif' });
+    words.forEach((line, at) => draw.fillText(line, 420, 640 + at * 150));
+    return canvas.toDataURL('image/jpeg', .9).split(',')[1];
+  }, words), 'base64');
+  const exif = Buffer.from('Exif\0\0 37.0000 N 127.0000 E', 'latin1');
+  return { name: 'card.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, exif.length + 2]), exif, jpeg.subarray(2)]) };
+}
+/** Width and height of a JPEG, and whether anything but the picture is in it. */
+function jpegOf(bytes) {
+  for (let at = 2; at < bytes.length; at += 2 + bytes.readUInt16BE(at + 2)) if (bytes[at + 1] >= 0xc0 && bytes[at + 1] <= 0xc2) return { size: [bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5)], exif: bytes.includes('Exif') };
+  throw new Error('no picture');
+}
+
+for (const [device, viewport] of Object.entries({ computer: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } })) {
+  test(`a photo of a business card fills in the form beside it, and stays with the person (${device})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await voiceSettings({ 'voice.openai.api_key': 'sk-made-up' });
+    const { problems, call, rows, card, window } = await begin(page, csv(['이름', '회사', '직책', '휴대폰'], ['김도현', '가람상사', '부장', '010-0000-1234']), 'admin');
+    const sure = values => ({ ...values, unsure: false }), form = page.locator('.contact-form');
+    const scan = async (...photos) => {
+      await page.getByRole(device === 'phone' ? 'link' : 'button', { name: '+ New contact' }).click();
+      await page.getByRole('button', { name: 'Photo of a business card' }).click();
+      for (const [at, photo] of photos.entries()) { await expect(page.locator('.contact-scan-add')).toBeEnabled(); await page.locator('.contact-scan input').setInputFiles(photo); await expect(page.locator('.contact-scan figure')).toHaveCount(at + 1); }
+      expect(await tooWide(page), 'the two sides').toEqual([]);
+      await page.getByRole('button', { name: 'Read the card' }).click();
+      await expect(page.locator('.contact-beside')).toBeVisible();
+    };
+    onCard = {
+      lines: ['가온누리 디자인랩', '서하람', '책임 매니저', '010-0000-4821', 'haram@example.com', 'https://example.com/a/very/long/address/that-has-no-space-at-all/0123456789'], name: sure({ value: '서하람' }),
+      phones: [sure({ value: '010-0000-4821', type: 'mobile' })], emails: [{ value: 'haram@example.com', unsure: true }], jobs: [sure({ company: '가온누리 디자인랩', department: '', title: '책임 매니저' })], addresses: [], urls: [sure({ value: 'https://example.com/a/very/long/address/that-has-no-space-at-all/0123456789' })],
+    };
+    asked.length = 0;
+    await scan(await photoOf(page, onCard.lines.slice(0, 5)), await photoOf(page, ['GAON NURI']));
+    expect(asked.map(({ address }) => address)).toEqual(['https://api.openai.com/v1/responses']);
+    const sent = asked[0].body.input[0].content.filter(part => part.type === 'input_image').map(part => jpegOf(Buffer.from(part.image_url.split(',')[1], 'base64')));
+    expect(sent).toEqual([{ size: [2048, 1536], exif: false }, { size: [2048, 1536], exif: false }]);
+
+    // The card stays in sight down to the last field, and covers none.
+    await expect(page.getByLabel('Full name')).toHaveValue('서하람');
+    await expect(form.getByLabel('Mail address', { exact: true })).toHaveAccessibleDescription('Compare this with the picture');
+    const pane = page.locator('.contact-view-pane');
+    for (const field of ['Full name', 'Mail address', 'Website', 'Memo']) {
+      await form.getByLabel(field, { exact: true }).focus();
+      await expect(pane).toBeInViewport({ ratio: .9 });
+      expect(await form.getByLabel(field, { exact: true }).evaluate(box => { const { x, y, width, height } = box.getBoundingClientRect(); return document.elementFromPoint(x + width / 2, y + height / 2) === box; }), `${field} is free`).toBe(true);
+    }
+    expect(await tooWide(page), 'the form beside the card').toEqual([]);
+    const enlarge = page.getByRole('button', { name: 'Enlarge the card' }), wide = () => pane.evaluate(box => [box.scrollWidth > box.clientWidth * 2, box.scrollLeft > 0]);
+    await enlarge.click({ position: { x: 200, y: 60 } });
+    expect(await wide()).toEqual([true, true]);
+    await enlarge.click({ position: { x: 300, y: 100 } });
+    expect(await wide()).toEqual([false, false]);
+    await form.getByRole('button', { name: 'Save' }).click();
+
+    await expect(card('서하람').getByText('Business card').first()).toBeVisible();
+    await card('서하람').getByRole('button', { name: /^Business card added/ }).click();
+    const kept = window('Business card');
+    await expect.poll(() => kept.getByRole('img').evaluate(image => image.naturalWidth)).toBe(1600);
+    const src = await kept.getByRole('img').getAttribute('src');
+    expect(jpegOf(Buffer.from(await page.evaluate(async src => [...new Uint8Array(await (await fetch(src)).arrayBuffer())], src)))).toEqual({ size: [1600, 1200], exif: false });
+    await expect(kept.getByRole('button', { name: 'Delete the pictures' })).toBeInViewport();
+    expect(await tooWide(page), 'the kept card').toEqual([]);
+    await kept.getByRole('button', { name: 'Delete the pictures' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(kept).toHaveCount(0);
+    await expect(card('서하람').getByRole('button', { name: /^Business card added/ })).toHaveCount(0);
+    await expect(card('서하람')).toContainText('010-0000-4821');
+    if (device === 'phone') await page.goBack();
+
+    // Somebody who is here already: the owner is asked, and the newer card knows the job.
+    onCard = { ...onCard, lines: ['가람상사', '김도현', '이사', '010-0000-1234'], name: sure({ value: '김도현' }), phones: [sure({ value: '010-0000-1234', type: 'mobile' })], emails: [], jobs: [sure({ company: '가람상사', department: '', title: '이사' })], urls: [] };
+    await scan(await photoOf(page, onCard.lines));
+    await form.getByRole('button', { name: 'Save' }).click();
+    const same = window('Is this card theirs?');
+    await expect(same).toContainText('가람상사 · 부장');
+    expect((await call('POST', '/search', {})).total).toBe(2);
+    await same.getByRole('button', { name: 'Yes, add it' }).click();
+    await expect(card('김도현')).toContainText('가람상사 · 이사');
+    expect((await call('POST', '/search', {})).total).toBe(2);
+    await page.goBack();
+    await expect.poll(() => path(page)).toBe('/contacts');
+    await expect(rows).toHaveCount(2);
+    expect(problems).toEqual([]);
+  });
+}
+
+test('AI calls for the owner once a phone line is connected; before that it says what is missing', async ({ page }) => {
+  const line = { 'voice.openai.api_key': 'sk-made-up', 'voice.phone.openai.route': 'sip', 'voice.phone.openai.sip_url': 'sips:trunk.example.com', 'voice.phone.openai.sip_username': 'demo', 'voice.phone.openai.sip_password': 'demo', 'voice.phone.openai.caller_number': '+82200000001' };
+  await voiceSettings({ ...line, 'voice.phone.enabled': 'false' });
+  const { problems, card, window } = await begin(page, csv(['이름', '회사', '휴대폰', '회사 전화'], ['김도현', '가람상사', '010-0000-1234', '02-0000-5678']), 'admin');
+  await page.getByRole('link', { name: /김도현/ }).first().click();
+  const actions = card('김도현').locator('.contact-actions');
+  await expect(actions.getByRole('link')).toHaveCount(2);
+  await card('김도현').getByRole('button', { name: /^More about/ }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: 'AI calls for you' }).click();
+  await expect(window('AI calls for you')).toContainText('This needs a phone line first');
+  await window('AI calls for you').getByRole('link', { name: 'Voice settings' }).click();
+  await expect.poll(() => path(page)).toBe('/admin/voice');
+  await page.goBack();
+  await expect(card('김도현')).toBeVisible();
+
+  await voiceSettings({ 'voice.phone.enabled': 'true' });
+  await page.goto(page.url());
+  await actions.getByRole('button', { name: 'AI calls for you' }).click({ timeout: 60_000 });
+  const phoning = window('AI calls 김도현');
+  await expect(phoning.getByLabel('Destination number')).toHaveValue('+821000001234');
+  await phoning.getByLabel('Destination number').selectOption({ label: 'Work phone · 02-0000-5678' });
+  // Nobody is called from a test: the last button is only looked at.
+  await expect(phoning.getByRole('button', { name: 'Place call' })).toBeDisabled();
+  await phoning.getByLabel('Call objective').fill('토요일 저녁 7시에 네 명 예약');
+  await expect(phoning.getByRole('button', { name: 'Place call' })).toBeEnabled();
+  await page.goBack();
+  await expect(phoning).toHaveCount(0);
+  await expect(card('김도현')).toBeVisible();
+  await voiceSettings({ 'voice.phone.enabled': 'false' });
+  expect(problems).toEqual([]);
 });
 
 for (const [device, viewport] of Object.entries({ computer: { width: 1280, height: 800 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } })) {

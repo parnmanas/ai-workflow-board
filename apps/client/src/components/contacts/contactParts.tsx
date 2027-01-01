@@ -16,6 +16,9 @@ const ICONS = {
   copy: 'M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   person: 'M15.8 8.5a3.8 3.8 0 1 1-7.6 0 3.8 3.8 0 0 1 7.6 0zM4.5 20c.8-4 3.8-6 7.5-6s6.7 2 7.5 6',
+  camera: 'M4 8h3.3l1.6-2.5h6.2L16.7 8H20v11H4zM15.3 13.3a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 0 1 6.6 0z',
+  turn: 'M19 12.5a7 7 0 1 1-2.1-5L19.5 10M19.5 4.5V10H14',
+  spark: 'M12 3.5 14 10l6.5 2-6.5 2-2 6.5L10 14l-6.5-2L10 10z',
   star: 'M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z',
 } as const;
 
@@ -47,6 +50,8 @@ export function useHelp(label: string, text: React.ReactNode): { button: React.R
   };
 }
 
+/** A window takes its own step out of the history when it closes. What moves on from there waits for that. */
+export const HISTORY_MS = 50;
 /** A window over the page: in the middle of a wide screen, all of a phone's. */
 export function ContactSheet({ title, note, wide = false, footer, onClose, children }: {
   title: string; note?: React.ReactNode; wide?: boolean; footer?: React.ReactNode; onClose: () => void; children: React.ReactNode;

@@ -245,8 +245,8 @@ with the Agent table, P4c-4.)
 ### `ContactsModule`
 - Imports: `SharedServicesModule`
 - Controllers: `ContactsPublicController` (pictures with the login cookie, a phone's uploads with its token, the way back from Google), `ContactsController` (`/api/contacts/*`, owner only)
-- Providers: `ContactBookService`, `ContactsService`, `ContactSearchService`, `ContactPhotosService`, `ContactImportService`, `ContactLinksService`, `ContactGoogleService`, `ContactPhoneService`, `ContactSourcesService`, `AuthGuard`
-- The MCP tools (`contact-tools.ts`) build their own services over `ctx.dataSource`. `ContactSourcesService` asks Google every half hour and empties old trash every hour. Contract: [`docs/contacts.md`](../contacts.md).
+- Providers: `ContactBookService`, `ContactsService`, `ContactSearchService`, `ContactPhotosService`, `ContactCardService` (business cards, read by OpenAI), `ContactHistoryService`, `ContactDaysService`, `ContactImportService`, `ContactLinksService`, `ContactGoogleService`, `ContactPhoneService`, `ContactSourcesService`, `AuthGuard`
+- The MCP tools (`contact-tools.ts`) build their own services over `ctx.dataSource`. `ContactSourcesService` asks Google every half hour and empties old trash every hour; `ContactDaysService` sends the daily notice. Contract: [`docs/contacts.md`](../contacts.md).
 
 ### `CredentialsModule`
 - Imports: `TypeOrmModule.forFeature([Credential, CliLoginSession])`, `AgentManagerModule`

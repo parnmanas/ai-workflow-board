@@ -56,20 +56,39 @@ export function person({ id, name, phone = '', email = '', company = '', title =
       phones: from(phone).map(item => ({ ...item, key: key.phone(phone), type: 'mobile' })), emails: from(email).map(item => ({ ...item, key: key.email(email), type: 'work' })),
       jobs: company ? [{ key: `job:${company}`, company, department: '', title, sources }] : [],
     },
-    records: sources.map((source, at) => ({ id: `${id}-r${at}`, source, from: '', missing: false, name, company, phone, email })),
+    records: sources.map((source, at) => ({ id: `${id}-r${at}`, source, from: '', missing: false, added_at: '2027-01-02T03:00:00.000Z', card: [], name, company, phone, email })),
     ...rest,
   };
 }
 
+/** This DOM draws nothing. Every picture is 300 × 200 here; answers the angles the canvas was turned by. */
+export function drawsPictures(t) {
+  const before = { Image: globalThis.Image, createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL }, turns = [];
+  let urls = 0;
+  globalThis.Image = class { naturalWidth = 300; naturalHeight = 200; async decode() {} };
+  Object.assign(URL, { createObjectURL: () => `blob:picture${++urls}`, revokeObjectURL() {} });
+  Object.assign(window.HTMLCanvasElement.prototype, {
+    getContext: () => ({ fillRect() {}, drawImage() {}, translate() {}, rotate(angle) { turns.push(angle); } }),
+    toBlob(done) { done(new Blob([`${this.width}x${this.height}`], { type: 'image/jpeg' })); },
+  });
+  t.after(() => { globalThis.Image = before.Image; Object.assign(URL, { createObjectURL: before.createObjectURL, revokeObjectURL: before.revokeObjectURL }); });
+  return turns;
+}
+/** Puts a picture into a file field. */
+export function chooseFile(field) {
+  Object.defineProperty(field, 'files', { value: [new Blob(['x'])], configurable: true });
+  run(() => field.dispatchEvent(new window.Event('change', { bubbles: true })));
+}
+
 /** Opens the page. `past` is what is written down of whom, newest first. `calls` lists what the page asked the server for; `answers` replaces answers, `slow` delays them; `tell` is an event of the server. */
-export function contactsPage(t, { at = '/contacts', people = [], past = {}, soon = [], answers = {}, slow = 0, permissions = [], app = null } = {}) {
+export function contactsPage(t, { at = '/contacts', people = [], past = {}, soon = [], answers = {}, slow = 0, permissions = [], account = '', app = null } = {}) {
   const dom = setupDom({ url: `http://localhost${at}` });
   const stream = installFakeEventSource();
   const before = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, Audio: globalThis.Audio };
   globalThis.localStorage = dom.window.localStorage;
   localStorage.setItem('auth_token', 'token');
   globalThis.Audio = class { play() { return Promise.resolve(); } pause() {} };
-  const me = { id: 'u1', name: 'Tester', email: 'me@example.com', role: 'user', status: 'active', permissions: [], resolved_permissions: permissions, accounts: [] };
+  const me = { id: 'u1', name: 'Tester', email: 'me@example.com', role: 'user', status: 'active', permissions: [], resolved_permissions: permissions, accounts: account ? [{ id: account, name: 'Mine' }] : [] };
   globalThis.fetch = async url => { const body = String(url).includes('/auth/me') ? me : {}; return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }; };
   if (app) window.AwbAndroid = app;
 
@@ -95,6 +114,18 @@ export function contactsPage(t, { at = '/contacts', people = [], past = {}, soon
     create: async fields => { const one = person({ id: `new${known.size}`, name: fields.name ?? '', sources: ['manual'], memo: fields.memo ?? '', tags: fields.tags ?? [] }); known.set(one.id, one); return { ...one, existed: false }; },
     update: async (id, { name, memo, favorite, tags }) => change(id, { ...(name === undefined ? {} : { name }), ...(memo === undefined ? {} : { memo }), ...(favorite === undefined ? {} : { favorite }), ...(tags === undefined ? {} : { tags }) }),
     setPhoto: async id => change(id, { photo: 'ph1', own_photo: true }),
+    cardStatus: async () => ({ needs: '', left: 100, limit: 100 }),
+    readCard: async () => { throw refused('contact_card_failed', 502); },
+    addCard: async ({ name = '', phones = [], memo = '', tags = [] }, pictures, to) => {
+      const same = [...known.values()].find(one => one.name === name && one.phone === phones[0]?.value);
+      if (same && !to) { const { id, name, company, title, phone, photo } = same; return { same: { id, name, company, title, phone, photo } }; }
+      const card = { id: `c${calls.length}`, source: 'card', from: '', missing: false, added_at: '2027-01-02T03:00:00.000Z', card: pictures.map((_, at) => `side${at}`), name, company: '', phone: phones[0]?.value ?? '', email: '' };
+      if (to && to !== 'new') return { ...change(to, { records: [...find(to).records, card] }), existed: true };
+      const one = { ...person({ id: `new${known.size}`, name, phone: card.phone, sources: ['card'], memo, tags }), records: [card] };
+      known.set(one.id, one);
+      return { ...one, existed: false };
+    },
+    removeCard: async (id, record) => change(id, { records: find(id).records.map(one => one.id === record ? { ...one, card: [] } : one) }),
     trash: async id => { change(id, { state: 'trash', trash_reason: 'owner' }); return { ok: true }; },
     restore: async id => change(id, { state: 'active', trash_reason: '' }),
     purge: async id => { known.delete(id); return { deleted: 1 }; },

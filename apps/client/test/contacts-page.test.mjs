@@ -1,7 +1,7 @@
 // The contacts page (docs/contacts.md): what opening, leaving, deleting, saving and "is this the same person?" do.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { all, contactsPage, keydown, pathIs, pause, person, press, refused, run, shows, typeInto, until } from './helpers/contacts.mjs';
+import { all, chooseFile, contactsPage, drawsPictures, keydown, pathIs, pause, person, press, refused, shows, typeInto, until } from './helpers/contacts.mjs';
 import { contactsApi } from '../src/components/contacts/contactsApi.ts';
 
 const DOHYUN = { id: 'p1', name: '김도현', phone: '010-0000-1234', company: 'Garam' }, SUA = { id: 'p2', name: '이수아', phone: '010-0000-2345' };
@@ -142,16 +142,9 @@ test('an empty form says what is missing; a changed one asks before it closes', 
 test('a picture that fails leaves one person behind, not two', async t => {
   let fails = true;
   const { asked, known } = contactsPage(t, { at: '/contacts/new', answers: { setPhoto: async id => { if (fails) { fails = false; throw new TypeError('Failed to fetch'); } return known.get(id); } } });
-  const old = globalThis.Image;
-  globalThis.Image = class { naturalWidth = 10; naturalHeight = 20; async decode() {} };
-  Object.assign(URL, { createObjectURL: () => 'blob:picture', revokeObjectURL() {} });
-  Object.assign(window.HTMLCanvasElement.prototype, { getContext: () => ({ fillRect() {}, drawImage() {} }), toBlob(done) { done(new Blob(['x'], { type: 'image/jpeg' })); } });
-  t.after(() => { globalThis.Image = old; });
-
+  drawsPictures(t);
   typeInto(document.querySelector('.contact-field input'), '윤새봄');
-  const file = document.querySelector('.contact-form input[type="file"]');
-  Object.defineProperty(file, 'files', { value: [new Blob(['x'])] });
-  run(() => file.dispatchEvent(new window.Event('change', { bubbles: true })));
+  chooseFile(document.querySelector('.contact-form input[type="file"]'));
   await until('the picture', () => all('.contact-form-photo img').length === 1);
   await press('.contact-form button[type="submit"]');
   await until('the problem', () => shows('.contact-form [role="alert"]', 'No connection to AWB.'));

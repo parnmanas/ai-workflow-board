@@ -29,6 +29,9 @@ export function phoneClass(key: string): PhoneClass {
   return /^\+\d{8,15}$/.test(key) ? 'foreign' : 'other';
 }
 
+/** Nothing is missing: a Korean number with all its digits, or one with its country. */
+export const isWholePhone = (key: string): boolean => /^(?:\+\d{8,15}|010\d{8}|01[16789]\d{7,8}|02\d{7,8}|0[3-6][1-5]\d{7,8}|070\d{8}|080\d{6,8}|050\d{8,9}|1[568]\d{6})$/.test(key);
+
 /** One person carries this number. Landlines, main numbers and fax machines belong to a family or a company. */
 export function isPersonalPhone(key: string, type: string): boolean {
   const kind = phoneClass(key);

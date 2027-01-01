@@ -7,11 +7,13 @@ import { copyPlainText } from '../../utils/clipboard';
 import { Button } from '../common/Button';
 import { TagEditor } from '../common/Tags';
 import SessionHeaderMenu from '../sessions/SessionHeaderMenu';
+import { CallSheet, type PhoneLine } from './ContactCall';
+import { CardLine, CardSheet } from './ContactCard';
 import { contactProblem, contactsApi, type Contact, type ContactChanges, type ContactSource } from './contactsApi';
 import { dayText, dueText } from './contactDays';
 import { ContactHistory, DueAnswers } from './ContactHistory';
 import { Avatar, Icon, SourceBadges } from './contactParts';
-import { birthdayText, callLink, extraName, jobLine, mailLink, mainNumbers, phoneTypeName, placeTypeName, sourceList, textLink, webLink } from './contactText';
+import { birthdayText, callLink, extraName, jobLine, mailLink, mainNumbers, phoneTypeName, placeTypeName, sourceList, spokenPhones, textLink, webLink } from './contactText';
 
 const COPIED_MS = 1500;
 
@@ -101,8 +103,10 @@ function Memo({ person, onPerson }: { person: Contact; onPerson: (person: Contac
 }
 
 /** One person: to call, to read and to keep in order. */
-export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSplit, onMoved }: {
+export function ContactDetail({ person, line, onPerson, onBack, onEdit, onMerge, onSplit, onMoved }: {
   person: Contact;
+  /** AWB's own phone line, when the owner may use it. */
+  line: PhoneLine | null;
   /** The person after a change made here. */
   onPerson: (person: Contact) => void;
   onBack: () => void;
@@ -124,14 +128,21 @@ export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSpl
     contactsApi.purge(person.id).then(() => onMoved('gone'), failed);
   }
 
+  /** The window over the card: the AI's call, or the business card with this id. */
+  const [sheet, setSheet] = useState('');
   const main = mainNumbers(person);
   const inTrash = state === 'trash';
+  const cards = person.records.filter(record => record.card.length), card = cards.find(({ id }) => id === sheet);
+  const mayCall = !inTrash && !!line && spokenPhones(person).length > 0;
+  // A call that was made there is part of the history.
+  const closeCall = () => { setSheet(''); contactsApi.get(person.id).then(onPerson, () => { /* The card stays as it was. */ }); };
   const star = !inTrash && <button type="button" className="contact-tool contact-star" aria-pressed={person.favorite} aria-label={t('Favorite')} title={t('Favorite')}
     onClick={() => void save({ favorite: !person.favorite }).catch(failed)}><Icon name="star" filled={person.favorite} /></button>;
   const menu = !inTrash && <SessionHeaderMenu label={t('More about {name}', { name: person.name })} icon="⋯">{close => {
     const item = (label: string, work: () => void, tone?: string) => <button type="button" className="contact-menu-item" data-tone={tone} onClick={() => { close(); work(); }}>{label}</button>;
     return <div className="contact-menu">
       {item(t('Edit'), onEdit)}
+      {mayCall && !line.connected && item(t('AI calls for you'), () => setSheet('call'))}
       {item(t('Merge with somebody else'), onMerge)}
       {person.records.length > 1 && item(t('Split'), onSplit)}
       {item(t('Move to the trash'), () => void trash(), 'danger')}
@@ -172,8 +183,9 @@ export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSpl
         {main.call && <a href={callLink(main.call)} data-main><Icon name="call" />{t('Call')}</a>}
         {main.text && <a href={textLink(main.text)}><Icon name="text" />{t('Text message')}</a>}
         {main.mail && <a href={mailLink(main.mail)}><Icon name="mail" />{t('Mail')}</a>}
+        {mayCall && line.connected && <button type="button" aria-label={t('AI calls for you')} onClick={() => setSheet('call')}><Icon name="spark" /><span>{t('AI calls for you')}</span><span>{t('AI call')}</span></button>}
       </div>}
-      {lines.length > 0 && <section className="contact-card" aria-label={t('Numbers and addresses')}>
+      {lines.length + cards.length > 0 && <section className="contact-card" aria-label={t('Numbers and addresses')}>
         {lines.map(({ key, label, text, more, href, outside, copy, sources }) => <div key={key} className="contact-line">
           <span className="contact-label">{label}</span>
           <div className="contact-known">
@@ -181,10 +193,13 @@ export function ContactDetail({ person, onPerson, onBack, onEdit, onMerge, onSpl
             <SourceBadges sources={sources} />
           </div>
         </div>)}
+        {cards.map(record => <CardLine key={record.id} record={record} onOpen={() => setSheet(record.id)} />)}
       </section>}
       <Memo person={person} onPerson={onPerson} />
       <ContactHistory person={person} onPerson={onPerson} />
       {came.length > 1 && !inTrash && <p className="contact-foot">{merged} <button type="button" className="contact-link" onClick={onSplit}>{t('Split again')}</button></p>}
     </div>
+    {sheet === 'call' && mayCall && <CallSheet person={person} line={line} onClose={closeCall} />}
+    {card && <CardSheet person={person} record={card} onPerson={onPerson} onClose={() => setSheet('')} />}
   </article>;
 }

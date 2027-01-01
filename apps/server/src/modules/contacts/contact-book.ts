@@ -146,7 +146,7 @@ export class ContactBook {
     const id = randomUUID();
     const record = {
       id, account_id: this.accountId, connection_id: connectionId, external_id: externalId || id, source, contact_id: '', home_id: '', data: '{}', hash: '',
-      photo_id: null, photo_src: '', missing_at: null, dropped: false, created_at: this.now, updated_at: this.now,
+      photo_id: null, photo_src: '', front_id: null, back_id: null, missing_at: null, dropped: false, created_at: this.now, updated_at: this.now,
     } as ContactRecord;
     this.records.set(id, record);
     this.write(record, data);
@@ -171,16 +171,19 @@ export class ContactBook {
     this.touch(person);
   }
 
-  /** Who a new record belongs to: the person with the same name and the same mobile number or mail, or somebody new. */
-  place(record: ContactRecord, known = ''): { person: Contact; found: boolean } {
-    const data = JSON.parse(record.data) as PersonData;
-    const view = buildView([{ source: record.source, data }]);
-    const named = this.people.get(this.people.get(known)?.merged_into || known);
-    const same = named ? [named] : this.sameAs(view);
+  /** Who has the same name and the same mobile number or mail as a new record; the one it goes to comes first. */
+  fits(record: ContactRecord): Contact[] {
+    const same = this.sameAs(buildView([{ source: record.source, data: JSON.parse(record.data) as PersonData }]));
     // Deleting somebody is a decision like any other: another source does not undo it. Of two people who were told apart and both
     // fit, the second entry of a source is the one it has not named yet.
     const active = same.filter(item => item.state === 'active');
-    const person = active.find(item => !this.recordsOf(item).some(other => other !== record && other.connection_id === record.connection_id)) ?? active[0] ?? same[0];
+    const first = active.find(item => !this.recordsOf(item).some(other => other !== record && other.connection_id === record.connection_id)) ?? active[0];
+    return first ? [first, ...same.filter(item => item !== first)] : same;
+  }
+
+  /** Who a new record belongs to: `known`, the person it fits, or somebody new. */
+  place(record: ContactRecord, known = ''): { person: Contact; found: boolean } {
+    const person = this.people.get(this.people.get(known)?.merged_into || known) ?? this.fits(record)[0];
     this.attach(record, person ?? this.newPerson());
     if (person?.state === 'trash' && person.trash_reason === 'source') this.revive(person);
     return { person: this.people.get(record.contact_id)!, found: !!person };
@@ -519,7 +522,7 @@ export class ContactBook {
   }
 
   /** The record belongs to something that will be asked again. */
-  private isLive(record: ContactRecord): boolean { return !record.missing_at && record.source !== 'manual' && !record.connection_id.startsWith('file:'); }
+  private isLive(record: ContactRecord): boolean { return !record.missing_at && !/^(?:manual$|card$|file:)/.test(record.connection_id); }
 
   private assign(record: ContactRecord, personId: string): void {
     this.ofPerson.get(record.contact_id)?.delete(record);

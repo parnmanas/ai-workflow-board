@@ -7,6 +7,7 @@ export function sourceName(source: ContactSource): string {
     case 'google': return t('Google');
     case 'phone': return t('Phone');
     case 'remember': return t('Remember');
+    case 'card': return t('Business card');
     case 'file': return t('File');
     default: return 'AWB';
   }
@@ -139,9 +140,14 @@ export function sourceList(records: readonly Pick<SourceEntry, 'source'>[]): str
   return new Intl.ListFormat(getLocaleTag(), { type: 'conjunction' }).format(names);
 }
 
+/** Numbers somebody answers. */
+export const spokenPhones = ({ view }: Pick<Contact, 'view'>) => view.phones.filter(phone => !/fax|pager/.test(phone.type));
+/** A number as AWB's own phone line dials it and keeps it: without an extension, and with the country in front. */
+export const callNumber = (phone: string): string => dialNumber(phone).split(',')[0].replace(/^0(?=\d{8,11}$)/, '+82');
+
 /** The number a tap on "Call" dials and the one a message goes to. */
 export function mainNumbers({ view }: Pick<Contact, 'view'>): { call: string; text: string; mail: string } {
-  const spoken = view.phones.filter(phone => !/fax|pager/.test(phone.type));
+  const spoken = spokenPhones({ view });
   return {
     call: (spoken.find(phone => phone.type === 'mobile') ?? spoken[0])?.value ?? '',
     text: spoken.find(phone => phone.type === 'mobile' || /^(?:\+|01)/.test(phone.value))?.value ?? '',
