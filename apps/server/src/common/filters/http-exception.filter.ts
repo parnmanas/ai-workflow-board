@@ -74,9 +74,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       // words and stay; a parser or DB error may quote what was submitted, so it does not.
       message = 'Vault request failed';
       stack = '';
-    } else if (/^\/api\/memos(?:[/?]|$)/.test(originalUrl)) {
-      // A database error can quote the text of a memo, and the address the words searched for.
-      if (!(exception instanceof HttpException)) { message = 'Memo request failed'; stack = ''; }
+    } else if (/^\/api\/(?:memos|contacts)(?:[/?]|$)/.test(originalUrl)) {
+      // A database error can quote a memo or a person, and the address the words searched for. So can the parser of a broken
+      // body, whose error Nest has made an HttpException of by now.
+      if (!(exception instanceof HttpException) || /\bJSON\b|Failed to decode/.test(message)) { message = 'Private request failed'; stack = ''; }
       url = originalUrl.split('?')[0];
     } else if (/^\/api\/(auth\/oauth\/google|mcp-oauth)\//.test(originalUrl)) {
       url = originalUrl.split('?')[0];

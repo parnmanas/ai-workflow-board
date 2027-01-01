@@ -40,6 +40,7 @@ import { BusinessModule } from './modules/business/business.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { WellnessModule } from './modules/wellness/wellness.module';
 import { MemoModule } from './modules/memos/memo.module';
+import { ContactsModule } from './modules/contacts/contacts.module';
 import { TagsModule } from './modules/tags/tags.module';
 import { PlayAnalyticsModule } from './modules/play-analytics/play-analytics.module';
 import { ReportsModule } from './modules/reports/reports.module';
@@ -132,6 +133,7 @@ import { AutoRunsModule } from './modules/auto-runs/auto-runs.module';
     InventoryModule,
     WellnessModule,
     MemoModule,
+    ContactsModule,
     TagsModule,
     PlayAnalyticsModule,
     ReportsModule,

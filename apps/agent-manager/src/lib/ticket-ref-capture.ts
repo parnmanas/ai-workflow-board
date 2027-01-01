@@ -358,6 +358,10 @@ export const TICKET_TOOL_EXCLUSIONS: Record<string, string> = {
   save_memo: 'non-ticket',
   delete_memo: 'non-ticket',
   add_memo_file: 'non-ticket',
+  // Contacts (docs/contacts.md) — people in the owner's address book; never a Ticket.
+  list_contacts: 'read',
+  get_contact: 'read',
+  save_contact: 'non-ticket',
   // Health (docs/wellness.md) — read-only summaries of connected health apps; never a Ticket.
   get_wellness_summary: 'read',
   get_wellness_trends: 'read',

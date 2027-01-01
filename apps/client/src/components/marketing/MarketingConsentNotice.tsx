@@ -150,7 +150,7 @@ function ConsentNoticeSettingsModal({ accountId, overview, onSaved, onClose }: {
       const saved = await api.saveMarketingConsentNoticeSettings(accountId, payload);
       onSaved(saved);
       setDraft(consentNoticeDraftFrom(saved.settings));
-      showToast(saved.settings.enabled ? translate('저장했습니다 — 안내 기간에 든 연락처에게 보내기 시작합니다') : translate('저장했습니다'), 'success');
+      showToast(saved.settings.enabled ? translate('저장했습니다 — 안내 기간에 든 수신자에게 보내기 시작합니다') : translate('저장했습니다'), 'success');
     } catch (err) {
       setServerError((err as Error)?.message || translate('저장하지 못했습니다'));
     } finally {

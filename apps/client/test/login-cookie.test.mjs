@@ -1,9 +1,10 @@
-// loginCookie.ts: the login token travels in a cookie for the two addresses the browser opens by itself, not in the address.
+// loginCookie.ts: the login token travels in a cookie for the few addresses the browser opens by itself, not in the address.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setupDom, React } from './helpers/jsdom.mjs';
 import { installFakeEventSource, mountWithBoardStream } from './helpers/boardStream.mjs';
 import { rawResourceUrl } from '../src/api.ts';
+import { contactsApi } from '../src/components/contacts/contactsApi.ts';
 import { addressWithLogin, forgetLoginCookie } from '../src/loginCookie.ts';
 
 function start(t, store) {
@@ -29,6 +30,9 @@ test('attachments and the stream sign in by cookie, and only they receive it', (
   assert.equal(rawResourceUrl('r1', { download: true }), '/api/resources/r1/raw?download=1');
   assert.equal(sentTo('/api/resources/r1/raw'), 'awb_login=tok-1');
   assert.equal(sentTo('/api/events/stream'), 'awb_login=tok-1');
+  assert.equal(contactsApi.photoUrl('ph1'), '/api/contacts/photos/ph1');
+  assert.equal(sentTo('/api/contacts/photos/ph1'), 'awb_login=tok-1');
+  assert.equal(sentTo('/api/contacts/p1') + sentTo('/contacts'), '');
   assert.equal(sentTo('/api/tickets'), '');
   assert.equal(sentTo('/'), '');
 

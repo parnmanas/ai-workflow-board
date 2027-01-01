@@ -22,6 +22,10 @@ test/business-mail.test.mjs
 test/business-session-run.test.mjs
 test/business-workflow.test.mjs
 test/chat-agent-settings.test.mjs
+test/contacts-agents.test.mjs
+test/contacts-google.test.mjs
+test/contacts-imports.test.mjs
+test/contacts.test.mjs
 test/drop-agent-host-backfill.test.mjs
 test/event-subscriptions.test.mjs
 test/host-session-check-configuration.test.mjs

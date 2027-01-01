@@ -6,7 +6,7 @@ import { Credential } from '../../entities/Credential';
 import { decryptStrict } from '../../services/encryption.service';
 import { InventoryService } from './inventory.service';
 import { parseInventory } from './inventory.types';
-import { buildXlsx, type XlsxCell, type XlsxSheet } from './xlsx';
+import { buildXlsx, type XlsxCell, type XlsxSheet } from '../../common/xlsx';
 
 /**
  * 재고 내보내기(docs/inventory.md). AWB 가 원본이고, 내보내기는 그 시점의 사본이다.

@@ -314,6 +314,52 @@ export default function SettingsManager() {
         />
       </Card>
 
+      {/* ─── Google contacts (docs/contacts.md) ─── */}
+      <Card padding="20px">
+        <div style={{ fontSize: '15px', fontWeight: 700, color: tokens.colors.textStrong, marginBottom: 4 }}>
+          {translate('Google contacts')}</div>
+        <div style={{ fontSize: '12px', color: tokens.colors.textSecondary, marginBottom: 20, lineHeight: 1.6 }}>
+          {translate('Lets people import their Google contacts. This is a client of its own, apart from the Google login.')}
+          <div style={{ marginTop: 6 }}>
+            {translate('For your own Google account alone, Google’s setup for personal use is the quickest way. To connect several accounts, choose the user type “External” and the status “In production”.')}{' '}
+            <a
+              href="https://console.cloud.google.com/auth/overview/personal"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: tokens.colors.info, fontWeight: 600 }}
+            >
+              {translate('Open Google’s setup for personal use')} ↗</a>
+          </div>
+          <div style={{ marginTop: 6 }}>{translate('Create a client of the type “Web application” with the address below as its redirect URI, and turn on the People API in the same project.')}</div>
+          <code style={{ display: 'block', marginTop: 6, overflowWrap: 'anywhere', userSelect: 'all' }}>{window.location.origin}/api/contacts/google/callback</code></div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div>
+            <label style={labelStyle} htmlFor="contacts-google-id">{translate('Google client ID')}</label>
+            <Input
+              id="contacts-google-id"
+              value={formValues['contacts.google.client_id'] || ''}
+              onChange={(e) => handleChange('contacts.google.client_id', e.target.value)}
+              placeholder={translate('123456789-abc.apps.googleusercontent.com')}
+              autoComplete="off"
+            />
+          </div>
+          <div>
+            <label style={labelStyle} htmlFor="contacts-google-secret">{translate('Google client secret')}</label>
+            <div style={hintStyle}>{translate('Stored encrypted. Re-enter to rotate; masked on read.')}</div>
+            <input
+              id="contacts-google-secret"
+              type="password"
+              value={formValues['contacts.google.client_secret'] || ''}
+              onChange={(e) => handleChange('contacts.google.client_secret', e.target.value)}
+              placeholder="GOCSPX-…"
+              autoComplete="off"
+              style={secretInputStyle}
+            />
+          </div>
+        </div>
+      </Card>
+
       {/* ─── Save ─── */}
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
         <Button

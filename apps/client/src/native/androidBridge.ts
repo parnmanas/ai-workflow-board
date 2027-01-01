@@ -328,6 +328,50 @@ export function onNativeHealthStatus(fn: (status: NativeHealthStatus) => void): 
   return onNativeEvent('health-status', (msg) => fn(healthStatus(msg?.status)));
 }
 
+// ─── 휴대폰 연락처 ─────────────────────────────────────────────────────────
+
+/**
+ * 앱이 휴대폰의 연락처를 읽어 이 서버의 `POST /api/contacts/ingest` 로 보낸다(docs/contacts.md "휴대폰 앱의 계약"). 연결은
+ * Health Connect 처럼 화면이 만든다: 소유자 세션으로 `POST /api/contacts/connections {device_id, label}` → `{token}` 을 받아
+ * 앱에 넘긴다. 이 요청을 아는 앱이 나오기 전까지는 `unknown_type` 으로 답하고, 화면은 파일로 올리는 방법을 알려 준다.
+ */
+export interface NativeContactsStatus {
+  /** 이 단말이 이 서버로 보내고 있는가. */
+  connected: boolean;
+  /** 연결을 만들 때 보내는 단말 id(앱이 한 번 만든 UUID)와 단말 이름. */
+  device_id: string;
+  device_name: string;
+  syncing: boolean;
+  /** 마지막 실패 코드('' 이면 없음): permission_denied · network · many_gone · revoked · internal. */
+  last_error: string;
+}
+
+/** 지금 상태. 웹 · 이 기능이 없는 앱에서는 null — 던지지 않는다. */
+export async function nativeContactsStatus(): Promise<NativeContactsStatus | null> {
+  if (!isAndroidApp()) return null;
+  try {
+    const status = await callNative<Partial<NativeContactsStatus>>('contacts.status');
+    return status.device_id ? { connected: false, device_id: '', device_name: '', syncing: false, last_error: '', ...status } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 수신 주소 · 토큰을 앱에 넘긴다. 앱은 연락처 권한을 묻고(사용자가 고를 때까지 기다린다) 처음 한 번 모두 보낸다. */
+export async function connectNativeContacts(ingestUrl: string, token: string): Promise<void> {
+  await callNative('contacts.connect', { ingest_url: ingestUrl, token }, 300_000);
+}
+
+/** 지금 모두 다시 보낸다. 실패는 Error(코드). */
+export async function syncNativeContacts(): Promise<void> {
+  await callNative('contacts.sync', {}, 300_000);
+}
+
+/** 앱이 토큰을 지우고 더 보내지 않는다. */
+export async function disconnectNativeContacts(): Promise<void> {
+  await callNative('contacts.disconnect');
+}
+
 // ─── 내려받기 · 클립보드 ─────────────────────────────────────────────────────
 
 /**

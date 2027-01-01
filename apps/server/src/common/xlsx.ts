@@ -1,11 +1,12 @@
 /**
  * 최소 XLSX(Office Open XML) 작성기 — 외부 의존성 없이 시트 여러 장을 문자열 · 숫자 셀로 만든다.
- * 문자열은 inlineStr 셀이라 `=` 로 시작해도 수식이 되지 않는다(내보내기 수식 주입 방지).
+ * 문자열은 inlineStr 셀이라 `=` 로 시작해도 수식이 되지 않는다(내보내기 수식 주입 방지). `text` 시트는 셀 서식까지
+ * 텍스트라, 엑셀에서 셀을 고쳐 눌러도 `+82…` · `=…` 가 숫자나 수식으로 바뀌지 않는다. 읽기는 xlsx-read.ts 다.
  */
 import { deflateRawSync } from 'node:zlib';
 
 export type XlsxCell = string | number | boolean | null | undefined;
-export interface XlsxSheet { name: string; rows: XlsxCell[][] }
+export interface XlsxSheet { name: string; rows: XlsxCell[][]; text?: boolean }
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -70,11 +71,11 @@ export function sheetName(raw: string, used: Set<string>): string {
   return name;
 }
 
-function sheetXml(rows: XlsxCell[][]): string {
+function sheetXml({ rows, text }: XlsxSheet): string {
   const body = rows.map((row, r) => {
     const cells = row.map((value, c) => {
       const ref = `${columnName(c)}${r + 1}`;
-      const style = r === 0 ? ' s="1"' : '';
+      const style = r === 0 ? ' s="1"' : text ? ' s="2"' : '';
       if (value === null || value === undefined || value === '') return '';
       if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}"${style}><v>${value}</v></c>`;
       if (typeof value === 'boolean') return `<c r="${ref}" t="b"${style}><v>${value ? 1 : 0}</v></c>`;
@@ -120,8 +121,8 @@ export function buildXlsx(sheets: XlsxSheet[]): Buffer {
     + '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
     + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
     + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    + '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+    + '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" quotePrefix="1"/></cellXfs>'
     + '</styleSheet>');
-  named.forEach((sheet, i) => add(`xl/worksheets/sheet${i + 1}.xml`, sheetXml(sheet.rows)));
+  named.forEach((sheet, i) => add(`xl/worksheets/sheet${i + 1}.xml`, sheetXml(sheet)));
   return zip(files);
 }

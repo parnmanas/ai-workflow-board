@@ -170,6 +170,8 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'ReportTopic', 'ReportTopicShare', 'Report', 'ReportConversation',
   // Memos(docs/memos.md) — 평문 varchar 참조뿐(실FK 없음). 메모가 부모, 파일이 memo_id 로, 조각이 file_id 로 붙는다.
   'Memo', 'MemoFile', 'MemoFileChunk', 'MemoLock',
+  // Contacts(docs/contacts.md) — 평문 varchar 참조뿐(실FK 없음). 사람이 부모, 원본이 contact_id 로, 다른 사람 짝이 원본 둘로 붙는다.
+  'Contact', 'ContactRecord', 'ContactConnection', 'ContactSeparation', 'ContactImport', 'ContactPhoto', 'ContactSettings',
   // Play analytics(docs/play-analytics.md) — 평문 varchar 참조뿐(실FK 없음). 앱이 부모이고 키 · 구간 · 설치 · 세션 ·
   // 방문 · 원본 이벤트 · 집계가 app_id 로 붙는다. 다시 집계할 날짜 표시도 함께 옮겨야 이관 직후 집계가 빠지지 않는다.
   'PlayApp', 'PlayIngestKey', 'PlaySection', 'PlayInstall', 'PlaySession', 'PlaySectionVisit', 'PlayEvent',
@@ -179,8 +181,8 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'ActivityLog',
 ];
 
-/** Rows per page for tables with large rows: a part of a memo's file is up to 2.8 MB of text. */
-export const MIGRATION_PAGE_ROWS: Record<string, number> = { MemoFileChunk: 10 };
+/** Rows per page for tables with large rows: a part of a memo's file or a person's picture is up to 2.8 MB of text. */
+export const MIGRATION_PAGE_ROWS: Record<string, number> = { MemoFileChunk: 10, ContactPhoto: 10, ContactImport: 2 };
 
 /**
  * 마이그레이션 대상 엔티티 클래스 해석. barrel에는 클래스 export 외에

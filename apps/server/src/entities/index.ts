@@ -239,6 +239,14 @@ export { Memo } from './Memo';
 export { MemoFile } from './MemoFile';
 export { MemoFileChunk } from './MemoFileChunk';
 export { MemoLock } from './MemoLock';
+// Contacts(docs/contacts.md) — 사람 · 출처마다의 원본 · 연결 · 다른 사람으로 정한 짝 · 파일 가져오기 · 사진 · 계정 설정.
+export { Contact } from './Contact';
+export { ContactRecord } from './ContactRecord';
+export { ContactConnection } from './ContactConnection';
+export { ContactSeparation } from './ContactSeparation';
+export { ContactImport } from './ContactImport';
+export { ContactPhoto } from './ContactPhoto';
+export { ContactSettings } from './ContactSettings';
 // Play analytics(플레이 분석, docs/play-analytics.md) — 게임이 보낸 세션 · 구간 이벤트와 그 집계.
 // Auto-DDL'd by TypeORM `synchronize`. 이관 레지스트리(MIGRATION_ENTITY_ORDER)와 한 쌍.
 export { PlayApp } from './PlayApp';

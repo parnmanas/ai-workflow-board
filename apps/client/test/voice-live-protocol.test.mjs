@@ -81,6 +81,17 @@ test('Eleven Realtime handles barge-in and ignores unplayed audio from the inter
   assert.equal(c.sent[2].type, 'response.create');
 });
 
+test('every provider can look somebody up, with a short question', async () => {
+  const query = '김도현'.repeat(100), ask = JSON.stringify({ type: 'find_contact', query: query.slice(0, 200) });
+  const openai = instrument('openai'), gemini = instrument('gemini'), eleven = instrument('elevenlabs');
+  const call = { type: 'function_call', call_id: 'a', name: 'find_contact', arguments: JSON.stringify({ query }) };
+  for (const event of [{ type: 'response.created', response: { id: 'r' } }, { type: 'response.output_item.done', item: call }, { type: 'response.completed', response: { id: 'r' } }]) openai.receive({ type: 'response.event', delegation_id: 'd', event });
+  gemini.receive({ toolCall: { functionCalls: [{ id: 'a', name: 'find_contact', args: { query } }, { id: 'b', name: 'find_contact', args: {} }] } });
+  eleven.receive({ type: 'response.function_call_arguments.done', response_id: 'r', call_id: 'a', name: 'find_contact', arguments: JSON.stringify({ query }) });
+  await tick();
+  for (const { requests } of [openai, gemini, eleven]) assert.deepEqual(requests, [ask]);
+});
+
 function replace(t, object, name, value) {
   const descriptor = Object.getOwnPropertyDescriptor(object, name);
   Object.defineProperty(object, name, { configurable: true, writable: true, value });

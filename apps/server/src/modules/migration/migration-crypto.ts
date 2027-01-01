@@ -12,6 +12,7 @@ import { packBytes, unpackBytes } from '../memos/memo-file-bytes';
 const ENCRYPTED_FIELD_BY_ENTITY: Record<string, string> = {
   Credential: 'encrypted_data',
   Memo: 'encrypted_body',
+  ContactConnection: 'encrypted_data',
   PersonalVaultLogin: 'encrypted_data',
   BusinessMailConnection: 'encrypted_data',
   BusinessMailMessage: 'encrypted_data',

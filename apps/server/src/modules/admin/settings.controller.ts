@@ -8,6 +8,7 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { encrypt, decrypt } from '../../services/encryption.service';
 import { maskSecret } from '../../common/mask';
 import { sessionStore, DEFAULT_MAX_SESSIONS } from '../../modules/mcp/internal/session-store';
+import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } from '../contacts/google/contact-google.service';
 import { LIVE_CHOICES, LIVE_PROVIDERS, PHONE_ROUTES, VOICE_SETTING_DEFINITIONS, invalidateVoiceConfig } from '../voice/voice-config';
 import { domesticNumber } from '../voice/voice-phone-kat-stream';
 import { validLiveVoiceSetting } from '../voice/live-voices';
@@ -56,6 +57,16 @@ const SETTING_DEFINITIONS: Record<string, { description: string; is_secret: bool
   },
   'oauth.google.client_secret': {
     description: 'Google OAuth 2.0 client secret. Stored encrypted.',
+    is_secret: true,
+    default_value: '',
+  },
+  [GOOGLE_CLIENT_ID]: {
+    description: 'OAuth client ID for importing Google Contacts (redirect: <AWB address>/api/contacts/google/callback, scope contacts.readonly). Apart from Google login.',
+    is_secret: false,
+    default_value: '',
+  },
+  [GOOGLE_CLIENT_SECRET]: {
+    description: 'Client secret for importing Google Contacts. Stored encrypted.',
     is_secret: true,
     default_value: '',
   },

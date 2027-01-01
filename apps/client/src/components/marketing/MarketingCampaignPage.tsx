@@ -342,7 +342,7 @@ export default function MarketingCampaignPage() {
             <>
               <Link to={listPath} onClick={close}>{translate('← 목록')}</Link>
               {hasEmail && campaign && (
-                <Link to={companyPath(contactsPath(campaign.account_id, { campaignId: campaign.id }), company?.id)} onClick={close}>{translate('연락처')}</Link>
+                <Link to={companyPath(contactsPath(campaign.account_id, { campaignId: campaign.id }), company?.id)} onClick={close}>{translate('메일 수신자')}</Link>
               )}
               {statusActions.map((action) => {
                 const blocked = action.to === 'active' ? blocker : null;

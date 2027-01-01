@@ -88,6 +88,19 @@ test('each live model uses its saved voice and a conversation override never cha
   }
 });
 
+test('the contact lookup is a tool of its own, offered with one sentence on how to use it', async () => {
+  for (const { provider, data } of cases) {
+    const offers = [];
+    for (const contacts of [undefined, true]) await createLiveSession(config, provider, 'v=0-offer', async (_url, init) => {
+      const { session, bidiGenerateContentSetup: setup } = JSON.parse(init.body);
+      const [tools, text] = setup ? [setup.tools[0].functionDeclarations, setup.systemInstruction.parts[0].text] : session.delegation ? [session.delegation.responses.tools, session.delegation.responses.instructions] : [session.tools, session.instructions];
+      offers.push([tools.map(tool => tool.name), text.includes('find_contact')]);
+      return Response.json(data);
+    }, undefined, contacts);
+    assert.deepEqual(offers, [[['ask_awb_operator', 'prepare_phone_call'], false], [['ask_awb_operator', 'prepare_phone_call', 'find_contact'], true]], provider);
+  }
+});
+
 test('reject unsupported or cross-provider voices before negotiating a session', async () => {
   let sent = 0;
   for (const [provider, voice] of [['openai', 'nova'], ['openai', 'Kore'], ['openai', { id: 'voice_id' }],

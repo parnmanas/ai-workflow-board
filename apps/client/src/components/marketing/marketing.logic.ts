@@ -158,7 +158,7 @@ export const CAPABILITY_LABELS: Record<MarketingCapability, string> = {
 export const CAPABILITY_DESCRIPTIONS: Record<MarketingCapability, string> = {
   get channel_discovery() { return translate('에이전트가 근거와 함께 채널 후보를 제안합니다. 여는 것은 사람입니다.'); },
   get community_post() { return translate('커뮤니티 게시글 · 댓글 초안을 씁니다. 승인해야 나갑니다.'); },
-  get email() { return translate('동의한 연락처에게 보낼 메일 초안을 씁니다. 승인해야 발송됩니다.'); },
+  get email() { return translate('동의한 수신자에게 보낼 메일 초안을 씁니다. 승인해야 발송됩니다.'); },
   get feedback_collect() { return translate('반응 · 언급을 피드백으로 기록하고, 연결된 채널의 수집 결과를 봅니다.'); },
   get feedback_to_product() { return translate('버그 · 기능 요청 피드백을 제품 Project 의 티켓으로 만듭니다.'); },
   get analytics() { return translate('추적 링크 · 지표 기록 · 채널별 성과 리포트를 씁니다.'); },

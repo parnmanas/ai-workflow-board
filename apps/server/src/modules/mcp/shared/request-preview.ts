@@ -13,6 +13,9 @@ export function mcpRequestPreview(body: any, accountApp = false): string | undef
     if (value?.method === 'tools/call' && ['list_memos', 'save_memo', 'add_memo_file'].includes(value.params?.name)) {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[memo omitted]' } };
     }
+    if (value?.method === 'tools/call' && ['list_contacts', 'get_contact', 'save_contact'].includes(value.params?.name)) {
+      return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[contact omitted]' } };
+    }
     if (value?.method === 'tools/call' && value.params?.name === 'send_session_message') {
       return { jsonrpc: value.jsonrpc, id: value.id, method: value.method, params: { name: value.params.name, arguments: '[session message omitted]' } };
     }

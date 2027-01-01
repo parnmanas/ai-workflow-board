@@ -37,6 +37,7 @@ import {
   OrchestrationUpdatePayload,
   MarketingUpdatePayload,
   ReportUpdatePayload,
+  ContactUpdatePayload,
   MemoUpdatePayload,
   BusinessMailUpdatePayload,
   VaultHandoffPayload,
@@ -1742,6 +1743,19 @@ export const EVENT_TYPES: EventDefinition[] = [
     },
     filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
     flatten: (env) => ({ event_type: 'memo_update', ...(env.payload as object), timestamp: env.timestamp }),
+  },
+
+  // ───────── contact_update ─────────
+  // Contacts (docs/contacts.md) — tells the owner's screens to read again. It names nobody.
+  {
+    eventType: 'contact_update',
+    emitterEvent: 'contact_update',
+    map(event: any) {
+      const payload: ContactUpdatePayload = { change: event.change || '', contact_id: event.contact_id || '' };
+      return { payload, scope: { user_id: event.user_id }, timestamp: event.timestamp };
+    },
+    filter: (env, identity) => identity.type === 'user' && !!env.scope.user_id && env.scope.user_id === identity.userId,
+    flatten: (env) => ({ event_type: 'contact_update', ...(env.payload as object), timestamp: env.timestamp }),
   },
 
 ];

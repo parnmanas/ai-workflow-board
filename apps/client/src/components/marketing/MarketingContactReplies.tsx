@@ -36,14 +36,14 @@ export function MarketingContactReplies({ accountId, brands, onContact }: {
         <h2 style={{ fontSize: 15 }}>{translate('재확인 안내 회신함')}{data ? ` (${data.total})` : ''}</h2>
         <Button size="sm" variant="secondary" onClick={() => setReload((n) => n + 1)}>{translate('새로고침')}</Button>
       </div>
-      <p style={{ fontSize: 12, color: tokens.colors.textSecondary }}>{translate('캠페인 메일을 받은 적 없는 연락처의 회신입니다. 자유 회신만으로 동의 상태가 바뀌지는 않습니다. 철회 요청은 연락처를 찾아 수신거부로 기록하세요.')}</p>
+      <p style={{ fontSize: 12, color: tokens.colors.textSecondary }}>{translate('캠페인 메일을 받은 적 없는 수신자의 회신입니다. 자유 회신만으로 동의 상태가 바뀌지는 않습니다. 철회 요청은 수신자를 찾아 수신거부로 기록하세요.')}</p>
       {error ? <div role="alert">{error}</div> : !data ? <p>{translate('불러오는 중…')}</p> : data.replies.length === 0 ? <p>{translate('회신이 없습니다.')}</p> : data.replies.map((reply) => (
         <article key={reply.id} style={{ borderTop: `1px solid ${tokens.colors.border}`, padding: '12px 0' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-            <b>{reply.contact?.email || translate('(삭제된 연락처)')}</b>
+            <b>{reply.contact?.email || translate('(삭제된 수신자)')}</b>
             <span>{brands.find((b) => b.id === reply.brand_id)?.name || translate('기존 발신자')}</span>
             <span>{formatDateTime(reply.created_at)}</span>
-            {reply.contact?.email && <Button size="sm" variant="ghost" onClick={() => onContact(reply.contact!.email!)}>{translate('연락처 찾기')}</Button>}
+            {reply.contact?.email && <Button size="sm" variant="ghost" onClick={() => onContact(reply.contact!.email!)}>{translate('수신자 찾기')}</Button>}
           </div>
           <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, marginTop: 8 }}>{reply.content}</div>
         </article>

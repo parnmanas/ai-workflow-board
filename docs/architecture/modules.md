@@ -47,6 +47,7 @@ AppModule
 ├── VoiceModule                 /api/voice/*
 ├── ResourcesModule             /api/resources/*
 ├── MemoModule                  /api/memos/*   (docs/memos.md)
+├── ContactsModule              /api/contacts/*   (docs/contacts.md)
 ├── ActionsModule               /api/actions/*
 ├── CredentialsModule           /api/credentials/*, /api/agent-manager/cli-login/*
 ├── AgentLogsModule             /api/agent/error-logs, /api/admin/agent-logs
@@ -241,6 +242,12 @@ with the Agent table, P4c-4.)
 ### `CliCatalogModule`
 - Controllers: `CliCatalogController` — serves the server CLI catalogue (`common/cli-catalog.ts`).
 
+### `ContactsModule`
+- Imports: `SharedServicesModule`
+- Controllers: `ContactsPublicController` (pictures with the login cookie, a phone's uploads with its token, the way back from Google), `ContactsController` (`/api/contacts/*`, owner only)
+- Providers: `ContactBookService`, `ContactsService`, `ContactSearchService`, `ContactPhotosService`, `ContactImportService`, `ContactLinksService`, `ContactGoogleService`, `ContactPhoneService`, `ContactSourcesService`, `AuthGuard`
+- The MCP tools (`contact-tools.ts`) build their own services over `ctx.dataSource`. `ContactSourcesService` asks Google every half hour and empties old trash every hour. Contract: [`docs/contacts.md`](../contacts.md).
+
 ### `CredentialsModule`
 - Imports: `TypeOrmModule.forFeature([Credential, CliLoginSession])`, `AgentManagerModule`
 - Controllers: `CredentialsController`, `CliLoginAgentController`
@@ -255,9 +262,9 @@ with the Agent table, P4c-4.)
   event keeps its historical name `board_update`.
 - Sign-in for the stream: agent managers and the Android app send `Authorization: Bearer`.
   A browser cannot add a header to `EventSource`, media tags or links, so the web app writes
-  the login token to the `awb_login` cookie, which goes to `/api/events` and `/api/resources`
-  only (`apps/client/src/loginCookie.ts`). `common/login-token.ts` reads it for this endpoint
-  and for `GET /api/resources/:id/raw`, nowhere else. Do not put a key or token in an address:
+  the login token to the `awb_login` cookie, which goes only to the addresses listed in
+  `apps/client/src/loginCookie.ts`. `common/login-token.ts` reads it for this endpoint, for
+  `GET /api/resources/:id/raw`, for memo files and for pictures of contacts, nowhere else. Do not put a key or token in an address:
   proxies log addresses. `?token=` still works for older managers and for a page that uses
   another server, and the server hides its value in its own log.
 

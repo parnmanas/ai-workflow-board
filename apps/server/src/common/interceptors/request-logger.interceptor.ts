@@ -30,8 +30,9 @@ const REDACTED_BODY_KEYS = new Set([
 
 const MAX_PAYLOAD_BYTES = 10_000;
 const CREDENTIAL_REVEAL_PATH = /^\/api\/credentials\/[^/]+\/reveal\/?$/;
-// Memos are private to their owner: neither their text nor the words searched for belong in a log.
-const MEMO_PATH = /^\/api\/memos(?:\/|$)/;
+// Memos and contacts are private to their owner: neither what they say nor the words searched for belong in a log, nor the code
+// in the address Google sends the browser back to.
+const PRIVATE_PATH = /^\/api\/(?:memos|contacts)(?:\/|$)/;
 // Company details include financial audit events; legal, cashbook and DIY bodies are private.
 const BUSINESS_PRIVATE_PATH = /^\/api\/business\/companies\/[^/]+(?:\/?$|\/(?:tasks(?:\/|$)|formation-work(?:\/|$)|mcp(?:\/|$)|trademarks(?:\/|$)|cashbook\/|self-service\/|services\/))/;
 
@@ -119,7 +120,7 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     if (req.path === '/api/admin/logs' || req.path.startsWith('/api/admin/logs/')) return next.handle();
 
     const method = req.method;
-    const url = MEMO_PATH.test(req.path) ? req.path : addressForLog(req.originalUrl || req.url);
+    const url = PRIVATE_PATH.test(req.path) ? req.path : addressForLog(req.originalUrl || req.url);
     const userId = (req as any).currentUser?.id || '-';
     const userName = (req as any).currentUser?.name || (req as any).currentUser?.email || '-';
     const accountId = req.headers['x-account-id'] || '-';
@@ -131,7 +132,7 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     const credentialWrite = ['POST', 'PATCH'].includes(method) && /^\/api\/(?:credentials|admin\/settings)(?:\/|$)/i.test(req.path);
     // Only record HTTP metadata for preview handoffs and manager replies carrying private host content.
     const sessionContent = /\/web-preview(?:\/|$)/i.test(req.path) || /^\/api\/agent\/sessions\/rpc\//i.test(req.path);
-    const captureBodies = !credentialWrite && !sessionContent && CAPTURE_BODIES && !CREDENTIAL_REVEAL_PATH.test(req.path) && !BUSINESS_PRIVATE_PATH.test(req.path) && !MEMO_PATH.test(req.path);
+    const captureBodies = !credentialWrite && !sessionContent && CAPTURE_BODIES && !CREDENTIAL_REVEAL_PATH.test(req.path) && !BUSINESS_PRIVATE_PATH.test(req.path) && !PRIVATE_PATH.test(req.path);
 
     const reqHeaders = sanitizeHeaders(req.headers as any);
     // capPayload runs JSON.stringify on the entire body before truncating —

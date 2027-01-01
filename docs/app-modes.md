@@ -8,12 +8,12 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | --- | --- | --- | --- | --- |
 | 0 | 비서 (`assistant`) | `/assistant` | 요청 하나를 받아 알맞은 작업 공간의 기존 서비스로 업무를 만든다. 다음 할 일 · 승인 대기 · 최근 결과. 주기 레포트([reports.md](reports.md)) | 모든 사용자 |
 | 1 | 개발 (`dev`) | `/dev` | 프로젝트·저장소, 자동 실행, 티켓, 세션·호스트별 세션, 터미널, Web Preview, QA, 프로젝트 보안 점검, 코드 온톨로지, 플레이 분석, 호스트 관리(관리자) | 모든 사용자 |
-| 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·연락처 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
+| 2 | 회사 운영 (`business`) | `/business/home` | 회사 운영 홈, 업무, 회사 메일, 현금출납부, 상표, 회사 정보, 커넥터, 마케팅·캠페인·수신자 | `business.manage`, `marketing.manage`, `marketing.approve_spend` 중 하나 |
 | 3 | 물품 관리 (`inventory`) | `/inventory` | 품목·장비 목록, 보관 위치, 예약·대여, 입출고 기록, 내보내기([inventory.md](inventory.md)) | 모든 사용자(계정 접근). 기록은 `inventory.manage` |
 | 4 | 건강 (`wellness`) | `/wellness` | 이미 쓰는 건강·운동 앱(Garmin, Health Connect, Apple Health, 파일)의 기록을 모은 요약 · 추세 · 운동 · 연결된 앱([wellness.md](wellness.md)) | 모든 사용자. 기록은 계정 소유자만 본다 |
 | 5 | 자동화·AI (`automation`) | `/automation` | 실행 목록, Actions, Functions, Schedules, Teams, Missions, Skills, Memory, operator·승인 상태 | 모든 사용자 |
 
-**공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 메모, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
+**공통(모든 작업 공간에서 같은 버튼·패널)**: 채팅, 메모, 연락처, 음성 지원, 웨이크 operator, 알림·멘션, 명령 검색, 자료실(Library·Resources).
 **설정(공통)**: 계정·기본값 / 보안(개인 비밀번호 · 계정·팀·프로젝트 자격 증명 · API 키) / 연결(채널 · MCP · Claude 프로필) / 관리 시스템.
 
 구현: 작업 공간 정의와 모든 라우트의 분류는 [`apps/client/src/modes/registry.ts`](../apps/client/src/modes/registry.ts) 한 곳에 있다.
@@ -59,7 +59,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/business/mail` (`?company=&message=`, `view=messages`, 필터) | 메일·메일 연결 | 회사 운영 소유 | `business.manage` | 변경 없음 |
 | `/business/connectors` (`?company=&stage=&mcp=`) | 서비스 커넥터 | 회사 운영 소유 | `business.manage`, 키 등록은 `admin.credentials` | 변경 없음 |
 | `/marketing` | 캠페인 목록 | 회사 운영 소유 | `marketing.manage` 또는 `marketing.approve_spend` | 변경 없음 |
-| `/marketing/contacts` | 연락처 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
+| `/marketing/contacts` | 수신자 — 메일 수신에 동의한 사람(예전 이름 “연락처”) | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
 | `/marketing/:campaignId` (`?tab=`) | 캠페인 상세 | 회사 운영 소유 | 마케팅 권한 | 변경 없음 |
 | `/inventory`, `/inventory/*` | (신규) | 물품 관리 소유 | 계정 접근, 기록은 `inventory.manage` | 신규 |
 | `/wellness`, `/wellness/*` | (신규) | 건강 소유 | 계정 소유자만(서버가 요청마다 확인) | 신규 |
@@ -70,6 +70,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/memory`, `/memory/:managerId` (`?tab=shared|projects|hosts|review`) | Memory | 자동화·AI 소유 | `cli_memory.use`, `admin.agents` | 변경 없음 |
 | `/chat`, `/chat/:roomId` (`?new=1`, `?message=`) | 채팅 | **공통** | 기존 | 변경 없음 |
 | `/memo`, `/memo/:memoId` (`/memo/new`) | 메모 — 카드 보기, 메모 하나 열기, 새 메모([memos.md](memos.md)) | **공통** | 로그인. 메모가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
+| `/contacts`, `/contacts/:contactId` (`/contacts/new`, `?connect=`) | 연락처 — 목록과 찾기, 한 사람, 새 연락처, 구글 연결 뒤 돌아오는 곳([contacts.md](contacts.md)) | **공통** | 로그인. 연락처가 속한 계정의 소유자만(서버가 요청마다 확인) | 신규 |
 | `/voice` (`?account=&operator=`) | 음성 지원 | **공통** | `voice.use`, `voice.call` | 변경 없음 |
 | `/library`, `/resources` | 자료실·리소스 | **공통**(자료는 한 곳, 각 작업 공간은 링크) | 기존 | 변경 없음 |
 | `/settings` | 설정 개요 | 설정 | 로그인 | 그룹을 계정·보안·연결·관리 시스템으로 재구성 |
@@ -225,7 +226,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 - **계정 메뉴**: 로그인 사용자·역할, **“새 작업이 만들어지는 곳: <계정 이름>”**, 화면 테마(시스템·라이트·다크), 설정·보안, Android 서버 전환, 로그아웃(“다른 사용자로 로그인”).
   AWB에는 소유 계정 선택기가 없다([소유권](ownership.md)); 이 변경도 계정 선택기를 만들지 않는다. 요구된 “계정 전환”은 이 메뉴의 계정 표시와 다른 사용자 로그인으로 충족하고, 회사 선택(회사 운영 안의 “Company” 필터 — “AWB 계정이 아님”이라고 읽힌다)과 모양·위치·이름을 다르게 둔다.
 - **전환기**: `role="menu"` + `menuitemradio`, 화살표·Home·End·Esc, **Alt+1…N**(입력 중에는 무시, macOS Option 은 `event.code`로 처리). 출시된 작업 공간만, 권한이 없는 작업 공간(회사 운영)은 보이지 않는다.
-- **사이드바**: 위에서부터 현재 작업 공간 메뉴(개발이면 세션 트리 포함) → 공통(Operators·음성 비서·채팅) → 문서(Library·Resources) → 설정(개요와 보안·연결·계정·관리 시스템 묶음, 현재 묶음만 펼침) → 언어 선택(바닥, 예전과 같은 자리).
+- **사이드바**: 위에서부터 현재 작업 공간 메뉴(개발이면 세션 트리 포함) → 공통(Operators·음성 비서·메모·연락처·채팅) → 문서(Library·Resources) → 설정(개요와 보안·연결·계정·관리 시스템 묶음, 현재 묶음만 펼침) → 언어 선택(바닥, 예전과 같은 자리).
   모양 규칙(`Sidebar.tsx`): 섹션 머리는 아이콘 없이 같은 자리에서 시작하는 작은 대문자 글자다. 펼치고 접는 ▼/▶ 는 머리·묶음 줄·호스트 줄 모두 **오른쪽 끝** 같은 버튼(`renderFoldButton`)이고, “+”(새 세션·새 채팅)는 그 왼쪽에 둔다. Operators 와 Chat 은 같은 **묶음 줄**이다(Teams·Missions 와 같은 모양: 줄 + 오른쪽 조작 + ▼, 그 아래 한 단계 들여 쓴 줄).
   **접히는 줄은 누르면 접고 펴기만 한다**(`renderGroupRow`): 섹션 머리(SESSIONS·SETTINGS), Operators, Chat, Teams, Missions, Reports, 세션 트리의 호스트, 설정의 보안·연결·계정·관리 묶음, 작업 폴더 모두 같다. 화면은 그 아래 줄에서만 열린다. 묶음 줄이 예전에 열던 목록 화면은 그 아래 첫 줄이다 — 모든 채팅(`/chat`), 모든 팀(`/teams`), 모든 미션(`/missions`), 전체 레포트(`/assistant/reports`), 호스트의 모든 세션(`/sessions/<host>`, 작업 폴더별). 설정 묶음의 허브 화면(“아래 메뉴를 고르세요”)은 사이드바에서 열지 않는다(헤더 🔒 와 설정 개요에서는 그대로 열린다). 설정 묶음은 지금 화면이 든 묶음만 펴진 채 시작하고, 그 뒤로는 직접 접고 편 상태가 저장된다(`settings:<area>`). 오른쪽 ▼/▶ 는 줄과 같은 토글을 포인터용으로 비추는 것이라 탭 순서에 없다. 접힌 묶음 안에 지금 화면이 있으면 그 줄의 아이콘 칸이 강조된다. 들여 쓴 줄(operator·채팅방·팀·미션·레포트 주제)의 아이콘은 그 이름의 머리글자(최대 두 글자)를 같은 네모 칸에 쓴다. 칸 안의 그림 문자(🎙 💬 🔒 🛡)는 색 없이 그려 글자·기호 칸과 맞춘다. 세션 트리의 작업 폴더 줄만 트리 모양(왼쪽 ▼, 고정폭 글꼴)을 유지한다.
 - **데스크톱**: 헤더 + 왼쪽 메뉴 + 본문 + 필요할 때만 오른쪽 상세(Artifact) 패널.

@@ -437,6 +437,10 @@ export const TOOL_AUTHZ_TABLE: Record<string, AuthzTier> = {
   save_memo: 'full',
   delete_memo: 'full',
   add_memo_file: 'full',
+  // Contacts (docs/contacts.md) — shared/contact-access.ts decides: the owner's setting for reading, an operator in a user's turn for writing, no OAuth apps.
+  list_contacts: 'caller',
+  get_contact: 'caller',
+  save_contact: 'full',
   // Health(docs/wellness.md) — 읽기 도구뿐이다. 핸들러(shared/wellness-access.ts)가 DB-backed 키 · 키의 계정 ·
   // 활성 소유자를 직접 확인하고, 외부 앱 연결(OAuth)은 account-app-access.ts 의 기본 거부로 닿지 못한다.
   get_wellness_summary: 'caller',

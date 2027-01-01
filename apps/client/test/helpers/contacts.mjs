@@ -1,0 +1,103 @@
+// The contacts page (docs/contacts.md) on its real providers, with made-up people in place of the server.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import * as jsdom from './jsdom.mjs';
+import { installFakeEventSource } from './boardStream.mjs';
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthProvider } from '../../src/contexts/AuthContext.tsx';
+import { BoardStreamProvider } from '../../src/contexts/BoardStreamContext.tsx';
+import { ConfirmProvider } from '../../src/contexts/ConfirmContext.tsx';
+import { ToastProvider } from '../../src/contexts/ToastContext.tsx';
+import { contactsApi } from '../../src/components/contacts/contactsApi.ts';
+
+registerHooks({ load: (url, context, next) => url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context) });
+const { default: ContactsPage } = await import('../../src/components/contacts/ContactsPage.tsx');
+
+const { mount, React, setupDom } = jsdom;
+const h = React.createElement;
+/** Only what a hand does waits for the page. In between the page works on by itself, as it does in a browser. */
+const byHand = work => (...args) => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  try { return work(...args); } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = false; }
+};
+export const [click, keydown, run, typeInto] = [jsdom.click, jsdom.keydown, jsdom.run, jsdom.typeInto].map(byHand);
+export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const all = (selector, text = '') => [...document.querySelectorAll(selector)].filter(element => element.textContent.includes(text));
+export const shows = (selector, text) => all(selector, text).length > 0;
+export async function until(what, check) {
+  for (let turn = 0; turn < 150; turn++) { if (check()) return; await pause(10); }
+  assert.fail(`waited in vain: ${what}`);
+}
+/** Presses the first of these as soon as it is there and can be pressed. */
+export async function press(selector, text = '') {
+  const ready = () => all(selector, text).find(element => !element.disabled);
+  await until(`${selector} "${text}"`, () => !!ready());
+  click(ready());
+  await pause(0);
+}
+/** The page can lag behind the address for a moment; a hand is slower than that. */
+let shownAt = '';
+function Address() { const { pathname } = useLocation(); React.useEffect(() => { shownAt = pathname; }); return null; }
+export const pathIs = async path => until(`the address ${path}`, () => window.location.pathname === path && shownAt === path);
+export const refused = (code, status = 400) => Object.assign(new Error(code), { code, status });
+
+const key = { phone: value => `phone:${value.replace(/\D/g, '')}`, email: value => `email:${value}` };
+/** Somebody as the server answers. Only made-up numbers and addresses. */
+export function person({ id, name, phone = '', email = '', company = '', title = '', state = 'active', sources = ['google'], ...rest }) {
+  const from = value => value ? [{ value, sources }] : [];
+  return {
+    id, state, revision: 1, name, company, title, phone, email, sources, group: name[0], memo: '', tags: [], favorite: false, photo: null, own_photo: false, notice: '', trashed_at: null, trash_reason: state === 'trash' ? 'owner' : '',
+    view: {
+      name, names: [], nicknames: [], reading: '', addresses: [], urls: [], birthday: null, extras: [], notes: [], groups: [],
+      phones: from(phone).map(item => ({ ...item, key: key.phone(phone), type: 'mobile' })), emails: from(email).map(item => ({ ...item, key: key.email(email), type: 'work' })),
+      jobs: company ? [{ key: `job:${company}`, company, department: '', title, sources }] : [],
+    },
+    records: sources.map((source, at) => ({ id: `${id}-r${at}`, source, from: '', missing: false, name, company, phone, email })),
+    ...rest,
+  };
+}
+
+/** Opens the page. `calls` lists what it asked the server for; `answers` replaces answers, `slow` delays them; `tell` is an event of the server. */
+export function contactsPage(t, { at = '/contacts', people = [], answers = {}, slow = 0, permissions = [], app = null } = {}) {
+  const dom = setupDom({ url: `http://localhost${at}` });
+  const stream = installFakeEventSource();
+  const before = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, Audio: globalThis.Audio };
+  globalThis.localStorage = dom.window.localStorage;
+  localStorage.setItem('auth_token', 'token');
+  globalThis.Audio = class { play() { return Promise.resolve(); } pause() {} };
+  const me = { id: 'u1', name: 'Tester', email: 'me@example.com', role: 'user', status: 'active', permissions: [], resolved_permissions: permissions, accounts: [] };
+  globalThis.fetch = async url => { const body = String(url).includes('/auth/me') ? me : {}; return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }; };
+  if (app) window.AwbAndroid = app;
+
+  const known = new Map(people.map(one => [one.id, one]));
+  const calls = [];
+  const find = id => { const one = known.get(id); if (!one) throw refused('contact_not_found', 404); return one; };
+  const change = (id, values) => { const one = { ...find(id), ...values }; one.revision++; known.set(id, one); return { ...one }; };
+  const count = state => [...known.values()].filter(one => one.state === state).length;
+  const server = {
+    search: async ({ q = '', state = 'active' }) => {
+      const people = [...known.values()].filter(one => state === 'gone' ? one.notice === 'gone' : one.state === state && one.name.includes(q));
+      return { people, total: people.length, next_offset: null, counts: { active: count('active'), trash: count('trash'), gone: 0 } };
+    },
+    filters: async () => ({ companies: [], tags: [], favorites: 0 }),
+    suggestions: async () => ({ total: 0, pairs: [] }),
+    get: async id => ({ ...find(id) }),
+    create: async fields => { const one = person({ id: `new${known.size}`, name: fields.name ?? '', sources: ['manual'], memo: fields.memo ?? '', tags: fields.tags ?? [] }); known.set(one.id, one); return { ...one, existed: false }; },
+    update: async (id, { name, memo, favorite, tags }) => change(id, { ...(name === undefined ? {} : { name }), ...(memo === undefined ? {} : { memo }), ...(favorite === undefined ? {} : { favorite }), ...(tags === undefined ? {} : { tags }) }),
+    setPhoto: async id => change(id, { photo: 'ph1', own_photo: true }),
+    trash: async id => { change(id, { state: 'trash', trash_reason: 'owner' }); return { ok: true }; },
+    restore: async id => change(id, { state: 'active', trash_reason: '' }),
+    purge: async id => { known.delete(id); return { deleted: 1 }; },
+  };
+  for (const [name, answer] of Object.entries({ ...server, ...answers })) t.mock.method(contactsApi, name, async (...args) => { calls.push([name, ...args]); if (slow) await pause(slow); return answer(...args); });
+
+  const page = h(ContactsPage);
+  const routes = h(React.Fragment, null, h(Address), h(Routes, null, h(Route, { path: '/contacts', element: page }), h(Route, { path: '/contacts/:contactId', element: page }), h(Route, { path: '*', element: h('i') })));
+  const view = byHand(mount)([BrowserRouter, ToastProvider, ConfirmProvider, AuthProvider, BoardStreamProvider].reduceRight((inner, Outer) => h(Outer, null, inner), routes));
+  t.after(() => { byHand(view.unmount)(); stream.uninstall(); Object.assign(globalThis, before); dom.cleanup(); });
+  return {
+    calls, known,
+    asked: name => calls.filter(([call]) => call === name).map(([, ...args]) => args),
+    tell: event => run(() => { stream.FakeEventSource.instances.at(-1).emit('contact_update', { user_id: 'u1', change: 'people', contact_id: '', ...event }); }),
+  };
+}

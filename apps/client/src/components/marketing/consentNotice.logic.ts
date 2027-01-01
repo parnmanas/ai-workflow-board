@@ -124,7 +124,7 @@ export function consentNoticePayload(draft: ConsentNoticeDraft): { payload: Mark
 
 /** 연락처 화면 위 한 줄 — 켜졌는지 · 언제 · 무응답이면 어떻게. */
 export function consentNoticeSummary(settings: MarketingConsentNoticeSettings): string {
-  if (!settings.enabled) return translate('꺼짐 — 동의 2년이 지난 연락처는 발송에서 빠지기만 합니다');
+  if (!settings.enabled) return translate('꺼짐 — 동의 2년이 지난 수신자는 발송에서 빠지기만 합니다');
   return translate('켜짐 · 기한 {0}일 전 · {1}', { 0: settings.lead_days, 1: CONSENT_NOTICE_POLICY_LABELS[settings.on_no_response]?.label || settings.on_no_response });
 }
 

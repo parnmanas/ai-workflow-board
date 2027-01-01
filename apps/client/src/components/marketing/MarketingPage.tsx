@@ -81,7 +81,7 @@ export default function MarketingPage() {
         title={translate('Marketing')} context={company && <CompanyPicker />}
         description={translate('캠페인 에이전트가 주기마다 채널을 찾고 글 · 메일 · 예산을 제안합니다. 돈 · 외부 발신 · 채널 개설은 사람이 승인합니다.')}
         actions={canManage ? <Button variant="primary" aria-label={translate('+ 새 캠페인')} title={translate('새 캠페인')} onClick={() => setCreating(true)}><BusinessIcon name="plus" size={18} /><span className="business-header-action-label">{translate('새 캠페인')}</span></Button> : undefined}
-        moreActions={canManage ? close => <Link to={companyPath('/marketing/contacts', company?.id)} onClick={close}>{translate('메일 연락처')}</Link> : undefined}
+        moreActions={canManage ? close => <Link to={companyPath('/marketing/contacts', company?.id)} onClick={close}>{translate('메일 수신자')}</Link> : undefined}
       />
       <div className="business-marketing-content">
         {campaigns === null && !error ? (

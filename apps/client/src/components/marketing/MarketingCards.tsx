@@ -211,7 +211,7 @@ export function ChannelCard({ channel }: { channel: MarketingChannel }) {
                 to={contactsPath(ctx.accountId, { campaignId: ctx.campaignId, list: channel.email.list_name })}
                 style={{ fontSize: 12, color: tokens.colors.accentLight }}
               >
-                {translate('연락처 관리')}</Link>
+                {translate('수신자 관리')}</Link>
             </div>
           </div>
         )}
@@ -220,7 +220,7 @@ export function ChannelCard({ channel }: { channel: MarketingChannel }) {
             <div data-testid={`marketing-list-hold-${hold.id}`}>
               {listHoldSummary(hold)}{translate('. 받는 사람이 스팸으로 신고한 비율이 기준(')}{typeof hold.stats?.threshold === 'number' ? `${(hold.stats.threshold * 100).toFixed(1)}%` : '0.3%'}{translate(')을 넘어, 사람이 확인할 때까지 이 목록으로 메일이 나가지 않습니다. 큐의 메일은 버리지 않고 보류했고, 새 메일은 승인되지 않습니다. 이 목록을 쓰는 다른 캠페인도 같이 멈춥니다.')}</div>
             <div style={{ marginTop: 6 }}>
-              {translate('가져온 연락처의 동의 출처, 메일 내용 · 빈도를 확인한 뒤 해제하세요 — 해제하면 보류된 메일이 바로 나가고, 신고율 · 하드 바운스율은 해제 이후 것만 다시 셉니다.')}</div>
+              {translate('가져온 수신자의 동의 출처, 메일 내용 · 빈도를 확인한 뒤 해제하세요 — 해제하면 보류된 메일이 바로 나가고, 신고율 · 하드 바운스율은 해제 이후 것만 다시 셉니다.')}</div>
             {ctx.canManage && (
               <div style={{ marginTop: 8 }}>
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => setReleasing(true)}>{translate('발송 재개…')}</Button>
@@ -293,7 +293,7 @@ function EmailWebhookSetup({ webhooks, channelId }: { webhooks: NonNullable<Mark
           </div>
         ))}
         <Hint>
-          {translate('서명이 맞는 것만 처리하고, 그 credential 로 보낸 메일에만 반영합니다. 하드 바운스 · 스팸 신고 · 공급자 수신거부는 연락처를 발송 대상에서 빼고, 답장은 인용 · 서명 · 메일 주소를 지운 본문만 피드백으로 남깁니다(외부 글이라 에이전트에게는 데이터로만 갑니다).')}</Hint>
+          {translate('서명이 맞는 것만 처리하고, 그 credential 로 보낸 메일에만 반영합니다. 하드 바운스 · 스팸 신고 · 공급자 수신거부는 수신자를 발송 대상에서 빼고, 답장은 인용 · 서명 · 메일 주소를 지운 본문만 피드백으로 남깁니다(외부 글이라 에이전트에게는 데이터로만 갑니다).')}</Hint>
       </div>
     </details>
   );
@@ -339,7 +339,7 @@ function EmailConfigFields({ value, onChange, credentials }: {
         onChange={(e) => set({ credential_id: e.target.value })}
       />
       <Select label={translate('동의 발신자(브랜드)')} value={value.brand_id} options={[{ value: '', label: translate('— 브랜드 선택 —') }, ...brands.map((b) => ({ value: b.id, label: b.name }))]} onChange={(e) => set({ brand_id: e.target.value, from_name: brands.find((b) => b.id === e.target.value)?.name || '' })} />
-      <div style={{ gridColumn: '1 / -1' }}><Link to={contactsPath(ctx.accountId)}>{translate('연락처에서 브랜드 만들기')}</Link>{brandError && <div role="alert">{brandError}</div>}</div>
+      <div style={{ gridColumn: '1 / -1' }}><Link to={contactsPath(ctx.accountId)}>{translate('수신자 화면에서 브랜드 만들기')}</Link>{brandError && <div role="alert">{brandError}</div>}</div>
       <Input label={translate('발신자 이름 (선택한 브랜드)')} value={brands.find((b) => b.id === value.brand_id)?.name || value.from_name} readOnly />
       <Input label={translate('발신 주소')} value={value.from_address} placeholder="news@example.com" onChange={(e) => set({ from_address: e.target.value })} />
       <Input label={translate('회신 주소 (선택)')} value={value.reply_to} onChange={(e) => set({ reply_to: e.target.value })} />
@@ -349,7 +349,7 @@ function EmailConfigFields({ value, onChange, credentials }: {
       <Input label={translate('광고 표기')} value={value.ad_label} onChange={(e) => set({ ad_label: e.target.value })} />
       <div style={{ gridColumn: '1 / -1' }}>
         <Hint>
-          {translate('발신자 이름 · 주소 · 연락처와 수신거부 링크, 제목 앞 광고 표기는 정보통신망법 §50 · CAN-SPAM 이 요구하는 법정 표기라 서버가 모든 메일에 강제로 붙입니다(한국 수신자에게는 항상 “(광고)”). 수신자는 이 목록에 속하면서 선택한 브랜드에 동의한 연락처뿐입니다.')}</Hint>
+          {translate('발신자 이름 · 주소 · 연락처와 수신거부 링크, 제목 앞 광고 표기는 정보통신망법 §50 · CAN-SPAM 이 요구하는 법정 표기라 서버가 모든 메일에 강제로 붙입니다(한국 수신자에게는 항상 “(광고)”). 이 목록에 속하면서 선택한 브랜드에 동의한 사람만 받습니다.')}</Hint>
       </div>
     </div>
   );
@@ -637,7 +637,7 @@ export function PostCard({ post }: { post: MarketingPost }) {
     setEditing(false);
     if (saved.status === 'failed') ctx.notify(translate('승인했지만 보내지 못했습니다: {0}', { 0: saved.error || translate('알 수 없는 오류') }), 'error');
     else if (saved.status === 'published') ctx.notify(translate('게시했습니다'), 'success');
-    else if (saved.status === 'sending') ctx.notify(translate('발송 큐에 넣었습니다 — 동의 연락처에게 차례로 보냅니다'), 'success');
+    else if (saved.status === 'sending') ctx.notify(translate('발송 큐에 넣었습니다 — 동의한 수신자에게 차례로 보냅니다'), 'success');
     else ctx.notify(translate('승인했습니다 — 직접 게시한 뒤 글 주소를 기록하세요'), 'success');
   };
 
@@ -802,7 +802,7 @@ export function PostCard({ post }: { post: MarketingPost }) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontSize: 13, color: tokens.colors.textSecondary, lineHeight: 1.5 }}>
             {isEmail
-              ? translate('"{0}" 목록의 동의 연락처에게 보냅니다. 승인하면 발송 큐가 만들어지고 되돌릴 수 없습니다.', { 0: channel?.list_name || translate('수신 목록') })
+              ? translate('"{0}" 목록의 동의한 수신자에게 보냅니다. 승인하면 발송 큐가 만들어지고 되돌릴 수 없습니다.', { 0: channel?.list_name || translate('수신 목록') })
               : channel?.kind === 'outreach'
                 ? translate('{0} 에 서버가 바로 게시합니다. 회사 이름으로 외부에 나가는 글입니다.', { 0: channel.name })
                 : translate('승인하면 이 글이 확정됩니다. 직접 게시한 뒤 글 주소를 기록하세요.')}

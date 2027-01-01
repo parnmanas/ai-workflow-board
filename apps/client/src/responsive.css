@@ -81,6 +81,7 @@
 .awb-page-header-row { display: flex; align-items: center; gap: 12px; }
 .awb-page-heading-copy { min-width: 64px; flex: 1; }
 .awb-page-heading-copy h1 { overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.3; }
+.awb-page-note { margin-left: 8px; color: var(--awb-text-muted); font-size: 13px; font-weight: 400; }
 .awb-page-description { line-height: 1.4; }
 .awb-page-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; max-width: 70%; }
 .awb-page-actions > * { max-width: 100%; }

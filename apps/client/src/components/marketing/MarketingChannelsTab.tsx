@@ -28,7 +28,7 @@ export default function MarketingChannelsTab({ channels }: { channels: Marketing
         <div style={{ fontSize: 12, color: tokens.colors.textSecondary, flex: '1 1 300px' }}>
           {translate('에이전트는 실제로 열어 본 근거 · 청중 규모 · 홍보 규칙 인용과 함께 채널을 제안합니다. 승인한 채널만 게시 · 메일 · 지출 대상이 됩니다.')}</div>
         {hasEmail && ctx.accountId && (
-          <Link to={contactsPath(ctx.accountId, { campaignId: ctx.campaignId })} style={{ fontSize: 12, color: tokens.colors.accentLight }}>{translate('연락처 관리')}</Link>
+          <Link to={contactsPath(ctx.accountId, { campaignId: ctx.campaignId })} style={{ fontSize: 12, color: tokens.colors.accentLight }}>{translate('수신자 관리')}</Link>
         )}
         {ctx.canManage && <Button size="sm" variant="primary" onClick={() => setAdding(true)}>{translate('+ 채널 추가')}</Button>}
       </div>

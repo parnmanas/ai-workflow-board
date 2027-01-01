@@ -153,7 +153,7 @@ for (const [locale, size] of ['en', 'ko', 'ja', 'zh-CN'].flatMap(locale => (loca
       ['/business/connectors?company=company-header', ui("커넥터")],
       ['/business/mail', ui("비즈니스 메일")],
       ['/marketing', ui('Marketing')],
-      ['/marketing/contacts', ui('Marketing Contacts')],
+      ['/marketing/contacts', ui('메일 수신자')],
       ['/marketing/campaign-header?tab=audit', longName],
     ]) {
       await page.goto(path);

@@ -132,7 +132,7 @@ function FeedbackCard({ feedback, canTicket }: { feedback: MarketingFeedback; ca
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <Quote
           label={feedback.contact_id
-            ? translate('메일 답장 — {0} · 인용 원문 · 서명 · 메일 주소는 지우고 남김', { 0: feedback.contact?.email || translate('(삭제된 연락처)') })
+            ? translate('메일 답장 — {0} · 인용 원문 · 서명 · 메일 주소는 지우고 남김', { 0: feedback.contact?.email || translate('(삭제된 수신자)') })
             : translate('외부인이 쓴 글{0}', { 0: feedback.author ? ` — ${feedback.author}` : '' })}
           tone="muted"
         >

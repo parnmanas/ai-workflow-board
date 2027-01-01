@@ -56,10 +56,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 export type ToolProfile = 'full' | 'compact' | 'account-app';
 
 /**
- * 외부 채팅 앱 연결(account-app)의 목록에 아예 올리지 않는 도메인. 건강 데이터(docs/wellness.md)는 AWB 밖
+ * 외부 채팅 앱 연결(account-app)의 목록에 아예 올리지 않는 도메인. 건강 데이터(docs/wellness.md)와 연락처(docs/contacts.md)는 AWB 밖
  * 서비스로 나가지 않는다 — 호출 시 거부(account-app-access.ts 의 기본 거부)에 더해 목록에서도 뺀다.
  */
-export const ACCOUNT_APP_HIDDEN_DOMAINS: ReadonlySet<string> = new Set(['wellness']);
+export const ACCOUNT_APP_HIDDEN_DOMAINS: ReadonlySet<string> = new Set(['wellness', 'contact']);
 
 /**
  * 출발점 allowlist(19개) — 칸반 컬럼 workflow 가이드가 실제로 호출하는

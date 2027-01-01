@@ -19,6 +19,7 @@ function toolRequest(name: unknown, args: any): string | undefined {
     return JSON.stringify({ type: name, destination: args.destination.slice(0, 40), objective: args.objective.slice(0, 2000),
       conditions: typeof args.conditions === 'string' ? args.conditions.slice(0, 1500) : '' });
   }
+  if (name === 'find_contact' && typeof args?.query === 'string') return JSON.stringify({ type: name, query: args.query.slice(0, 200) });
 }
 
 export function createLiveProtocol(provider: LiveProvider, callbacks: LiveCallbacks, lifecycle: Lifecycle) {

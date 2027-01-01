@@ -1315,7 +1315,7 @@ export interface TicketTagCount {
 }
 
 /** Things that carry tags (docs/tags.md). Mirror of the kinds in apps/server/src/modules/tags. */
-export type TagKind = 'project' | 'host' | 'ticket' | 'action' | 'schedule' | 'resource' | 'qa' | 'security' | 'memo';
+export type TagKind = 'project' | 'host' | 'ticket' | 'action' | 'schedule' | 'resource' | 'qa' | 'security' | 'memo' | 'contact';
 /** A tag in use, and how many things of each kind carry it. */
 export interface TagUse extends TicketTagCount {
   kinds: Partial<Record<TagKind, number>>;

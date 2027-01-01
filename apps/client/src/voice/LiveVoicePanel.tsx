@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Button, Card, Select } from '../components/common';
+import { contactsApi } from '../components/contacts/contactsApi';
 import { t } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { tokens } from '../tokens';
@@ -159,6 +160,7 @@ export default function LiveVoicePanel({ live, operators, initialOperator, prepa
             });
             return t('The call is ready for review. The user can edit it and press Place call.');
           }
+          if (draft?.type === 'find_contact') return (await contactsApi.brief(String(draft.query))).text;
           return selected ? askOperator(selected, request, signal) : t('No AWB operator is connected to this conversation.');
         },
       });

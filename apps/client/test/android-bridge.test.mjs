@@ -106,8 +106,14 @@ test('웹이 부르는 요청 이름은 앱 WebBridge 에 모두 있다', () => 
   const java = read('apps/android/app/src/main/java/com/parnmanas/awb/WebBridge.java');
   const types = [...bridge.matchAll(/callNative(?:<[^(]*>)?\('([a-zA-Z.]+)'/g)].map((m) => m[1]);
   assert.ok(types.length >= 9, `found ${types.length}`);
-  for (const type of new Set(types)) {
-    assert.ok(java.includes(`case "${type}":`), `WebBridge.java has no case for "${type}"`);
+  const knows = (type) => java.includes(`case "${type}":`);
+  // 연락처 읽기는 화면과 서버가 먼저 나간다(docs/contacts.md "휴대폰 앱의 계약"). 앱은 네 요청을 모두 알거나 하나도 모른다 —
+  // 일부만 알면 화면이 연결 단추를 보인 뒤에 실패한다. 모르는 앱의 답(unknown_type)은 contacts-sources.test.mjs 가 본다.
+  const contacts = ['contacts.status', 'contacts.connect', 'contacts.sync', 'contacts.disconnect'];
+  assert.deepEqual([...new Set(types.filter((type) => type.startsWith('contacts.')))].sort(), [...contacts].sort());
+  assert.ok([0, contacts.length].includes(contacts.filter(knows).length), 'WebBridge.java knows only some of the contacts requests');
+  for (const type of new Set(types.filter((type) => !contacts.includes(type)))) {
+    assert.ok(knows(type), `WebBridge.java has no case for "${type}"`);
   }
   // 앱이 먼저 보내는 알림 이름도 같다.
   for (const event of ['voice-status', 'navigate', 'health-status']) {

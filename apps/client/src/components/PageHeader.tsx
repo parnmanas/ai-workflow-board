@@ -6,12 +6,14 @@ import SessionHeaderMenu from './sessions/SessionHeaderMenu';
 
 interface PageHeaderProps {
   title: string;
+  /** A few small words beside the title, e.g. how many there are. */
+  note?: React.ReactNode;
   description?: string;
   actions?: React.ReactNode;
   moreActions?: (close: () => void) => React.ReactNode;
 }
 
-export default function PageHeader({ title, description, actions, moreActions }: PageHeaderProps) {
+export default function PageHeader({ title, note, description, actions, moreActions }: PageHeaderProps) {
   useLocale();
   return (
     <header
@@ -23,7 +25,7 @@ export default function PageHeader({ title, description, actions, moreActions }:
     >
       <div className="awb-page-header-row">
         <div className="awb-page-heading-copy">
-          <h1 title={title} style={{ fontSize: '16px', fontWeight: 700, color: tokens.colors.textPrimary, margin: 0 }}>{title}</h1>
+          <h1 title={title} style={{ fontSize: '16px', fontWeight: 700, color: tokens.colors.textPrimary, margin: 0 }}>{title}{note && <small className="awb-page-note">{note}</small>}</h1>
           {description && (
             <p className="awb-page-description" style={{ fontSize: '11px', color: tokens.colors.textSecondary, margin: '2px 0 0 0' }}>{description}</p>
           )}

@@ -15,6 +15,7 @@
 | 리소스 | `/resources` 목록 · 상세 | `POST` · `PATCH /api/resources` | `save_resource` |
 | QA 시나리오, 보안 프로파일 | 양식 | `/api/qa/scenarios`, `/api/security/profiles` | `update_qa_scenario`, `update_security_profile` |
 | 메모 | `/memo` 카드 · 편집 창 | `POST` · `PATCH /api/memos` (`labels`) | `save_memo` (`labels`) |
+| 연락처 | `/contacts` 목록의 고르기 · 한 사람 · 양식 | `POST` · `PATCH /api/contacts` | `save_contact`(operator 만), 찾기 `list_contacts` |
 
 읽기와 쓰기의 권한은 그 항목의 권한과 같다. 호스트의 태그는 Hosts 화면처럼 관리자 권한이 필요하고, MCP 에서는 그 계정의 소유자에게
 같은 권한을 확인한다. 세션 · 자료실 · 함수 · 레포트 주제 · 팀 · 미션에는 태그가 없다.
@@ -37,7 +38,7 @@
 ```
 
 - 화면의 태그 입력칸은 이 목록으로 낱말을 권한다. 같은 종류에서 쓰는 태그가 먼저 나온다.
-- 메모의 태그는 그 계정의 소유자에게만 센다. 꺼 둔 호스트, 보관한 티켓, 휴지통의 메모는 세지 않는다.
+- 메모와 연락처의 태그는 그 계정의 소유자에게만 센다. 꺼 둔 호스트, 보관한 티켓, 휴지통의 메모와 연락처는 세지 않는다.
 - 티켓 화면은 전부터 있던 `GET /api/ticket-tags` 를 쓴다.
 
 ## 화면

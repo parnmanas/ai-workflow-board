@@ -42,6 +42,7 @@ const AutomationHome = lazy(() => import('./components/workspace/AutomationHome'
 const NotFoundPage = lazy(() => import('./components/workspace/NotFoundPage'));
 const VoiceAssistantPage = lazy(() => import('./voice/VoiceAssistantPage'));
 const MemoPage = lazy(() => import('./components/memo/MemoPage'));
+const ContactsPage = lazy(() => import('./components/contacts/ContactsPage'));
 // Agent Session(CLI 직접 세션) — Chat 과 나란한 별개 표면이자 기본 랜딩.
 const SessionsPage = lazy(() => import('./components/sessions/SessionsPage'));
 const WebPreviewPage = lazy(() => import('./components/sessions/WebPreviewPage'));
@@ -239,6 +240,9 @@ function AppContent() {
             {/* Memos (docs/memos.md) — `memo/new` starts one */}
             <Route path="memo" element={<MemoPage />} />
             <Route path="memo/:memoId" element={<MemoPage />} />
+            {/* Contacts (docs/contacts.md) — `contacts/new` adds somebody */}
+            <Route path="contacts" element={<ContactsPage />} />
+            <Route path="contacts/:contactId" element={<ContactsPage />} />
             {/* Dev (개발) */}
             <Route path="dev" element={<DevHome />} />
             <Route path="dev/hosts" element={<HostsPage />} />

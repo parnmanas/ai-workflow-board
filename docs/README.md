@@ -32,7 +32,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Ownership](ownership.md) | Accessible-account lists, actual-owner authorization, creation defaults, session bindings, and compatibility. |
 | [Workspaces](app-modes.md) | Every screen, menu, alias and deep link mapped to Assistant/Dev/Business/Inventory/Automation, common or settings; recent-workspace memory, Settings → Security, the assistant intake and design tokens. |
 | [Tickets & Projects](tickets.md) | Fixed statuses, queue/dispatch, prerequisites, repository worktrees, REST/MCP, and server/manager events. |
-| [Tags](tags.md) | Free words on projects, hosts, tickets, actions, schedules, resources and memos: where they are stored, the shared rules, `GET /api/tags`, the filter in the lists, and how to add them to another kind. |
+| [Tags](tags.md) | Free words on projects, hosts, tickets, actions, schedules, resources, memos and contacts: where they are stored, the shared rules, `GET /api/tags`, the filter in the lists, and how to add them to another kind. |
 | [Password manager](site-access-security.md) | Saved logins, one-time codes, browser sign-ins and Runtime Host sudo passwords; which hosts' agents may use them; login activity. |
 | [Connect ChatGPT and Claude](mcp-connections.md) | Connect MCP apps with Google login, choose an AWB account, and manage read access. |
 | [Agent Sessions](agent-sessions.md) | Native history, live turns, credentials/config, interaction, images, 3D models, Claude artifacts, restart, and session recovery. |
@@ -44,6 +44,7 @@ document uses boards, configurable columns, account navigation, or Agent rows.
 | [Health](wellness.md) | Records gathered from health and fitness apps (Garmin, Health Connect, Apple Health, files): owner-only access, encrypted keys, merge rules, read-only MCP with per-connection agent access, and the Strava policy. Plan: [wellness-plan.md](wellness-plan.md). |
 | [Play analytics](play-analytics.md) | How people play an account's games: the public ingest route and its dedicated hostname, event format v1, ingest keys, owner-only app registration over MCP, section drop-off, return cohorts, the `/play` screens, aggregate tools and [record deletion](play-analytics-privacy.md). |
 | [Memos](memos.md) | Notes a person keeps: cards, check lists, pictures, films, PDFs and other files, memos locked behind a second password, and the MCP tools agents use to read and write them. |
+| [Contacts](contacts.md) | People from Google, a phone, Remember and files on one card each: what is joined by itself and what is asked, imports with preview and undo, the Google client, backups, which agents may look, and the contract for the phone app. |
 | [Reports](reports.md) | Assistant › Reports: per-user report topics on a schedule written by an agent, stored in the DB, shared per topic (view/edit), with notifications, REST and MCP. |
 | [Catalog scopes](catalog-scopes.md) | Global/Account definitions, shadowing, scope changes, and credential visibility. |
 | [Entity references](entity-references.md) | Canonical `#[type:id|name]` references in comments/chat and MCP results. |

@@ -1,0 +1,24 @@
+import { Module } from '@nestjs/common';
+import { AuthGuard } from '../../common/guards/auth.guard';
+import { SharedServicesModule } from '../../services/shared-services.module';
+import { ContactBookService } from './contact-book.service';
+import { ContactImportService } from './contact-import.service';
+import { ContactLinksService } from './contact-links.service';
+import { ContactPhoneService } from './contact-phone.service';
+import { ContactPhotosService } from './contact-photos.service';
+import { ContactSearchService } from './contact-search.service';
+import { ContactSourcesService } from './contact-sources.service';
+import { ContactsController, ContactsPublicController } from './contacts.controller';
+import { ContactsService } from './contacts.service';
+import { ContactGoogleService } from './google/contact-google.service';
+
+/** Contacts (docs/contacts.md). The public controller comes first: its fixed paths must not be read as a person's id. */
+@Module({
+  imports: [SharedServicesModule],
+  controllers: [ContactsPublicController, ContactsController],
+  providers: [
+    AuthGuard, ContactBookService, ContactsService, ContactSearchService, ContactPhotosService, ContactImportService, ContactLinksService, ContactGoogleService, ContactPhoneService, ContactSourcesService,
+  ],
+  exports: [ContactBookService, ContactsService, ContactSearchService],
+})
+export class ContactsModule {}

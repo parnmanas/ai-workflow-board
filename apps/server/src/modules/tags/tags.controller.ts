@@ -7,6 +7,7 @@ import { parseTags } from '../../common/tags';
 import { Account } from '../../entities/Account';
 import { Action } from '../../entities/Action';
 import { AutomationSchedule } from '../../entities/AutomationSchedule';
+import { Contact } from '../../entities/Contact';
 import { Memo } from '../../entities/Memo';
 import { Project } from '../../entities/Project';
 import { QaScenario } from '../../entities/QaScenario';
@@ -15,8 +16,8 @@ import { RuntimeHost } from '../../entities/RuntimeHost';
 import { SecurityProfile } from '../../entities/SecurityProfile';
 import { Ticket } from '../../entities/Ticket';
 
-/** What carries tags: the column they are in and which rows count. A memo calls them labels. */
-const TAGGED: Record<string, { entity: EntityTarget<any>; column?: string; where?: Record<string, unknown> }> = {
+/** What carries tags: the column they are in and which rows count. A memo calls them labels. `owner`: private to the account's owner. */
+const TAGGED: Record<string, { entity: EntityTarget<any>; column?: string; where?: Record<string, unknown>; owner?: boolean }> = {
   project: { entity: Project },
   host: { entity: RuntimeHost, where: { is_active: 1 } },
   ticket: { entity: Ticket, where: { archived_at: IsNull() } },
@@ -25,7 +26,8 @@ const TAGGED: Record<string, { entity: EntityTarget<any>; column?: string; where
   resource: { entity: Resource },
   qa: { entity: QaScenario },
   security: { entity: SecurityProfile },
-  memo: { entity: Memo, column: 'labels', where: { state: In(['active', 'archived']) } },
+  memo: { entity: Memo, column: 'labels', where: { state: In(['active', 'archived']) }, owner: true },
+  contact: { entity: Contact, where: { state: 'active' }, owner: true },
 };
 
 export interface KnownTag {
@@ -48,12 +50,12 @@ export class TagsController {
   @Get()
   async list(@Req() req: any): Promise<{ tags: KnownTag[] }> {
     const accounts: string[] = req.accessibleAccountIds ?? [];
-    // Memos are private to the account's owner, whoever else may work in the account.
+    // Memos and contacts are private to the account's owner, whoever else may work in the account.
     const owned = (await this.dataSource.getRepository(Account).find({ where: { owner_user_id: req.currentUser.id }, select: ['id'] })).map((a) => a.id);
     const known = new Map<string, KnownTag>();
-    for (const [kind, { entity, column = 'tags', where }] of Object.entries(TAGGED)) {
+    for (const [kind, { entity, column = 'tags', where, owner }] of Object.entries(TAGGED)) {
       const rows = await this.dataSource.getRepository(entity).find({
-        select: ['id', column], where: { ...where, account_id: In(kind === 'memo' ? owned : accounts) },
+        select: ['id', column], where: { ...where, account_id: In(owner ? owned : accounts) },
       });
       for (const tag of rows.flatMap((row) => (Array.isArray(row[column]) ? row[column] : parseTags(row[column])) as string[])) {
         const key = tag.toLowerCase();

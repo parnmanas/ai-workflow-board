@@ -2153,7 +2153,8 @@ export const api = {
   getVoiceConfig: () => request<VoiceConfigView>('/voice/config'),
   createLiveVoiceSession: (provider: LiveVoiceProvider, sdp?: string, signal?: AbortSignal, voice?: string) =>
     request<{ provider: string; sdp?: string; url?: string; token?: string; setup?: Record<string, unknown> }>('/voice/live/sessions', {
-      method: 'POST', body: JSON.stringify({ provider, sdp, voice }), signal,
+      // `contacts`: this page answers the assistant's find_contact (LiveVoicePanel). The server offers it only if the owner allows it.
+      method: 'POST', body: JSON.stringify({ provider, sdp, voice, contacts: true }), signal,
     }),
   voicePhoneOptions: (accountId: string) => request<VoicePhoneOptions>('/voice/phone/options', { headers: accountHeaders(accountId) }),
   voicePhoneCalls: (accountId: string) => request<{ calls: VoicePhoneCall[] }>('/voice/phone/calls', { headers: accountHeaders(accountId) }),

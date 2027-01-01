@@ -234,7 +234,7 @@ test('지출 승인 권한만 있어도 목록 · 승인 대기 수를 본다 �
   assert.equal(container.querySelector('[data-testid="marketing-campaign-pending-c-2"]').textContent, '승인 대기 3', '이 사람이 처리할 수 있는 돈 항목만');
   assert.equal(container.querySelector('[data-testid="marketing-campaign-pending-c-1"]').textContent, '—');
   assert.equal([...container.querySelectorAll('button')].some((b) => b.textContent?.trim() === ui("+ 새 캠페인")), false, '캠페인은 운영 권한이 만든다');
-  assert.equal(/메일 연락처/.test(container.textContent), false, '연락처는 운영 권한의 일이다');
+  assert.equal(/메일 수신자/.test(container.textContent), false, '수신자는 운영 권한의 일이다');
   assert.equal(/권한이 필요합니다|권한으로 열립니다/.test(container.textContent), false, '막혔다는 안내가 없다');
   assert.deepEqual([...new Set(calls.map((c) => c[0]))].sort(), ['getMarketingInbox', 'getMe', 'listMarketingCampaigns'], '부를 수 있는 경로만 부른다');
 });
@@ -263,7 +263,7 @@ test('연락처 — 캠페인 계정(?account=)을 모든 호출에 account_id �
   assert.ok(listCall, '연락처 목록을 묻는다');
   assert.equal(listCall[1], 'acc-2', '캠페인의 계정을 명시한다');
   assert.equal(listCall[2].list, 'newsletter', '메일 채널의 수신 목록으로 거른다');
-  const headerMenu = container.querySelector(`[aria-label="${ui('{0} 메뉴', {0: ui('Marketing Contacts')})}"]`);
+  const headerMenu = container.querySelector(`[aria-label="${ui('{0} 메뉴', {0: ui('메일 수신자')})}"]`);
   click(headerMenu); await flush();
   assert.match(container.textContent, /← Org 캠페인/, '열어 온 캠페인으로 돌아가는 길');
   click(headerMenu); await flush();
@@ -362,7 +362,7 @@ test('연락처 — 동의 재확인 안내: 요약 · 미리보기 · 저장, �
 
   assert.equal(calls.find((c) => c[0] === 'getMarketingConsentNoticeSettings')?.[1], 'acc-2', '연락처와 같은 계정');
   const panel = container.querySelector('[data-testid="marketing-consent-notice"]');
-  assert.match(panel.textContent, uiPattern("꺼짐 — 동의 2년이 지난 연락처는 발송에서 빠지기만 합니다"));
+  assert.match(panel.textContent, uiPattern("꺼짐 — 동의 2년이 지난 수신자는 발송에서 빠지기만 합니다"));
   assert.match(panel.textContent, /1건은 같은 브랜드 · 목록의 메일 채널이 없어/);
   assert.match(panel.textContent, /기한이 지난 브랜드 동의 1건/);
   assert.match(panel.textContent, /기한 전에 실패한 안내 2통/);
@@ -556,7 +556,7 @@ test('브랜드 동의 — 미이관 연락처를 명시적으로 선택하고 �
   click(buttonByText(container, '선택 1명 기존 동의 이관'));
   await flush();
   assert.equal(migrated.length, 0, '확인 전에는 이관하지 않는다');
-  assert.match(document.querySelector('[role="dialog"]').textContent, uiPattern("선택한 {0}명의 기존 동의 발신자가 “{1}”임을 확인했습니다. 이 동의는 한 브랜드에만 이관할 수 있으며 다른 브랜드에 복제되지 않습니다. 불명확한 연락처는 선택에서 제외하세요."));
+  assert.match(document.querySelector('[role="dialog"]').textContent, uiPattern("선택한 {0}명의 기존 동의 발신자가 “{1}”임을 확인했습니다. 이 동의는 한 브랜드에만 이관할 수 있으며 다른 브랜드에 복제되지 않습니다. 불명확한 수신자는 선택에서 제외하세요."));
   click(buttonByText(document, ui("발신자 확인 · 이관")));
   await flush(); await flush();
   assert.deepEqual(migrated, [['acc-2', 'brand-1', ['ct-legacy']]]);
@@ -590,7 +590,7 @@ test('재확인 회신함: 계정 범위, 평문 표시, 연락처 찾기와 페
   assert.ok(panel.textContent.includes(content));
   assert.equal(Boolean(panel.querySelector('img, a')), false, 'external content stays plain text');
   assert.equal(calls.find((c) => c[0] === 'listMarketingContactReplies')[1], 'acc-2');
-  click(buttonByText(panel, ui("연락처 찾기")));
+  click(buttonByText(panel, ui("수신자 찾기")));
   await flush();
   const search = calls.filter((c) => c[0] === 'listMarketingContacts').at(-1);
   assert.equal(search[2].q, 'reader@example.com');

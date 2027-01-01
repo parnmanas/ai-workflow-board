@@ -1,0 +1,90 @@
+import { HttpException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
+import { Contact } from '../../entities/Contact';
+import type { ContactConnection } from '../../entities/ContactConnection';
+import { ContactBookService } from './contact-book.service';
+import { ContactImportService } from './contact-import.service';
+import { ContactLinksService } from './contact-links.service';
+import { ContactPhoneService } from './contact-phone.service';
+import { ContactPhotosService } from './contact-photos.service';
+import { contactInput } from './contact-types';
+import { ContactsService } from './contacts.service';
+import { ContactGoogleService } from './google/contact-google.service';
+
+/** People in the trash are deleted for good after this time. */
+export const CONTACT_TRASH_DAYS = 30;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** Where people come from, in one answer for the "import and connect" window, and what has to happen by itself (docs/contacts.md). */
+@Injectable()
+export class ContactSourcesService implements OnModuleInit, OnModuleDestroy {
+  private readonly timers: NodeJS.Timeout[] = [];
+
+  constructor(
+    private readonly books: ContactBookService, private readonly contacts: ContactsService, private readonly links: ContactLinksService, private readonly imports: ContactImportService,
+    private readonly google: ContactGoogleService, private readonly phones: ContactPhoneService, private readonly photos: ContactPhotosService,
+  ) {}
+
+  onModuleInit(): void {
+    const every = (ms: number, work: () => Promise<unknown>) => { const timer = setInterval(() => void work().catch(() => { /* The next time tries again. */ }), ms); timer.unref(); this.timers.push(timer); };
+    every(MINUTE_MS, () => { this.phones.forgetParts(); return this.google.tick(); });
+    every(HOUR_MS, () => this.sweep());
+  }
+
+  onModuleDestroy(): void { this.timers.forEach(clearInterval); }
+
+  async list(accountId: string) {
+    const [settings, rows, people, latest, client] = [
+      await this.books.settings(accountId), await this.links.rows().find({ where: { account_id: accountId }, order: { created_at: 'ASC' } }), await this.links.people(accountId), await this.imports.latest(accountId), await this.google.client(),
+    ];
+    const count = (fits: (row: { connection: string; source: string }) => boolean) => people.filter(fits).reduce((sum, row) => sum + row.count, 0);
+    const view = (row: ContactConnection) => ({
+      id: row.id, provider: row.provider, label: row.label, status: row.status, last_error: row.last_error, synced_at: row.synced_at, last_result: row.last_result, busy: row.lease_until > new Date().toISOString(),
+      // The app finds the connection of its own phone by the id it made up.
+      device_id: row.provider === 'phone' ? row.external_account : '', people: count(item => item.connection === row.id),
+    });
+    const google = rows.filter(row => row.provider === 'google');
+    const file = (source: 'phone' | 'remember' | 'file') => ({ people: count(item => item.connection === `file:${source}`), latest: latest.find(item => item.source === source) ?? null });
+    return {
+      google_ready: !!client, google: google.map(view), phones: rows.filter(row => row.provider === 'phone').map(view),
+      files: { phone: file('phone'), remember: file('remember'), file: file('file') },
+      /** Cards of Remember that came by its group in Google. */
+      remember_by_google: count(item => item.source === 'remember' && google.some(row => row.id === item.connection)),
+      agent_access: settings.agent_access,
+    };
+  }
+
+  async update(accountId: string, input: unknown) {
+    await this.books.setAgentAccess(accountId, contactInput(z.strictObject({ agent_access: z.enum(['all', 'operator', 'none']) }), input).agent_access);
+    return this.list(accountId);
+  }
+
+  /** Imports from a connection now. With `confirm` also when most of its people are gone there. */
+  async sync(accountId: string, id: string, input: unknown) {
+    const { confirm } = contactInput(z.strictObject({ confirm: z.boolean().default(false) }), input ?? {});
+    const row = await this.links.owned(accountId, id);
+    if (row.provider === 'google') await this.google.sync(accountId, id, confirm);
+    else if (confirm) await this.phones.confirm(row);
+    else throw new HttpException('contact_input', 400);
+    return this.list(accountId);
+  }
+
+  async disconnect(accountId: string, id: string, purge: boolean) {
+    const row = await this.links.owned(accountId, id);
+    // Refused while an import runs: Google is told only when it is done here.
+    await this.links.disconnect(accountId, id, purge);
+    if (row.provider === 'google' && row.status !== 'disconnected') await this.google.revoke(row).catch(() => { /* Our keys are gone either way. */ });
+    return this.list(accountId);
+  }
+
+  /** Hourly: old trash, pictures nobody shows, and imports that are too old to take back. */
+  async sweep(now = Date.now()): Promise<void> {
+    const before = new Date(now - CONTACT_TRASH_DAYS * 24 * HOUR_MS).toISOString();
+    const accounts = await this.links.ds.getRepository(Contact).createQueryBuilder('c').select('DISTINCT c.account_id', 'account_id').where("c.state = 'trash' AND c.trashed_at < :before", { before }).getRawMany();
+    for (const { account_id } of accounts) await this.contacts.removeTrashed(account_id, { before });
+    await this.photos.removeUnused(new Date(now - 24 * HOUR_MS));
+    await this.imports.forgetUndo(now);
+    await this.books.flush();
+  }
+}

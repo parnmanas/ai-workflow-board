@@ -179,8 +179,52 @@ test('Live voice settings survive reload and a one-conversation change never edi
   await start.click();
   await expect.poll(() => sessions.length).toBe(2);
   await stop.click();
-  expect(sessions).toEqual([{ provider: 'openai', sdp: 'v=0-offer', voice: 'marin' }, { provider: 'openai', sdp: 'v=0-offer' }]);
+  // `contacts`: this page can look people up for the assistant. Whether it may, the server decides.
+  expect(sessions).toEqual([{ provider: 'openai', sdp: 'v=0-offer', voice: 'marin', contacts: true }, { provider: 'openai', sdp: 'v=0-offer', contacts: true }]);
   expect(updates).toHaveLength(1);
+});
+
+test('the live assistant looks somebody up in the contacts and goes on when it may not', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  await voiceFixture(page);
+  const asked = [];
+  await page.route('**/api/contacts/assistant', route => {
+    asked.push(route.request().postDataJSON());
+    return asked.length === 1 ? route.fulfill({ json: { text: '1 found.\n김도현, 가람상사, 과장; mobile 010-0000-1234\nmemo: none' } }) : route.fulfill({ status: 403, json: { message: 'contact_closed' } });
+  });
+  await page.route('**/api/voice/live/sessions', route => route.fulfill({ json: { provider: 'openai', sdp: 'v=0-answer' } }));
+  await page.addInitScript(() => {
+    window.sent = [];
+    window.RTCPeerConnection = class {
+      iceGatheringState = 'complete';
+      addTrack() {}
+      close() {}
+      createDataChannel() { return this.channel = { readyState: 'open', send: data => window.sent.push(JSON.parse(data)) }; }
+      async createOffer() { return { type: 'offer', sdp: 'v=0-offer' }; }
+      async setLocalDescription(offer) { this.localDescription = offer; }
+      async setRemoteDescription() {
+        window.say = event => this.channel.onmessage({ data: JSON.stringify(event) });
+        window.say({ type: 'session.started' });
+      }
+    };
+  });
+  await page.goto('/voice');
+  await page.getByRole('button', { name: '대화 시작', exact: true }).click();
+  await page.waitForFunction(() => window.say);
+  const answerTo = async (id, query) => {
+    await page.evaluate(([id, query]) => {
+      const nested = [{ type: 'response.created', response: { id } },
+        { type: 'response.output_item.done', item: { type: 'function_call', call_id: `call-${id}`, name: 'find_contact', arguments: JSON.stringify({ query }) } },
+        { type: 'response.completed', response: { id } }];
+      for (const event of nested) window.say({ type: 'response.event', delegation_id: 'd', event });
+    }, [id, query]);
+    await expect.poll(() => page.evaluate(() => window.sent.at(-1)?.type)).toBe('response.create');
+    return page.evaluate(() => window.sent.splice(0).find(event => event.type === 'response.item.create').item);
+  };
+  expect(await answerTo('one', '김도현')).toEqual({ type: 'function_call_output', call_id: 'call-one', output: '1 found.\n김도현, 가람상사, 과장; mobile 010-0000-1234\nmemo: none' });
+  expect(await answerTo('two', '이수아')).toEqual({ type: 'function_call_output', call_id: 'call-two', output: 'AWB could not complete this request.' });
+  expect(asked).toEqual([{ q: '김도현' }, { q: '이수아' }]);
+  await expect(page.getByRole('button', { name: '대화 종료', exact: true })).toBeVisible();
 });
 
 test('Voice settings choose engine conversations, check live keys and set per-call phone voices', async ({ page }) => {

@@ -328,11 +328,11 @@ test('native session DMs route by session ID with account isolation and no human
     const hostOnlyTool = 'get_mcp_connection_diagnostics';
     assert.ok(hostTools.includes(hostOnlyTool));
     assert.ok(!connectorTools.includes(hostOnlyTool));
-    // 건강 기록(docs/wellness.md)은 AWB 밖 서비스로 나가지 않는다 — Health 도구는 OAuth 앱 목록에 아예 없다.
-    const healthTools = hostTools.filter(name => name.includes('_wellness_'));
-    assert.equal(healthTools.length, 7);
-    assert.ok(healthTools.every(name => !connectorTools.includes(name)));
-    assert.deepEqual(connectorTools, hostTools.filter(name => name !== hostOnlyTool && !healthTools.includes(name)));
+    // 건강 기록(docs/wellness.md)과 연락처(docs/contacts.md)는 AWB 밖 서비스로 나가지 않는다 — 두 도구는 OAuth 앱 목록에 아예 없다.
+    const privateTools = hostTools.filter(name => name.includes('_wellness_') || /_contacts?$/.test(name));
+    assert.equal(privateTools.length, 10);
+    assert.ok(privateTools.every(name => !connectorTools.includes(name)));
+    assert.deepEqual(connectorTools, hostTools.filter(name => name !== hostOnlyTool && !privateTools.includes(name)));
     const listed = await connector.callTool('list_sessions', { manager_id: second.id });
     assert.ok(JSON.stringify(listed).includes('native-recipient'), JSON.stringify(listed));
     const firstTurn = await send(connector, to, 'How is the build?');

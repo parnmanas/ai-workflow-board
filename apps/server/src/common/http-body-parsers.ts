@@ -2,6 +2,9 @@ import { json, urlencoded, raw, type Request, type Response, type NextFunction }
 import type { INestApplication } from '@nestjs/common';
 import { MEMO_CHUNK_BYTES, MEMO_FILE_MAX_BYTES } from '../modules/memos/memo-files.service';
 import { memoTicket } from '../modules/memos/memo-tickets';
+import { headerToken } from './login-token';
+import { MAX_PHOTO_BYTES } from '../modules/contacts/contact-photos.service';
+import { PHONE_TOKEN } from '../modules/contacts/contact-phone.service';
 import { AGENT_SESSION_PROMPT_BODY_MAX_BYTES, AGENT_SESSION_PROMPT_IMAGES_TOTAL_BYTES, AGENT_SESSION_PROMPT_MAX_CHARS } from './types/agent-sessions';
 
 // Shared HTTP body-parser wiring for the Express adapter.
@@ -39,6 +42,13 @@ export function applyHttpBodyParsers(app: INestApplication): void {
   const parseMemoUpload = raw({ type: () => true, limit: MEMO_FILE_MAX_BYTES });
   app.use('/api/memos/files/upload', (req: Request, res: Response, next: NextFunction) =>
     memoTicket(req.headers['x-memo-ticket'], 'add') ? parseMemoUpload(req, res, next) : res.status(401).json({ error: 'memo_ticket_invalid' }));
+
+  // Contacts (docs/contacts.md): a picture as it is, and a phone's address book only with a token's shape. An address book file is
+  // large; the controller reads it after the login was checked.
+  app.use('/api/contacts/:id/photo', raw({ type: () => true, limit: MAX_PHOTO_BYTES }));
+  const parsePhoneContacts = json({ limit: '20mb' });
+  app.use('/api/contacts/ingest', (req: Request, res: Response, next: NextFunction) =>
+    PHONE_TOKEN.test(headerToken(req)) ? parsePhoneContacts(req, res, next) : res.status(401).json({ error: 'contact_token' }));
 
   // 음성 발화 업로드(docs/voice-operator.md) — 같은 이유로 raw 로 잡는다. 녹음 한 건의 상한은
   // 2분이라(webm/opus ≈ 1MB/분) 25MB 면 넉넉하다.
