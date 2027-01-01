@@ -30,6 +30,22 @@ const REST: Record<AnnouncementLanguage, Record<string, string>> = {
   en: { limit: 'usage limit', login: 'login problem', start_failed: 'sessions did not open', low_disk: 'not enough disk space' },
 };
 
+/** 그 호스트와 CLI 로는 사람 없이 일할 수 없는 까닭(`UnattendedProblem`). */
+const UNUSABLE: Record<AnnouncementLanguage, Record<string, (host: string) => string>> = {
+  ko: {
+    cli_not_unattended: () => '이 CLI 에는 묻지 않고 일하는 모드가 없어, 사람이 없을 때 일할 수 없습니다',
+    cli_not_on_host: (host) => `${host} 에서 이 CLI 의 세션을 열 수 없습니다`,
+    manager_too_old: (host) => `${host} 의 Agent Manager 가 오래돼, 묻지 않고 일하는 세션을 열 수 없습니다`,
+  },
+  en: {
+    cli_not_unattended: () => 'This CLI has no permission mode that runs without asking, so it cannot work while nobody is there',
+    cli_not_on_host: (host) => `${host} cannot open sessions of this CLI right now`,
+    manager_too_old: (host) => `The Agent Manager on ${host} is too old to open sessions that never ask; update it first`,
+  },
+};
+
+export const unusableText = (problem: string, host: string, lang: AnnouncementLanguage): string => UNUSABLE[lang][problem]?.(host) ?? problem;
+
 const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
   ko: {
     running: () => '자동 실행이 돌고 있습니다',
@@ -38,6 +54,7 @@ const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
     no_agent: () => '맡을 에이전트가 없습니다',
     base_branch: (skip) => `기준 브랜치가 ${skip.branch} 입니다 — AWB 세션은 main 이나 master 에서만 일합니다`,
     no_folder: () => '에이전트의 호스트에 이 프로젝트의 폴더가 없습니다',
+    agent_unusable: (skip) => `'${skip.agent}' 에이전트에 맡길 수 없습니다 — ${unusableText(skip.what ?? '', skip.host ?? '', 'ko')}`,
     recent_commit: (skip, when) => `마지막 커밋이 최소 기간 안입니다${when && ` (${when} 까지)`}${skip.host ? ` · ${skip.host} 에 있는 푸시하지 않은 커밋` : ''}`,
     recent_run: (_, when) => `마지막 실행이 최소 기간 안입니다${when && ` (${when} 까지)`}`,
     in_use: (skip) => (skip.what === 'recent_session' ? `${skip.host} 에서 방금까지 쓰던 세션이 있습니다${quoted(skip.title, 'ko')}`
@@ -61,6 +78,7 @@ const SKIP: Record<AnnouncementLanguage, Record<string, SkipWriter>> = {
     no_agent: () => 'No agent is designated',
     base_branch: (skip) => `Its base branch is ${skip.branch}; AWB sessions work only on main or master`,
     no_folder: () => 'The project has no folder on the host of any agent',
+    agent_unusable: (skip) => `Agent "${skip.agent}" cannot take it: ${unusableText(skip.what ?? '', skip.host ?? '', 'en')}`,
     recent_commit: (skip, when) => `The last commit is within the minimum interval${when && ` (until ${when})`}${skip.host ? `; it is an unpushed commit on ${skip.host}` : ''}`,
     recent_run: (_, when) => `The last run is within the minimum interval${when && ` (until ${when})`}`,
     in_use: (skip) => (skip.what === 'recent_session' ? `A session was in use on ${skip.host} until just now${quoted(skip.title, 'en')}`

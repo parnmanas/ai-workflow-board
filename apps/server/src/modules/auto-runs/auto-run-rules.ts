@@ -67,6 +67,8 @@ export interface RuleAgent {
   rest_until: number | null;
   rest_code: string | null;
   rest_reason: string | null;
+  /** 이 호스트와 CLI 로는 사람 없이 일할 수 없는 까닭(`UnattendedProblem`). */
+  problem: string | null;
   /** 이 호스트의 프로젝트 폴더. */
   folder: string;
 }
@@ -443,7 +445,7 @@ const CLOSENESS = ['host_offline', 'host_silent', 'repo_state', 'dirty', 'unpush
 
 /** 싼 것부터 본다. 호스트에 물어야 알 수 있는 데까지 오면 `needs_hosts` 로 돌려준다. */
 export function decide(input: DecideInput): Decision {
-  const { now, project, agents } = input;
+  const { now, project } = input;
   if (input.activeRun) {
     const { status, until, host } = input.activeRun;
     return no({ code: status === 'waiting' ? 'run_waiting' : 'running', ...(host ? { host } : until ? { until: new Date(until).toISOString() } : {}) });
@@ -451,7 +453,12 @@ export function decide(input: DecideInput): Decision {
   if (input.paused) return no({ code: 'paused' });
   if (!input.hasAgents) return no({ code: 'no_agent' });
   if (project.default_branch && !SESSION_BRANCHES.has(project.default_branch)) return no({ code: 'base_branch', branch: project.default_branch });
-  if (!agents.length) return no({ code: 'no_folder' });
+  if (!input.agents.length) return no({ code: 'no_folder' });
+  const agents = input.agents.filter((agent) => !agent.problem);
+  if (!agents.length) {
+    const [agent] = input.agents;
+    return no({ code: 'agent_unusable', agent: agent.name, host: agent.host_name, what: agent.problem! });
+  }
   if (!input.manual) {
     const waiting = notDueYet(input.commit, input.lastRun, input.failures, project.interval_hours, now);
     if (waiting) return no(waiting);

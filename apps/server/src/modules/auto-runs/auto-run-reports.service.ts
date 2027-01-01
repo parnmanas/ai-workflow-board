@@ -32,7 +32,7 @@ const DIGEST_RUNS = 30;
 /** 이만큼 이어진 것만 "막혀 있다" 고 알린다 — 잠깐 쓰는 중인 폴더까지 알리지 않는다. */
 const BLOCKED_FOR_MS = 24 * HOUR;
 /** 기다려도 풀리지 않아 사람이 손을 대야 하는 까닭. */
-const NEEDS_PERSON: ReadonlySet<string> = new Set(['base_branch', 'no_folder', 'repo_state', 'dirty', 'unpushed_elsewhere', 'low_disk', 'remote_unreadable']);
+const NEEDS_PERSON: ReadonlySet<string> = new Set(['base_branch', 'no_folder', 'agent_unusable', 'repo_state', 'dirty', 'unpushed_elsewhere', 'low_disk', 'remote_unreadable']);
 
 /** 보고하는 일 — 테스트가 가짜를 끼운다. */
 export type AutoRunReporter = Pick<OperatorReportService, 'submitOrAnnounce'>;

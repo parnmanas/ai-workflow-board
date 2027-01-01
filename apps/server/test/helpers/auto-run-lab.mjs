@@ -33,6 +33,10 @@ const LAUNCH_OPTIONS = (cli) => [
   ...(cli === 'claude' ? [{ config_id: '__claude_artifacts', name: 'Claude artifacts', type: 'select', current_value: 'on', options: ['on', 'off'].map((value) => ({ value, name: value })) }] : []),
 ];
 
+/** 세션이 내놓는 모델 · effort 의 선택지 — `{ model: ['opus'], effort: ['max'] }`. */
+const sessionChoices = (choices = {}) => [['model', 'model'], ['effort', 'thought_level']].filter(([id]) => choices[id]).map(([id, category]) => (
+  { config_id: id, name: id, category, type: 'select', current_value: choices[id][0], options: choices[id].map((value) => ({ value, name: value })) }));
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function until(check, label, timeoutMs = 8_000) {
@@ -123,6 +127,10 @@ export async function openLab(t) {
       answers: true,
       /** 여는 요청에 돌려줄 오류. */
       open_error: null,
+      /** CLI → 세션이 내놓는 모델 · effort. 적지 않은 CLI 의 세션은 고를 것이 없다. */
+      choices: {},
+      /** 세션 id → 고른 { model, effort }. */
+      picked: {},
       /** 세션 id → { status, turn_id } — 살아 있는 프로세스. */
       live: new Map(), opens: [], prompts: [], cancels: [], closes: [], checks: 0, permissions: [],
     };
@@ -190,6 +198,7 @@ export async function openLab(t) {
     }
     else if (p.op === 'cancel') host.cancels.push(p);
     else if (p.op === 'permission') host.permissions.push(p);
+    else if (p.op === 'set_config_option') (host.picked[p.session_id] ??= {})[p.config_id] = p.config_value;
     else if (p.op === 'close') {
       host.closes.push(p);
       host.live.delete(p.session_id);
@@ -200,7 +209,7 @@ export async function openLab(t) {
   lab.reply = (host) => (p, reply) => {
     const sessionId = p.session_id || `run-session-${opened += 1}`;
     host.live.set(sessionId, { cli: p.cli, status: 'ready', cwd: p.cwd, title: p.title });
-    reply({ ok: true, result: { session_id: sessionId, cwd: p.cwd, title: p.title, status: 'ready', config_options: [] } });
+    reply({ ok: true, result: { session_id: sessionId, cwd: p.cwd, title: p.title, status: 'ready', config_options: sessionChoices(host.choices[p.cli]) } });
   };
   const addHost = lab.host;
   lab.host = async (...args) => {
@@ -222,6 +231,12 @@ export async function openLab(t) {
     return project;
   };
   lab.agent = (account, host, over = {}) => lab.agents.save(lab.agents.create({ account_id: account.id, name: `agent-${host.name}`, host_id: host.id, cli: 'claude', ...over }));
+  /** 화면에서 등록하는 길로 만든 Agent 템플릿. */
+  lab.template = async (account, host, over = {}) => {
+    const { status, body } = await account.http('POST', 'agent-templates', { name: `template-${host.name}`, host_id: host.id, cli: 'claude', model: 'opus', effort: 'max', runtime_config: { strategy: 'single', permission_mode: 'trusted' }, ...over });
+    if (status !== 201) throw new Error(JSON.stringify(body));
+    return body;
+  };
   lab.runOf = (projectId) => lab.runs.findOneBy({ project_lock: projectId });
   lab.lastRun = (projectId) => lab.runs.findOne({ where: { project_id: projectId }, order: { created_at: 'DESC' } });
   /** 그 프로젝트의 실행이 글을 보냈다 — { run, prompt }. */

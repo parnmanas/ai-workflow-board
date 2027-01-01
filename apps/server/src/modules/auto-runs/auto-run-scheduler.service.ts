@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
+import type { AutoAgent } from '../../entities/AutoAgent';
 import type { AutoSkipReason } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
 import { Project } from '../../entities/Project';
@@ -13,6 +14,7 @@ import { AgentSessionError } from '../agent-sessions/agent-sessions.service';
 import type { HostProjectCheck } from '../agent-sessions/project-check';
 import { sessionAccountOwner } from '../agent-sessions/session-caller';
 import { isUniqueViolation } from '../tickets/ticket-intake-replay';
+import { onFollowerChange } from './auto-agent-template';
 import { AutoRunError } from './auto-run-error';
 import { AutoRunObserverService, needsHosts, ruleCommit, type AccountFacts } from './auto-run-observer.service';
 import { agentSlot, hostPlace, inTurn, type Decision, type RuleAgent } from './auto-run-rules';
@@ -61,6 +63,7 @@ export interface ManualResult {
 @Injectable()
 export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
+  private offFollowers: (() => void) | null = null;
   private sweeping: Promise<void> | null = null;
   private startedAt = Date.now();
   /** 자리가 비었거나 설정이 바뀐 계정 — 간격을 기다리지 않고 호스트에 묻는다. */
@@ -84,6 +87,10 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.startedAt = Date.now();
     this.runner.onRoom((run) => this.nudge(run.account_id));
+    this.offFollowers = onFollowerChange(({ account_id, agent_id, name, what }) => {
+      this.logService.info('AutoRun', `agent "${name}" ${what} with its Agent template`, { agent_id });
+      this.nudge(account_id);
+    });
     if (!this.enabled) {
       this.logService.info('AutoRun', 'scheduler disabled via AUTO_RUN_SCHEDULER_ENABLED=false');
       return;
@@ -98,6 +105,8 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.offFollowers?.();
+    this.offFollowers = null;
   }
 
   /** 이 계정을 다음 점검에서 바로 본다 — 자리가 비었거나, 옵션 · 에이전트 · 설정이 바뀌었다. */
@@ -199,7 +208,7 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
         const run = await this.claim(facts, project, decision, autoRunKind(project)!, 'auto', now);
         if (run) {
           facts.active.push(run);
-          this.runner.start(run, userId);
+          this.runner.start(run, userId, agentOf(facts, run));
         }
       }
       await this.observer.noteSkip(facts, project.id, needsHosts(cheap) && !decision.start ? decision.skip : null, now);
@@ -304,12 +313,15 @@ export class AutoRunSchedulerService implements OnModuleInit, OnModuleDestroy {
       if (!decision.start) return { run: null, skip: decision.skip };
       const run = await this.claim(facts, project, decision, kind, 'manual', Date.now());
       if (!run) continue;
-      this.runner.start(run, userId);
+      this.runner.start(run, userId, agentOf(facts, run));
       return { run, skip: null };
     }
     return { run: null, skip: { code: 'no_slot' } };
   }
 }
+
+/** 그 실행을 맡기로 정할 때 본 에이전트. */
+const agentOf = (facts: AccountFacts, run: AutoRun): AutoAgent => facts.agents.find((agent) => agent.id === run.agent_id)!;
 
 const lastLook = (facts: AccountFacts, project: Project): number => new Date(facts.states.get(project.id)?.checked_at ?? 0).getTime();
 

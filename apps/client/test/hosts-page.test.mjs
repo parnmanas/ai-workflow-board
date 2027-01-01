@@ -22,7 +22,7 @@ const host = {
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === ui(label));
 
-async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', rows = [host], requests = [] } = {}) {
+async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', rows = [host], requests = [], templates = [] } = {}) {
   const dom = setupDom({ width });
   const previousStorage = globalThis.localStorage;
   const previousAudio = globalThis.Audio;
@@ -36,7 +36,7 @@ async function renderHosts(t, { width = 1280, admin = true, entry = '/hosts', ro
   const legacy = t.mock.method(api, 'getAgentManagerInstanceSubagents', async () => []);
   t.mock.method(api, 'getAgentManagerInstanceLogs', async () => []);
   t.mock.method(api, 'listPrivilegedCommands', async () => requests);
-  t.mock.method(api, 'listAgentTemplates', async () => []);
+  t.mock.method(api, 'listAgentTemplates', async () => templates);
   t.mock.method(api, 'listTemplateHosts', async () => [{ id: host.host_id, name: host.agent_name, clis: ['codex'] }]);
   t.mock.method(api, 'listAgentManagerPairings', async () => []);
   let view;
@@ -147,6 +147,21 @@ test('template tab can be opened directly without mounting the Runtime Hosts con
   assert.equal(document.querySelector('[role="tab"][aria-selected="true"]').textContent, ui("Agent 템플릿"));
   assert.equal(Boolean(button(ui("템플릿 등록"))), true);
   assert.equal(list.mock.callCount(), 0);
+});
+
+test('an address that names a template opens it, and coming back to the tab does not open it again', async (t) => {
+  await renderHosts(t, { entry: '/hosts?tab=templates&template=t1', templates: [{ id: 't1', name: 'Night shift', host_id: host.host_id, cli: 'codex', model: null, effort: null, runtime_config: { strategy: 'single', permission_mode: 'approve' } }] });
+  const name = () => document.querySelector(`[role="dialog"] input[aria-label="${ui("템플릿 이름")}"]`);
+  assert.equal(name()?.value, 'Night shift');
+  click(button(ui("취소")));
+  assert.equal(Boolean(name()), false);
+  const tab = label => [...document.querySelectorAll('[role="tab"]')].find(node => node.textContent === ui(label));
+  click(tab('Runtime Hosts'));
+  await flush();
+  click(tab('Agent 템플릿'));
+  await flush();
+  assert.ok(button(ui("템플릿 등록")));
+  assert.equal(Boolean(name()), false);
 });
 
 test('renaming a Host updates the list and details using host_id without restarting it', async (t) => {

@@ -16,7 +16,7 @@ export default function HostsPage() {
   useLocale();
   const { hasPermission, currentAccountId } = useAuth();
   const canManage = hasPermission('admin.access');
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'cleanup' ? 'cleanup' : searchParams.get('tab') === 'templates' ? 'templates' : 'hosts';
   const isMobile = useMediaQuery('(max-width: 767px)');
 
@@ -34,7 +34,10 @@ export default function HostsPage() {
       <div role={canManage ? 'tabpanel' : undefined} aria-label={canManage ? (activeTab === 'cleanup' ? translate('Session cleanup') : activeTab === 'hosts' ? translate('Runtime Hosts') : translate('Agent 템플릿')) : undefined}
         style={{ flex: 1, minHeight: 0, overflow: activeTab === 'hosts' && canManage ? 'hidden' : 'auto', padding: isMobile ? 12 : 24, background: tokens.colors.surface }}>
         {canManage ? (
-          activeTab === 'cleanup' ? <SessionCleanupPanel key={currentAccountId} /> : activeTab === 'templates' ? <AgentTemplatesPanel /> : <AgentManagerPage />
+          activeTab === 'cleanup' ? <SessionCleanupPanel key={currentAccountId} /> : activeTab === 'templates' ? (
+            // 주소에서 지워, 새로 고치거나 돌아와도 창이 다시 열리지 않는다.
+            <AgentTemplatesPanel openId={searchParams.get('template')} onOpened={() => setSearchParams({ tab: 'templates' }, { replace: true })} />
+          ) : <AgentManagerPage />
         ) : (
           <PermissionNotice title={translate('관리자 권한이 필요합니다')} message={translate('Runtime Host 관리에는 관리자 권한이 필요합니다.')} />
         )}

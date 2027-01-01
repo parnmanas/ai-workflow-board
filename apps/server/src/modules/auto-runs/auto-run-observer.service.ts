@@ -361,6 +361,7 @@ export class AutoRunObserverService {
           rest_until: ms(agent.rest_until),
           rest_code: agent.rest_code,
           rest_reason: agent.rest_reason,
+          problem: this.sessions.unattendedProblem(agent.host_id, agent.cli),
           folder: folders.get(agent.host_id)!,
         };
       }),
@@ -386,7 +387,7 @@ export class AutoRunObserverService {
   waitsForHost(facts: AccountFacts, run: AutoRun, now: number): boolean {
     const { max_per_host: max, paused } = facts.settings;
     if (max === null || paused || run.status !== 'waiting' || run.host_lock || (ms(run.resume_at) ?? 0) > now) return false;
-    const agent = facts.agents.find((item) => item.id === run.agent_id);
+    const agent = facts.agents.find((item) => item.id === run.agent_id && item.host_id === run.manager_id && item.cli === run.cli);
     return (ms(agent?.rest_until) ?? 0) <= now && runsOnHost(facts.active, run.manager_id).length >= max;
   }
 

@@ -126,6 +126,14 @@ test('auto run reports', async (t) => {
     await lab.sweep(account, stuck + 50 * HOUR);
     await reports.sweep(stuck + 50 * HOUR + MINUTE);
     assert.equal(jarvis.told().length, 2, 'the same blocked project is not told every day');
+
+    // 까닭이 달라지면 다시 알린다 — 에이전트를 사람 없이 일할 수 없는 CLI 로 바꿨다.
+    await lab.agents.update({ account_id: account.id }, { cli: 'opencode' });
+    await lab.sweep(account, stuck + 60 * HOUR);
+    await lab.sweep(account, stuck + 85 * HOUR);
+    await reports.sweep(stuck + 85 * HOUR + MINUTE);
+    await until(() => jarvis.told().length === 3, 'the report about the agent');
+    assert.match(jarvis.told()[2].text, /second-game: .*에이전트에 맡길 수 없습니다 — 이 CLI 에는 묻지 않고 일하는 모드가 없어/);
   });
 
   await t.test('a decision for the user is told at once, only once, and survives a restart of the server', async () => {

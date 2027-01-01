@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setLocale } from '../src/i18n/core.ts';
 import {
-  agentStateLine, clock, daysOf, enabledProjects, errorText, hoursOf, kindLabel, manualLine, mergeRuns, optionsLabel, projectState, runDuration, runErrorText, runProblem, runState, skipLine,
+  agentStateLine, clock, daysOf, enabledProjects, errorText, factsOf, hoursOf, kindLabel, manualLine, mergeRuns, optionsLabel, placeLine, problemText, projectState, runDuration, runErrorText, runProblem, runState, skipLine,
+  turnsLine,
 } from '../src/auto-runs/autoRuns.logic.ts';
 
 const NOW = Date.parse('2026-05-10T03:00:00.000Z');
@@ -55,6 +56,15 @@ test('every reason the server can give for skipping has a sentence in the four l
   await eachLanguage(serverCodes('REST'), (what) => skipLine({ code: 'agent_resting', ...facts, what }, NOW).text);
 });
 
+test('every reason an agent or a template cannot be used has a sentence in the four languages', async () => {
+  const codes = serverCodes('UNUSABLE');
+  assert.deepEqual(codes.sort(), ['cli_not_on_host', 'cli_not_unattended', 'manager_too_old']);
+  await eachLanguage(codes, problemText);
+  await eachLanguage(codes, (what) => skipLine({ code: 'agent_unusable', agent: 'Night', host: 'box', what }, NOW).hint);
+  await eachLanguage(codes, (code) => errorText(Object.assign(new Error('server words'), { code })));
+  assert.deepEqual([problemText(null), problemText('something_new')], ['', '']);
+});
+
 test('every way a run can go wrong has a text in the four languages', async () => {
   const codes = serverCodes('ERROR');
   assert.ok(codes.length >= 21 && codes.includes('server_restarted'), codes.join(' '));
@@ -68,6 +78,7 @@ test('a reason for skipping says what to do next: where to look, which files, ho
   assert.equal(skipLine({ code: 'remote_unreadable', detail: 'Permission denied' }, NOW).hint, 'Permission denied');
   assert.deepEqual(skipLine({ code: 'host_full', host: 'box', count: 1 }, NOW), { tone: 'plan', text: 'Waiting for another run on box to finish' });
   assert.equal(skipLine({ code: 'run_waiting', host: 'box' }, NOW).text, 'Waiting for another run on box to finish');
+  assert.deepEqual(skipLine({ code: 'agent_unusable', agent: 'Night', host: 'box', what: 'cli_not_on_host' }, NOW), { tone: 'alert', text: 'Night cannot do it', hint: 'This host cannot open sessions with that CLI right now.' });
   assert.match(skipLine({ code: 'run_waiting', until: later(30) }, NOW).text, /^Waiting · goes on at \w+ \d+, \d\d:\d\d$/);
   assert.equal(skipLine(null, NOW).text, 'Starts at the next check');
   assert.match(skipLine({ code: 'recent_commit', until: later(30) }, NOW).text, /^Waiting after the last commit · until \w+ \d+, \d\d:\d\d$/);
@@ -134,18 +145,51 @@ test('enabled projects: working first, then the ones a person has to fix, then b
   assert.deepEqual(enabledProjects(rows, NOW).map((row) => row.name), ['Delta', 'Beta', 'Aardvark', 'Alpha'], 'Delta was turned off but its run is still working');
 });
 
+const agent = (over = {}) => ({
+  id: 'a1', template_id: null, name: 'Night', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'max', enabled: true, active: 0, waiting: 0, max_concurrent: 2, rest: null, problem: null, ...over,
+});
+
 test('an agent says whether it works, rests, or cannot be reached', () => {
-  const agent = { id: 'a1', name: 'Night', host_name: 'box', host_online: true, enabled: true, active: 0, waiting: 0, max_concurrent: 2, rest: null };
-  assert.equal(agentStateLine(agent, NOW).text, 'Working on 0 of 2');
-  assert.equal(agentStateLine({ ...agent, active: 1 }, NOW).tone, 'run');
-  assert.deepEqual(agentStateLine({ ...agent, active: 1, waiting: 1 }, NOW), { tone: 'wait', text: 'Waiting on 1 of 2' }, 'nothing runs at the agent now');
-  assert.deepEqual(agentStateLine({ ...agent, active: 2, waiting: 1 }, NOW), { tone: 'run', text: 'Working on 2 of 2' });
-  assert.equal(agentStateLine({ ...agent, enabled: false, rest: { until: later(1), code: 'limit', reason: '' } }, NOW).text, 'Off');
-  assert.equal(agentStateLine({ ...agent, host_online: false }, NOW).text, 'box is off');
-  assert.equal(agentStateLine({ ...agent, host_name: '', host_online: false }, NOW).text, 'Its host was removed');
-  const resting = agentStateLine({ ...agent, rest: { until: later(48), code: 'login', reason: 'token expired' } }, NOW);
+  assert.equal(agentStateLine(agent(), NOW).text, 'Working on 0 of 2');
+  assert.equal(agentStateLine(agent({ active: 1 }), NOW).tone, 'run');
+  assert.deepEqual(agentStateLine(agent({ active: 1, waiting: 1 }), NOW), { tone: 'wait', text: 'Waiting on 1 of 2' }, 'nothing runs at the agent now');
+  assert.deepEqual(agentStateLine(agent({ active: 2, waiting: 1 }), NOW), { tone: 'run', text: 'Working on 2 of 2' });
+  assert.deepEqual(agentStateLine(agent({ enabled: false, rest: { until: later(1), code: 'limit', reason: '' } }), NOW), { tone: 'plan', text: 'Off' });
+  assert.equal(agentStateLine(agent({ host_online: false }), NOW).text, 'box is off');
+  assert.equal(agentStateLine(agent({ host_name: '', host_online: false }), NOW).text, 'Its host was removed');
+  const resting = agentStateLine(agent({ rest: { until: later(48), code: 'login', reason: 'token expired' } }), NOW);
   assert.match(resting.text, /^Resting until May 1\d, \d\d:\d\d: login problem$/);
   assert.equal(resting.hint, 'token expired');
+});
+
+test('an agent that cannot be given work says why first: it will not help when the rest ends or the host comes back', () => {
+  const rest = { until: later(1), code: 'limit', reason: '' };
+  const reason = 'This CLI has no mode that works without asking.';
+  assert.deepEqual(agentStateLine(agent({ problem: 'cli_not_unattended', rest, host_online: false }), NOW), { tone: 'alert', text: reason });
+  assert.deepEqual(agentStateLine(agent({ problem: 'cli_not_unattended', enabled: false }), NOW), { tone: 'plan', text: 'Off', hint: reason });
+  assert.deepEqual(agentStateLine(agent({ host_online: false, enabled: false }), NOW), { tone: 'plan', text: 'Off' }, 'a host that is off comes back by itself');
+  assert.equal(agentStateLine(agent({ rest, host_online: false }), NOW).tone, 'wait');
+  assert.match(agentStateLine(agent({ rest, host_online: false }), NOW).text, /^Resting until/);
+  assert.deepEqual(placeLine(agent({ problem: 'something_new' })), { tone: 'alert', text: 'something_new' }, 'a code from a newer server is shown rather than hidden');
+  assert.equal(placeLine(agent()), null);
+});
+
+test('what an agent is: CLI and host, model, effort; a name that already says it is not repeated', () => {
+  assert.deepEqual(factsOf(agent()), ['Claude Code · box', 'opus', 'max']);
+  assert.deepEqual(factsOf(agent({ name: 'Claude Code · box', model: '' })), ['max']);
+  assert.deepEqual(factsOf(agent({ host_name: '', model: '', effort: '' })), ['Claude Code'], 'without the host that was removed');
+});
+
+test('who takes the work: nobody, one, or several that take turns', () => {
+  const day = agent({ id: 'a2', name: 'Day' });
+  const several = (text) => ({ tone: 'info', icon: '⇄', text });
+  assert.equal(turnsLine([], 1), null);
+  assert.deepEqual(turnsLine([agent({ enabled: false })], 1), { tone: 'alert', text: 'No agent can take work, so nothing starts.' });
+  assert.equal(turnsLine([agent({ problem: 'cli_not_on_host' }), day], 1).tone, 'plan', 'one that cannot work takes no turn');
+  assert.equal(turnsLine([agent({ host_name: '' }), day], 1).tone, 'plan');
+  assert.deepEqual(turnsLine([agent(), day, agent({ id: 'a3', enabled: false })], null), several('2 agents take turns'));
+  assert.deepEqual(turnsLine([agent(), day], 1), several('2 agents take turns · at most 1 at once per host'));
+  assert.deepEqual(turnsLine([agent({ host_online: false, rest: { until: later(1), code: 'limit', reason: '' } }), day], null), several('2 agents take turns'), 'one that rests or is off for now still has its turn');
 });
 
 test('newer answers replace older ones without losing what was already read', () => {
@@ -158,6 +202,7 @@ test('labels and errors', () => {
   assert.deepEqual([optionsLabel({ auto_improve: true, auto_qa: true }), optionsLabel({ auto_improve: true }), optionsLabel({ auto_qa: true }), optionsLabel({})],
     ['Auto improvement and QA', 'Auto improvement', 'Auto QA', '']);
   assert.equal(errorText(Object.assign(new Error('agent busy (server text)'), { code: 'agent_busy' })), 'This agent is working. Stop its runs first.');
+  assert.equal(errorText(Object.assign(new Error('server words'), { code: 'template_changed' })), 'The template was just changed. Try again.');
   assert.equal(errorText(new Error('a sentence from the server')), 'a sentence from the server', 'an unknown error keeps the words of the server');
   assert.equal(errorText(null), 'Something went wrong. Try again.');
 });

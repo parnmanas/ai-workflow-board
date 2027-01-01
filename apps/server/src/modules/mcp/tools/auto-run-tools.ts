@@ -12,7 +12,7 @@ import {
 } from '../../../common/auto-run-options';
 import { resolveSessionCaller, type SessionCaller } from '../../agent-sessions/session-caller';
 import { AUTO_RUN_RESULTS } from '../../auto-runs/auto-run-prompts';
-import { runErrorText, skipText } from '../../auto-runs/auto-run-text';
+import { runErrorText, skipText, unusableText } from '../../auto-runs/auto-run-text';
 import type { AutoRunsService, AutoRunView } from '../../auto-runs/auto-runs.service';
 import { err, ok } from '../shared/helpers';
 import { getCallerAgent } from '../shared/session-auth';
@@ -23,6 +23,8 @@ const MORE = 'A registered operator may do this only in a turn the user started,
 const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 const explained = (run: AutoRunView | null) => run && { ...run, ...(run.error_code ? { error_text: runErrorText(run.error_code, 'en') } : {}) };
+/** An agent or a template, with why it cannot be used in words. */
+const usable = <T extends { problem: string | null; host_name: string }>(item: T) => ({ ...item, ...(item.problem ? { problem_text: unusableText(item.problem, item.host_name, 'en') } : {}) });
 
 export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void {
   const call = <T>(work: (service: AutoRunsService, args: T, who: SessionCaller, caller: ReturnType<typeof getCallerAgent>) => Promise<unknown>) =>
@@ -38,16 +40,17 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'get_auto_runs',
-    'Read the state of auto improvement and auto QA: whether everything is paused, the designated agents (host, CLI, model, slots in use, why one is resting), ' +
+    'Read the state of auto improvement and auto QA: whether everything is paused, the designated agents (the Agent template each follows in template_id, host, CLI, model, slots in use, why one is resting), ' +
+    'the Agent templates that can be designated (`templates`; agent_id = the agent that follows it, problem = why it cannot be used), ' +
     'and each project that has an option on, with its last commit, last run and result, the run working on it now, and why it is being skipped (`reason`). ' +
     'session_path opens a run\'s session in AWB. Options are changed with save_project (auto_improve, auto_qa, auto_min_interval_hours). ' + WHO,
     {},
     READ,
     call(async (service, _args, who) => {
-      const { settings, checking, agents, projects } = await service.overview(who.accountId);
+      const { settings, checking, agents, templates, projects } = await service.overview(who.accountId);
       const on = projects.filter((project) => project.auto_improve || project.auto_qa || project.running);
       return {
-        settings, checking, agents,
+        settings, checking, agents: agents.map(usable), templates: templates.map(usable),
         projects: on.map((project) => ({
           ...project, last_run: explained(project.last_run), running: explained(project.running),
           ...(project.skip ? { reason: skipText(project.skip, 'en', settings.digest_timezone) } : {}),
@@ -74,14 +77,16 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
 
   server.tool(
     'save_auto_agent',
-    'Designate an agent for auto runs (omit agent_id) or change one. AWB opens its sessions in the project\'s folder on that Host, one project per slot. ' +
+    'Designate an agent for auto runs (omit agent_id) or change one. Normally give only `template`: the agent then follows that registered Agent template, later edits included, and if one already follows it, that one is turned on. ' +
+    'AWB opens its sessions in the project\'s folder on that Host, one project per slot. Changes count from the next run; a run that is working keeps what it started with. ' +
     'With several agents a project goes to one that did not do its last run, of another model if there is one; while that agent is off, resting or busy, another takes it at once. ' +
     `Only CLIs with a permission mode that never asks can be used. ${MORE} Turning an agent off (enabled=false alone) is always allowed; runs it already works on finish. ${WHO}`,
     {
-      agent_id: z.string().optional().describe('From get_auto_runs; omit to add an agent'),
-      name: z.string().optional().describe('Unique in the account; default "<CLI> · <Host>"'),
-      host_id: z.string().optional().describe('Runtime Host (manager_id in list_session_hosts). Required for a new agent'),
-      cli: z.string().optional().describe('CLI, e.g. claude or codex. Required for a new agent'),
+      agent_id: z.string().optional().describe('From get_auto_runs; omit to add an agent, or to turn on the one that follows `template`'),
+      template: z.string().optional().describe('Agent template to follow: ID or exact name (`templates` in get_auto_runs). It sets the name, Host, CLI, model and effort, so leave those out. "" = stop following and keep the present values'),
+      name: z.string().optional().describe('Without a template. Unique in the account; default "<CLI> · <Host>"'),
+      host_id: z.string().optional().describe('Runtime Host (manager_id in list_session_hosts). Required for a new agent without a template'),
+      cli: z.string().optional().describe('CLI, e.g. claude or codex. Required for a new agent without a template'),
       model: z.string().optional().describe('Model value or name; "" = the CLI default'),
       effort: z.string().optional().describe('Effort level; "" = the CLI default'),
       credential: z.string().optional().describe('Login: credential ID or exact name; "" = the login set for this CLI on the Host'),
@@ -93,8 +98,8 @@ export function registerAutoRunTools(server: McpServer, ctx: ToolContext): void 
       const given = Object.keys(input).filter((key) => input[key] !== undefined);
       await service.guardChange(caller, who.owner.id, !(agent_id && !end_rest && given.length === 1 && input.enabled === false));
       if (end_rest && !agent_id) return Promise.reject(Object.assign(new Error('end_rest needs an agent_id.'), { code: 'invalid_value', status: 400 }));
-      const saved = given.length || !agent_id ? await service.saveAgent(who.accountId, input, agent_id) : null;
-      return end_rest ? service.wakeAgent(who.accountId, agent_id!) : saved;
+      const saved = given.length || !end_rest ? await service.saveAgent(who.accountId, input, agent_id) : null;
+      return usable(saved && !end_rest ? saved : await service.wakeAgent(who.accountId, agent_id!));
     }),
   );
 

@@ -1,15 +1,25 @@
 import { t as translate } from '../../i18n/core';
 import { useLocale } from '../../i18n/react';
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../../api';
+import { cliDescriptor, useCliCatalog } from '../../cli/catalog';
+import { useConfirm } from '../../contexts/ConfirmContext';
 import type { AgentTemplate } from '../../types';
 import { Button, Input, Modal } from '../common';
 import { useRuntimeHosts } from '../../runtime/useRuntimeHosts';
 import { tokens } from '../../tokens';
 import RuntimeSelectionFields, { applyAgentTemplate, emptyRuntimeSelection, type RuntimeSelectionValue } from './RuntimeSelectionFields';
 
-export default function AgentTemplatesPanel() {
+/** 자동 실행이 고른 템플릿(`auto_runs`)은 고치면 그 에이전트도 따라 바뀌고, 지우면 에이전트도 없어진다(docs/auto-runs.md). */
+export default function AgentTemplatesPanel({ openId, onOpened }: {
+  /** 이 템플릿을 고치는 창을 바로 연다. */
+  openId?: string | null;
+  onOpened?(): void;
+} = {}) {
   useLocale();
+  useCliCatalog();
+  const confirm = useConfirm();
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const { hosts, error: hostsError } = useRuntimeHosts();
   const [editing, setEditing] = useState<string | null>(null);
@@ -29,6 +39,22 @@ export default function AgentTemplatesPanel() {
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
   }, []);
+  const edit = (template: AgentTemplate) => { setName(template.name); setDraft(applyAgentTemplate(template)); setEditing(template.id); setError(''); };
+  useEffect(() => {
+    const wanted = openId && templates.find((item) => item.id === openId);
+    if (!wanted) return;
+    edit(wanted);
+    onOpened?.();
+  }, [openId, templates]);
+  const inAutoRuns = !!editing && !!templates.find((item) => item.id === editing)?.auto_runs;
+  const remove = async (template: AgentTemplate) => {
+    if (template.auto_runs && !await confirm({
+      title: translate('Delete this template?'), confirmLabel: translate('Delete'),
+      message: translate('Auto runs use {0}. Deleting it also removes that agent from auto runs; work in progress is finished.', { 0: template.name }),
+    })) return;
+    setBusy(true); setError('');
+    try { await api.deleteAgentTemplate(template.id); await reload(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  };
   const save = async () => {
     setBusy(true); setError('');
     try {
@@ -44,7 +70,7 @@ export default function AgentTemplatesPanel() {
       <h2 style={{ margin: 0, fontSize: 16, color: tokens.colors.textStrong }}>{translate('Agent 템플릿')}</h2>
       <Button disabled={busy || loading} onClick={() => { setName(''); setDraft(emptyRuntimeSelection()); setEditing(''); setError(''); }}>{translate('템플릿 등록')}</Button>
     </div>
-    <p style={{ color: tokens.colors.textSecondary, fontSize: 13, lineHeight: 1.6 }}>{translate('자주 쓰는 Host·CLI·Model·Effort를 Agent 템플릿으로 등록합니다. 세션·채팅·보드·팀에서 불러온 뒤 자유롭게 수정할 수 있습니다.')}</p>
+    <p style={{ margin: '8px 0 16px', color: tokens.colors.textSecondary, fontSize: 13, lineHeight: 1.6 }}>{translate('Save a host, CLI, model and effort that you use often. Sessions, chats and teams start from a template and you can change it there; auto runs follow the chosen template as it is.')}</p>
     {loading && <p role="status">{translate('Agent 템플릿을 불러오는 중…')}</p>}
     {!loading && !error && !templates.length && <p>{translate('등록된 Agent 템플릿이 없습니다. ‘템플릿 등록’으로 자주 쓰는 설정을 저장하세요.')}</p>}
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 12 }}>
@@ -55,12 +81,10 @@ export default function AgentTemplatesPanel() {
             <dt style={{ color: tokens.colors.textMuted }}>{label}</dt><dd style={{ margin: 0, overflowWrap: 'anywhere', color: tokens.colors.textSecondary }}>{value}</dd>
           </React.Fragment>)}
         </dl>
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <Button size="sm" disabled={busy} onClick={() => { setName(t.name); setDraft(applyAgentTemplate(t)); setEditing(t.id); setError(''); }}>{translate('편집')}</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={async () => {
-          setBusy(true); setError('');
-          try { await api.deleteAgentTemplate(t.id); await reload(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
-        }}>{translate('삭제')}</Button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, justifyContent: 'flex-end' }}>
+        {t.auto_runs && <Link className="ui-link" to="/auto-runs" style={{ marginRight: 'auto', fontSize: 12 }}>{translate('Used by auto runs')}</Link>}
+        <Button size="sm" disabled={busy} onClick={() => edit(t)}>{translate('편집')}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remove(t)}>{translate('삭제')}</Button>
         </div>
       </div>)}
     </div>
@@ -69,6 +93,10 @@ export default function AgentTemplatesPanel() {
       footer={<><Button variant="ghost" disabled={busy} onClick={() => setEditing(null)}>{translate('취소')}</Button>
         <Button onClick={() => void save()} disabled={busy || !name.trim() || !draft.host_id || !draft.cli}>{busy ? translate('저장 중…') : editing ? translate('변경사항 저장') : translate('등록')}</Button></>}>
       <Input label={translate('템플릿 이름')} aria-label={translate('템플릿 이름')} placeholder={translate('예: 코드 리뷰')} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
+      {inAutoRuns && <p role="status" style={{ margin: '8px 0 14px', fontSize: 12.5, lineHeight: 1.5, color: tokens.colors.textSecondary }}>
+        {translate('Auto runs use this template. They follow it from the next run; a run that is working keeps what it started with.')}
+        {!cliDescriptor(draft.cli)?.sessions.unattended_modes.length && <strong style={{ display: 'block', color: tokens.colors.dangerLight }}>{translate('Auto runs cannot use this CLI: it has no mode that works without asking.')}</strong>}
+      </p>}
       {!hosts.length && <p>{translate('템플릿을 등록하려면 먼저 Runtime Host를 연결하세요.')}</p>}
       {hostsError && <div role="alert">{hostsError}</div>}
       <RuntimeSelectionFields value={draft} onChange={setDraft} hosts={hosts} disabled={busy} showTemplates={false} />

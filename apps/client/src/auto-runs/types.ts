@@ -50,6 +50,8 @@ export interface AutoRun {
 
 export interface AutoAgent {
   id: string;
+  /** 따르는 Agent 템플릿 — 이름 · 호스트 · CLI · 모델 · effort 는 그 템플릿의 것이다. null = 직접 설정했다. */
+  template_id: string | null;
   name: string;
   host_id: string;
   host_name: string;
@@ -65,6 +67,24 @@ export interface AutoAgent {
   /** 그 가운데 기다리는 실행 수. */
   waiting: number;
   rest: { until: string; code: string; reason: string } | null;
+  /** 지금 이 호스트와 CLI 로는 일을 맡길 수 없는 까닭 — 문장은 `problemText` 가 만든다. */
+  problem: string | null;
+}
+
+/** 에이전트로 고를 수 있는 Agent 템플릿. */
+export interface AutoTemplate {
+  id: string;
+  name: string;
+  host_id: string;
+  host_name: string;
+  host_online: boolean;
+  cli: string;
+  model: string;
+  effort: string;
+  /** 고를 수 없는 까닭. */
+  problem: string | null;
+  /** 이 템플릿을 따르는 에이전트. */
+  agent_id: string | null;
 }
 
 export interface AutoCommit { at: string; sha: string; branch: string; host: string; exact: boolean }
@@ -101,6 +121,8 @@ export interface AutoOverview {
   settings: AutoSettings;
   checking: boolean;
   agents: AutoAgent[];
+  /** 이 계정의 호스트에 등록된 모든 Agent 템플릿. */
+  templates: AutoTemplate[];
   projects: AutoProject[];
   runs: AutoRun[];
 }
@@ -115,6 +137,8 @@ export interface AutoProjectDetail {
 }
 
 export interface AutoAgentInput {
+  /** 따를 Agent 템플릿의 id. '' = 따르지 않고 지금 값을 직접 설정한 것으로 둔다. */
+  template?: string;
   name?: string;
   host_id?: string;
   cli?: string;

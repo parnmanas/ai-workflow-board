@@ -5,6 +5,7 @@
 //   2. 결과는 그 실행의 세션만 남길 수 있고, 자동 실행의 세션은 자기를 돌리는 설정을 바꾸지 못한다.
 //   3. operator 는 켜기 · 에이전트 지정 · 간격 바꾸기 · 지금 실행을 사용자가 시작한 턴에서만 하고, 끄기와 멈춤은 언제든 한다.
 //   4. 한 호스트에서 동시에 돌 수를 정하고 지울 수 있고, 그 수에 걸린 프로젝트의 까닭이 글로 보인다.
+//   5. 맡을 에이전트를 Agent 템플릿의 이름으로 고른다. 고를 수 있는 템플릿과, 에이전트가 따르는 템플릿, 맡길 수 없는 까닭이 보인다.
 //
 // 실행: node --test test/auto-runs-mcp.test.mjs (dist 필요)
 
@@ -100,6 +101,53 @@ test('auto runs over MCP', async (t) => {
     const beside = await lab.sent(second, host);
     assert.notEqual(beside.run.cli, sent.run.cli, 'without a limit both agents work at once');
     for (const item of [sent, beside]) await lab.halt(host, item);
+  });
+
+  await t.test('MCP: agents are chosen by the name of their template, and the others are turned off', async () => {
+    const account = await lab.account('mcp-templates');
+    const host = await lab.host(account, 'koppa', { clis: ['claude', 'codex', 'opencode'] });
+    const registered = await account.http('POST', 'voice/operators', { name: 'Jarvis', manager_id: host.id, cli: 'claude', session_id: 'op-templates', title: 'Jarvis' });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    const [person, operator] = [host.mcp('a-person'), host.mcp('op-templates')];
+    const call = (name, args = {}, from = person) => from.callTool(name, args);
+    const [opus, astra] = [await lab.template(account, host, { name: 'Opus' }), await lab.template(account, host, { name: 'Astra', cli: 'codex', model: 'astra', effort: 'ultra' })];
+    await lab.template(account, host, { name: 'Always asks', cli: 'opencode', model: '', effort: '' });
+    const manual = await call('save_auto_agent', { host_id: host.id, cli: 'claude', name: 'By hand' });
+    assert.equal(manual.template_id, null, JSON.stringify(manual));
+
+    // 사용자가 시작한 턴에서만 고르고, 끄는 것은 언제든 된다.
+    for (const args of [{ template: 'Opus' }, { agent_id: manual.id, template: 'Opus' }, { agent_id: manual.id, template: '', enabled: false }]) {
+      assert.equal((await call('save_auto_agent', args, operator)).error?.code, 'not_user_turn', JSON.stringify(args));
+    }
+    const asked = await account.http('POST', `agent-sessions/hosts/${host.id}/claude/sessions/op-templates/prompt`, { text: 'Opus 랑 Astra 로 번갈아 해 줘' });
+    assert.equal(asked.status, 202, JSON.stringify(asked.body));
+    await host.startTurn('op-templates', asked.body.turn_id);
+    const before = await call('get_auto_runs', {}, operator);
+    assert.deepEqual(before.templates.map((item) => [item.name, item.agent_id, item.problem, item.problem_text]), [
+      ['Always asks', null, 'cli_not_unattended', 'This CLI has no permission mode that runs without asking, so it cannot work while nobody is there'],
+      ['Astra', null, null, undefined], ['Opus', null, null, undefined],
+    ]);
+    const first = await call('save_auto_agent', { template: 'Opus' }, operator);
+    assert.deepEqual([first.template_id, first.name, first.cli, first.model, first.effort, first.enabled, first.max_concurrent], [opus.id, 'Opus', 'claude', 'opus', 'max', true, 1], JSON.stringify(first));
+    const second = await call('save_auto_agent', { template: astra.id }, operator);
+    assert.equal((await call('save_auto_agent', { agent_id: manual.id, enabled: false }, operator)).enabled, false);
+    const after = await call('get_auto_runs', {}, operator);
+    assert.deepEqual(after.agents.map((item) => [item.name, item.template_id, item.enabled]), [['By hand', null, false], ['Opus', opus.id, true], ['Astra', astra.id, true]]);
+    assert.deepEqual(after.templates.map((item) => item.agent_id), [null, second.id, first.id]);
+
+    const refused = await call('save_auto_agent', { template: 'Always asks' }, operator);
+    assert.deepEqual([refused.error?.code, refused.error?.message ?? refused.error?.error], ['cli_not_unattended', 'This CLI has no permission mode that runs without asking, so it cannot work while nobody is there.'], JSON.stringify(refused));
+    const unknown = await call('save_auto_agent', { template: 'Opus 9' }, operator);
+    assert.equal(unknown.error?.code, 'template_not_found');
+    assert.ok(JSON.stringify(unknown).includes(`Astra (${astra.id})`), JSON.stringify(unknown));
+    assert.equal((await call('save_auto_agent', { agent_id: first.id, model: 'sonnet' }, operator)).error?.code, 'follows_template');
+
+    // 쉬는 것만 끝내거나 아무것도 주지 않아도 지금 모습을 돌려준다.
+    await lab.agents.update({ id: first.id }, { rest_until: new Date(Date.now() + 60_000), rest_code: 'limit', rest_reason: 'limit' });
+    assert.equal((await call('save_auto_agent', { agent_id: first.id }, operator)).rest.code, 'limit');
+    assert.equal((await call('save_auto_agent', { agent_id: first.id, end_rest: true }, operator)).rest, null);
+    await host.endTurn('op-templates', asked.body.turn_id);
+    assert.equal((await call('save_auto_agent', { agent_id: first.id, enabled: false }, operator)).enabled, false);
   });
 
   assert.deepEqual(lab.errors, []);

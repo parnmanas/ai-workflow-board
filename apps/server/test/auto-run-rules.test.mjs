@@ -8,7 +8,7 @@
 //      기준 브랜치가 main 도 master 도 아닌 프로젝트는 열지 않는다.
 //   4. 에이전트의 자리 수를 넘지 않고, 쉬는 에이전트에는 맡기지 않는다. 오래전에 돈 프로젝트가 먼저다.
 //      에이전트는 번갈아 맡는다 — 지난번에 하지 않은 쪽, 다른 모델, 마지막으로 시작한 지 오래된 쪽 순. 차례를 기다리며 쉬지는 않는다.
-//      한 호스트에서 동시에 돌 수를 정하면 에이전트가 몇이든 함께 센다.
+//      한 호스트에서 동시에 돌 수를 정하면 에이전트가 몇이든 함께 센다. 사람 없이 일할 수 없는 에이전트는 없는 셈 친다.
 //   5. 사용 한도와 로그인 문제를 CLI 의 문장에서 알아보고, 풀리는 때를 지어내지 않는다.
 //   6. 맡기는 글에는 완료 기본값과 하지 않을 것이 담기고, 모든 까닭과 결과에 한국어 · 영어 문장이 있다.
 //
@@ -26,7 +26,7 @@ import {
 } from '../dist/modules/auto-runs/auto-run-rules.js';
 import { classifyFailure, failureText, parseResetTime, resetOfWindows } from '../dist/modules/auto-runs/auto-run-limits.js';
 import { AUTO_RUN_PROMPT_PREFIX, composeAutoRunOrder, composeLeftoverReminder, composeNoCommitReminder, composeReportReminder, composeResume } from '../dist/modules/auto-runs/auto-run-prompts.js';
-import { digestDetail, digestHeadline, noticeHeadline, runBlock, runErrorText, skipText } from '../dist/modules/auto-runs/auto-run-text.js';
+import { digestDetail, digestHeadline, noticeHeadline, runBlock, runErrorText, skipText, unusableText } from '../dist/modules/auto-runs/auto-run-text.js';
 import { PROJECT_CHECK_REPORT_CHARS } from '../dist/modules/voice/operator-report.js';
 
 const NOW = Date.UTC(2026, 11, 28, 3, 0);
@@ -45,7 +45,7 @@ const unanswered = (id, status, lastSeen = NOW) => ({
 });
 const agent = (over = {}) => ({
   id: 'agent-1', name: 'Night', cli: 'claude', model: 'opus', host_id: 'h1', host_name: 'H1', max_concurrent: 1, active: 0, host_active: 0, last_start: null,
-  rest_until: null, rest_code: null, rest_reason: null, folder: '/game', ...over,
+  rest_until: null, rest_code: null, rest_reason: null, problem: null, folder: '/game', ...over,
 });
 const commit = (at, over = {}) => ({ at, sha: 'c'.repeat(40), branch: 'main', host: '', exact: true, ...over });
 const input = (over = {}) => ({
@@ -210,6 +210,11 @@ test('agents: folder, rest and slots', () => {
   const second = agent({ id: 'agent-2', name: 'Second', host_id: 'h2', host_name: 'H2', folder: '/g2' });
   const two = { hosts: [answered('h1', [repo('/game')]), answered('h2', [repo('/g2')])], folders: new Map([['h1', '/game'], ['h2', '/g2']]) };
   assert.equal(decide(input({ ...two, agents: [agent({ rest_until: NOW + HOUR }), second] })).agent.id, 'agent-2', 'another agent takes over while one rests');
+  const unusable = agent({ problem: 'cli_not_unattended' });
+  assert.deepEqual(skipped({ agents: [unusable] }), { code: 'agent_unusable', agent: 'Night', host: 'H1', what: 'cli_not_unattended' });
+  assert.equal(skipped({ agents: [unusable], commit: commit(NOW - HOUR), hosts: null }).code, 'agent_unusable', 'said at once, not after the interval');
+  assert.equal(decide(input({ ...two, agents: [unusable, second] })).agent.id, 'agent-2', 'another agent takes its place');
+  assert.equal(skipped({ ...two, agents: [unusable, { ...second, active: 1 }] }).code, 'no_slot', 'what the others wait for is the reason');
   const off = { ...two, hosts: [unanswered('h1', 'offline', null), answered('h2', [repo('/g2')])] };
   assert.equal(decide(input({ ...off, agents: [agent(), second] })).agent.id, 'agent-2');
   assert.deepEqual(skipped({ ...off, agents: [agent()] }), { code: 'host_offline', host: 'H1' });
@@ -393,6 +398,9 @@ test('every reason, rest, repository state and run error the code can produce ha
   const runner = source('auto-run-runner.service.ts');
   const errors = new Set([...runner.matchAll(/error_code: (?:run\.error_code \?\? )?'([a-z_]+)'/g), ...runner.matchAll(/release\(\w+, '([a-z_]+)'/g), ...runner.matchAll(/release: '([a-z_]+)'/g), ...runner.matchAll(/hold\(\w+, '([a-z_]+)'/g)].map((match) => match[1]).concat(['left_changes', 'no_report']));
   assert.ok(errors.size >= 18, [...errors].join(', '));
+  const union = readFileSync(new URL('../src/modules/agent-sessions/agent-sessions.service.ts', import.meta.url), 'utf8').match(/type UnattendedProblem = ([^;]+);/)[1];
+  const problems = [...union.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
+  assert.equal(problems.length, 3, union);
   for (const lang of ['ko', 'en']) {
     for (const code of codes) {
       const sentence = skipText({ code, ...sample }, lang, 'Asia/Seoul');
@@ -406,6 +414,10 @@ test('every reason, rest, repository state and run error the code can produce ha
       assert.doesNotMatch(skipText({ code: 'in_use', what, host: 'H1' }, lang, 'UTC'), /undefined/, what);
     }
     for (const code of errors) assert.notEqual(runErrorText(code, lang), code, `${lang}: ${code}`);
+    for (const code of problems) {
+      assert.notEqual(unusableText(code, 'H1', lang), code, `${lang}: ${code}`);
+      assert.ok(skipText({ code: 'agent_unusable', agent: 'Night', host: 'H1', what: code }, lang, 'UTC').includes(unusableText(code, 'H1', lang)));
+    }
   }
   assert.equal(skipText({ code: 'recent_commit', until: iso(NOW), host: 'H2' }, 'en', 'Asia/Seoul').includes('unpushed commit on H2'), true);
 });

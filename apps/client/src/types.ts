@@ -3687,6 +3687,8 @@ export interface AgentTemplate {
   model: string | null;
   effort: string | null;
   runtime_config: Record<string, any>;
+  /** 자동 실행의 에이전트가 이 템플릿을 따른다 — 고치거나 지우면 그 에이전트도 바뀐다. 목록에만 있다. */
+  auto_runs?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -5,15 +5,23 @@ import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateCol
  *
  * AWB 는 에이전트마다 빈자리가 있으면 켜진 프로젝트를 차례대로 보고 그 호스트의 프로젝트 폴더에 세션을 연다. 폴더는 프로젝트의
  * 것이라 여기 두지 않는다. `credential_id` 가 비어 있으면 그 호스트의 CLI 설정을 그대로 쓴다.
+ *
+ * `template_id` 가 있으면 그 Agent 템플릿을 따른다 — 이름 · 호스트 · CLI · 모델 · effort 는 늘 템플릿과 같고, 템플릿을 고치는 요청이 같은
+ * 트랜잭션에서 여기도 고친다(`modules/auto-runs/auto-agent-template.ts`). 템플릿 하나를 따르는 에이전트는 하나다.
  */
 @Entity('auto_agents')
 @Index('idx_auto_agents_account', ['account_id'])
+@Index('uq_auto_agents_template', ['template_id'], { unique: true })
 export class AutoAgent {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
   @Column({ type: 'varchar' })
   account_id: string;
+
+  /** AgentTemplate.id. null = 직접 설정한 에이전트. */
+  @Column({ type: 'varchar', nullable: true, default: null })
+  template_id: string | null;
 
   @Column({ type: 'varchar' })
   name: string;

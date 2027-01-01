@@ -10,17 +10,21 @@ import type { AutoCommit, AutoRun } from './types';
 /** 자동 실행 화면과 프로젝트 화면의 탭이 함께 쓰는 조각(docs/auto-runs.md). 색과 간격은 `design/ui.css` 를 따른다. */
 
 export const projectLink = (projectId: string) => `/projects?project=${encodeURIComponent(projectId)}&tab=auto`;
+/** Agent 템플릿을 등록하고 고치는 화면 — `templateId` 를 주면 그 템플릿을 고치는 창까지 연다. 관리자만 볼 수 있다. */
+export const templatesLink = (templateId?: string) => `/hosts?tab=templates${templateId ? `&template=${encodeURIComponent(templateId)}` : ''}`;
 
-export function Switch({ checked, label, onChange, disabled, id }: {
+export function Switch({ checked, label, describedBy, onChange, disabled, id }: {
   checked: boolean;
   /** `id` 를 가리키는 `<label>` 이 없을 때 읽어 줄 이름. */
   label?: string;
+  /** 덧붙여 읽어 줄 글의 id. */
+  describedBy?: string;
   onChange(next: boolean): void;
   disabled?: boolean;
   id?: string;
 }) {
   return (
-    <input type="checkbox" role="switch" className="ar-switch" id={id} aria-label={label}
+    <input type="checkbox" role="switch" className="ar-switch" id={id} aria-label={label} aria-describedby={describedBy}
       checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
   );
 }
@@ -55,7 +59,7 @@ const TONE_ICON: Record<StatusTone, string> = { plan: '○', run: '▶', wait: '
 export function StateText({ line }: { line: StateLine }) {
   return (
     <span className="ar-state" data-tone={line.tone}>
-      <span aria-hidden="true">{TONE_ICON[line.tone]}</span>
+      <span aria-hidden="true">{line.icon ?? TONE_ICON[line.tone]}</span>
       <span>
         {line.path ? <Link to={line.path}>{line.text}</Link> : line.text}
         {line.hint && <small>{line.hint}</small>}

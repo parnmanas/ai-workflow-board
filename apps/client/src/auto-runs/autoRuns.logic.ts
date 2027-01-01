@@ -1,6 +1,7 @@
+import { cliLabel } from '../cli/catalog';
 import { getLocaleTag, t } from '../i18n/core';
 import type { StatusTone } from '../components/workspace/WorkspacePage';
-import type { AutoAgent, AutoProject, AutoRun, AutoRunKind, AutoSkip } from './types';
+import type { AutoAgent, AutoProject, AutoRun, AutoRunKind, AutoSkip, AutoTemplate } from './types';
 
 /**
  * 자동 실행 화면의 문장과 계산(docs/auto-runs.md) — React 없이 시험한다. 서버는 코드와 재료만 보내고 문장은 여기서 고른 언어로
@@ -9,6 +10,8 @@ import type { AutoAgent, AutoProject, AutoRun, AutoRunKind, AutoSkip } from './t
 
 export interface StateLine {
   tone: StatusTone;
+  /** tone 의 표시 대신 쓸 것. */
+  icon?: string;
   text: string;
   /** 더 자세한 것(파일 이름 · 오류 문장) — 마우스를 올리거나 아래 줄에서 본다. */
   hint?: string;
@@ -144,6 +147,16 @@ function repositoryState(skip: AutoSkip): string {
   }
 }
 
+/** 이 호스트와 CLI 로는 사람 없이 일할 수 없는 까닭. 모르는 코드면 ''. */
+export function problemText(code: string | null | undefined): string {
+  switch (code) {
+    case 'cli_not_unattended': return t('This CLI has no mode that works without asking.');
+    case 'cli_not_on_host': return t('This host cannot open sessions with that CLI right now.');
+    case 'manager_too_old': return t('Update the Agent Manager on this host first.');
+    default: return '';
+  }
+}
+
 /** 한 호스트에서 동시에 돌 수가 찼다 — 새로 시작할 프로젝트도, 이어서 할 실행도 같은 것을 기다린다. */
 const hostFull = (host: string | undefined) => t('Waiting for another run on {0} to finish', { 0: host });
 
@@ -159,6 +172,7 @@ export function skipLine(skip: AutoSkip | null, now = Date.now()): StateLine {
     case 'no_agent': return { tone: 'alert', text: t('No agent yet') };
     case 'base_branch': return { tone: 'alert', text: t('Base branch is not main or master: {0}', { 0: skip.branch }) };
     case 'no_folder': return { tone: 'alert', text: t('No project folder on the host of an agent') };
+    case 'agent_unusable': return { tone: 'alert', text: t('{0} cannot do it', { 0: skip.agent }), hint: problemText(skip.what) };
     case 'recent_commit': return { tone: 'plan', text: t('Waiting after the last commit · until {0}', { 0: until }) };
     case 'recent_run': return { tone: 'plan', text: t('Waiting after the last run · until {0}', { 0: until }) };
     case 'in_use': return { tone: 'wait', text: inUse(skip), ...path };
@@ -230,11 +244,35 @@ export function hoursOf(days: string): number | null {
 
 // ─── 에이전트 ─────────────────────────────────────────────────────────────
 
+/** 일할 곳의 문제 — 맡길 수 없는 까닭이나, 호스트가 꺼져 있다는 것. 없으면 null. */
+export function placeLine({ host_name, host_online, problem }: Pick<AutoAgent, 'host_name' | 'host_online' | 'problem'>): StateLine | null {
+  if (!host_name) return { tone: 'alert', text: t('Its host was removed') };
+  if (problem) return { tone: 'alert', text: problemText(problem) || problem };
+  return host_online ? null : { tone: 'wait', text: t('{0} is off', { 0: host_name }) };
+}
+
+/** CLI · 호스트, 모델, effort. 이름을 적지 않은 에이전트는 이름이 곧 CLI 와 호스트라 되풀이하지 않는다. */
+export function factsOf({ name, cli, host_name, model, effort }: Pick<AutoAgent | AutoTemplate, 'name' | 'cli' | 'host_name' | 'model' | 'effort'>): string[] {
+  const place = [cliLabel(cli), host_name].filter(Boolean).join(' · ');
+  return [name === place ? '' : place, model, effort].filter(Boolean);
+}
+
+/** 누가 맡는지 한 줄 — 맡을 수 있는 에이전트가 둘 이상 켜져 있으면 번갈아 맡는다. 에이전트가 없으면 null. */
+export function turnsLine(agents: readonly AutoAgent[], maxPerHost: number | null): StateLine | null {
+  if (!agents.length) return null;
+  const able = agents.filter((agent) => agent.enabled && agent.host_name && !agent.problem).length;
+  if (!able) return { tone: 'alert', text: t('No agent can take work, so nothing starts.') };
+  if (able === 1) return { tone: 'plan', text: t('One agent takes all the work. Turn on another and they take turns.') };
+  const limit = maxPerHost === null ? '' : ` · ${t('at most {0} at once per host', { 0: maxPerHost })}`;
+  return { tone: 'info', icon: '⇄', text: `${t('{0} agents take turns', { 0: able })}${limit}` };
+}
+
 export function agentStateLine(agent: AutoAgent, now = Date.now()): StateLine {
-  if (!agent.enabled) return { tone: 'plan', text: t('Off') };
+  const place = placeLine(agent);
+  if (!agent.enabled) return { tone: 'plan', text: t('Off'), ...(place?.tone === 'alert' ? { hint: place.text } : {}) };
+  if (place?.tone === 'alert') return place;
   if (agent.rest) return { tone: 'wait', text: t('Resting until {0}: {1}', { 0: clock(agent.rest.until, now), 1: restReason(agent.rest.code) }), hint: agent.rest.reason };
-  if (!agent.host_name) return { tone: 'alert', text: t('Its host was removed') };
-  if (!agent.host_online) return { tone: 'wait', text: t('{0} is off', { 0: agent.host_name }) };
+  if (place) return place;
   const places = { 0: agent.active, 1: agent.max_concurrent };
   if (agent.active && agent.waiting === agent.active) return { tone: 'wait', text: t('Waiting on {0} of {1}', places) };
   return { tone: agent.active ? 'run' : 'plan', text: t('Working on {0} of {1}', places) };
@@ -245,9 +283,12 @@ export function errorText(error: unknown): string {
   const { code, message } = (error ?? {}) as { code?: string; message?: string };
   switch (code) {
     case 'host_not_found': return t('Choose a host.');
-    case 'cli_not_unattended': return t('This CLI always asks for approval, so it cannot work while nobody is there.');
-    case 'cli_not_on_host': return t('This host cannot open sessions with that CLI right now.');
-    case 'manager_too_old': return t('Update the Agent Manager on this host first.');
+    case 'config_value_invalid':
+    case 'setting_unsupported': return t('That model or effort is not available on the host.');
+    case 'template_not_found': return t('That template no longer exists.');
+    case 'template_changed': return t('The template was just changed. Try again.');
+    case 'template_taken': return t('Another agent already follows that template.');
+    case 'follows_template': return t('This agent follows a template. Change the template.');
     case 'agent_name_taken': return t('Another agent already has this name.');
     case 'agent_not_found': return t('The agent no longer exists');
     case 'agent_busy': return t('This agent is working. Stop its runs first.');
@@ -256,7 +297,7 @@ export function errorText(error: unknown): string {
     case 'project_not_found': return t('The project no longer exists');
     case 'auto_run_active': return t('An auto run is working on this project. Stop it first.');
     case 'quiesced': return t('AWB is paused while its data is moved.');
-    default: return message || t('Something went wrong. Try again.');
+    default: return problemText(code) || message || t('Something went wrong. Try again.');
   }
 }
 

@@ -23,6 +23,7 @@ import { isUniqueViolation } from '../tickets/ticket-intake-replay';
 import { announcementLanguage, type AnnouncementLanguage } from '../voice/announcement-text';
 import { TurnAnswerTracker } from '../voice/turn-answer';
 import { loadVoiceConfig } from '../voice/voice-config';
+import { RESTED } from './auto-agent-template';
 import { classifyFailure, failureText } from './auto-run-limits';
 import { AutoRunObserverService } from './auto-run-observer.service';
 import {
@@ -88,6 +89,15 @@ const MANAGER_GONE_REASONS: ReadonlySet<string> = new Set(['manager_shutdown', '
 
 /** 도구도 쓰지 않고 이 안에 끊긴 첫 턴은 아무것도 하지 못한 것이다. */
 const UNTOUCHED_MS = 3 * MINUTE;
+
+/** 세션을 열 때 에이전트에서 쓰는 값. 호스트 · CLI · 폴더는 실행의 행에 있다. */
+type SessionChoice = Pick<AutoAgent, 'credential_id' | 'model' | 'effort'>;
+
+/**
+ * 이 실행을 맡은 에이전트 — 그 뒤에 호스트나 CLI 를 옮겼으면 아니다. 실행이 만난 한도와 로그인 문제는 옮긴 뒤의 에이전트와 상관없고,
+ * 옮긴 뒤에 생긴 것도 이 실행과 상관없다.
+ */
+const agentOf = (run: AutoRun): FindOptionsWhere<AutoAgent> => ({ id: run.agent_id, host_id: run.manager_id, cli: run.cli });
 
 /** 시작하지 않고 거둔 까닭 — 문장은 화면이 만든다. */
 type ReleaseCode = 'agent_gone' | 'agent_off' | 'option_off' | 'paused' | 'folder_busy' | 'host_offline' | 'server_restarted' | 'limit';
@@ -308,14 +318,14 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
 
   /** 턴이 제대로 끝났다 — 결과와 폴더를 보고, 모자라면 한 번 더 시키고, 아니면 끝낸다. */
   private async conclude(run: AutoRun, answer: string): Promise<void> {
-    await this.agents.update({ id: run.agent_id, start_failures: Not(0) }, { start_failures: 0 });
+    await this.agents.update({ ...agentOf(run), start_failures: Not(0) }, { start_failures: 0 });
     const lang = await this.language();
     if (!run.reported_at && run.follow_ups < MAX_FOLLOW_UPS) {
       return this.send(run, composeReportReminder(run.id, lang), { follow_ups: run.follow_ups + 1 });
     }
     // 디스크가 모자라 시작하지 않았다고 했다 — 폴더에 남은 것을 정리하라고 다시 시켜도 할 수 있는 것이 없다.
     if (run.error_code === 'low_disk') {
-      await this.rest(run.agent_id, 'low_disk', Date.now() + LONG_REST_MS, run.summary);
+      await this.rest(run, 'low_disk', Date.now() + LONG_REST_MS, run.summary);
       return this.finish(run, { status: 'failed', outcome: 'blocked', error_code: 'low_disk', not_started: true });
     }
     const look = await this.look(run);
@@ -352,12 +362,12 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     const error = clipText(failureText(text), ERROR_CHARS);
     if (failure.kind === 'limit') {
       const until = failure.resets_at !== null ? failure.resets_at + LIMIT_MARGIN_MS : now + LIMIT_UNKNOWN_MS;
-      await this.rest(run.agent_id, 'limit', until, error);
+      await this.rest(run, 'limit', until, error);
       return untouched ? this.release(run, 'limit') : this.hold(run, 'limit', until, error);
     }
     if (failure.kind === 'login') {
       const until = now + LONG_REST_MS;
-      await this.rest(run.agent_id, 'login', until, error);
+      await this.rest(run, 'login', until, error);
       return untouched
         ? this.finish(run, { status: 'failed', error_code: 'login', error, notice: true, not_started: true })
         : this.hold(run, 'login', until, error, { notice: true });
@@ -369,14 +379,17 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
 
   // ─── 시작 ─────────────────────────────────────────────────────────────
 
-  /** 자리를 잡은 실행의 세션을 연다. 기다리지 않는다 — 여는 데 2분까지 걸린다. */
-  start(run: AutoRun, userId: string): void {
-    this.background(`start of "${run.project_name}"`, this.exclusive(run.id, () => this.open(run, userId)));
+  /**
+   * 자리를 잡은 실행의 세션을 연다. 기다리지 않는다 — 여는 데 2분까지 걸린다. `agent` 는 자리를 잡을 때의 값이다 — 여는 사이에 에이전트나
+   * 그 템플릿을 고쳐도 이 실행은 그대로 간다.
+   */
+  start(run: AutoRun, userId: string, agent: SessionChoice): void {
+    this.background(`start of "${run.project_name}"`, this.exclusive(run.id, () => this.open(run, userId, agent)));
   }
 
-  private async open(run: AutoRun, userId: string): Promise<void> {
-    const [agent, project] = await Promise.all([this.agents.findOneBy({ id: run.agent_id }), this.projectOf(run)]);
-    if (!agent || !project) return this.release(run, 'agent_gone');
+  private async open(run: AutoRun, userId: string, agent: SessionChoice): Promise<void> {
+    const [exists, project] = await Promise.all([this.agents.existsBy({ id: run.agent_id }), this.projectOf(run)]);
+    if (!exists || !project) return this.release(run, 'agent_gone');
     const mode = cliDescriptor(run.cli)?.sessions.unattended_modes[0];
     if (!mode) return this.notStarted(run, `${run.cli} has no permission mode that runs without asking.`);
     try {
@@ -415,7 +428,8 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
   private async stillWanted(run: AutoRun): Promise<{ kind: AutoRunKind } | { release: ReleaseCode }> {
     const [settings, project, agent] = await Promise.all([autoSettings(this.dataSource, run.account_id), this.projectOf(run), this.agents.findOneBy({ id: run.agent_id })]);
     if (settings.paused) return { release: 'paused' };
-    if (!agent?.enabled) return { release: 'agent_off' };
+    if (!agent) return { release: 'agent_gone' };
+    if (!agent.enabled) return { release: 'agent_off' };
     const kind = run.trigger === 'manual' ? run.kind as AutoRunKind : project && autoRunKind(project);
     if (!kind) return { release: 'option_off' };
     return this.observer.liveSessionIn(run.manager_id, run.cwd, run.session_id) ? { release: 'folder_busy' } : { kind };
@@ -610,20 +624,20 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
 
   /** 세션이 제대로 시작되지 않았다 — 에이전트의 문제이므로 프로젝트의 실행으로 세지 않고 에이전트를 쉬게 한다. */
   private async notStarted(run: AutoRun, error: string): Promise<void> {
-    await this.agents.increment({ id: run.agent_id }, 'start_failures', 1);
-    const failures = (await this.agents.findOneBy({ id: run.agent_id }))?.start_failures ?? 1;
+    await this.agents.increment(agentOf(run), 'start_failures', 1);
+    const failures = (await this.agents.findOneBy(agentOf(run)))?.start_failures ?? 1;
     const stuck = failures >= START_FAILURES;
     const reason = clipText(error, ERROR_CHARS);
-    await this.rest(run.agent_id, 'start_failed', Date.now() + (stuck ? LONG_REST_MS : SHORT_REST_MS), reason);
+    await this.rest(run, 'start_failed', Date.now() + (stuck ? LONG_REST_MS : SHORT_REST_MS), reason);
     await this.finish(run, { status: 'failed', error_code: 'start_failed', error: reason, notice: failures === START_FAILURES, not_started: true });
   }
 
   /** 이미 더 오래 쉬기로 했으면 그대로 둔다 — 함께 돌던 다른 실행이 먼저 그 까닭을 만났다. */
-  private async rest(agentId: string, code: string, until: number, reason: string): Promise<void> {
-    const agent = await this.agents.findOneBy({ id: agentId });
+  private async rest(run: AutoRun, code: string, until: number, reason: string): Promise<void> {
+    const agent = await this.agents.findOneBy(agentOf(run));
     if (!agent || (agent.rest_until && new Date(agent.rest_until).getTime() >= until)) return;
-    await this.agents.update({ id: agentId }, { rest_until: new Date(until), rest_code: code, rest_reason: clipText(reason, ERROR_CHARS) });
-    this.logService.info('AutoRun', `agent rests until ${new Date(until).toISOString()} (${code})`, { agent_id: agentId, reason });
+    await this.agents.update(agentOf(run), { rest_until: new Date(until), rest_code: code, rest_reason: clipText(reason, ERROR_CHARS) });
+    this.logService.info('AutoRun', `agent rests until ${new Date(until).toISOString()} (${code})`, { agent_id: agent.id, reason });
   }
 
   private announceRoom(run: AutoRun): void {
@@ -675,9 +689,9 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 에이전트가 다시 일할 수 있다고 사람이 정했다 — 그 때문에 기다리던 실행도 바로 잇는다. */
-  async wake(agentId: string): Promise<void> {
-    await this.agents.update({ id: agentId }, { rest_until: null, rest_code: null, rest_reason: null, start_failures: 0 });
-    await this.runs.update({ agent_id: agentId, status: 'waiting' }, { resume_at: new Date() });
+  async wake({ id, host_id, cli }: AutoAgent): Promise<void> {
+    await this.agents.update({ id }, RESTED);
+    await this.runs.update({ agent_id: id, manager_id: host_id, cli, status: 'waiting' }, { resume_at: new Date() });
     await flushSqljs(this.dataSource, true);
     this.background('run sweep', this.sweep());
   }
@@ -742,7 +756,7 @@ export class AutoRunRunnerService implements OnModuleInit, OnModuleDestroy {
     if (run.resume_at && new Date(run.resume_at).getTime() > now) return;
     const { paused, max_per_host: max } = await autoSettings(this.dataSource, run.account_id);
     if (paused) return this.leaveHost(run);
-    const agent = await this.agents.findOneBy({ id: run.agent_id });
+    const agent = await this.agents.findOneBy(agentOf(run));
     if (agent?.rest_until && new Date(agent.rest_until).getTime() > now) return this.leaveHost(run);
     if (!this.sessions.hostReachable(run.manager_id, this.hostSettleMs)) {
       if (await this.hostGone(run.manager_id, now)) return this.finish(run, { status: 'failed', error_code: 'host_gone' });

@@ -12,7 +12,7 @@ import { ClaudeBackendProfile } from '../../entities/ClaudeBackendProfile';
 import { Credential } from '../../entities/Credential';
 import { flushSqljs } from '../../db';
 import { profileEntityToRuntime } from '../../common/claude-backend-registry';
-import { CLI_CATALOG } from '../../common/cli-catalog';
+import { CLI_CATALOG, cliDescriptor } from '../../common/cli-catalog';
 import type { CliRuntimeProfile } from '../../common/cli-runtime-profiles';
 import { decrypt } from '../../services/encryption.service';
 import { normalizeCredentialFields } from '../../common/credential-fields';
@@ -85,6 +85,9 @@ export interface AgentSessionCredentialRef {
   provider: string;
   scope: 'global' | 'account';
 }
+
+/** 사람 없이 도는 세션을 열 수 없는 까닭 — 묻지 않고 일하는 모드가 없는 CLI · 그 호스트에서 열 수 없는 CLI · 권한 모드를 고를 수 없는 예전 매니저. */
+export type UnattendedProblem = 'cli_not_unattended' | 'cli_not_on_host' | 'manager_too_old';
 
 /** 세션을 열 수 있는 Runtime Host 한 대 (+ 그 장비에서 세션이 되는 CLI). */
 export interface AgentSessionHost {
@@ -968,6 +971,16 @@ export class AgentSessionsService implements OnModuleDestroy {
   /** 이 호스트가 새 세션을 그 권한 모드로 열 수 있나 — 모드를 고를 수 없는 예전 매니저면 false. */
   offersPermissionMode(managerId: string, cli: string, mode: string): boolean {
     return this.offersLaunchOption(managerId, cli, '__permission_mode', mode);
+  }
+
+  /** 사람 없이 도는 세션을 그 호스트의 CLI 로 열 수 없는 까닭. 열 수 있거나, 호스트가 이어져 있지 않아 아직 모르면 null. */
+  unattendedProblem(managerId: string, cli: string): UnattendedProblem | null {
+    const modes = cliDescriptor(cli)?.sessions.unattended_modes ?? [];
+    if (!modes.length) return 'cli_not_unattended';
+    const records = this.managerRecords().filter((r) => r.agent_id === managerId);
+    if (!records.length) return null;
+    if (!records.some((rec) => this.hostClis(rec).includes(cli))) return 'cli_not_on_host';
+    return modes.some((mode) => this.offersPermissionMode(managerId, cli, mode)) ? null : 'manager_too_old';
   }
 
   private executionRevision(execution: { credential_id: string | null; credential_override: boolean; config_defaults: Record<string, string | boolean>; runtime_profile: CliRuntimeProfile | null }): string {

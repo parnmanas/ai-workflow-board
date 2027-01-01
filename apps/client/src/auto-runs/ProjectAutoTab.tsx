@@ -89,7 +89,7 @@ export default function ProjectAutoTab({ project, onSaved }: { project: Project;
   return (
     <div className="ar-root ar-tab" data-testid="project-auto-tab">
       {data?.settings.paused && <div className="ui-callout" data-tone="warn">{t('All auto runs are stopped.')} <Link className="ui-link" to="/auto-runs">{t('Auto runs')}</Link></div>}
-      {data && !data.agents && <div className="ui-callout" data-tone="warn">{t('No agent does this work yet.')} <Link className="ui-link" to="/auto-runs">{t('Add agent')}</Link></div>}
+      {data && !data.agents && <div className="ui-callout" data-tone="warn">{t('No agent does this work yet.')} <Link className="ui-link" to="/auto-runs">{t('Choose agents')}</Link></div>}
 
       <div className="ar-settings">
         <Setting label={t('Auto improvement')} htmlFor="project-auto-improve"

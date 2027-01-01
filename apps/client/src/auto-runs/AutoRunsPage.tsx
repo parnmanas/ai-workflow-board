@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import { cliLabel } from '../cli/catalog';
 import { Button, Input, Modal } from '../components/common';
 import { EmptyRows, ErrorRows, LoadingRows, NoPermissionRows, Section, WorkspacePage } from '../components/workspace/WorkspacePage';
 import { useAuth } from '../contexts/AuthContext';
@@ -12,10 +11,11 @@ import { t } from '../i18n/core';
 import { useLocale } from '../i18n/react';
 import { notifyProjectsChanged } from '../projects/useProjects';
 import AgentDialog from './AgentDialog';
+import AgentPicker from './AgentPicker';
 import { autoRunsApi } from './api';
-import { MAX_DAYS, activeRun, agentStateLine, daysOf, enabledProjects, errorText, hoursOf, isActive, mergeRuns, optionsLabel, projectState } from './autoRuns.logic';
+import { MAX_DAYS, activeRun, agentStateLine, daysOf, enabledProjects, errorText, factsOf, hoursOf, isActive, mergeRuns, optionsLabel, projectState, turnsLine } from './autoRuns.logic';
 import { HelpButton, LastCommit, LastRun, RunRow, SessionLink, Setting, StateText, Switch, projectLink } from './parts';
-import type { AutoAgent, AutoOverview, AutoProject, AutoRun, AutoSettings } from './types';
+import type { AutoAgent, AutoOverview, AutoProject, AutoRun, AutoSettings, AutoTemplate } from './types';
 import { usePolled } from './usePolled';
 
 const PAGE = 20;
@@ -40,9 +40,11 @@ function AutoRuns() {
   const confirm = useConfirm();
   const { data, error, reload, put } = usePolled(autoRunsApi.overview, moving);
   const [doing, setDoing] = useState<Doing>(null);
+  /** 켜거나 끄는 중인 에이전트와 템플릿 → 바라는 값. 여러 개를 이어 눌러도 서로의 답을 기다리지 않는다. */
+  const [turning, setTurning] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AutoAgent | 'new' | null>(null);
   const [aboutAgents, setAboutAgents] = useState(false);
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState<'agents' | 'projects' | null>(null);
   const [stopping, setStopping] = useState(false);
   const [older, setOlder] = useState<{ runs: AutoRun[]; done: boolean }>({ runs: [], done: false });
 
@@ -70,17 +72,38 @@ function AutoRuns() {
     );
   }
 
-  const { settings, agents, projects } = data;
+  const { settings, projects } = data;
+  const agents = data.agents.map((agent) => ({ ...agent, enabled: turning[agent.id] ?? turning[agent.template_id ?? ''] ?? agent.enabled }));
+  const templates = data.templates.map((template) => ({ ...template, enabled: turning[template.id] ?? !!agents.find((agent) => agent.id === template.agent_id)?.enabled }));
+  const turns = turnsLine(agents, settings.max_per_host);
   const on = enabledProjects(projects);
   const active = projects.map(activeRun).filter((run): run is AutoRun => !!run);
   const working = active.filter((run) => run.status !== 'waiting');
   const runs = mergeRuns(data.runs, older.runs).filter((run) => !isActive(run));
-  const agentsHelp = t('Several agents take turns: a project goes to a different one than last time. If that one is off, resting or busy, another takes it at once. How many run at once per host is set below, under Settings.');
+  const agentsHelp = t('Chosen agents follow their Agent template: a changed template counts from the next run. They take turns: a project goes to a different one than last time, and if that one is off, resting or busy, another takes it at once. How many run at once per host is set below, under Settings.');
 
   const toggle = (project: AutoProject, option: Option, next: boolean) => act(`${project.project_id}:${option}`, async () => {
     put({ ...data, projects: projects.map((item) => (item.project_id === project.project_id ? { ...item, [option]: next } : item)) });
     await api.updateProject(project.project_id, { [option]: next });
     notifyProjectsChanged();
+  });
+  const turn = async (id: string, next: boolean, work: () => Promise<unknown>) => {
+    // 아직 저장하는 중이다 — 지금 보이는 것이 저장될 값이다.
+    if (id in turning) return;
+    setTurning((now) => ({ ...now, [id]: next }));
+    try {
+      await work();
+    } catch (err) {
+      showToast(errorText(err), 'error');
+    } finally {
+      await reload();
+      setTurning(({ [id]: _done, ...rest }) => rest);
+    }
+  };
+  const turnAgent = (agent: AutoAgent, next: boolean) => void turn(agent.id, next, () => autoRunsApi.updateAgent(agent.id, { enabled: next }));
+  const turnTemplate = ({ id, agent_id }: AutoTemplate, next: boolean) => void turn(id, next, async () => {
+    if (next) await autoRunsApi.createAgent({ template: id });
+    else if (agent_id) await autoRunsApi.updateAgent(agent_id, { enabled: false });
   });
   const saveSettings = (patch: Partial<AutoSettings>, done?: string) => act('settings', () => autoRunsApi.saveSettings(patch), done);
   const pause = async (stopRuns: boolean) => {
@@ -123,21 +146,21 @@ function AutoRuns() {
         <Section title={t('Agents')} count={agents.length} testId="auto-agents" note={aboutAgents && <p id="auto-agents-help">{agentsHelp}</p>}
           action={<>
             <HelpButton label={t('Agents')} help={agentsHelp} open={aboutAgents} controls="auto-agents-help" onToggle={() => setAboutAgents(!aboutAgents)} />
-            <button type="button" className="ui-link" onClick={() => setEditing('new')}>{t('Add agent')}</button>
+            <button type="button" className="ui-link" onClick={() => setChoosing('agents')}>{t('Choose agents')}</button>
           </>}>
+          {turns && <p className="ar-turns" data-testid="agents-turns"><StateText line={turns} /></p>}
           {agents.length ? (
             <ul className="ar-agents">
               {agents.map((agent) => (
-                <AgentRow key={agent.id} agent={agent} busy={doing === agent.id} onEdit={() => setEditing(agent)}
-                  onToggle={(enabled) => void act(agent.id, () => autoRunsApi.updateAgent(agent.id, { enabled }))}
+                <AgentRow key={agent.id} agent={agent} busy={doing === agent.id} onEdit={() => setEditing(agent)} onToggle={(next) => turnAgent(agent, next)}
                   onWake={() => void act(agent.id, () => autoRunsApi.wakeAgent(agent.id))} />
               ))}
             </ul>
-          ) : <EmptyRows title={t('No agent yet. Choose the host, CLI and login that will do the work.')} action={<button type="button" className="ui-btn ui-btn-primary" onClick={() => setEditing('new')}>{t('Add agent')}</button>} />}
+          ) : <EmptyRows title={t('No agent yet. Choose who does the work from your Agent templates.')} action={<button type="button" className="ui-btn ui-btn-primary" onClick={() => setChoosing('agents')}>{t('Choose agents')}</button>} />}
         </Section>
 
         <Section title={t('Projects')} count={on.length} testId="auto-projects"
-          action={<button type="button" className="ui-link" onClick={() => setChoosing(true)}>{t('Choose projects')}</button>}>
+          action={<button type="button" className="ui-link" onClick={() => setChoosing('projects')}>{t('Choose projects')}</button>}>
           {on.length ? (
             <>
               <div className="ar-projects-head" aria-hidden="true">
@@ -149,7 +172,7 @@ function AutoRuns() {
                 ))}
               </ul>
             </>
-          ) : <EmptyRows title={t('No project is turned on yet.')} action={<button type="button" className="ui-btn" onClick={() => setChoosing(true)}>{t('Choose projects')}</button>} />}
+          ) : <EmptyRows title={t('No project is turned on yet.')} action={<button type="button" className="ui-btn" onClick={() => setChoosing('projects')}>{t('Choose projects')}</button>} />}
         </Section>
 
         <Section title={t('Past runs')} testId="auto-history">
@@ -166,7 +189,11 @@ function AutoRuns() {
         <AgentDialog agent={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDelete={(agent) => void removeAgent(agent)}
           onSaved={() => { setEditing(null); showToast(t('Saved'), 'success'); void reload(); }} />
       )}
-      {choosing && <ProjectPicker projects={projects} doing={doing} onToggle={toggle} onClose={() => setChoosing(false)} />}
+      {choosing === 'agents' && (
+        <AgentPicker agents={agents} templates={templates} turns={turns} onTemplate={turnTemplate} onAgent={turnAgent} onClose={() => setChoosing(null)}
+          onManual={() => { setChoosing(null); setEditing('new'); }} />
+      )}
+      {choosing === 'projects' && <ProjectPicker projects={projects} doing={doing} onToggle={toggle} onClose={() => setChoosing(null)} />}
       <Modal isOpen={stopping} onClose={() => setStopping(false)} title={t('Stop all auto runs?')} maxWidth={440}
         footer={<>
           <Button variant="secondary" onClick={() => setStopping(false)}>{t('Cancel')}</Button>
@@ -181,9 +208,7 @@ function AutoRuns() {
 
 function AgentRow({ agent, busy, onEdit, onToggle, onWake }: { agent: AutoAgent; busy: boolean; onEdit(): void; onToggle(enabled: boolean): void; onWake(): void }) {
   const login = agent.credential_name ?? (agent.credential_id ? t('A login that no longer exists') : '');
-  const place = `${cliLabel(agent.cli)} · ${agent.host_name}`;
-  // 이름을 적지 않은 에이전트는 이름이 곧 CLI 와 호스트다.
-  const facts = [agent.name === place ? '' : place, agent.model, agent.effort, login].filter(Boolean).join(' · ');
+  const facts = [...factsOf(agent), login, agent.template_id ? '' : t('Set up by hand')].filter(Boolean).join(' · ');
   return (
     <li className="ar-agent" data-testid="auto-agent">
       <div className="ar-agent-text">
@@ -193,7 +218,7 @@ function AgentRow({ agent, busy, onEdit, onToggle, onWake }: { agent: AutoAgent;
         {agent.enabled && agent.rest && <button type="button" className="ui-link" disabled={busy} onClick={onWake}>{t('Use it again now')}</button>}
       </div>
       <button type="button" className="ui-btn ar-small" onClick={onEdit}>{t('Edit')}</button>
-      <Switch checked={agent.enabled} disabled={busy} label={agent.name} onChange={onToggle} />
+      <Switch checked={agent.enabled} disabled={busy || (!agent.enabled && !!agent.problem)} label={agent.name} onChange={onToggle} />
     </li>
   );
 }

@@ -3,11 +3,14 @@ import { BadRequestException, Body, Controller, Delete, Get, NotFoundException, 
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AgentTemplate } from '../../entities/AgentTemplate';
+import { AutoAgent } from '../../entities/AutoAgent';
 import { RuntimeHost } from '../../entities/RuntimeHost';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { validateAgentRuntimeConfig } from '../../common/runtime-config';
+import { flushSqljs } from '../../db';
+import { announceFollower, followedValues, holdTemplate, moveFollower } from '../auto-runs/auto-agent-template';
 import { InstanceRegistryService, type InstanceRecord } from './instance-registry.service';
 
 @Controller('api/agent-templates')
@@ -38,10 +41,32 @@ export class AgentTemplatesController {
     });
   }
 
+  /** `auto_runs` — 이 템플릿을 따르는 자동 실행 에이전트가 있다(docs/auto-runs.md). 고치거나 지우면 그 에이전트도 바뀐다. */
   @Get()
   async list(@Req() req: any) {
     const hosts = await this.listHosts(req);
-    return this.templates.find({ where: { host_id: In(hosts.map(h => h.id)) }, order: { name: 'ASC', id: 'ASC' } });
+    const templates = await this.templates.find({ where: { host_id: In(hosts.map(h => h.id)) }, order: { name: 'ASC', id: 'ASC' } });
+    const followers = await this.templates.manager.find(AutoAgent, { where: { template_id: In(templates.map((item) => item.id)) }, select: ['id', 'template_id'] });
+    const followed = new Set(followers.map((agent) => agent.template_id));
+    return templates.map((item) => ({ ...item, auto_runs: followed.has(item.id) }));
+  }
+
+  /** 템플릿을 고치거나(`next`) 지운다(null) — 따르는 자동 실행 에이전트도 같은 트랜잭션에서 옮긴다. */
+  private async write(id: string, next: Partial<AgentTemplate> | null): Promise<AgentTemplate> {
+    const { template, follower } = await this.templates.manager.transaction(async (tx) => {
+      const template = await holdTemplate(tx, id);
+      if (!template) throw new NotFoundException('Agent template not found');
+      if (!next) {
+        await tx.delete(AgentTemplate, { id });
+        return { template, follower: await moveFollower(tx, id, null) };
+      }
+      await tx.save(Object.assign(template, next));
+      const { account_id } = await tx.findOneByOrFail(RuntimeHost, { id: template.host_id });
+      return { template, follower: await moveFollower(tx, id, { ...followedValues(template), account_id }) };
+    });
+    await flushSqljs(this.templates.manager.connection, true);
+    announceFollower(follower);
+    return template;
   }
 
   private async normalize(body: any, accountIds: string[]) {
@@ -79,7 +104,7 @@ export class AgentTemplatesController {
     if (!current || !await this.hosts.existsBy({ id: current.host_id, account_id: In(req.accessibleAccountIds || []) })) throw new NotFoundException('Agent template not found');
     const { name, host_id, cli, model, effort, runtime_config } = current;
     const next = await this.normalize({ name, host_id, cli, model, effort, runtime_config, ...body }, req.accessibleAccountIds || []);
-    return this.templates.save(Object.assign(current, next));
+    return this.write(id, next);
   }
 
   @Delete(':id')
@@ -88,7 +113,7 @@ export class AgentTemplatesController {
   async remove(@Param('id') id: string, @Req() req: any) {
     const current = await this.templates.findOneBy({ id });
     if (!current || !await this.hosts.existsBy({ id: current.host_id, account_id: In(req.accessibleAccountIds || []) })) throw new NotFoundException('Agent template not found');
-    if (!(await this.templates.delete(id)).affected) throw new NotFoundException('Agent template not found');
+    await this.write(id, null);
     return { ok: true };
   }
 }

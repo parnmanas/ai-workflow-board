@@ -60,7 +60,7 @@ flowchart LR
 - **AWB server** stores work, ownership, configuration, and audit records, serves the React UI, and exposes REST, SSE, and MCP endpoints.
 - **Runtime Host** is a machine running `awb-agent-manager`. It supervises CLI processes, handles sessions and terminals, and reports capabilities. It can be your laptop, workstation, or a server.
 - **RuntimeSpec** declares where and how work runs: host, CLI, model, working folder, credentials, and runtime settings. Choose these in a ticket, chat, team slot, or automation form. You do not create an Agent database row first.
-- **Agent templates** are optional reusable launch preferences managed in Hosts. Selecting one copies preferences into a form; the execution's own spec/folder remains independent.
+- **Agent templates** are optional reusable launch preferences managed in Hosts. Selecting one copies preferences into a form; the execution's own spec/folder remains independent. Only [auto runs](docs/auto-runs.md) keep following the template you choose.
 - **Native session history** belongs to the CLI on its host. AWB stores ownership and execution settings, and retrieves history through the manager.
 
 The server and a Runtime Host can run on the same machine. Installing the server gives you the UI and work management; connect a host with a configured CLI to execute AI work. CLI installation, provider login, and model usage billing are separate from AWB installation.

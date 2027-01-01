@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, LessThan, Not } from 'typeorm';
+import { AgentTemplate } from '../../entities/AgentTemplate';
 import { AutoAgent } from '../../entities/AutoAgent';
 import type { AutoSkipReason } from '../../entities/AutoProjectState';
 import { AutoRun } from '../../entities/AutoRun';
@@ -23,15 +24,18 @@ import { cliDescriptor } from '../../common/cli-catalog';
 import { flushSqljs } from '../../db';
 import { LogService } from '../../services/log.service';
 import { isUuidShapedId } from '../../utils/agent-name';
-import { AgentSessionsService } from '../agent-sessions/agent-sessions.service';
+import { AgentSessionsService, type UnattendedProblem } from '../agent-sessions/agent-sessions.service';
 import { resolveSessionCaller, sessionAccountOwner } from '../agent-sessions/session-caller';
 import { chooseCredential } from '../agent-sessions/session-open.service';
 import type { McpAgentContext } from '../mcp/shared/session-auth';
 import { isValidTimeZone } from '../reports/report-schedule';
+import { isUniqueViolation } from '../tickets/ticket-intake-replay';
 import { OperatorDecisionError, OperatorDecisionService } from '../voice/operator-decision.service';
+import { FOLLOWED, RESTED, followedValues, holdTemplate, movedValues, sameValues } from './auto-agent-template';
 import { AutoRunError } from './auto-run-error';
 import { AutoRunObserverService, type AccountFacts } from './auto-run-observer.service';
 import { AUTO_RUN_RESULTS, clipText, type AutoRunResult } from './auto-run-prompts';
+import { unusableText } from './auto-run-text';
 import { sessionPath } from './auto-run-rules';
 import { AutoRunRunnerService } from './auto-run-runner.service';
 import { AutoRunSchedulerService, type ManualResult } from './auto-run-scheduler.service';
@@ -44,6 +48,10 @@ const MAX_DECISIONS = 10;
 const MAX_PROPOSALS = 20;
 const RECENT_RUNS = 20;
 const HISTORY_MAX = 100;
+/** 적는 사이에 템플릿이 바뀌었을 때 처음부터 다시 하는 횟수. */
+const SAVE_ATTEMPTS = 3;
+/** 에이전트를 고치는 요청이 적을 수 있는 열. */
+const WRITTEN = ['template_id', ...FOLLOWED, 'credential_id', 'max_concurrent', 'enabled', 'rest_until', 'rest_code', 'rest_reason', 'start_failures'] as const;
 
 export interface AutoRunView {
   id: string;
@@ -80,6 +88,8 @@ export interface AutoRunView {
 
 export interface AutoAgentView {
   id: string;
+  /** 따르는 Agent 템플릿 — 이름 · 호스트 · CLI · 모델 · effort 는 그 템플릿의 것이다. null = 직접 설정했다. */
+  template_id: string | null;
   name: string;
   host_id: string;
   /** 지금은 없는 호스트면 ''. */
@@ -97,6 +107,24 @@ export interface AutoAgentView {
   /** 그 가운데 사용 한도나 호스트의 자리를 기다리는 실행 수. */
   waiting: number;
   rest: { until: Date; code: string; reason: string } | null;
+  /** 지금 이 호스트와 CLI 로는 일을 맡길 수 없는 까닭. */
+  problem: UnattendedProblem | null;
+}
+
+/** 에이전트로 고를 수 있는 Agent 템플릿. */
+export interface AutoTemplateView {
+  id: string;
+  name: string;
+  host_id: string;
+  host_name: string;
+  host_online: boolean;
+  cli: string;
+  model: string;
+  effort: string;
+  /** 고를 수 없는 까닭. */
+  problem: UnattendedProblem | null;
+  /** 이 템플릿을 따르는 에이전트. */
+  agent_id: string | null;
 }
 
 export interface AutoProjectView {
@@ -123,11 +151,15 @@ export interface AutoOverview {
   /** 지금 호스트에 묻고 있다. */
   checking: boolean;
   agents: AutoAgentView[];
+  /** 이 계정의 호스트에 등록된 모든 Agent 템플릿. */
+  templates: AutoTemplateView[];
   projects: AutoProjectView[];
   runs: AutoRunView[];
 }
 
 export interface AutoAgentInput {
+  /** 따를 Agent 템플릿의 id 나 이름. null · '' = 따르지 않고 지금 값을 직접 설정한 것으로 둔다. */
+  template?: unknown;
   name?: unknown;
   host_id?: unknown;
   cli?: unknown;
@@ -160,6 +192,7 @@ export function runView(run: AutoRun): AutoRunView {
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const invalid = (message: string) => new AutoRunError(400, 'invalid_value', message);
+const noAgent = () => new AutoRunError(404, 'agent_not_found', 'Auto-run agent not found');
 
 /**
  * 자동 개선 · 자동 QA 를 화면과 MCP 가 다루는 곳(docs/auto-runs.md) — 상태 보기, 에이전트와 설정, 멈춤, 지금 실행, 세션이 남기는 결과.
@@ -192,10 +225,12 @@ export class AutoRunsService {
       this.observer.facts(accountId, now),
       this.runs.find({ where: { account_id: accountId, project_lock: IsNull() }, order: { created_at: 'DESC' }, take: RECENT_RUNS }),
     ]);
+    const [agents, templates] = await Promise.all([this.agentViews(facts, now), this.templatesOn([...facts.hosts.keys()])]);
     return {
       settings: this.settingsView(facts),
       checking: this.scheduler.isChecking(accountId),
-      agents: await this.agentViews(facts, now),
+      agents,
+      templates: templates.map((template) => this.templateView(facts, template)),
       projects: facts.projects.map((project) => this.projectView(facts, project, now)),
       runs: recent.map(runView),
     };
@@ -232,15 +267,26 @@ export class AutoRunsService {
     const names = new Map((ids.length ? await this.dataSource.getRepository(Credential).find({ where: { id: In(ids) }, select: ['id', 'name'] }) : []).map((item) => [item.id, item.name]));
     const activeOf = (agent: AutoAgent) => facts.active.filter((run) => run.agent_id === agent.id);
     return facts.agents.map((agent) => ({
-      id: agent.id, name: agent.name, host_id: agent.host_id, host_name: facts.hosts.get(agent.host_id) ?? '',
-      host_online: facts.hosts.has(agent.host_id) && this.sessions.hostReachable(agent.host_id),
-      cli: agent.cli, model: agent.model, effort: agent.effort, credential_id: agent.credential_id,
+      id: agent.id, template_id: agent.template_id, name: agent.name, ...this.placeView(facts, agent), model: agent.model, effort: agent.effort, credential_id: agent.credential_id,
       credential_name: agent.credential_id ? names.get(agent.credential_id) ?? null : null,
       max_concurrent: agent.max_concurrent, enabled: agent.enabled,
       active: activeOf(agent).length, waiting: activeOf(agent).filter((run) => run.status === 'waiting').length,
       rest: agent.rest_until && new Date(agent.rest_until).getTime() > now
         ? { until: agent.rest_until, code: agent.rest_code ?? 'limit', reason: agent.rest_reason ?? '' } : null,
     }));
+  }
+
+  /** 에이전트와 템플릿이 일하는 곳. */
+  private placeView(facts: AccountFacts, { host_id, cli }: Pick<AutoAgent, 'host_id' | 'cli'>) {
+    return {
+      host_id, host_name: facts.hosts.get(host_id) ?? '', host_online: facts.hosts.has(host_id) && this.sessions.hostReachable(host_id), cli,
+      problem: this.sessions.unattendedProblem(host_id, cli),
+    };
+  }
+
+  private templateView(facts: AccountFacts, template: AgentTemplate): AutoTemplateView {
+    const { name, model, effort } = followedValues(template);
+    return { id: template.id, name, ...this.placeView(facts, template), model, effort, agent_id: facts.agents.find((agent) => agent.template_id === template.id)?.id ?? null };
   }
 
   private projectView(facts: AccountFacts, project: Project, now: number): AutoProjectView {
@@ -300,29 +346,37 @@ export class AutoRunsService {
     this.scheduler.nudge(accountId);
   }
 
-  /** 에이전트를 만들거나(`agentId` 없음) 고친다. */
+  /**
+   * 에이전트를 만들거나(`agentId` 없음) 고친다. `template` 을 주면 그 Agent 템플릿을 따르게 한다 — 이미 따르는 에이전트가 있으면 새로
+   * 만들지 않고 그것을 켠다. 도는 실행은 시작할 때의 값으로 끝까지 가므로 언제든 고칠 수 있다.
+   */
   async saveAgent(accountId: string, input: AutoAgentInput, agentId?: string): Promise<AutoAgentView> {
-    const existing = agentId ? await this.agentOf(accountId, agentId) : null;
-    const next = this.agents.create({ account_id: accountId, name: '', host_id: '', cli: '', model: '', effort: '', credential_id: null, max_concurrent: 1, enabled: true, ...existing });
-    if (input.host_id !== undefined) next.host_id = text(input.host_id);
-    if (input.cli !== undefined) next.cli = text(input.cli);
-    const moved = !existing || existing.host_id !== next.host_id || existing.cli !== next.cli;
-    if (existing && moved && await this.runs.existsBy({ agent_id: existing.id, project_lock: Not(IsNull()) })) {
-      throw new AutoRunError(409, 'agent_busy', 'This agent is working. Stop its runs before you change its host or CLI.');
+    for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
+      const id = await this.trySaveAgent(accountId, input, agentId);
+      if (id) return this.agentView(accountId, id);
+    }
+    throw new AutoRunError(409, 'template_changed', 'This Agent template is being changed right now. Try again.');
+  }
+
+  /** 적는 사이에 템플릿이 바뀌었거나 다른 요청이 그 템플릿을 먼저 골랐으면 null — 처음부터 다시 본다. */
+  private async trySaveAgent(accountId: string, input: AutoAgentInput, agentId?: string): Promise<string | null> {
+    const template = text(input.template) ? await this.templateOf(accountId, text(input.template)) : null;
+    const follower = template && await this.agents.findOneBy({ template_id: template.id, account_id: accountId });
+    const existing = agentId ? await this.agentOf(accountId, agentId) : follower;
+    if (follower && follower.id !== existing?.id) {
+      throw new AutoRunError(409, 'template_taken', `The agent ${follower.id} already follows the Agent template "${follower.name}". Change that one instead.`);
     }
 
-    const host = isUuidShapedId(next.host_id) ? await this.dataSource.getRepository(RuntimeHost).findOneBy({ id: next.host_id, account_id: accountId, is_active: 1 }) : null;
-    if (!host) throw new AutoRunError(400, 'host_not_found', 'host_id must be a Runtime Host of this account (list_session_hosts).');
-    const descriptor = cliDescriptor(next.cli);
-    if (!descriptor?.sessions.unattended_modes.length) {
-      throw new AutoRunError(400, 'cli_not_unattended', `${descriptor?.label ?? (next.cli || 'This CLI')} has no permission mode that runs without asking, so it cannot work while nobody is there.`);
+    const next = this.agents.create({ account_id: accountId, template_id: null, name: '', host_id: '', cli: '', model: '', effort: '', credential_id: null, max_concurrent: 1, enabled: true, ...existing });
+    if (input.template !== undefined) next.template_id = template?.id ?? null;
+    if (next.template_id) {
+      if (template) Object.assign(next, followedValues(template));
+      const other = FOLLOWED.find((key) => input[key] !== undefined && text(input[key]) !== next[key]);
+      if (other) throw new AutoRunError(409, 'follows_template', `This agent follows the Agent template "${next.name}", which sets its ${other}. Change the template, or stop following it with template="".`);
+    } else {
+      if (input.host_id !== undefined) next.host_id = text(input.host_id);
+      if (input.cli !== undefined) next.cli = text(input.cli);
     }
-    const online = (await this.sessions.listHosts(accountId)).find((item) => item.manager_id === host.id);
-    if (moved && online && !online.clis.includes(next.cli)) throw new AutoRunError(400, 'cli_not_on_host', `${host.name} cannot open ${descriptor.label} sessions right now.`);
-    if (moved && online && !descriptor.sessions.unattended_modes.some((mode) => this.sessions.offersPermissionMode(host.id, next.cli, mode))) {
-      throw new AutoRunError(400, 'manager_too_old', `The Agent Manager on ${host.name} cannot open ${descriptor.label} sessions that never ask. Update it first.`);
-    }
-
     if (input.max_concurrent !== undefined) {
       const max = integerWithin(input.max_concurrent, 1, AUTO_MAX_CONCURRENT_LIMIT);
       if (max === null) throw invalid(`max_concurrent must be a whole number from 1 to ${AUTO_MAX_CONCURRENT_LIMIT}`);
@@ -331,30 +385,89 @@ export class AutoRunsService {
     if (input.enabled !== undefined) {
       if (typeof input.enabled !== 'boolean') throw invalid('enabled must be true or false');
       next.enabled = input.enabled;
-    }
+    } else if (template && !agentId) next.enabled = true;
+
+    const moved = !existing || existing.host_id !== next.host_id || existing.cli !== next.cli;
+    const host = isUuidShapedId(next.host_id) ? await this.dataSource.getRepository(RuntimeHost).findOneBy({ id: next.host_id, account_id: accountId, is_active: 1 }) : null;
+    // 끄거나 다른 값만 고치는 것은 그 호스트와 CLI 를 지금 쓸 수 없어도 된다.
+    if (moved || (next.enabled && !existing.enabled)) this.requireUsable(host, next.cli);
+
+    if (existing) Object.assign(next, movedValues(existing, next));
     if (input.credential !== undefined) {
       const wanted = text(input.credential);
       next.credential_id = wanted ? chooseCredential(await this.sessions.sessionCredentialChoices(accountId, next.cli), wanted).id : null;
-    } else if (moved) next.credential_id = null;
-    if (input.model !== undefined || input.effort !== undefined || moved) {
+    }
+    // 로그인을 바꿨으면 예전 것 때문에 쉬던 것은 끝난다.
+    if (existing && existing.credential_id !== next.credential_id) Object.assign(next, RESTED);
+
+    if (template) {
+      // 사람이 없을 때 여는 세션이 그제야 거절되지 않게 확인만 한다. 적는 것은 템플릿의 값 그대로다.
+      await this.sessions.newSessionSettings(accountId, next.host_id, next.cli, next);
+    } else if (!next.template_id && (input.model !== undefined || input.effort !== undefined || moved)) {
       const kept = moved ? { model: '', effort: '' } : next;
-      Object.assign(next, await this.sessions.newSessionSettings(accountId, host.id, next.cli, {
+      Object.assign(next, await this.sessions.newSessionSettings(accountId, next.host_id, next.cli, {
         model: input.model === undefined ? kept.model : text(input.model),
         effort: input.effort === undefined ? kept.effort : text(input.effort),
       }));
     }
-    next.name = await this.agentName(accountId, input.name === undefined ? next.name : text(input.name), `${descriptor.label} · ${host.name}`, existing?.id);
 
-    const { name, host_id, cli, model, effort, credential_id, max_concurrent, enabled } = next;
-    const fields = { name, host_id, cli, model, effort, credential_id, max_concurrent, enabled };
-    // 호스트 · CLI · 로그인을 바꿨으면 예전 것 때문에 쉬던 것은 끝난다.
-    const renewed = moved || existing?.credential_id !== credential_id;
-    if (existing) await this.agents.update({ id: existing.id }, { ...fields, ...(renewed ? { rest_until: null, rest_code: null, rest_reason: null, start_failures: 0 } : {}) });
-    const id = existing?.id ?? (await this.agents.save(next)).id;
+    // 템플릿의 이름은 겹칠 수 있고 더 길 수도 있다 — 따르지 않게 된 에이전트는 그 이름에서 새로 짓는다.
+    const freed = existing?.template_id && !next.template_id ? existing.name : null;
+    if (!next.template_id && (!existing || freed || input.name !== undefined)) {
+      next.name = await this.agentName(accountId, text(input.name), freed ?? [cliDescriptor(next.cli)?.label ?? next.cli, host?.name].filter(Boolean).join(' · '), existing?.id);
+    }
+
+    const id = await this.writeAgent(next, existing, template);
+    if (!id) return null;
     await flushSqljs(this.dataSource, true);
-    this.logService.info('AutoRun', `agent "${name}" ${existing ? 'changed' : 'added'}`, { agent_id: id, host_id, cli, max_concurrent, enabled });
+    const { name, template_id, host_id, cli, max_concurrent, enabled } = next;
+    this.logService.info('AutoRun', `agent "${name}" ${existing ? 'changed' : 'added'}`, { agent_id: id, template_id, host_id, cli, max_concurrent, enabled });
     this.scheduler.nudge(accountId);
-    return this.agentView(accountId, id);
+    return id;
+  }
+
+  /** 그 호스트와 CLI 로 사람 없이 일할 수 없으면 까닭을 던진다. */
+  private requireUsable(host: RuntimeHost | null, cli: string): void {
+    if (!host) throw new AutoRunError(400, 'host_not_found', 'host_id must be a Runtime Host of this account (list_session_hosts).');
+    const problem = this.sessions.unattendedProblem(host.id, cli);
+    if (problem) throw new AutoRunError(400, problem, `${unusableText(problem, host.name, 'en')}.`);
+  }
+
+  /**
+   * 달라진 값만 적는다 — 그 사이에 템플릿을 고친 요청이 옮겨 둔 값을 되돌리지 않는다. 템플릿을 고른 것이면 템플릿을 잡은 채, 확인한 값
+   * 그대로일 때만 적는다.
+   */
+  private async writeAgent(next: AutoAgent, existing: AutoAgent | null, template: AgentTemplate | null): Promise<string | null> {
+    try {
+      return await this.dataSource.transaction(async (tx) => {
+        const held = template && await holdTemplate(tx, template.id);
+        if (template && !(held && sameValues(followedValues(held), followedValues(template)))) return null;
+        if (!existing) return (await tx.save(next)).id;
+        const changed = Object.fromEntries(WRITTEN.filter((key) => next[key] !== existing[key]).map((key) => [key, next[key]]));
+        if (Object.keys(changed).length) await tx.update(AutoAgent, { id: existing.id }, changed);
+        return existing.id;
+      });
+    } catch (error) {
+      if (template && isUniqueViolation(error)) return null;
+      throw error;
+    }
+  }
+
+  /** 이 계정의 호스트에 등록된 Agent 템플릿. */
+  private templatesOn(hostIds: readonly string[]): Promise<AgentTemplate[]> {
+    return this.dataSource.getRepository(AgentTemplate).find({ where: { host_id: In(hostIds) }, order: { name: 'ASC', id: 'ASC' } });
+  }
+
+  private async templateOf(accountId: string, wanted: string): Promise<AgentTemplate> {
+    const hosts = await this.dataSource.getRepository(RuntimeHost).find({ where: { account_id: accountId, is_active: 1 }, select: ['id'] });
+    const templates = await this.templatesOn(hosts.map((host) => host.id));
+    const named = templates.filter((item) => item.name === wanted);
+    const found = templates.find((item) => item.id === wanted.toLowerCase()) ?? (named.length === 1 ? named[0] : null);
+    if (found) return found;
+    const choices = (named.length ? named : templates).map((item) => `${item.name} (${item.id})`).join(', ');
+    throw named.length
+      ? new AutoRunError(400, 'template_ambiguous', `Several Agent templates have that name. Use an ID: ${choices}.`)
+      : new AutoRunError(404, 'template_not_found', `No Agent template of this account has that ID or exact name.${choices ? ` Choose one of: ${choices}.` : ' Register one under Hosts, Agent templates.'}`);
   }
 
   /** 이름은 계정 안에서 하나뿐이다. 적지 않으면 CLI 와 호스트로 짓는다. */
@@ -373,14 +486,17 @@ export class AutoRunsService {
 
   private async agentOf(accountId: string, agentId: string): Promise<AutoAgent> {
     const agent = isUuidShapedId(agentId) ? await this.agents.findOneBy({ id: agentId, account_id: accountId }) : null;
-    if (!agent) throw new AutoRunError(404, 'agent_not_found', 'Auto-run agent not found');
+    if (!agent) throw noAgent();
     return agent;
   }
 
   private async agentView(accountId: string, agentId: string): Promise<AutoAgentView> {
     const now = Date.now();
     const facts = await this.observer.facts(accountId, now);
-    return (await this.agentViews({ ...facts, agents: facts.agents.filter((agent) => agent.id === agentId) }, now))[0];
+    const [view] = await this.agentViews({ ...facts, agents: facts.agents.filter((agent) => agent.id === agentId) }, now);
+    // 그 사이에 지웠다 — 템플릿을 지우면 따르는 에이전트도 함께 없어진다.
+    if (!view) throw noAgent();
+    return view;
   }
 
   async deleteAgent(accountId: string, agentId: string): Promise<void> {
@@ -395,8 +511,7 @@ export class AutoRunsService {
 
   /** 쉬는 에이전트를 지금 다시 일하게 한다. */
   async wakeAgent(accountId: string, agentId: string): Promise<AutoAgentView> {
-    await this.agentOf(accountId, agentId);
-    await this.runner.wake(agentId);
+    await this.runner.wake(await this.agentOf(accountId, agentId));
     this.scheduler.nudge(accountId);
     return this.agentView(accountId, agentId);
   }

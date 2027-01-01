@@ -1071,6 +1071,11 @@ existing executions. Sessions, chat participants, ticket assignees, team slots
 and Action/QA/Security/Schedule editors share `RuntimeSelectionFields`. Model lists
 still come exclusively from `useHostModels`.
 
+[Auto runs](auto-runs.md#맡을-에이전트) are the exception: an agent chosen there
+keeps following its template. An edit counts from that agent's next run, and
+deleting the template removes the agent, so the panel marks these templates and
+asks before it deletes one.
+
 The optional **Agent 템플릿** selector starts at **사용 안 함**: execution settings
 can always be edited directly. Selecting a template copies its preferences and
 keeps its name visible as the starting point. Returning to **사용 안 함** preserves

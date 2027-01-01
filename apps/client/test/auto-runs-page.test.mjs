@@ -1,7 +1,8 @@
 // 자동 실행 화면과 프로젝트의 자동 실행 탭(docs/auto-runs.md) — 누른 것이 그대로 서버에 가고, 누르지 않은 것은 가지 않는다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupDom, mount, click, typeInto, keydown, React, act } from './helpers/jsdom.mjs';
+import { setupDom, mount, click, typeInto, keydown, assertFocused, React, act } from './helpers/jsdom.mjs';
+import { ui } from './helpers/i18n.mjs';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { api } from '../src/api.ts';
 import { AuthProvider } from '../src/contexts/AuthContext.tsx';
@@ -18,9 +19,15 @@ const hours = (n) => new Date(Date.now() + n * 3_600_000).toISOString();
 
 const SETTINGS = { paused: false, paused_at: null, min_interval_hours: 72, min_free_gb: 30, max_per_host: null, digest_hour: 9, digest_timezone: 'Asia/Seoul' };
 const agent = (over = {}) => ({
-  id: 'a1', name: 'Night', host_id: 'h1', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'high', credential_id: 'c1', credential_name: 'Team login',
-  max_concurrent: 2, enabled: true, active: 0, waiting: 0, rest: null, ...over,
+  id: 'a1', template_id: null, name: 'Night', host_id: 'h1', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'high', credential_id: 'c1', credential_name: 'Team login',
+  max_concurrent: 2, enabled: true, active: 0, waiting: 0, rest: null, problem: null, ...over,
 });
+const template = (over = {}) => ({
+  id: 't1', name: 'Opus', host_id: 'h1', host_name: 'box', host_online: true, cli: 'claude', model: 'opus', effort: 'max', problem: null, agent_id: null, ...over,
+});
+/** 템플릿을 고르면 서버가 만드는 에이전트. */
+const following = ({ id, name, host_id, host_name, host_online, cli, model, effort, problem }, over = {}) =>
+  agent({ id: `a-${id}`, template_id: id, name, host_id, host_name, host_online, cli, model, effort, problem, credential_id: null, credential_name: null, max_concurrent: 1, ...over });
 const run = (over = {}) => ({
   id: 'r1', project_id: 'p1', project_name: 'Notes', agent_id: 'a1', agent_name: 'Night', host_id: 'h1', host_name: 'box', cli: 'claude', model: 'opus', kind: 'both', trigger: 'schedule', status: 'done', outcome: 'committed',
   summary: 'Faster search.', decisions: [], proposals: [], error_code: null, error: null, session_path: '/sessions/h1/claude/s1', resume_at: null, stopping: false,
@@ -40,7 +47,7 @@ async function open(t, { overview = {}, permissions = ['agent_sessions.use'], en
   globalThis.localStorage = dom.window.localStorage;
   globalThis.Audio = class { play() { return Promise.resolve(); } pause() {} };
   localStorage.setItem('auth_token', 'test-token');
-  const state = { settings: { ...SETTINGS }, checking: false, agents: [], projects: [], runs: [], ...overview };
+  const state = { settings: { ...SETTINGS }, checking: false, agents: [], templates: [], projects: [], runs: [], ...overview };
   const calls = [];
   const originals = [];
   const replace = (target, stub) => {
@@ -67,7 +74,14 @@ async function open(t, { overview = {}, permissions = ['agent_sessions.use'], en
     saveSettings: async (patch) => { Object.assign(state.settings, patch); return view(); },
     stopAll: async () => { state.settings.paused = true; return { runs: [] }; },
     check: async () => ({ checking: true }),
-    createAgent: async (input) => { state.agents.push(agent(input)); return state.agents.at(-1); },
+    createAgent: async (input) => {
+      const chosen = state.templates.find((item) => item.id === input.template);
+      const had = chosen && state.agents.find((item) => item.id === chosen.agent_id);
+      if (had) return Object.assign(had, { enabled: true });
+      state.agents.push(chosen ? following(chosen) : agent(input));
+      if (chosen) chosen.agent_id = state.agents.at(-1).id;
+      return state.agents.at(-1);
+    },
     updateAgent: async (id, input) => Object.assign(state.agents.find((item) => item.id === id), input),
     deleteAgent: async (id) => { state.agents = state.agents.filter((item) => item.id !== id); return { ok: true }; },
     wakeAgent: async (id) => Object.assign(state.agents.find((item) => item.id === id), { rest: null }),
@@ -95,7 +109,7 @@ async function open(t, { overview = {}, permissions = ['agent_sessions.use'], en
 
 test('a first visit shows what is missing and turns nothing on', async (t) => {
   const page = await open(t, { overview: { projects: [project()] } });
-  assert.match(page.text(), /No agent yet\. Choose the host, CLI and login that will do the work\./);
+  assert.match(page.text(), /No agent yet\. Choose who does the work from your Agent templates\./);
   assert.match(page.text(), /No project is turned on yet\./);
   assert.equal(page.find('button', 'Check now').disabled, true, 'nothing to check');
   assert.deepEqual(page.writes(), []);
@@ -168,9 +182,148 @@ test('one run is stopped from its project', async (t) => {
   assert.deepEqual(page.writes(), [['stopRun', 'r7']]);
 });
 
-test('a new agent: only CLIs that work without asking, the logins of that CLI, and what was chosen is sent', async (t) => {
-  const page = await open(t, {});
-  await page.press('Add agent');
+const candidates = (page) => page.all('[data-testid="agent-candidate"]').map((item) => {
+  const control = item.querySelector('input');
+  return [item.querySelector('strong').textContent, control.checked, control.disabled, document.getElementById(control.getAttribute('aria-describedby')).textContent];
+});
+const turnsOf = (page) => page.all('.ar-turns').map((item) => item.textContent);
+
+test('agents are chosen from the templates in one window; each switch is saved at once and both places say that they take turns', async (t) => {
+  const page = await open(t, { overview: { settings: { ...SETTINGS, max_per_host: 1 }, templates: [template(), template({ id: 't2', name: 'Astra', cli: 'codex', model: 'astra', effort: 'ultra' }), template({ id: 't3', name: 'Spare', host_name: 'other' })] } });
+  await page.press('Choose agents');
+  assert.deepEqual(candidates(page), [['Opus', false, false, 'Claude Code · box · opus · max'], ['Astra', false, false, 'Codex · box · astra · ultra'], ['Spare', false, false, 'Claude Code · other · opus · max']]);
+  assert.deepEqual(turnsOf(page), [], 'nothing is chosen, so there is nothing to say');
+  await page.press('Opus', 'input');
+  assert.deepEqual(turnsOf(page), Array(2).fill('○One agent takes all the work. Turn on another and they take turns.'));
+  await page.press('Astra', 'input');
+  assert.deepEqual(page.writes(), [['createAgent', { template: 't1' }], ['createAgent', { template: 't2' }]], 'nothing else is asked or sent');
+  assert.deepEqual(turnsOf(page), Array(2).fill('⇄2 agents take turns · at most 1 at once per host'));
+  assert.deepEqual(candidates(page).map(([name, on]) => [name, on]), [['Opus', true], ['Astra', true], ['Spare', false]], 'the rows stay where they are');
+  await page.press('Opus', 'input');
+  assert.deepEqual(page.writes().at(-1), ['updateAgent', 'a-t1', { enabled: false }]);
+  assert.deepEqual(page.all('[data-testid="auto-agent"]').map((item) => item.textContent), ['OpusClaude Code · box · opus · max○OffEdit', 'AstraCodex · box · astra · ultra○Working on 0 of 1Edit'], 'an agent that is off keeps its settings');
+  await page.press('Opus', 'input');
+  assert.deepEqual(page.writes().at(-1), ['createAgent', { template: 't1' }]);
+  await page.press('Close');
+  assert.equal(page.all('[role="dialog"]').length, 0);
+});
+
+test('several switches pressed in a row do not wait for each other, and a second press while one is saved does nothing', async (t) => {
+  const waiting = [];
+  const page = await open(t, { overview: { templates: [template(), template({ id: 't2', name: 'Astra' })] }, stubs: { auto: { createAgent: (input) => new Promise((resolve) => { waiting.push([input.template, resolve]); }) } } });
+  await page.press('Choose agents');
+  await page.press('Opus', 'input');
+  await page.press('Astra', 'input');
+  await page.press('Opus', 'input');
+  assert.deepEqual(waiting.map(([id]) => id), ['t1', 't2']);
+  assert.deepEqual(candidates(page).map(([, on, locked]) => [on, locked]), [[true, false], [true, false]], 'both show what was pressed');
+  page.state.agents = page.state.templates.map((item) => following(item));
+  for (const item of page.state.templates) item.agent_id = `a-${item.id}`;
+  waiting[0][1]();
+  await flush();
+  assert.deepEqual(candidates(page).map(([, on]) => on), [true, true]);
+  waiting[1][1]();
+  await flush();
+  assert.deepEqual(candidates(page).map(([, on]) => on), [true, true]);
+  await page.press('Astra', 'input');
+  assert.deepEqual(page.writes().at(-1), ['updateAgent', 'a-t2', { enabled: false }], 'once saved it can be pressed again');
+});
+
+test('a choice the server refuses goes back, and the reason is shown', async (t) => {
+  const page = await open(t, { overview: { templates: [template()] }, stubs: { auto: { createAgent: async () => { throw Object.assign(new Error('server words'), { code: 'config_value_invalid' }); } } } });
+  await page.press('Choose agents');
+  await page.press('Opus', 'input');
+  assert.equal(candidates(page)[0][1], false);
+  assert.match(page.text(), /That model or effort is not available on the host\./);
+});
+
+test('a template that cannot be used stays in the list with its reason; a host that is only off can be chosen', async (t) => {
+  const broken = template({ id: 't2', name: 'Broken', cli: 'opencode', model: '', effort: '', problem: 'cli_not_unattended', agent_id: 'a-t2' });
+  const page = await open(t, { overview: {
+    agents: [following(broken)],
+    templates: [template({ host_online: false }), broken, template({ id: 't3', name: 'Old', problem: 'manager_too_old' }), template({ id: 't4', name: 'Gone', host_name: '', host_online: false, problem: 'host_not_found' })],
+  } });
+  await page.press('Choose agents');
+  assert.deepEqual(candidates(page), [
+    ['Opus', false, false, 'Claude Code · box · opus · max⏸box is off'],
+    ['Broken', true, false, 'OpenCode · box!This CLI has no mode that works without asking.'],
+    ['Old', false, true, 'Claude Code · box · opus · max!Update the Agent Manager on this host first.'],
+    ['Gone', false, true, 'Claude Code · opus · max!Its host was removed'],
+  ]);
+  assert.deepEqual(turnsOf(page), Array(2).fill('!No agent can take work, so nothing starts.'));
+  await page.press('Broken', 'input');
+  assert.equal(candidates(page)[1][2], true, 'it can be turned off, and not on again');
+  assert.equal(page.all('[data-testid="auto-agent"] input')[0].disabled, true, 'neither can its row');
+  await page.press('Opus', 'input');
+  assert.deepEqual(page.writes(), [['updateAgent', 'a-t2', { enabled: false }], ['createAgent', { template: 't1' }]]);
+});
+
+test('with no template the window leads to where they are registered; someone who may not go there is told who can', async (t) => {
+  const admin = await open(t, { permissions: ['agent_sessions.use', 'admin.access'] });
+  await admin.press('Choose agents');
+  assert.equal(admin.find('[role="dialog"] a', ui('템플릿 등록')).getAttribute('href'), '/hosts?tab=templates');
+  const other = await open(t, { overview: { templates: [template()] } });
+  await other.press('Choose agents');
+  assert.equal(other.all('[role="dialog"] a').length, 0);
+  assert.ok(other.text().includes(ui('관리자는 Hosts → Agent 템플릿에서 템플릿을 등록할 수 있습니다.')));
+  const both = await open(t, { permissions: ['agent_sessions.use', 'admin.access'], overview: { templates: [template()] } });
+  await both.press('Choose agents');
+  assert.equal(both.find('[role="dialog"] a', 'Register or edit templates').getAttribute('href'), '/hosts?tab=templates');
+});
+
+test('agents set up by hand are chosen in the same window, below the templates', async (t) => {
+  const page = await open(t, { overview: { agents: [agent(), following(template())], templates: [template({ agent_id: 'a-t1' })] } });
+  assert.match(page.all('[data-testid="auto-agent"]')[0].textContent, /^NightClaude Code · box · opus · high · Team login · Set up by hand/);
+  await page.press('Choose agents');
+  assert.deepEqual(candidates(page).map(([name, on]) => [name, on]), [['Opus', true], ['Night', true]]);
+  assert.equal(page.all('[data-testid="agent-picker"] h3').length, 1);
+  await page.press('Night', 'input');
+  assert.deepEqual(page.writes(), [['updateAgent', 'a1', { enabled: false }]]);
+  assert.deepEqual(turnsOf(page), Array(2).fill('○One agent takes all the work. Turn on another and they take turns.'));
+});
+
+test('an agent that follows a template: only the login and the number are its own, the rest is shown and changed in the template', async (t) => {
+  const chosen = template({ agent_id: 'a-t1' });
+  const page = await open(t, { permissions: ['agent_sessions.use', 'admin.access'], overview: { agents: [following(chosen)], templates: [chosen] } });
+  await page.press('Edit');
+  const box = page.all('[data-testid="followed-template"]')[0];
+  assert.match(box.textContent, /OpusClaude Code · box · opus · max/);
+  assert.equal(page.find('a', 'Edit the template').getAttribute('href'), '/hosts?tab=templates&template=t1');
+  assert.deepEqual([page.has('select', 'CLI'), page.has('input', 'Name'), page.all('[role="dialog"] select').length], [false, false, 1]);
+  await page.press('Save');
+  assert.deepEqual(page.writes(), [], 'nothing was changed');
+  await page.press('Edit');
+  const login = page.find('select', 'Login');
+  act(() => { login.value = 'c1'; login.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  typeInto(page.find('input', 'Projects at once'), '2');
+  await page.press('Save');
+  assert.deepEqual(page.writes(), [['updateAgent', 'a-t1', { credential: 'c1', max_concurrent: 2 }]]);
+});
+
+test('an agent stops following its template: the fields open with its values, and only then the template is let go', async (t) => {
+  const chosen = template({ agent_id: 'a-t1' });
+  const page = await open(t, { overview: { agents: [following(chosen)], templates: [chosen] } });
+  await page.press('Edit');
+  assert.equal(page.has('a', 'Edit the template'), false, 'only an administrator can change templates');
+  await page.press('Set up by hand instead');
+  assert.equal(page.all('[data-testid="followed-template"]').length, 0);
+  assertFocused(page.all('[role="dialog"] select')[0], 'the button is gone, so the first field has the focus');
+  assert.deepEqual([page.find('select', 'CLI').value, page.find('input', 'Name').value], ['claude', 'Opus']);
+  await page.press('Cancel');
+  assert.deepEqual(page.writes(), [], 'leaving the window keeps the template');
+  await page.press('Edit');
+  await page.press('Set up by hand instead');
+  typeInto(page.find('input', 'Name'), 'My own');
+  await page.press('Save');
+  assert.deepEqual(page.writes(), [['updateAgent', 'a-t1', { name: 'My own', template: '' }]]);
+});
+
+test('an agent set up by hand: only CLIs that work without asking, the logins of that CLI, and what was chosen is sent', async (t) => {
+  const page = await open(t, { overview: { templates: [template()] } });
+  await page.press('Choose agents');
+  await page.press('Set up without a template');
+  assert.equal(page.all('[role="dialog"]').length, 1, 'one window takes the place of the other');
+  assert.equal(page.calls.some(([name]) => name === 'listAgentTemplates'), false, 'templates are chosen in the other window, not copied here');
   const options = (label) => [...page.find('select', label).options].map((item) => item.textContent);
   const choose = async (select, value) => { act(() => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })); }); await flush(); };
   const host = page.all('[role="dialog"] select').find((item) => item.id.endsWith('-host'));
@@ -187,7 +340,7 @@ test('a new agent: only CLIs that work without asking, the logins of that CLI, a
   await page.press('Add');
   assert.deepEqual(page.writes(), [['createAgent', { name: 'Night shift', host_id: 'h1', cli: 'claude', model: '', effort: '', credential: 'c1', max_concurrent: 2 }]]);
   assert.equal(page.all('[role="dialog"]').length, 0);
-  assert.match(page.all('[data-testid="auto-agent"]')[0].textContent, /Night shift/);
+  assert.match(page.all('[data-testid="auto-agent"]')[0].textContent, /^Night shift.*Set up by hand/);
 });
 
 test('changing the CLI of an agent drops the login that belonged to the old one', async (t) => {
@@ -364,7 +517,7 @@ test('the project tab: "run now" says why it did not start, and is closed while 
 test('the project tab: without an agent "run now" is closed and the way to add one is shown', async (t) => {
   const page = await open(t, { entry: '/projects?project=p1&tab=auto', element: panel(), overview: { projects: [project()] } });
   assert.equal(page.find('button', 'QA').disabled, true);
-  assert.equal(page.find('a', 'Add agent').getAttribute('href'), '/auto-runs');
+  assert.equal(page.find('a', 'Choose agents').getAttribute('href'), '/auto-runs');
 });
 
 test('the project tab is offered only to someone who may use sessions', async (t) => {

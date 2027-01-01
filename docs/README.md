@@ -17,7 +17,8 @@ contracts from dated implementation plans and research.
 - Tickets use fixed statuses, tags, an optional Project, and one RuntimeSpec
   assignee. Projects represent repositories and their per-host main clone folders.
 - Executions are declared by RuntimeSpec. Agent templates copy preferences;
-  they are not execution identities. The old Agent table and CRUD are removed.
+  they are not execution identities. Only an agent of [auto runs](auto-runs.md)
+  keeps following its template. The old Agent table and CRUD are removed.
 - Native CLI transcripts remain on Runtime Hosts. AWB persists session ownership
   and execution settings separately. Terminals are live processes only.
 

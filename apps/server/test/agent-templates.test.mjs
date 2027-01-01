@@ -1,10 +1,14 @@
 import 'reflect-metadata';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DataSource, TableColumn } from 'typeorm';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { AgentTemplate } = require('../dist/entities/AgentTemplate');
+const { AutoAgent } = require('../dist/entities/AutoAgent');
 const { RuntimeHost } = require('../dist/entities/RuntimeHost');
 const { Action } = require('../dist/entities/Action');
 const { runtimeIdentityKey } = require('../dist/common/runtime-spec');
@@ -12,8 +16,12 @@ const { ApiKey } = require('../dist/entities/ApiKey');
 const { AgentTemplatesController } = require('../dist/modules/agent-manager/agent-templates.controller');
 const { AgentTemplates1760000000090 } = require('../dist/database/migrations/1760000000090-AgentTemplates');
 
+const folder = mkdtempSync(join(tmpdir(), 'awb-agent-templates-'));
+test.after(() => rmSync(folder, { recursive: true, force: true }));
+let files = 0;
+
 async function database() {
-  const db = new DataSource({ type: 'sqljs', entities: [AgentTemplate, RuntimeHost, ApiKey, Action], synchronize: true });
+  const db = new DataSource({ type: 'sqljs', location: join(folder, `${++files}.db`), entities: [AgentTemplate, AutoAgent, RuntimeHost, ApiKey, Action], synchronize: true });
   await db.initialize(); return db;
 }
 

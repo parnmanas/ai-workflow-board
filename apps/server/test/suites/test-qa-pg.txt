@@ -11,6 +11,7 @@ test/agent-session-media-ownership.test.mjs
 test/auto-run-reports.test.mjs
 test/auto-runs-ends.test.mjs
 test/auto-runs-restart.test.mjs
+test/auto-runs-templates.test.mjs
 test/auto-runs-turns.test.mjs
 test/auto-runs.test.mjs
 test/business-http.test.mjs

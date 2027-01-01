@@ -1559,9 +1559,9 @@ export const api = {
   /** `chat_workdir_root` — 연결된 매니저가 알린 채팅 전용 폴더 루트(구버전·꺼진 Host 는 null). */
   listTemplateHosts: () => request<Array<{ id: string; name: string; clis?: string[]; chat_workdir_root?: string | null }>>('/agent-templates/hosts'),
   listAgentTemplates: () => request<AgentTemplate[]>('/agent-templates'),
-  createAgentTemplate: (value: Omit<AgentTemplate, 'id' | 'created_at' | 'updated_at'>) =>
+  createAgentTemplate: (value: Omit<AgentTemplate, 'id' | 'auto_runs' | 'created_at' | 'updated_at'>) =>
     request<AgentTemplate>('/agent-templates', { method: 'POST', body: JSON.stringify(value) }),
-  updateAgentTemplate: (id: string, value: Partial<Omit<AgentTemplate, 'id' | 'created_at' | 'updated_at'>>) =>
+  updateAgentTemplate: (id: string, value: Partial<Omit<AgentTemplate, 'id' | 'auto_runs' | 'created_at' | 'updated_at'>>) =>
     request<AgentTemplate>(`/agent-templates/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(value) }),
   deleteAgentTemplate: (id: string) => request(`/agent-templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   validateRuntimeSpec: (account_id: string | null, spec: Record<string, any>) =>
