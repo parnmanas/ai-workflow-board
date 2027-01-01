@@ -426,7 +426,8 @@ prefix, producing `CLOUDFLARE_API_TOKEN` for
   server-side list has not caught up with.
 - **Failure**: a lookup that fails for a passing reason (no answer within 5 s,
   a broken connection, 5xx, 408, 429) is tried three times in all, pausing 0.5 s
-  and 1.5 s. What still fails, and a refusal (401, 403), is logged with its kind
+  and 1.5 s. A ticket run asks twice, for its folder and for its process; within
+  5 s of such a failure the next lookup tries once. What still fails, and a refusal (401, 403), is logged with its kind
   only, never with the answer. Tickets, chat and missions then start without the
   env, and the agent sees the variable missing. An Agent Session says so on its
   page, and an auto run does not start

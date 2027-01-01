@@ -19,6 +19,7 @@ import test, { after, afterEach } from 'node:test';
 import {
   agentCredentialEnvFor,
   agentCredentials,
+  agentGitEnvFor,
   filterAgentEnv,
   setAgentEnvFetcherForTests,
 } from '../dist/lib/agent-env-credentials.js';
@@ -146,6 +147,27 @@ for (const [name, step, hits, reason] of [
     assert.doesNotMatch(got.logged + got.failure, /value-of-the-login/);
   });
 }
+
+// 티켓 실행은 폴더를 준비할 때와 프로세스를 띄울 때 차례로 묻는다 — 같은 기다림을 두 번 겪게 하지 않는다.
+test('one launch waits for the retries once; after an answer a failure is retried again', async () => {
+  setAgentEnvFetcherForTests(null, { pausesMs: [5, 10] });
+  let hits = 0;
+  let reply = status(503);
+  await withServer((req, res) => { hits += 1; reply(req, res); }, async (url) => {
+    const config = { url, apiKey: 'k' };
+    assert.deepEqual(await agentGitEnvFor(config, 'acc-1', '[worktree]'), {});
+    assert.equal(hits, 3);
+    assert.equal((await agentCredentials(config, 'acc-1', [], '[t]')).failure, 'HTTP 503');
+    assert.equal(hits, 4, 'the spawn right after it asks once');
+    await agentCredentials(config, 'acc-2', [], '[t]');
+    assert.equal(hits, 7, 'another account has its own tries');
+    reply = answer;
+    assert.equal((await agentCredentials(config, 'acc-1', [], '[t]')).failure, null);
+    reply = status(503);
+    assert.equal((await agentCredentials(config, 'acc-1', [], '[t]')).failure, 'HTTP 503, 3 tries');
+    assert.equal(hits, 11);
+  });
+});
 
 async function makeBin(name) {
   await mkdir(fixtureRoot, { recursive: true });

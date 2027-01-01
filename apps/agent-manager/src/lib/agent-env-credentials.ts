@@ -26,7 +26,8 @@
  *
  * A lookup that fails for a passing reason (no answer, no connection, 5xx, 408, 429) is tried again. What still
  * fails is logged with the reason and returned to the caller (`agentCredentials`), so an Agent Session can say it
- * started without them. Only the kind of failure is ever reported — an answer may hold login values, and a JSON
+ * started without them. One launch asks more than once (provisioning, then the spawn), so for 5s after such a failure
+ * a lookup tries once: the run is not held up by the same pauses again. Only the kind of failure is ever reported — an answer may hold login values, and a JSON
  * error quotes the text it could not read.
  */
 import { createHash } from 'node:crypto';
@@ -65,6 +66,8 @@ let fetcherOverride: AgentEnvFetcher | null = null;
 let limits = LIMITS;
 let missingRouteLogged = false;
 const inFlight = new Map<string, Promise<AgentEnvLookup>>();
+/** Until when a lookup that just failed in spite of its retries is not retried again. */
+const gaveUp = new Map<string, number>();
 const gitCache = new Map<string, { expires: number; credentials: GitHostCredential[] }>();
 
 /** Test seam — spawn tests must not reach for a real AWB server. */
@@ -73,6 +76,7 @@ export function setAgentEnvFetcherForTests(fetcher: AgentEnvFetcher | null, test
   limits = { ...LIMITS, ...testLimits };
   missingRouteLogged = false;
   inFlight.clear();
+  gaveUp.clear();
   gitCache.clear();
 }
 
@@ -121,6 +125,7 @@ async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Pr
   const key = hostCacheKey(config, account);
   const current = inFlight.get(key);
   if (current) return current;
+  const pauses = (gaveUp.get(key) ?? 0) > Date.now() ? [] : limits.pausesMs;
   const pending = (async (): Promise<AgentEnvLookup> => {
     for (let tries = 1; ; tries += 1) {
       try {
@@ -130,13 +135,17 @@ async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Pr
           gitCache.set(key, entry);
           setTimeout(() => { if (gitCache.get(key) === entry) gitCache.delete(key); }, CACHE_TTL_MS).unref();
         }
+        gaveUp.delete(key);
         return { response, failure: null };
       } catch (err) {
         const { reason, passing } = describeFailure(err);
-        const pause = passing ? limits.pausesMs[tries - 1] : undefined;
+        const pause = passing ? pauses[tries - 1] : undefined;
         const failure = `${reason}${tries > 1 ? `, ${tries} tries` : ''}`;
         log(`${tag} credential env fetch failed for account ${account.slice(0, 8)}: ${failure}${pause === undefined ? '' : ' — trying again'}`);
-        if (pause === undefined) return { response: null, failure };
+        if (pause === undefined) {
+          if (passing) gaveUp.set(key, Date.now() + CACHE_TTL_MS);
+          return { response: null, failure };
+        }
         await new Promise((resolve) => setTimeout(resolve, pause));
       }
     }

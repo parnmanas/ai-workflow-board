@@ -36,6 +36,7 @@ import { InflightDispatchTracker } from '../dist/lib/dispatch-preflight.js';
 import { EventDispatcher } from '../dist/lib/event-dispatcher.js';
 import { TicketSessionManager as RealTicketMgr } from '../dist/lib/ticket-session-manager.js';
 import { SubagentManager } from '../dist/lib/subagent-manager.js';
+import { setAgentEnvFetcherForTests } from '../dist/lib/agent-env-credentials.js';
 import { CircuitBreaker } from '../dist/lib/circuit-breaker.js';
 import {
   INFLIGHT_RESERVATION_STALE_MS,
@@ -267,6 +268,10 @@ let replayResponse;
 let replayRequests;
 beforeEach(() => {
   savedFetch = globalThis.fetch;
+  // The login lookup keeps an answer for 5 s. Left over from the test before, it hid from a fast runner that the
+  // server here refuses every lookup; a slow one met the refusals. Every test starts without one. The pauses between
+  // tries are for the test that is about them ("a refused login lookup …").
+  setAgentEnvFetcherForTests(null, { pausesMs: [] });
   replayRequests = 0;
   replayResponse = { payload: { ...JSON.parse(evJson()), agent_id: 'a1', role: 'assignee', status: 'in_progress' } };
   globalThis.fetch = async (url, init) => validationResponse(url, init) || (String(url).includes('/api/agent/tickets/') ? ({
@@ -287,6 +292,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = savedFetch;
+  setAgentEnvFetcherForTests(null);
 });
 
 // ───────────── Part A: authoritative reservation on the REAL registry ─────────────
@@ -2694,6 +2700,35 @@ test('suppressed force rebuilds prompts from server response instead of old work
   assert.ok(await waitFor(() => mgr.spawnCount === 2));
   assert.equal(dispatched.at(-1).ticketPrompt, 'CURRENT');
   assert.equal(dispatched.at(-1).columnPrompt.content, 'CURRENT CHECKLIST');
+});
+
+// 실행 하나가 로그인을 여러 번 묻는다(worktree, push 확인, 프로세스). 서버가 계속 거절할 때 물을 때마다 재시도를 되풀이하면
+// 재실행이 그만큼 밀린다 — 한 번만 기다리고, 재실행은 새 지시로 정확히 한 번 돈다.
+test('a refused login lookup holds a suppressed force up once: it replays exactly once, from the server response', async () => {
+  setAgentEnvFetcherForTests(null, { pausesMs: [20, 40] });
+  const fetch = globalThis.fetch;
+  let lookups = 0;
+  globalThis.fetch = (url, init) => {
+    if (String(url).includes('/api/agent-manager/agent-env')) lookups += 1;
+    return fetch(url, init);
+  };
+  const gate = deferred();
+  const mgr = new RealTicketMgrStub(makeConfig(), { spawnGate: gate });
+  const { dispatcher } = makeDispatcher({ ticketMgr: mgr });
+  const dispatched = [];
+  const original = mgr.dispatchTrigger.bind(mgr);
+  mgr.dispatchTrigger = async (spec) => { dispatched.push(spec); return original(spec); };
+  const holder = dispatcher.handleTrigger(evJson({ field_changed: 'holder' }));
+  await dispatcher.handleTrigger(evJson({ force_respawn: true, field_changed: 'force', ticket_prompt: 'STALE' }));
+  replayResponse.payload.ticket_prompt = 'CURRENT';
+  gate.resolve();
+  await holder;
+  assert.equal(lookups, 4, 'the folder asks three times, the push check right after it once');
+  assert.ok(await waitFor(() => mgr.spawnCount === 2));
+  await delay(200);
+  assert.deepEqual([mgr.spawnCount, dispatched.length, replayRequests], [2, 2, 1], 'replayed once, not again');
+  assert.equal(dispatched.at(-1).ticketPrompt, 'CURRENT');
+  assert.equal(lookups, 6, 'the replay does not go through the tries again');
 });
 
 test('suppressed force does not replay stale data when refresh fails', async () => {
