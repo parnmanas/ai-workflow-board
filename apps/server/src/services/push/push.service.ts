@@ -9,7 +9,7 @@ import { LogService } from '../log.service';
 import { hashDeviceToken } from '../../modules/auth/device-auth.service';
 import { FcmClient, FcmConfigError, parseServiceAccount, type FcmClientOptions } from './fcm';
 import {
-  fcmMessageFor, noticeFromOtpProposal, noticeFromVaultHandoff, noticeFromVoiceAnnouncement, type PushNotice,
+  fcmMessageFor, noticeFromOtpProposal, noticeFromVaultHandoff, noticeFromVaultPayment, noticeFromVoiceAnnouncement, type PushNotice,
 } from './push-notice';
 
 /** Settings → Credentials 에 넣는 Firebase 서비스 계정 키의 provider · 필드 이름. */
@@ -38,7 +38,7 @@ export interface PushStatus {
  * - 토큰: 앱이 단말 자격(`awbd_…`)으로 `POST /api/auth/devices/push` 에 올린다. 로그아웃(단말 회수)하면 더 보내지 않는다.
  *   같은 토큰(같은 휴대폰)을 다른 단말 행이 쥐고 있으면 그쪽은 지운다 — 휴대폰 하나에는 지금 로그인한 사람의 알림만 간다.
  * - 무엇을: 사용자 채널과 같은 알림(UserChannelDispatcherService.dispatchForUser — 멘션 · 채팅 · 레포트 · 메일 · 승인 요청),
- *   음성 알림(`voice_announcement` — 세션 턴 끝 · operator 보고), 로그인 도움 요청 · 일회용 코드 키 제안.
+ *   음성 알림(`voice_announcement` — 세션 턴 끝 · operator 보고), 로그인 도움 요청 · 일회용 코드 키 제안 · 결제 승인 요청.
  *   티켓 변경은 보내지 않는다. 알림 내용은 Google FCM 을 거쳐 전달된다(개인정보처리방침에 적었다).
  * docs/android-app.md "푸시 알림(FCM)".
  */
@@ -59,6 +59,7 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
     this.listen('voice_announcement', (ev) => noticeFromVoiceAnnouncement(ev));
     this.listen('vault_handoff', (ev) => noticeFromVaultHandoff(ev));
     this.listen('vault_otp_proposal', (ev) => noticeFromOtpProposal(ev));
+    this.listen('vault_payment', (ev) => noticeFromVaultPayment(ev));
   }
 
   onModuleDestroy() {

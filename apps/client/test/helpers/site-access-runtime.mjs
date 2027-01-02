@@ -42,7 +42,8 @@ export async function startSiteRuntime(directory) {
   const original = Object.fromEntries(Object.keys(dbEnvironment).map(key => [key, process.env[key]]));
   Object.assign(process.env, dbEnvironment);
   const load = name => require(join(output, name));
-  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultOtpProposal } = load('entities/index.js');
+  const { Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultOtpProposal,
+    PersonalVaultPayment } = load('entities/index.js');
   const { CredentialsAgentEnvController } = load('modules/credentials/credentials-agent-env.controller.js');
   const { AgentAuthGuard } = load('common/guards/agent-auth.guard.js');
   const { ApiKeyService } = load('services/api-key.service.js');
@@ -50,6 +51,7 @@ export async function startSiteRuntime(directory) {
   const { PersonalVaultController } = load('modules/site-access/personal-vault.controller.js');
   const { PersonalVaultAgentController } = load('modules/site-access/personal-vault-agent.controller.js');
   const { PersonalVaultService } = load('modules/site-access/personal-vault.service.js');
+  const { VaultPaymentService } = load('modules/site-access/vault-payments.js');
   const { HostSudoService } = load('modules/agent-manager/host-sudo.service.js');
   const { AccountAccessService } = load('services/account-access.service.js');
   const { AuthService } = load('services/auth.service.js');
@@ -60,8 +62,9 @@ export async function startSiteRuntime(directory) {
   const { serializeSqljsTransactions } = load('db.js');
   const db = await new DataSource({
     type: 'sqljs', synchronize: true, location: join(directory, 'owner.db'),
-    // The vault writes a use log with every change, and keeps sign-in help requests and proposed one-time code keys.
-    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultOtpProposal],
+    // The vault writes a use log with every change, and keeps sign-in help requests, proposed one-time code keys and payment requests.
+    entities: [Account, User, RuntimeHost, ApiKey, Credential, PersonalVaultLogin, PersonalVaultLoginHost, PersonalVaultAccessLog, PersonalVaultHandoff, PersonalVaultOtpProposal,
+      PersonalVaultPayment],
   }).initialize();
   serializeSqljsTransactions(db);
   const userId = randomUUID(), accountId = randomUUID(), token = randomUUID();
@@ -82,7 +85,7 @@ export async function startSiteRuntime(directory) {
   Module({ controllers: [PersonalVaultController, PersonalVaultAgentController, CredentialsAgentEnvController], providers: [
     AgentAuthGuard, { provide: getRepositoryToken(Credential), useValue: db.getRepository(Credential) },
     { provide: LogService, useValue: { warn() {} } }, { provide: ApiKeyService, useValue: keys },
-    AuthGuard, AccountAccessService, PersonalVaultService, { provide: DataSource, useValue: db },
+    AuthGuard, AccountAccessService, PersonalVaultService, VaultPaymentService, { provide: DataSource, useValue: db },
     // No Runtime Host manager is connected here, so a saved sudo password is stored but never tried.
     { provide: HostSudoService, useValue: new HostSudoService(db, { resolveLiveManagerInstance: () => null }) },
     { provide: AuthService, useValue: { getSessionUser: value => value === token ? profile : null } },

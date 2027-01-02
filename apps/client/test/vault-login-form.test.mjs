@@ -4,11 +4,13 @@
 //     account until the owner types their own
 //   - a password login can keep a browser profile too
 //   - an invalid profile name is refused before anything is sent
+//   - a login the owner approves each time (a payment or finance account) keeps no browser
+//     profile: a session left on a host could be used without asking
 import { ui } from './helpers/i18n.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { setupDom, mount, run, typeInto, React } from './helpers/jsdom.mjs';
+import { setupDom, mount, run, click, typeInto, React } from './helpers/jsdom.mjs';
 import { LoginForm } from '../src/components/VaultLoginForm.tsx';
 
 const h = React.createElement;
@@ -84,4 +86,31 @@ test('editing a linked sign-in keeps its fields, and a password login can keep a
   typeInto(website.field('Browser profile (optional)'), 'bank jane');
   website.submit();
   assert.equal(website.saved.length, 1);
+});
+
+test('a login the owner approves each time is saved without a browser profile', (t) => {
+  const saved = { id: '4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', kind: 'website', origin: 'https://pay.example.com', username: 'jane',
+    password: 'fixture-password', profile: 'pay-jane' };
+  const form = render(t, { entry: saved });
+  const ask = [...form.view.container.querySelectorAll('label')].find(label => label.textContent === ui('Ask me before each use')).querySelector('input');
+  assert.equal(ask.checked, false);
+  assert.equal(form.field('Browser profile (optional)').value, 'pay-jane');
+  click(ask);
+  assert.throws(() => form.field('Browser profile (optional)'), /Missing field/);
+  assert.equal(form.view.container.querySelector('[role="note"]').textContent,
+    ui('Saving takes the browser profile off this login, because a signed-in session kept on a host could be used without asking. A session already saved on a host stays until you sign out of the site there or delete that profile.'));
+  form.submit();
+  const { profile, ...kept } = saved;
+  assert.deepEqual(form.saved[0], { ...kept, ask: true });
+
+  // Unmarked again, the profile field is back and the mark is not saved.
+  click(ask);
+  typeInto(form.field('Browser profile (optional)'), 'pay-jane');
+  form.submit();
+  assert.deepEqual(form.saved[1], saved);
+  form.view.unmount();
+
+  const marked = render(t, { entry: { ...kept, ask: true } });
+  assert.equal([...marked.view.container.querySelectorAll('input[type="checkbox"]')].some(node => node.checked), true);
+  assert.equal(Boolean(marked.view.container.querySelector('[role="note"]')), false, 'nothing to warn about without a profile');
 });

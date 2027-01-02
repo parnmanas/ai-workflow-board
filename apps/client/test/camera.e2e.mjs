@@ -111,6 +111,7 @@ async function fixture(page) {
     else if (path === '/site-access/vault') body = { logins: [], hosts: [] };
     else if (path === '/site-access/vault/handoffs') body = { handoffs: [] };
     else if (path === '/site-access/vault/otp-proposals') body = { proposals: [] };
+    else if (path === '/site-access/vault/payments') body = { payments: [] };
     else if (path === '/site-access/vault/logins') body = { ok: true };
     else if (path === '/agent-sessions/hosts') body = [host];
     else if (path.endsWith('/camera-session/usage-limits')) body = { events: [] };

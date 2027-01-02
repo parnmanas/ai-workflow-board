@@ -60,6 +60,7 @@ type StreamNamedEventType =
   | 'business_mail_update'  // Private mail receipt / reply changes, owner only.
   | 'vault_handoff'          // A login program asks its owner to finish a sign-in, or that request closed (owner only).
   | 'vault_otp_proposal'     // An agent proposed a one-time code key for the owner to approve, or that proposal closed (owner only).
+  | 'vault_payment'          // An agent asked its owner to approve a payment, or that request moved on (owner only).
   | 'marketing_update'      // Marketing — 캠페인이나 그 하위 객체가 바뀌었다(UI 전용, 화면이 REST 로 다시 읽는다)
   | 'memo_update'           // Memos — one of the user's memos was written elsewhere, or by an agent (names the memo only).
   | 'contact_update'        // Contacts — people or a connection changed; `contact_id` only when it was one person.
@@ -301,6 +302,10 @@ export function BoardStreamProvider({ children }: ProviderProps) {
       // Password manager: an agent proposed a one-time code key; only the owner's approval there saves it.
       eventSource.addEventListener('vault_otp_proposal', (event: MessageEvent) => {
         dispatch('vault_otp_proposal', event.data);
+      });
+      // Password manager: an agent asked to pay with a saved card or account; only the owner's approval there releases it.
+      eventSource.addEventListener('vault_payment', (event: MessageEvent) => {
+        dispatch('vault_payment', event.data);
       });
       eventSource.addEventListener('marketing_update', (event: MessageEvent) => {
         dispatch('marketing_update', event.data);

@@ -190,9 +190,20 @@ function printHelp(): void {
 Usage:
   awb-agent-manager                       start the manager (uses saved config)
   awb-agent-manager setup [opts]          first-run pairing wizard
-  awb-agent-manager with-logins --login ID [--login ID] [--reason TEXT] [--profile-wait SEC] -- CMD
+  awb-agent-manager with-logins --login ID [--login ID] [--payment REQUEST] [--reason TEXT] [--profile-wait SEC] -- CMD
                                           request these password-manager logins (logged)
-                                          and run CMD with them in its environment
+                                          and run CMD with them in its environment; a card,
+                                          a bank account or an approve-each-use login also
+                                          needs --payment, a request its owner approved
+  awb-agent-manager vault-pay request --login ID --amount N --currency CODE --merchant TEXT
+                            [--purpose TEXT] [--url URL] [--timeout MIN] [--wait]
+                                          ask the owner to approve one payment in AWB; nothing
+                                          is released until they do, and an agent cannot approve
+  awb-agent-manager vault-pay status|cancel --request ID
+                                          look at a payment request (--wait waits for the
+                                          owner's answer), or withdraw it
+  awb-agent-manager vault-pay result --request ID --outcome paid|failed|unknown [--reference TEXT]
+                                          report what came of an approved payment
   awb-agent-manager vault-otp --login ID  print the login's current one-time code
                                           (run by CMD inside with-logins; logged)
   awb-agent-manager vault-handoff --login ID [--message TEXT] [--url URL] [--timeout MIN]
@@ -314,6 +325,11 @@ async function main(): Promise<void> {
   if (argv[0] === 'vault-propose-otp') {
     const { runVaultProposeOtp } = await import('./lib/vault-propose-otp.js');
     process.exitCode = await runVaultProposeOtp(argv.slice(1));
+    return;
+  }
+  if (argv[0] === 'vault-pay') {
+    const { runVaultPay } = await import('./lib/vault-pay.js');
+    process.exitCode = await runVaultPay(argv.slice(1));
     return;
   }
   const vaultCommands = ['with-logins', 'vault-otp', 'vault-handoff', 'browser-profile'];

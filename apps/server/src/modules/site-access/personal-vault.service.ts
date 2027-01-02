@@ -10,12 +10,15 @@ import { AgentManagerCommandService } from '../agent-manager/agent-manager-comma
 import { persistVault, withPersonalAccount, type VaultOwner } from './personal-account-transaction';
 import { totpCode, totpInput, type TotpConfig } from './totp';
 import {
-  agentLog, grantedLogins, keepsOtp, oneLine, ownerLog, ownerWhere, profileOf, readLogin, runtimeLabel, totpOf,
+  agentLog, cardBrand, grantedLogins, isPaymentMethod, keepsOtp, needsApproval, oneLine, ownerLog, ownerWhere, profileOf, readLogin, runtimeLabel, totpOf,
+  vaultLabel as label,
   type VaultCaller, type VaultLogin as Login, type VaultLogRow as LogRow, type VaultRequestContext,
 } from './vault-login';
+import { claimPayments, closePayments, emitPayments, type PaymentEvent } from './vault-payments';
 
 // `hostNames` names the Runtime Host a `host` password belongs to. Its `name` and
 // `address` are filled in like an account's, so an older open page can list it.
+// A card or bank account is listed by its last four digits; its number stays out.
 function metadata(row: PersonalVaultLogin, login: Login, hostIds: string[], hostNames: ReadonlyMap<string, string>) {
   const saved = { id: row.id, revision: row.revision, hostIds, otp: !!totpOf(login) };
   if (login.kind === 'federated') return { ...login, ...saved };
@@ -23,13 +26,26 @@ function metadata(row: PersonalVaultLogin, login: Login, hostIds: string[], host
     return { kind: login.kind, username: login.username, ...saved, host: login.id, name: hostNames.get(login.id) ?? '', address: '',
       sudo: row.sudo_state, sudoCheckedAt: row.sudo_checked_at };
   }
+  if (login.kind === 'card') {
+    const { number, cvc, pin, ...fields } = login;
+    return { ...fields, ...saved, last4: number.slice(-4), brand: cardBrand(number), hasCvc: !!cvc, hasPin: !!pin };
+  }
+  if (login.kind === 'bank') {
+    const { number, pin, ...fields } = login;
+    return { ...fields, ...saved, last4: number.slice(-4), hasPin: !!pin };
+  }
   const { password, totp, ...fields } = login;
   return { ...fields, ...saved };
 }
 
 const siteOf = (login: Login) => login.kind === 'website' || login.kind === 'federated' ? login.origin : null;
-const label = (login: Login) => login.kind === 'host' ? 'sudo' : 'name' in login ? login.name : login.origin;
-const target = (login: Login) => login.kind === 'host' ? '' : 'address' in login ? login.address : login.origin;
+function target(login: Login) {
+  if (login.kind === 'host' || isPaymentMethod(login)) return '';
+  return 'address' in login ? login.address : login.origin;
+}
+// An edit may turn a website login into a VPN account, but not a login into a card
+// or a host's sudo password: what a host's grant means differs between them.
+const family = (login: Login) => login.kind === 'host' ? 'host' : isPaymentMethod(login) ? 'payment' : 'login';
 
 // The number of Runtime Hosts one login can be granted to.
 export const VAULT_LOGIN_HOST_LIMIT = 50;
@@ -53,23 +69,56 @@ export const VAULT_OTP_PROPOSAL_HOURLY_LIMIT = 12;
 const CONFIRMATION_LETTERS = 'ABCDEFGHJKMNPQRSTVWXYZ';
 const OPEN_BROWSER_ACK_MS = 10_000;
 
+const two = (value: number) => String(value).padStart(2, '0');
+
+/**
+ * What a login puts in its program's environment: the field's name, the end of
+ * its variable's name, and the value. Parts the owner left empty are left out.
+ */
+function envFields(login: Login): Array<[field: string, suffix: string, value: string]> {
+  const filled = (entries: Array<[string, string, string | undefined]>) =>
+    entries.filter((entry): entry is [string, string, string] => !!entry[2]);
+  switch (login.kind) {
+    case 'federated': return [['account', 'ACCOUNT', login.account]];
+    case 'card': return filled([
+      ['number', 'CARD_NUMBER', login.number], ['exp_month', 'CARD_EXP_MONTH', two(login.expMonth)], ['exp_year', 'CARD_EXP_YEAR', String(login.expYear)],
+      ['cvc', 'CARD_CVC', login.cvc], ['holder', 'CARD_HOLDER', login.holder], ['pin', 'CARD_PIN', login.pin],
+      ['street', 'BILLING_STREET', login.street], ['city', 'BILLING_CITY', login.city], ['region', 'BILLING_REGION', login.region],
+      ['postal', 'BILLING_POSTAL', login.postal], ['country', 'BILLING_COUNTRY', login.country],
+    ]);
+    case 'bank': return filled([
+      ['bank', 'BANK_NAME', login.bank], ['number', 'BANK_NUMBER', login.number], ['holder', 'BANK_HOLDER', login.holder],
+      ['routing', 'BANK_ROUTING', login.routing], ['pin', 'BANK_PIN', login.pin],
+    ]);
+    default: return [['username', 'USERNAME', login.username], ['password', 'PASSWORD', login.password]];
+  }
+}
+
+const envPrefix = (id: string) => 'PERSONAL_VAULT_' + id.replace(/-/g, '').toUpperCase() + '_';
+
 // PROFILE_DIR is filled in by the manager on the host; the server never knows the path.
 function envNames(id: string, login: Login): Record<string, string> {
-  const prefix = 'PERSONAL_VAULT_' + id.replace(/-/g, '').toUpperCase();
-  const names: Record<string, string> = login.kind === 'federated'
-    ? { account: prefix + '_ACCOUNT' }
-    : { username: prefix + '_USERNAME', password: prefix + '_PASSWORD' };
-  if (profileOf(login)) names.profile_dir = prefix + '_PROFILE_DIR';
+  const names = Object.fromEntries(envFields(login).map(([field, suffix]) => [field, envPrefix(id) + suffix]));
+  if (profileOf(login)) names.profile_dir = envPrefix(id) + 'PROFILE_DIR';
   return names;
 }
 
 function issuedFields(login: Login) {
-  return [...(login.kind === 'federated' ? ['account'] : ['username', 'password']), ...(profileOf(login) ? ['profile'] : [])].join(',');
+  return [...envFields(login).map(([field]) => field), ...(profileOf(login) ? ['profile'] : [])].join(',');
 }
 
 function usableInEnvironment(login: Login) {
-  if (login.kind === 'federated') return !login.account.includes('\0');
-  return !login.username.includes('\0') && !login.password.includes('\0');
+  return envFields(login).every(([, , value]) => !value.includes('\0'));
+}
+
+// What the agent is told about an item whose every use the owner approves.
+function approvalSteps(id: string) {
+  return {
+    approval: 'each_use',
+    request_command: `awb-agent-manager vault-pay request --login ${id} --amount <number> --currency <ISO code> --merchant <who is paid> --purpose <what for> [--url <https checkout page>] [--wait]`,
+    run: `awb-agent-manager with-logins --login ${id} --payment <approved request id> -- <command>`,
+    result_command: 'awb-agent-manager vault-pay result --request <request id> --outcome <paid|failed|unknown> [--reference <order number>]',
+  };
 }
 
 /** An https URL without credentials, for the owner's browser window. */
@@ -111,6 +160,8 @@ function confirmationCode(): string {
 
 /** A grant check that failed, by reason; or the issue it found. */
 type GrantCheck = { denied: string; issued: PersonalVaultAccessLog | null } | { issued: PersonalVaultAccessLog; row: PersonalVaultLogin; login: Login };
+/** What ended while a login was changed: proposals and payment requests of hosts that lost it. */
+interface Closed { proposals: ProposalEvent[]; payments: PaymentEvent[] }
 
 @Injectable()
 export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
@@ -161,6 +212,11 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
       const login = readLogin(row);
       // A linked sign-in keeps nothing secret here; its fields are in the list.
       if (login.kind === 'federated') return {};
+      if (isPaymentMethod(login)) {
+        const secret = { number: login.number, ...(login.kind === 'card' && login.cvc ? { cvc: login.cvc } : {}), ...(login.pin ? { pin: login.pin } : {}) };
+        await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'reveal', { fields: Object.keys(secret).join(',') }));
+        return secret;
+      }
       const totp = totpOf(login);
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'reveal', { fields: totp ? 'password,otp' : 'password' }));
       return { password: login.password, ...(totp ? { totp } : {}) };
@@ -226,15 +282,20 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
    * Host whose proposal the owner approved.
    */
   private async applyEdit(em: EntityManager, owner: VaultOwner, row: PersonalVaultLogin, before: Login, next: Login,
-    source: Partial<LogRow> = {}, events: ProposalEvent[] = []) {
+    source: Partial<LogRow> = {}, closed: Closed = { proposals: [], payments: [] }) {
     if (JSON.stringify(next) === JSON.stringify(before)) return { changed: false, cleared: false };
     // A host's sudo password stays one; root commands on that host look it up by the host.
-    if ((next.kind === 'host') !== (before.kind === 'host')) throw new BadRequestException('vault_login_kind_fixed');
+    // A card or bank account stays one too: a host's grant releases a login, never those.
+    if (family(next) !== family(before)) throw new BadRequestException('vault_login_kind_fixed');
     const hosts = await em.countBy(PersonalVaultLoginHost, { login_id: row.id });
     const cleared = hosts > 0 && !usableInEnvironment(next);
     if (cleared) {
       await em.delete(PersonalVaultLoginHost, { login_id: row.id });
-      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted'));
+      closed.proposals.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted'));
+      closed.payments.push(...await closePayments(em, { login_id: row.id }, 'owner', 'not_granted'));
+    } else if (needsApproval(before) && !needsApproval(next)) {
+      // The mark was taken off: the login is released on the host's grant again, so nothing waits for an answer.
+      closed.payments.push(...await closePayments(em, { login_id: row.id }, 'owner', 'no_approval_needed'));
     }
     await em.update(PersonalVaultLogin, row.id, {
       encrypted_data: encrypt(JSON.stringify(next)), revision: randomUUID(), agent_host_id: null,
@@ -248,45 +309,52 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
     return { changed: true, cleared };
   }
 
+  private emitClosed(closed: Closed) {
+    this.emitProposals(closed.proposals);
+    emitPayments(closed.payments);
+  }
+
   async update(owner: VaultOwner, id: string, revision: string, login: Login) {
-    const events: ProposalEvent[] = [];
+    const closed: Closed = { proposals: [], payments: [] };
     const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
-      const { cleared } = await this.applyEdit(em, owner, row, readLogin(row), { ...login, id: row.source_id }, {}, events);
+      const { cleared } = await this.applyEdit(em, owner, row, readLogin(row), { ...login, id: row.source_id }, {}, closed);
       return cleared ? { saved: true, hostsCleared: 'not_usable_in_env' as const } : { saved: true };
     });
-    this.emitProposals(events);
+    this.emitClosed(closed);
     return result;
   }
 
   // Replaces the whole set of Runtime Hosts whose agents may request this login.
   // An empty set means owner only.
   async setHosts(owner: VaultOwner, id: string, revision: string, hostIds: readonly string[]) {
-    const events: ProposalEvent[] = [];
+    const closed: Closed = { proposals: [], payments: [] };
     const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
       if (hostIds.length && !usableInEnvironment(readLogin(row))) throw new BadRequestException('vault_login_not_usable_in_env');
       const wanted = await this.allowHosts(em, owner, row.id, hostIds);
       await em.update(PersonalVaultLogin, row.id, { agent_host_id: null, revision: randomUUID() });
-      // A host that lost the login can no longer have a key approved for it.
-      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted', wanted));
+      // A host that lost the login can no longer have a key or a payment approved for it.
+      closed.proposals.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'not_granted', wanted));
+      closed.payments.push(...await closePayments(em, { login_id: row.id }, 'owner', 'not_granted', wanted));
       return { saved: true };
     });
-    this.emitProposals(events);
+    this.emitClosed(closed);
     return result;
   }
 
   async remove(owner: VaultOwner, id: string, revision: string) {
-    const events: ProposalEvent[] = [];
+    const closed: Closed = { proposals: [], payments: [] };
     const result = await withPersonalAccount(this.ds, owner, async em => {
       const row = await this.current(em, owner, id, revision);
-      events.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'login_removed'));
+      closed.proposals.push(...await this.closeProposals(em, { login_id: row.id }, 'owner', 'login_removed'));
+      closed.payments.push(...await closePayments(em, { login_id: row.id }, 'owner', 'login_removed'));
       await em.delete(PersonalVaultLoginHost, { login_id: row.id });
       await em.delete(PersonalVaultLogin, row.id);
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, row.id, 'remove'));
       return { removed: true };
     });
-    this.emitProposals(events);
+    this.emitClosed(closed);
     return result;
   }
 
@@ -336,7 +404,8 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
       const hosts = ids.length ? await em.find(RuntimeHost, { where: { id: In(ids), account_id: accountId }, select: ['id', 'name', 'hostname'] }) : [];
       return { logins, hosts: new Map(hosts.map(host => [host.id, host])) };
     });
-    const granted = new Set(logins.map(({ row }) => row.id));
+    // A login its owner approves each use of is asked for by itself, never brought along.
+    const granted = new Set(logins.filter(({ login }) => !needsApproval(login)).map(({ row }) => row.id));
     return logins.map(({ row, login }) => {
       if (login.kind === 'host') {
         const host = hosts.get(login.id), here = login.id === hostId;
@@ -344,6 +413,16 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
           env: envNames(row.id, login), otp: false, run: `awb-agent-manager with-logins --login ${row.id} -- <command>`,
           use: here ? 'Run a root command here with request_privileged_command; it uses this password without showing it to you.'
             : 'The sudo password of another host: the <command> signs in there (ssh) and writes the password env value to `sudo -S` on its stdin, never on a command line.' };
+      }
+      // A card or bank account is named by its last digits. Its values come only
+      // with a payment the owner approved.
+      if (login.kind === 'card') {
+        return { id: row.id, kind: login.kind, name: login.name, target: '', brand: cardBrand(login.number), last4: login.number.slice(-4),
+          expires: two(login.expMonth) + '/' + login.expYear, env: envNames(row.id, login), otp: false, ...approvalSteps(row.id) };
+      }
+      if (login.kind === 'bank') {
+        return { id: row.id, kind: login.kind, name: login.name, target: '', bank: login.bank, last4: login.number.slice(-4),
+          env: envNames(row.id, login), otp: false, ...approvalSteps(row.id) };
       }
       const totp = !!totpOf(login), profile = profileOf(login);
       // A linked sign-in's provider login rides along when this host may use it too,
@@ -353,6 +432,8 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
         ...(login.kind === 'federated' ? { provider: login.provider, provider_login: provider } : {}),
         ...(profile ? { profile, handoff_command: `awb-agent-manager vault-handoff --login ${row.id} --message <what the owner should do>` } : {}),
         run: `awb-agent-manager with-logins --login ${row.id}${provider ? ` --login ${provider}` : ''} -- <command>`,
+        // A payment or finance account: the owner approves each use before its password leaves.
+        ...(needsApproval(login) ? approvalSteps(row.id) : {}),
         ...(totp ? { otp_command: `awb-agent-manager vault-otp --login ${row.id}` } : {}),
         // The agent never saves a key itself: this hands one to the owner to approve.
         ...(keepsOtp(login) ? { otp_propose_command: `awb-agent-manager vault-propose-otp --login ${row.id} --qr <image file>` } : {}) };
@@ -362,13 +443,16 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
   /**
    * One login program asks for the logins it needs. Each granted login is
    * recorded before any value leaves; if one is not granted, nothing is issued
-   * and the refusal is recorded. The returned token lets that same program ask
-   * for one-time codes, and for its owner's help, until it expires.
+   * and the refusal is recorded. A card, a bank account and a login marked
+   * "approve each use" also need a payment their owner approved (`paymentIds`),
+   * which is used up here. The returned token lets that same program ask for
+   * one-time codes, and for its owner's help, until it expires.
    */
-  async issue(caller: VaultCaller, loginIds: readonly string[], context: VaultRequestContext) {
+  async issue(caller: VaultCaller, loginIds: readonly string[], context: VaultRequestContext, paymentIds: readonly string[] = []) {
     const ids = [...new Set(loginIds)];
     const requestId = randomUUID();
     const reason = oneLine(context.reason, 300);
+    const payments: PaymentEvent[] = [];
     const result = await this.ds.transaction(async em => {
       const rows = await this.grantedQuery(em, caller, ids);
       const byId = new Map(rows.map(row => [row.id, row]));
@@ -379,20 +463,27 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
       });
       const denied = ids.filter(id => !logins.some(entry => entry.id === id));
       if (denied.length) {
-        await em.insert(PersonalVaultAccessLog, denied.map(id => agentLog(caller, context, id, 'denied',
-          { request_id: requestId, detail: byId.has(id) ? 'not_usable_in_env' : 'not_granted' })));
-        return { denied };
+        const reasons = Object.fromEntries(denied.map(id => [id, byId.has(id) ? 'not_usable_in_env' : 'not_granted']));
+        await em.insert(PersonalVaultAccessLog, denied.map(id => agentLog(caller, context, id, 'denied', { request_id: requestId, detail: reasons[id] })));
+        return { denied, reasons };
+      }
+      const gated = logins.filter(({ login }) => needsApproval(login)).map(({ id }) => id);
+      if (gated.length || paymentIds.length) {
+        const claim = await claimPayments(em, caller, gated, paymentIds, requestId);
+        payments.push(...claim.events);
+        if (claim.refused.size || claim.stray.length) {
+          await em.insert(PersonalVaultAccessLog, [
+            ...[...claim.refused].map(([id, detail]) => agentLog(caller, context, id, 'denied', { request_id: requestId, fields: 'payment', detail })),
+            ...claim.stray.map(({ loginId }) => agentLog(caller, context, loginId, 'denied', { request_id: requestId, fields: 'payment', detail: 'payment_mismatch' })),
+          ]);
+          return { denied: [...claim.refused.keys()], reasons: Object.fromEntries(claim.refused), payments: claim.stray.map(({ id }) => id) };
+        }
       }
       const token = randomBytes(32).toString('base64url');
       const expiresAt = new Date(Date.now() + VAULT_GRANT_TTL_MS);
       const env: Record<string, string> = {};
       for (const { id, login } of logins) {
-        const names = envNames(id, login);
-        if (login.kind === 'federated') env[names.account] = login.account;
-        else {
-          env[names.username] = login.username;
-          env[names.password] = login.password;
-        }
+        for (const [, suffix, value] of envFields(login)) env[envPrefix(id) + suffix] = value;
       }
       await em.insert(PersonalVaultAccessLog, logins.map(({ id, login }) => agentLog(caller, context, id, 'issue', {
         fields: issuedFields(login), detail: reason, request_id: requestId, token_hash: sha256(token), token_expires_at: expiresAt,
@@ -407,6 +498,7 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
       };
     });
     await persistVault(this.ds);
+    emitPayments(payments);
     return result;
   }
 
@@ -830,6 +922,7 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
    */
   async resolveOtpProposal(owner: VaultOwner, id: string, outcome: 'approved' | 'declined') {
     const events: ProposalEvent[] = [];
+    const payments: PaymentEvent[] = [];
     const result = await withPersonalAccount(this.ds, owner, async em => {
       events.push(...await this.expireProposals(em, { ...ownerWhere(owner), id }));
       const row = await em.findOne(PersonalVaultOtpProposal, { where: { ...ownerWhere(owner), id },
@@ -858,12 +951,12 @@ export class PersonalVaultService implements OnModuleInit, OnModuleDestroy {
       const { totp } = readProposal(row);
       await close('approved');
       const source = this.proposalContext(row);
-      const { changed } = await this.applyEdit(em, owner, login, before, { ...before, totp }, source, events);
+      const { changed } = await this.applyEdit(em, owner, login, before, { ...before, totp }, source, { proposals: events, payments });
       await em.insert(PersonalVaultAccessLog, ownerLog(owner, login.id, 'otp_proposal_approved', { fields: 'otp', ...source, detail: changed ? null : 'unchanged' }));
       events.push(this.proposalEvent(row, 'approved'));
       return { id: row.id, status: 'approved', changed: true };
     });
-    this.emitProposals(events);
+    this.emitClosed({ proposals: events, payments });
     return result;
   }
 }

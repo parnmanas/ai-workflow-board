@@ -153,6 +153,20 @@ export function noticeFromOtpProposal(ev: { proposal_id?: string; status?: strin
   };
 }
 
+/** 결제 승인 요청 — 열린 요청만. 금액과 가맹점은 에이전트가 밝힌 값이다. */
+export function noticeFromVaultPayment(ev: { payment_id?: string; status?: string; title?: string; body?: string }): PushNotice | null {
+  if (!ev || ev.status !== 'pending' || !ev.payment_id) return null;
+  return {
+    kind: 'vault_payment',
+    channel: 'approvals',
+    title: '결제 승인 요청' + ((ev.title || '').trim() ? ` — ${(ev.title || '').trim()}` : ''),
+    body: (ev.body || '').trim() || '비밀번호 관리자에서 확인해 주세요.',
+    path: '/settings/password-manager',
+    tag: `pay:${ev.payment_id}`,
+    ttlSeconds: 3600,
+  };
+}
+
 function clipChars(value: string, max: number): string {
   const chars = Array.from(value);
   return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : value;

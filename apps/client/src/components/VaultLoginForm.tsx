@@ -70,6 +70,8 @@ export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }
   const [revealed, setRevealed] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  // A payment or finance account: the owner approves each use, and it keeps no browser profile.
+  const [ask, setAsk] = useState(passwordEntry?.ask === true);
   // One-time codes: the saved key (until removed) or a newly entered one.
   const totpField = useRef<HTMLInputElement>(null);
   const [kept, setKept] = useState<VaultTotp | null>(passwordEntry?.totp ?? null);
@@ -167,9 +169,9 @@ export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }
     const user = username.current.value;
     const secret = password.current.value;
     if (typedInvalid) { setError(t('Enter a setup key of at least 16 letters A–Z and digits 2–7, or an otpauth://totp/ link.')); return; }
-    const profileText = (profileField.current?.value ?? '').trim();
+    const profileText = ask ? '' : (profileField.current?.value ?? '').trim();
     if (profileText && !VAULT_PROFILE_NAME.test(profileText)) { setError(PROFILE_HINT()); return; }
-    const extra = { ...(totp ? { totp } : {}), ...(profileText ? { profile: profileText } : {}) };
+    const extra = { ...(totp ? { totp } : {}), ...(profileText ? { profile: profileText } : {}), ...(ask ? { ask: true as const } : {}) };
     if (kind === 'website') {
       let site: string;
       try { site = normalizeVaultOrigin(origin.current?.value ?? ''); }
@@ -222,8 +224,14 @@ export function LoginForm({ entry, busy, onSave, onCancel, providerLogins = [] }
           <Button type="button" variant="secondary" onClick={() => void copyPassword()}>{t('Copy password to clipboard')}</Button>
         </div>
         {copied && <span role="status">{t('Password copied to the system clipboard.')}</span>}
-        <label>{t('Browser profile (optional)')}<input key={'profile-' + kind} ref={profileField} defaultValue={passwordEntry?.profile ?? ''} autoCapitalize="none" spellCheck={false} maxLength={63} /></label>
-        <p>{t('Keeps this site’s signed-in session on each Runtime Host between runs. Logins with the same profile share it.')}</p>
+        <div className="personal-vault-choice">
+          <label className="personal-vault-host"><input type="checkbox" checked={ask} onChange={event => setAsk(event.target.checked)} aria-describedby="vault-login-ask-hint" />{t('Ask me before each use')}</label>
+          <p id="vault-login-ask-hint" className="personal-vault-hint">{t('For payment and finance accounts such as PayPal, a bank or a broker. An agent states what it wants to pay and receives the password only after you approve that request.')}</p>
+        </div>
+        {ask ? passwordEntry?.profile && <p role="note">{t('Saving takes the browser profile off this login, because a signed-in session kept on a host could be used without asking. A session already saved on a host stays until you sign out of the site there or delete that profile.')}</p> : <>
+          <label>{t('Browser profile (optional)')}<input key={'profile-' + kind} ref={profileField} defaultValue={passwordEntry?.profile ?? ''} autoCapitalize="none" spellCheck={false} maxLength={63} /></label>
+          <p>{t('Keeps this site’s signed-in session on each Runtime Host between runs. Logins with the same profile share it.')}</p>
+        </>}
         <fieldset className="personal-vault-otp">
           <legend>{t('One-time codes (TOTP)')}</legend>
           {kept && !typed && <p>{t('One-time codes are set for this login.')}</p>}

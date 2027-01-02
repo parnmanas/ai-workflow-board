@@ -8,8 +8,10 @@ export const VAULT_TOTP_ALGORITHMS = ['SHA1', 'SHA256', 'SHA512'] as const;
 // RFC 6238 setup key for the login's second factor. The server keeps it and hands agents codes.
 export interface VaultTotp { secret: string; digits: 6 | 7 | 8; period: number; algorithm: typeof VAULT_TOTP_ALGORITHMS[number] }
 // `profile` names a browser profile on each Runtime Host that keeps the signed-in session.
-export interface VaultWebsiteEntry { id: string; kind: 'website'; origin: string; username: string; password: string; totp?: VaultTotp; profile?: string }
-export interface VaultAccountEntry { id: string; kind: VaultAccountKind; name: string; address: string; username: string; password: string; totp?: VaultTotp; profile?: string }
+// `ask` marks a payment or finance account (PayPal, a bank, a broker): the owner approves each
+// use. Such a login keeps no browser profile, because a session left on a host needs no asking.
+export interface VaultWebsiteEntry { id: string; kind: 'website'; origin: string; username: string; password: string; totp?: VaultTotp; profile?: string; ask?: true }
+export interface VaultAccountEntry { id: string; kind: VaultAccountKind; name: string; address: string; username: string; password: string; totp?: VaultTotp; profile?: string; ask?: true }
 // A site signed in to with another account ("Sign in with Google"). No password: the browser
 // profile keeps the session, and `providerLogin` points at the saved provider account's login.
 export const VAULT_PROVIDERS = ['google', 'apple', 'microsoft', 'kakao', 'naver', 'github', 'other'] as const;
@@ -17,6 +19,14 @@ export type VaultProvider = typeof VAULT_PROVIDERS[number];
 export interface VaultFederatedEntry { id: string; kind: 'federated'; origin: string; provider: VaultProvider; account: string; profile: string; providerLogin?: string }
 export type VaultEntry = VaultWebsiteEntry | VaultAccountEntry | VaultFederatedEntry;
 export type VaultPasswordEntry = VaultWebsiteEntry | VaultAccountEntry;
+// A payment card with the billing address checkout forms ask for, and a bank account. They are
+// saved like logins, but their values leave only for a payment the owner approved.
+export interface VaultCardEntry {
+  id: string; kind: 'card'; name: string; holder?: string; number: string; expMonth: number; expYear: number; cvc?: string; pin?: string;
+  street?: string; city?: string; region?: string; postal?: string; country?: string;
+}
+export interface VaultBankEntry { id: string; kind: 'bank'; name: string; bank: string; holder?: string; number: string; routing?: string; pin?: string }
+export type VaultPaymentMethodEntry = VaultCardEntry | VaultBankEntry;
 
 export const VAULT_PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -26,8 +36,43 @@ export function suggestVaultProfile(provider: string, account: string): string {
   return [provider, local].filter(Boolean).join('-').slice(0, 63).replace(/-+$/, '');
 }
 
-export function vaultLoginLabel(entry: { kind: VaultEntry['kind']; origin?: string; name?: string }): string {
+export function vaultLoginLabel(entry: { kind: VaultEntry['kind'] | VaultPaymentMethodEntry['kind']; origin?: string; name?: string }): string {
   return (entry.kind === 'website' || entry.kind === 'federated' ? entry.origin : entry.name) ?? '';
+}
+
+/** A card number as typed or pasted, with its spaces and hyphens taken out: 12 to 19 digits. */
+export function normalizeCardNumber(input: string): string {
+  const digits = String(input ?? '').replace(/[\s-]/g, '');
+  if (!/^\d{12,19}$/.test(digits)) throw new Error('Invalid card');
+  return digits;
+}
+
+/** The check digit every large card network uses. A typo almost never passes it. */
+export function cardNumberChecks(number: string): boolean {
+  let sum = 0;
+  for (let i = number.length - 1, double = false; i >= 0; i -= 1, double = !double) {
+    const digit = Number(number[i]) * (double ? 2 : 1);
+    sum += digit > 9 ? digit - 9 : digit;
+  }
+  return /^\d+$/.test(number) && sum % 10 === 0;
+}
+
+/** "04/31", "4/2031" or "0431", as printed on a card. */
+export function parseCardExpiry(input: string): { expMonth: number; expYear: number } {
+  const match = /^(\d{1,2})\s*[/.-]?\s*(\d{2}|\d{4})$/.exec(String(input ?? '').trim());
+  if (!match) throw new Error('Invalid card');
+  const expMonth = Number(match[1]), expYear = match[2].length === 2 ? 2000 + Number(match[2]) : Number(match[2]);
+  if (expMonth < 1 || expMonth > 12 || expYear < 2000 || expYear > 2099) throw new Error('Invalid card');
+  return { expMonth, expYear };
+}
+
+export const formatCardExpiry = (expMonth: number, expYear: number) => String(expMonth).padStart(2, '0') + '/' + String(expYear).slice(-2);
+
+/** A bank account number or IBAN without spaces and hyphens, in capitals. */
+export function normalizeBankNumber(input: string): string {
+  const text = String(input ?? '').replace(/[\s-]/g, '').toUpperCase();
+  if (!/^[0-9A-Z]{4,34}$/.test(text)) throw new Error('Invalid account');
+  return text;
 }
 
 export function normalizeVaultOrigin(input: string): string {

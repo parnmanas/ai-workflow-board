@@ -223,11 +223,12 @@ WebView 저장소는 오리진 단위라 같은 오리진을 중복 등록하지
 | `voice_announcement`(세션 턴 끝 · 실패 · 입력 필요 · operator 보고 · 답) | 음성 알림 종류 | `work`, 결정 · 입력이 필요하면 `approvals` | `/sessions/<host>/<cli>/<id>` · `/missions/<id>` |
 | `vault_handoff`(로그인 도움 요청, 대기 중일 때만) | `vault_handoff` | `approvals` | `/settings/password-manager` |
 | `vault_otp_proposal`(일회용 코드 키 제안, 대기 중일 때만) | `vault_otp_proposal` | `approvals` | `/settings/password-manager` |
+| `vault_payment`(결제 승인 요청, 대기 중일 때만) | `vault_payment` | `approvals` | `/settings/password-manager` |
 
 티켓 변경(`notify_ticket`)은 너무 잦아 보내지 않는다. data 필드는 `awb:'1'` · `kind` · `channel` · `title`(120자) · `body`(1,500자,
 전체 3,600바이트 안) · `device`(받는 단말 id — 앱은 그 단말 자격을 가진 서버로 연다) · `sent_at` · `path`(같은 서버 안의 경로만,
-`//host` · `\` 는 버린다) · `tag`(같은 알림 합치기: `chat:<경로>` · `voice:<id>` · `vault:<id>` · `otp:<id>`) · `announcement`(음성
-알림 id — 상시 음성이 이미 띄운 알림이면 앱이 건너뛴다)다. TTL 은 기본 12시간, 로그인 도움 30분, 코드 키 제안 1시간이다.
+`//host` · `\` 는 버린다) · `tag`(같은 알림 합치기: `chat:<경로>` · `voice:<id>` · `vault:<id>` · `otp:<id>` · `pay:<id>`) · `announcement`(음성
+알림 id — 상시 음성이 이미 띄운 알림이면 앱이 건너뛴다)다. TTL 은 기본 12시간, 로그인 도움 30분, 코드 키 제안과 결제 승인 요청 1시간이다.
 
 - **화면** — 설정 첫 화면의 **휴대폰 푸시 알림** 카드(`components/PhonePushCard.tsx`)가 서버 상태(`GET /api/auth/devices/push-status`),
   내 단말과 푸시 받음 여부(`GET /api/auth/devices` 의 `push`), **테스트 알림 보내기**(`POST /api/auth/devices/push-test`)를 보여 준다.

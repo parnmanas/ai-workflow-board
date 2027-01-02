@@ -2,13 +2,20 @@
  * Personal vault logins are requested when a login program runs, never put in
  * an agent's environment at spawn, so the owner sees every use.
  *
- * `awb-agent-manager with-logins --login <id> [--login <id>] [--reason <text>] -- <command> [args...]`
+ * `awb-agent-manager with-logins --login <id> [--login <id>] [--payment <request id>] [--reason <text>] -- <command> [args...]`
  *   Asks the server for exactly these logins with the caller's AWB_URL /
  *   AWB_API_KEY (every session kind gets a host-bound write/full key; a local
  *   console falls back to the manager config). The server records each issue,
  *   or the refusal, before any value leaves. The values go only on the child's
  *   env as PERSONAL_VAULT_<ID>_USERNAME/_PASSWORD, together with AWB_VAULT_GRANT,
  *   a short-lived token for one-time codes of these logins.
+ *
+ *   A card, a bank account and a login its owner approves each use of come only
+ *   with `--payment`: a request made with `vault-pay request` that the owner
+ *   approved. One approval releases the values once (a card as _CARD_NUMBER,
+ *   _CARD_EXP_MONTH, _CARD_EXP_YEAR, _CARD_CVC …); the request IDs are also
+ *   given to the command as AWB_VAULT_PAYMENT. Report the outcome afterwards
+ *   with `vault-pay result` (vault-pay.ts).
  *
  *   A login with a browser profile also gets PERSONAL_VAULT_<ID>_PROFILE_DIR,
  *   a Chrome user data dir on this host that keeps the site's signed-in session
@@ -34,6 +41,9 @@
  * `awb-agent-manager vault-propose-otp --login <id> --qr <image>` (vault-propose-otp.ts)
  *   Hands the owner a one-time code key to approve; an agent never saves one.
  *
+ * `awb-agent-manager vault-pay request|status|cancel|result` (vault-pay.ts)
+ *   Asks the owner to approve one payment, and reports what came of it.
+ *
  * Values and codes never reach this wrapper's own stderr or argv. Both fail
  * closed: when the server cannot be asked, nothing runs on stale values.
  */
@@ -48,8 +58,22 @@ import {
 import { loadConfig } from './config.js';
 import type { AwbConfig } from './rest.js';
 
-const VAULT_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD|ACCOUNT|PROFILE_DIR)$/i;
+// Which fields a login has is the server's to say (a card has more than a password).
+const VAULT_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_[A-Z0-9_]+$/i;
 const GRANT_ENV = 'AWB_VAULT_GRANT';
+const PAYMENT_ENV = 'AWB_VAULT_PAYMENT';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Why the server gave nothing for a login, in words an agent can act on.
+const REFUSALS: Record<string, string> = {
+  not_granted: 'this host may not use it',
+  not_usable_in_env: 'it cannot be passed to a program',
+  payment_required: 'its owner approves each use: ask with `vault-pay request`, then pass --payment <request id>',
+  payment_not_approved: 'the owner has not approved that payment yet',
+  payment_declined: 'the owner declined that payment',
+  payment_cancelled: 'that payment request was withdrawn or ended',
+  payment_expired: 'that payment request ran out of time; ask again',
+  payment_used: 'that approval was already used; one approval releases the values once',
+};
 const REQUEST_TIMEOUT_MS = 15_000;
 const PROFILE_WAIT_MS = 60_000;
 
@@ -77,7 +101,10 @@ export function vaultConfig(env: NodeJS.ProcessEnv, configPath?: string): AwbCon
   return loadConfig(configPath) ?? null;
 }
 
-export class VaultRequestError extends Error {}
+export class VaultRequestError extends Error {
+  /** The server's own word for why it refused, when it gave one. */
+  reason?: string;
+}
 
 export async function post(config: AwbConfig, path: string, body?: object): Promise<any> {
   let response: Response;
@@ -90,12 +117,27 @@ export async function post(config: AwbConfig, path: string, body?: object): Prom
   } catch (error: any) {
     throw new VaultRequestError(String(error?.cause?.code || error?.name || error?.message || error));
   }
-  if (response.status === 404) throw new VaultRequestError('this AWB server has no on-demand vault route; update the server');
   const payload: any = await response.json().catch(() => null);
+  if (response.status === 404) {
+    // The server names a request it does not know; any other 404 is a server without the route.
+    const missing = typeof payload?.error === 'string' && /^vault_[a-z_]+_missing$/.test(payload.error);
+    const error = new VaultRequestError(missing ? 'this host key made no such request' : 'this AWB server has no on-demand vault route; update the server');
+    if (missing) error.reason = payload.error;
+    throw error;
+  }
   if (!response.ok) {
-    const detail = [payload?.error, payload?.reason, Array.isArray(payload?.denied) ? 'login(s) ' + payload.denied.join(', ') : '']
-      .filter((part) => typeof part === 'string' && part).join(': ');
-    throw new VaultRequestError(`HTTP ${response.status}${detail ? ' ' + detail : ''}`);
+    const reasons: Record<string, unknown> = payload?.reasons && typeof payload.reasons === 'object' ? payload.reasons : {};
+    const denied = Array.isArray(payload?.denied) && payload.denied.length
+      ? 'login(s) ' + payload.denied.map((id: unknown) => {
+        const why = REFUSALS[String(reasons[String(id)])];
+        return why ? `${id} (${why})` : String(id);
+      }).join(', ') : '';
+    const stray = Array.isArray(payload?.payments) && payload.payments.length
+      ? 'payment(s) ' + payload.payments.join(', ') + ' belong to none of these logins' : '';
+    const detail = [payload?.error, payload?.reason, denied, stray].filter((part) => typeof part === 'string' && part).join(': ');
+    const error = new VaultRequestError(`HTTP ${response.status}${detail ? ' ' + detail : ''}`);
+    if (typeof payload?.reason === 'string') error.reason = payload.reason;
+    throw error;
   }
   return payload;
 }
@@ -112,18 +154,21 @@ export function oneLine(value: unknown): string {
 
 export async function runWithLogins(argv: string[], options: VaultCommandOptions = {}): Promise<number> {
   const stderr = options.stderr ?? ((line: string) => { process.stderr.write(line + '\n'); });
-  const usage = 'Usage: awb-agent-manager with-logins --login <id> [--login <id>] [--reason <text>] [--profile-wait <seconds>] -- <command> [args...]';
+  const usage = 'Usage: awb-agent-manager with-logins --login <id> [--login <id>] [--payment <request id>] [--reason <text>] [--profile-wait <seconds>] -- <command> [args...]';
   const split = argv.indexOf('--');
   const own = split >= 0 ? argv.slice(0, split) : argv;
   const command = split >= 0 ? argv.slice(split + 1) : [];
   let logins: string[];
+  let payments: string[];
   let reason: string | undefined;
   let profileWaitMs = PROFILE_WAIT_MS;
   try {
     const { values } = parseArgs({ args: own, strict: true, options: {
-      login: { type: 'string', multiple: true }, reason: { type: 'string' }, 'profile-wait': { type: 'string' },
+      login: { type: 'string', multiple: true }, payment: { type: 'string', multiple: true }, reason: { type: 'string' }, 'profile-wait': { type: 'string' },
     } });
     logins = (values.login as string[] | undefined) ?? [];
+    payments = (values.payment as string[] | undefined) ?? [];
+    if (!payments.every((id) => UUID.test(id))) throw new Error('payment');
     reason = values.reason as string | undefined;
     if (values['profile-wait'] !== undefined) {
       const seconds = Number(values['profile-wait']);
@@ -147,7 +192,7 @@ export async function runWithLogins(argv: string[], options: VaultCommandOptions
   let issued: { env: Record<string, string>; token: string; logins: Array<{ id: string; otp?: boolean; profile?: string }> };
   try {
     issued = await post(config, 'logins', {
-      logins, reason,
+      logins, reason, ...(payments.length ? { payments } : {}),
       session_id: baseEnv.AWB_SESSION_ID || undefined,
       cli: baseEnv.AWB_SESSION_CLI || undefined,
       command: describeCommand(command) || undefined,
@@ -158,9 +203,11 @@ export async function runWithLogins(argv: string[], options: VaultCommandOptions
   }
   // Inherited copies (an older launch-time grant) never reach the child.
   const env: NodeJS.ProcessEnv = { ...baseEnv };
-  for (const key of Object.keys(env)) if (VAULT_ENV.test(key) || key.toUpperCase() === GRANT_ENV) delete env[key];
+  for (const key of Object.keys(env)) if (VAULT_ENV.test(key) || [GRANT_ENV, PAYMENT_ENV].includes(key.toUpperCase())) delete env[key];
   for (const [key, value] of Object.entries(issued.env ?? {})) if (VAULT_ENV.test(key) && !key.endsWith('_PROFILE_DIR')) env[key] = value;
   env[GRANT_ENV] = issued.token;
+  // The approvals this run used up, for the program or the agent to report on.
+  if (payments.length) env[PAYMENT_ENV] = payments.join(',');
   // Each browser profile is this run's alone until the command exits. Sorted, so
   // two runs that need the same pair never wait on each other in a cycle.
   const locks: ProfileLock[] = [];
@@ -176,7 +223,8 @@ export async function runWithLogins(argv: string[], options: VaultCommandOptions
   for (const login of issued.logins ?? []) if (login.profile) env[profileEnv(login.id)] = profileDir(login.profile, baseEnv);
   const withOtp = (issued.logins ?? []).filter((login) => login.otp).length;
   stderr(`with-logins: ${(issued.logins ?? []).length} login(s) issued and logged${withOtp ? `; ${withOtp} with one-time codes via vault-otp` : ''}`
-    + (profiles.length ? `; browser profile(s) ${profiles.join(', ')}` : ''));
+    + (profiles.length ? `; browser profile(s) ${profiles.join(', ')}` : '')
+    + (payments.length ? `; ${payments.length} approved payment(s) used — report each with \`awb-agent-manager vault-pay result --request <id> --outcome paid|failed|unknown\`` : ''));
   return new Promise<number>((resolve) => {
     const child = crossSpawn(command[0], command.slice(1), { stdio: 'inherit', env, windowsHide: true });
     const forward = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch { /* already gone */ } };

@@ -177,7 +177,9 @@ test('the owner approves a one-time code key an agent proposed from a QR picture
           const box = node.getBoundingClientRect();
           return box.width > 0 && (box.right > window.innerWidth + 1 || box.left < -1);
         }).length;
-        const buttons = [...document.querySelectorAll('.personal-vault-card button')].map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
+        // A closed <details> still gives the buttons inside it a box, where they would be if it were open.
+        const buttons = [...document.querySelectorAll('.personal-vault-card button')].filter(node => node.checkVisibility())
+          .map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
         const overlapping = buttons.some((a, i) => buttons.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
         // Saved logins and host passwords are tables on the wide card: every row's cells start under their
         // column heading. On the narrow card each row is a card that labels its own values.

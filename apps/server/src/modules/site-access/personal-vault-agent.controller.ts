@@ -6,11 +6,24 @@ import { AgentAuthGuard } from '../../common/guards/agent-auth.guard';
 import { PersonalVaultService, VAULT_HANDOFF_MAX_SECONDS, VAULT_REQUEST_LOGIN_LIMIT, vaultBrowserUrl } from './personal-vault.service';
 import { totpInput } from './totp';
 import type { VaultCaller } from './vault-login';
+import { VAULT_PAYMENT_MAX_SECONDS, VaultPaymentService } from './vault-payments';
 
 const label = (max: number) => z.string().max(max).optional();
+// `payments`: approved payment requests, for the logins whose owner approves each use.
 const issueInput = z.object({
   logins: z.array(z.string().uuid()).min(1).max(VAULT_REQUEST_LOGIN_LIMIT),
+  payments: z.array(z.string().uuid()).max(VAULT_REQUEST_LOGIN_LIMIT).optional(),
   session_id: label(200), cli: label(64), command: label(300), reason: label(300),
+}).strict();
+// An amount as people write it ("12.99", "15000"); the server reads it in the currency's own unit.
+const amount = z.string().regex(/^\d{1,13}(?:\.\d{1,6})?$/);
+const paymentInput = z.object({
+  login: z.string().uuid(), amount, currency: z.string().regex(/^[A-Za-z]{3}$/), merchant: z.string().trim().min(1).max(200),
+  purpose: label(300), url: z.string().max(2048).refine(value => !!vaultBrowserUrl(value)).optional(),
+  timeout_seconds: z.number().int().min(60).max(VAULT_PAYMENT_MAX_SECONDS).optional(), session_id: label(200), cli: label(64),
+}).strict();
+const paymentResultInput = z.object({
+  outcome: z.enum(['paid', 'failed', 'unknown']), reference: label(200), amount: amount.optional(), note: label(300),
 }).strict();
 const otpInput = z.object({ token: z.string().min(20).max(200), login: z.string().uuid() }).strict();
 const handoffInput = otpInput.extend({
@@ -47,11 +60,14 @@ function parsed<T>(schema: z.ZodType<T>, input: unknown): T {
 // agent environments at spawn, so every use passes through here and is logged.
 // An agent can also propose a one-time code key (`awb-agent-manager
 // vault-propose-otp`); only the owner's approval on the screen saves it.
+// A card, a bank account and a login marked "approve each use" are issued only
+// with a payment the agent asked for (`awb-agent-manager vault-pay`) and the
+// owner approved on the screen.
 @ApiTags('agent-manager')
 @Controller('api/agent-manager/vault')
 @UseGuards(AgentAuthGuard)
 export class PersonalVaultAgentController {
-  constructor(private readonly vault: PersonalVaultService) {}
+  constructor(private readonly vault: PersonalVaultService, private readonly payments: VaultPaymentService) {}
 
   // Refusals are answered here, not thrown: the global filter reduces an
   // exception body to one message and the caller needs the refused IDs.
@@ -62,9 +78,55 @@ export class PersonalVaultAgentController {
     const who = caller(req);
     const input = parsed(issueInput, body);
     const result = await this.vault.issue(who, input.logins,
-      { sessionId: input.session_id, cli: input.cli, command: input.command, reason: input.reason });
+      { sessionId: input.session_id, cli: input.cli, command: input.command, reason: input.reason }, input.payments);
     res.setHeader('Cache-Control', 'no-store');
-    if ('denied' in result) return res.status(403).json({ error: 'vault_login_not_granted', denied: result.denied });
+    if ('denied' in result && result.denied) {
+      // `reasons` says why, by login; `payments` are presented requests that fit none of the logins.
+      return res.status(403).json({ error: result.denied.length ? 'vault_login_not_granted' : 'vault_payment_mismatch',
+        denied: result.denied, reasons: result.reasons, ...('payments' in result ? { payments: result.payments } : {}) });
+    }
+    return res.status(200).json(result);
+  }
+
+  // An agent cannot approve a payment. It states one and the owner approves it
+  // on the password manager screen; this controller has no approval.
+  @ApiSecurity('agent-api-key')
+  @Post('payments')
+  @ApiOperation({ summary: 'Ask the owner to approve one payment with a card, bank account or login granted to this host' })
+  async requestPayment(@Req() req: Request, @Res() res: Response, @Body() body: unknown) {
+    const who = caller(req);
+    const input = parsed(paymentInput, body);
+    const result = await this.payments.request(who, {
+      loginId: input.login, amount: input.amount, currency: input.currency, merchant: input.merchant, purpose: input.purpose,
+      url: input.url ? vaultBrowserUrl(input.url) : null, timeoutSeconds: input.timeout_seconds, sessionId: input.session_id, cli: input.cli,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if ('denied' in result) return res.status(403).json({ error: 'vault_payment_refused', reason: result.denied });
+    return res.status(200).json(result);
+  }
+
+  @ApiSecurity('agent-api-key')
+  @Get('payments/:payment')
+  @ApiOperation({ summary: 'Whether the owner approved a payment this host key asked for, and what became of it' })
+  paymentStatus(@Req() req: Request, @Param('payment') id: string) {
+    return this.payments.status(caller(req), parsed(z.string().uuid(), id));
+  }
+
+  @ApiSecurity('agent-api-key')
+  @Post('payments/:payment/cancel')
+  @ApiOperation({ summary: 'Withdraw a payment request before its values were used' })
+  cancelPayment(@Req() req: Request, @Param('payment') id: string) {
+    return this.payments.cancel(caller(req), parsed(z.string().uuid(), id));
+  }
+
+  @ApiSecurity('agent-api-key')
+  @Post('payments/:payment/result')
+  @ApiOperation({ summary: 'Report what came of a payment whose values this host key received' })
+  async paymentResult(@Req() req: Request, @Res() res: Response, @Param('payment') id: string, @Body() body: unknown) {
+    const who = caller(req);
+    const result = await this.payments.result(who, parsed(z.string().uuid(), id), parsed(paymentResultInput, body));
+    res.setHeader('Cache-Control', 'no-store');
+    if ('denied' in result) return res.status(403).json({ error: 'vault_payment_result_refused', reason: result.denied });
     return res.status(200).json(result);
   }
 

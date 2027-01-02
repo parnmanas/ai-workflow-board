@@ -5,6 +5,7 @@ import { AuthGuard } from '../../common/guards/auth.guard';
 import { HostSudoService } from '../agent-manager/host-sudo.service';
 import { PersonalVaultService, VAULT_LOGIN_HOST_LIMIT } from './personal-vault.service';
 import { vaultLoginInput } from './vault-login';
+import { VaultPaymentService } from './vault-payments';
 
 const uuid = z.string().uuid();
 const revision = z.object({ revision: uuid }).strict();
@@ -18,7 +19,8 @@ const owner = (user: CurrentUserData, id: string) => ({ userId: user.id, account
 @Controller('api/site-access/vault')
 @UseGuards(AuthGuard)
 export class PersonalVaultController {
-  constructor(private readonly vault: PersonalVaultService, private readonly hostSudo: HostSudoService) {}
+  constructor(private readonly vault: PersonalVaultService, private readonly hostSudo: HostSudoService,
+    private readonly payments: VaultPaymentService) {}
 
   @Get()
   list(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
@@ -102,6 +104,25 @@ export class PersonalVaultController {
     @Param('proposal') proposal: string, @Param('outcome') outcome: string) {
     const result = checked(z.enum(['approve', 'decline']), outcome);
     return this.vault.resolveOtpProposal(owner(user, id), checked(uuid, proposal), result === 'approve' ? 'approved' : 'declined');
+  }
+
+  // Payments agents asked for, and uses of logins marked "approve each use".
+  // Approval exists only here, behind the owner's signed-in session: no agent
+  // key, MCP tool or message reaches it.
+  @Get('payments')
+  listPayments(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string) {
+    return this.payments.list(owner(user, id));
+  }
+
+  // approve | decline answer a waiting request; paid | failed record what came
+  // of a payment whose values left.
+  @Post('payments/:payment/:outcome')
+  resolvePayment(@CurrentUser() user: CurrentUserData, @Headers('x-account-id') id: string,
+    @Param('payment') payment: string, @Param('outcome') outcome: string) {
+    const result = checked(z.enum(['approve', 'decline', 'paid', 'failed']), outcome);
+    const who = owner(user, id), which = checked(uuid, payment);
+    if (result === 'paid' || result === 'failed') return this.payments.settle(who, which, result);
+    return this.payments.resolve(who, which, result === 'approve' ? 'approved' : 'declined');
   }
 
   @Post('logins/:login/remove')

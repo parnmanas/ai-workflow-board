@@ -155,14 +155,14 @@ async function loadAgentEnv(config: AwbConfig, account: string, tag: string): Pr
   finally { if (inFlight.get(key) === pending) inFlight.delete(key); }
 }
 
-const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_(?:USERNAME|PASSWORD|ACCOUNT|PROFILE_DIR)$/i;
+const PERSONAL_LOGIN_ENV = /^PERSONAL_VAULT_[A-F0-9]{32}_[A-Z0-9_]+$/i;
 
 // Personal vault logins reach a process only through a logged with-logins
 // request. Spawns strip them — stale inherited values, board/CLI overrides,
 // an older server still sending them — including Windows case variants.
 export function stripPersonalLoginEnv(env: NodeJS.ProcessEnv): void {
   for (const key of Object.keys(env)) {
-    if (PERSONAL_LOGIN_ENV.test(key) || key.toUpperCase() === 'AWB_VAULT_GRANT') delete env[key];
+    if (PERSONAL_LOGIN_ENV.test(key) || ['AWB_VAULT_GRANT', 'AWB_VAULT_PAYMENT'].includes(key.toUpperCase())) delete env[key];
   }
 }
 
