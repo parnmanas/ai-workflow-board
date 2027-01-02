@@ -43,7 +43,8 @@ import {
   resolveModelChain,
 } from './cli-adapters/base.js';
 import { recordActualLaunch } from './launch-spec-recorder.js';
-import { agentCredentialEnvFor, stripPersonalLoginEnv } from './agent-env-credentials.js';
+import { accountMcpForRun, writeMcpConfigWith } from './account-mcp-servers.js';
+import { agentCredentials, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   decideApproveDispatch,
   describePermissionPolicy,
@@ -53,6 +54,7 @@ import {
 import { accumulateUsage } from './cli-usage-accumulator.js';
 import { CircuitBreaker } from './circuit-breaker.js';
 import { mcpConfigPathFor, writeMcpConfig } from './managed-agent-store.js';
+import { tryMcpServers } from './mcp-check.js';
 import { classifyCliError, isFallbackEligible, hasUntrustedWorkspaceWarning } from './cli-error-signatures.js';
 import { classifySpawnException } from './dispatch-preflight.js';
 import { detectHarnessSessionLimit, resolveDeferUntil } from './session-limit-defer.js';
@@ -851,6 +853,11 @@ export class SubagentManager implements SubagentManagerContract {
       const attributedSpec = mentionAudit
         ? { ...spec, triggerSource: mentionAudit.run_token }
         : spec;
+      // What the account gives its runs: logins (agent-env-credentials.ts) and MCP servers (account-mcp-servers.ts).
+      const accountTag = `[subagent] agent=${spec.agentId.slice(0, 8)}`;
+      const account = await agentCredentials(this.#config, ctx?.account_id, adapter.authEnvKeys(), accountTag);
+      const { servers } = await tryMcpServers(account.mcpServers, accountTag);
+      const accountMcp = await accountMcpForRun(adapter, servers, ctx?.cli_home_dir, accountTag);
       // spec 을 리터럴로 두 번 쓰지 않고 변수로 뽑는다 (ticket 20fff298 리뷰 3R).
       // 두 가지를 얻는다: (1) MCP 설정이 필요할 때의 두 번째 빌드가 첫 번째와
       // 한 필드(`mcpConfigPath`)만 다르다는 사실이 코드에 드러나고, (2) 실행
@@ -864,6 +871,7 @@ export class SubagentManager implements SubagentManagerContract {
         cwd: effectiveCwd,
         cliHomeDir: ctx?.cli_home_dir ?? null,
         mcpAttribution: this.#mcpAttribution(attributedSpec, !!ctx, String(reservationId)),
+        accountMcpArgs: accountMcp.args,
         model: attemptModel,
         harness,
         effort: effortFlag,
@@ -883,6 +891,10 @@ export class SubagentManager implements SubagentManagerContract {
         // instead. Non-role spawns (chat, no ticket) keep reusing the static
         // config to avoid the extra fs write.
         const needsSessionPin = !!(spec.ticketId && spec.role);
+        const ownConfigPath = join(
+          this.#pidDir,
+          `cfg-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
+        );
 
         if (ctx?.mcp_config_path && !needsSessionPin) {
           // Reuse the static per-agent mcp-config.json for non-role spawns.
@@ -910,10 +922,7 @@ export class SubagentManager implements SubagentManagerContract {
               );
           configPathIsTemp = false;
         } else {
-          configPath = join(
-            this.#pidDir,
-            `cfg-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
-          );
+          configPath = ownConfigPath;
           configPathIsTemp = true;
           await fsp.mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
 
@@ -941,6 +950,13 @@ export class SubagentManager implements SubagentManagerContract {
           await fsp.writeFile(configPath, JSON.stringify(mcpConfig), { mode: 0o600 });
         }
 
+        if (Object.keys(accountMcp.config).length) {
+          // The per-agent file is shared by all runs of the agent, so the account's servers go into a file of this run.
+          await fsp.mkdir(dirname(ownConfigPath), { recursive: true, mode: 0o700 });
+          await writeMcpConfigWith(configPath, ownConfigPath, accountMcp.config);
+          configPath = ownConfigPath;
+          configPathIsTemp = true;
+        }
         oneshotSpec = { ...oneshotSpec, mcpConfigPath: configPath };
         Object.assign(
           descriptor,
@@ -1017,10 +1033,6 @@ export class SubagentManager implements SubagentManagerContract {
       // 기록용으로 다시 조립해야 하고, 그러면 두 조립이 갈라져 화면이 실제와
       // 다른 env 를 주장하게 된다.
       const spawnCwd = claudeRuntimeProfile?.cwd || effectiveCwd;
-      // Credentials the account exposed to agent runs (agent-env-credentials.ts).
-      const agentCredentialEnv = await agentCredentialEnvFor(
-        this.#config, ctx?.account_id, adapter.authEnvKeys(), `[subagent] agent=${spec.agentId.slice(0, 8)}`,
-      );
       // harnessEnv merges LAST: a per-dispatch harness model must beat the
       // per-agent extra_env baked at spawn_agent time (deepseek's
       // ANTHROPIC_MODEL — flag/env agreement, see DeepSeekCliAdapter).
@@ -1031,7 +1043,8 @@ export class SubagentManager implements SubagentManagerContract {
         // per-agent credential / harness env layered on top. Credential env
         // sits in the same band, just above them.
         ...(spec.envVars ?? {}),
-        ...agentCredentialEnv,
+        ...account.env,
+        ...accountMcp.env,
         AWB_API_KEY: effectiveApiKey,
         ...cliHomeEnv,
         ...credentialEnv,

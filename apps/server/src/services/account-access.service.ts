@@ -50,7 +50,7 @@ export class AccountAccessService {
       keys: 'ApiKey', 'api-keys': 'ApiKey', channels: 'Channel',
       'qa-scenarios': 'QaScenario', 'qa-schedules': 'QaSchedule',
       'security-profiles': 'SecurityProfile', 'security-schedules': 'SecuritySchedule',
-      'automation-schedules': 'AutomationSchedule',
+      'automation-schedules': 'AutomationSchedule', 'session-mcp-servers': 'AccountMcpServer',
     };
     let entity: string | undefined;
     let resourceId: string | undefined;

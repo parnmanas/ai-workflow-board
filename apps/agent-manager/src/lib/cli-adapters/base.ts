@@ -10,6 +10,7 @@
 //     back to AWB through the manager's REST connection)
 
 import type { ChildProcess, StdioOptions } from 'node:child_process';
+import type { AccountMcpLaunch, AccountMcpServer } from '../account-mcp-servers.js';
 import {
   type EffectivePermissionPolicy,
   type PermissionCapabilities,
@@ -441,6 +442,8 @@ export interface OneshotSpec {
   /** Per-run AWB attribution for native MCP adapters whose MCP config is
    *  loaded from their CLI home rather than a per-spawn JSON file. */
   mcpAttribution?: McpAttribution;
+  /** `args` of {@link CliAdapter.accountMcp}, for the CLI that takes MCP servers as arguments (Codex). */
+  accountMcpArgs?: readonly string[];
   /** Per-agent default model to pass to the CLI (e.g. `--model <id>`). When
    *  empty/null the adapter omits the flag and the CLI uses its own default
    *  (current behaviour). Resolved from Agent.model at spawn time; a
@@ -604,6 +607,17 @@ export abstract class CliAdapter {
   abstract resolveBin(configured?: string | null): string;
 
   abstract buildOneshotSpawn(spec: OneshotSpec): SpawnDescriptor;
+
+  /**
+   * The account's MCP servers in the form this CLI takes them for one run (account-mcp-servers.ts). `cliHomeDir` is the
+   * home the run uses, for a CLI that also reads servers from there. By default the CLI gets none, with the reason.
+   */
+  async accountMcp(servers: readonly AccountMcpServer[], _cliHomeDir?: string | null): Promise<AccountMcpLaunch> {
+    return {
+      config: {}, args: [], env: {},
+      skipped: servers.map(({ name }) => ({ name, code: 'cli_unsupported' })),
+    };
+  }
 
   buildSessionSpawn(_spec: SessionSpec): SpawnDescriptor {
     throw new Error(`${this.cliType}: buildSessionSpawn not implemented`);

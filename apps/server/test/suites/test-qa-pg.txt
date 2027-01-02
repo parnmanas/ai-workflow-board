@@ -79,6 +79,7 @@ test/qa-flows/skill-global-scope-pg.test.mjs
 test/qa-flows/ticket-lifecycle.test.mjs
 test/qa-multi-role-pg-race.test.mjs
 test/reports-http.test.mjs
+test/session-mcp-servers.test.mjs
 test/session-messages.test.mjs
 test/site-access-entry.test.mjs
 test/site-access-payments.test.mjs

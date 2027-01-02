@@ -54,6 +54,7 @@ import { MemoryModule } from './modules/memory/memory.module';
 import { CliCatalogModule } from './modules/cli-catalog/cli-catalog.module';
 import { VoiceModule } from './modules/voice/voice.module';
 import { AutoRunsModule } from './modules/auto-runs/auto-runs.module';
+import { SessionMcpModule } from './modules/session-mcp/session-mcp.module';
 
 @Module({
   imports: [
@@ -115,6 +116,7 @@ import { AutoRunsModule } from './modules/auto-runs/auto-runs.module';
     CliCatalogModule,
     VoiceModule,
     AutoRunsModule,
+    SessionMcpModule,
     ResourcesModule,
     LibraryModule,
     ActionsModule,

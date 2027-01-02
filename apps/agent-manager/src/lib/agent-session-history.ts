@@ -30,6 +30,21 @@ export interface HistoryEvent {
   created_at: string;
 }
 
+/**
+ * A page of a CLI's history with a row that only the manager has, where it belongs in time.
+ * Older than everything here while there are older pages: one of those takes it. Newer than everything in an
+ * older page: this is its place, or a newer page had it already — the reader drops a row it has by its id.
+ */
+export function withManagerRow(events: HistoryEvent[], row: HistoryEvent | null, hasOlder: boolean): HistoryEvent[] {
+  if (!row) return events;
+  const at = Date.parse(row.created_at);
+  const later = events.findIndex((event) => Date.parse(event.created_at) > at);
+  if (hasOlder && (later === 0 || !events.length)) return events;
+  const place = later < 0 ? events.length : later;
+  const first = events[0]?.seq ?? 1;
+  return [...events.slice(0, place), row, ...events.slice(place)].map((event, i) => ({ ...event, seq: first + i }));
+}
+
 export function isRecord(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }

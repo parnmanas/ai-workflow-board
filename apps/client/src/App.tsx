@@ -27,6 +27,7 @@ const UsersPage = lazy(() => import('./components/UsersPage'));
 const AccountChannelsPage = lazy(() => import('./components/AccountChannelsPage'));
 const AccountApiKeysPage = lazy(() => import('./components/AccountApiKeysPage'));
 const McpConnectionsPage = lazy(() => import('./components/McpConnectionsPage'));
+const SessionMcpPage = lazy(() => import('./components/SessionMcpPage'));
 const AccountManagementPage = lazy(() => import('./components/AccountManagementPage'));
 const AccountSettingsPage = lazy(() => import('./components/AccountSettingsPage'));
 const SettingsOverviewPage = lazy(() => import('./components/SettingsOverviewPage'));
@@ -311,6 +312,7 @@ function AppContent() {
             <Route path="settings/channels" element={<AccountChannelsPage />} />
             <Route path="settings/api-keys" element={<AccountApiKeysPage />} />
             <Route path="settings/mcp" element={<McpConnectionsPage />} />
+            <Route path="settings/mcp-servers" element={<SessionMcpPage />} />
             <Route path="settings/claude-profiles" element={<AccountManagementPage kind="claude-backend-profiles" />} />
             <Route path="settings/members" element={<GlobalRedirect to="settings/users" />} />
             <Route path="settings/ownership" element={<GlobalRedirect to="settings/defaults" />} />

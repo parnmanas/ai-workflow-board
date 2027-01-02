@@ -31,6 +31,7 @@ import { dirname, join } from 'node:path';
 
 import { AgentSessionStore, refitHistory, shrinkHistoryPage, type HistoryEvent, type HistoryPage, type HistoryResult, type SessionSummary } from './agent-session-store.js';
 import { AgentSessionDelivery } from './agent-session-delivery.js';
+import { withManagerRow } from './agent-session-history.js';
 import { normalizeSessionUsage, usageEventPayload } from './session-usage.js';
 import { describeSessionFailure } from './session-failure.js';
 import { cliModulesWith, cliSessions, findCliModule } from './clis/index.js';
@@ -62,6 +63,7 @@ import {
   type AwbConfig,
 } from './rest.js';
 import { createRuntimeCliAdapter } from './runtime/runtime-registry.js';
+import { acpAccountMcp, logAccountMcp, mcpProblemText } from './account-mcp-servers.js';
 import { agentCredentialEnvFor, agentCredentials, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   runtimeCredentialEnv,
@@ -82,6 +84,7 @@ import type {
 } from './runtime/acp/acp-types.js';
 import type { RuntimeEvent } from './runtime/runtime-events.js';
 import { readLocalWebPage, type LocalWebRequest } from './local-web-preview.js';
+import { checkAccountMcpServers, tryMcpServers } from './mcp-check.js';
 import { rememberProjectFolders, runProjectCheck, type ProjectCheckFolderInput, type ProjectCheckSessionInput } from './project-check.js';
 
 /** 서버 payload (apps/server/src/common/types/stream-events.ts AgentSessionRequestPayload). */
@@ -92,11 +95,13 @@ export interface AgentSessionRequest extends WorkspaceFileRequest {
   /** 서버의 `AGENT_SESSION_REQUEST_OPS`(apps/server/src/common/types/agent-sessions.ts)를
    *  그대로 비춘다. agent-manager 는 별도 패키지라 그 타입을 import 할 수 없어 사본이
    *  불가피하다 — op 를 추가할 때는 **양쪽을 같은 PR 로** 고칠 것. */
-  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'local_model' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check' | 'session_cleanup';
+  op: 'list' | 'history' | 'info' | 'usage_limits' | 'session_options' | 'open' | 'new_conversation' | 'prompt' | 'permission' | 'elicitation' | 'cancel' | 'set_mode' | 'set_config_option' | 'close' | 'restart' | 'image' | 'local_image' | 'local_video' | 'local_model' | 'report_media' | 'web_preview' | 'workspace_list' | 'workspace_upload' | 'project_check' | 'mcp_check' | 'session_cleanup';
   session_cleanup?: CleanupRequest;
   web_preview?: LocalWebRequest;
   /** project_check — the host's registered project folders, and whether to ask remotes for their branch tips (project-check.ts). */
   project_check?: { folders?: ProjectCheckFolderInput[]; remote?: boolean; session_days?: number };
+  /** mcp_check — which of the account's MCP servers to connect to from here (mcp-check.ts). */
+  mcp_check?: { server_ids?: string[] };
   request_id?: string;
   session_id?: string | null;
   cwd?: string;
@@ -360,6 +365,10 @@ interface LiveSession {
   authStatus: AgentSessionAuthPatch | null;
   /** 이 프로세스가 계정의 로그인(agent-env) 없이 떴으면 그 까닭. 로그인은 프로세스의 env 라 다시 띄워야 채워진다. */
   loginsMissing: string | null;
+  /** The account's MCP servers that did not connect when this process started — the session already says so. */
+  missingMcp: ReadonlySet<string>;
+  /** The row that says so. No CLI has it in its own history, so the history answer adds it. */
+  mcpNote: StampedEvent | null;
   /** backend profile lease — 프로세스를 회수할 때 같이 반납한다. */
   runtimeLease: RuntimeLease | null;
   /** 이미 발행한 이미지(`<tool_call_id>:<ref>`) — 같은 tool 결과가 업데이트로 다시 와도 한 번만. */
@@ -606,9 +615,9 @@ export function parsePlanEntries(raw: unknown): Array<{ content: string; priorit
   return entries;
 }
 
-/** `mcp_startup.<server>` (codex-acp 의 MCP 연결 알림) 이면 서버 이름, 아니면 null. */
+/** `mcp_startup.<server>` 또는 `mcp_startup.<server>.<uuid>` (codex-acp 의 MCP 연결 알림) 이면 서버 이름, 아니면 null. */
 export function mcpStartupServerOf(toolCallId: string): string | null {
-  const m = /^mcp_startup\.(.+)$/.exec(String(toolCallId || ''));
+  const m = /^mcp_startup\.(.+?)(?:\.[0-9a-f-]{36})?$/.exec(String(toolCallId || ''));
   return m ? m[1] : null;
 }
 
@@ -980,6 +989,17 @@ export class AgentSessionRunner {
           await this.#reply(requestId, op, { ok: true, result });
           return;
         }
+        case 'mcp_check': {
+          if (!request.account_id || request.account_id !== this.#config.account_id
+              || request.manager_id !== this.#options.getManagerId()) {
+            throw Object.assign(new Error('MCP check owner mismatch.'), { code: 'account_access_denied' });
+          }
+          const ids = Array.isArray(request.mcp_check?.server_ids) ? request.mcp_check!.server_ids!.map(String) : [];
+          const servers = await checkAccountMcpServers(this.#config, request.account_id, ids);
+          log(`${tag} MCP check: ${servers.filter((s) => s.ok).length} of ${ids.length} connected`);
+          await this.#reply(requestId, op, { ok: true, result: { servers } });
+          return;
+        }
         case 'report_media':
         case 'workspace_list':
         case 'workspace_upload': {
@@ -1067,17 +1087,21 @@ export class AgentSessionRunner {
           const pending = live && !request.history_before
             ? [...live.pendingPermissions.values(), ...live.pendingElicitations.values(), ...live.asyncQuestions.values()].map((p) => p.event)
             : [];
+          const mcpNote = live?.mcpNote ? { ...live.mcpNote, turn_id: '' } : null;
           const state = live ? this.#stateOf(live) : null;
-          const reply = (h: HistoryResult & { next_before?: string | null }): AgentSessionRpcBody => ({
-            ok: true,
-            result: {
-              session: h.session ?? (live ? this.#summaryOf(live) : null),
-              events: pending.length ? [...h.events, ...pending.map((e, i) => ({ ...e, seq: h.events.length + i + 1 }))] : h.events,
-              truncated: h.truncated,
-              ...(h.next_before !== undefined ? { next_before: h.next_before } : {}),
-              live: state,
-            },
-          });
+          const reply = (h: HistoryResult & { next_before?: string | null }): AgentSessionRpcBody => {
+            const events = withManagerRow(h.events, mcpNote, !!h.next_before);
+            return {
+              ok: true,
+              result: {
+                session: h.session ?? (live ? this.#summaryOf(live) : null),
+                events: pending.length ? [...events, ...pending.map((e, i) => ({ ...e, seq: events.length + i + 1 }))] : events,
+                truncated: h.truncated,
+                ...(h.next_before !== undefined ? { next_before: h.next_before } : {}),
+                live: state,
+              },
+            };
+          };
           // 거절되면 창을 줄여 다시 보낸다 — 최근 대화만이라도 열리는 것이 40초 뒤 에러보다 낫다.
           if (page) {
             await this.#reply(requestId, op, reply(page), ...[64 * 1024, 16 * 1024].map((max) => () => reply(shrinkHistoryPage(page, max))));
@@ -1126,7 +1150,7 @@ export class AgentSessionRunner {
     // Retry only delivery of the same result/request id, never the operation (especially session/new).
     // A 30s failed upload used to consume the history RPC's entire 40s deadline.
     const short = ['list', 'info', 'usage_limits', 'workspace_list', 'workspace_upload'].includes(op);
-    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options' || op === 'project_check' || op === 'session_cleanup';
+    const retryTransport = short || op === 'history' || op === 'open' || op === 'new_conversation' || op === 'session_options' || op === 'project_check' || op === 'mcp_check' || op === 'session_cleanup';
     const budget = short ? 12_000 : 24_000;
     const deadline = performance.now() + budget;
     let failures = 0;
@@ -1253,6 +1277,8 @@ export class AgentSessionRunner {
     if (logins.failure && request.require_logins) {
       throw Object.assign(new Error(`AWB could not get this account's logins for the session (${logins.failure}), so it was not started.`), { code: 'logins_unavailable' });
     }
+    // Goes on while the CLI starts, so servers that answer cost no time.
+    const triedMcp = tryMcpServers(logins.mcpServers, tag);
     const auth = await this.#prepareAuth(cli, cwd, request);
     log(`${tag} spawning ACP adapter cmd=${command} ${args.join(' ')} cwd=${cwd} auth=${auth.label}`);
 
@@ -1319,7 +1345,14 @@ export class AgentSessionRunner {
       // 이 세션" 을 알린다 — 서버가 operator 세션의 연결을 알아보는 근거다(server `operator-config.ts`). 예전에는
       // 글자 그대로 'new' 를 보내서, AWB 에서 새로 연 세션은 다시 띄우기 전까지 어느 세션의 연결인지 알 수 없었다.
       const sessionIdForMcp = requestedSessionId || `pending-${randomUUID()}`;
-      const mcpServers = this.#options.mcpServers ? this.#options.mcpServers(sessionIdForMcp) : this.#defaultMcpServers(sessionIdForMcp);
+      const { servers, problems } = await triedMcp;
+      const accountMcp = acpAccountMcp(servers, caps.mcpCapabilities);
+      logAccountMcp(tag, servers, accountMcp.skipped);
+      const mcpProblems = [...problems, ...accountMcp.skipped];
+      const mcpServers = [
+        ...(this.#options.mcpServers ? this.#options.mcpServers(sessionIdForMcp) : this.#defaultMcpServers(sessionIdForMcp)),
+        ...accountMcp.servers,
+      ];
       // operator 세션이면 지침을 시스템 지침으로 넣는다(그 CLI 에 통로가 있을 때). 통로가 없으면 받은 판을 비워 두어
       // 첫 턴 앞에 전문이 붙게 한다(#operatorInstructionsBlock).
       const operatorInstructions = parseOperatorInstructions(request.operator_instructions) ?? null;
@@ -1375,6 +1408,8 @@ export class AgentSessionRunner {
         authSource: auth.source,
         authStatus: null,
         loginsMissing: logins.failure,
+        missingMcp: new Set(mcpProblems.map((problem) => problem.name)),
+        mcpNote: null,
         runtimeLease: auth.runtimeLease ?? null,
         cliHome: auth.cliHome,
         lastOutputAtMs: null,
@@ -1480,7 +1515,7 @@ export class AgentSessionRunner {
       live.currentMode = modeInfo.current;
       live.availableModes = modeInfo.available;
       live.configOptions = parseConfigOptions(configOptions);
-      this.#enqueue(live, [{
+      const opening = this.#enqueue(live, [{
         type: 'system',
         payload: {
           text: resumed ? `Session resumed (${cli}, ${cwd}).` : `Session opened (${cli}, ${cwd}).`,
@@ -1490,8 +1525,15 @@ export class AgentSessionRunner {
         type: 'system',
         payload: {
           text: `AWB could not get this account's logins (${live.loginsMissing}), so this session runs without them: `
-            + 'git hosts, npm and other logins AWB adds are missing. Restart the session to fetch them again.',
+            + 'git hosts, npm, MCP servers and other logins AWB adds are missing. Restart the session to fetch them again.',
           code: 'logins_missing',
+        },
+      }] : []), ...(mcpProblems.length ? [{
+        type: 'system',
+        payload: {
+          text: `MCP servers that did not connect when this session started: ${mcpProblems.map(mcpProblemText).join(', ')}.`,
+          code: 'mcp_servers_missing',
+          servers: mcpProblems,
         },
       }] : [])], {
         status: 'ready',
@@ -1508,6 +1550,7 @@ export class AgentSessionRunner {
         last_error: null,
         reason: resumed ? 'resumed' : 'opened',
       });
+      live.mcpNote = opening.find((row) => row.payload.code === 'mcp_servers_missing') ?? null;
       // 기억된 설정(approval 모드·모델 …)을 다시 건다 — 어댑터는 프로세스마다 기본값으로 시작하므로
       // 이걸 하지 않으면 유휴 회수·재접속 때마다 사용자의 선택이 사라진다. 실패해도 세션은 연다.
       await this.#applyConfigDefaults(live, request.config_defaults);
@@ -2671,7 +2714,7 @@ export class AgentSessionRunner {
           // codex-acp 는 MCP 서버 연결을 `mcp_startup.<server>` 라는 한 번짜리 tool_call 로 알린다
           // (update 가 따라오지 않는다). 에이전트가 한 일이 아니라 세션이 열리는 과정이므로 카드로
           // 띄우지 않는다 — 성공은 조용히 버리고, 실패만 "툴을 못 쓴다" 는 사실이라 system 으로 남긴다.
-          if (event.type === 'tool_started' && event.status === 'failed') {
+          if (event.type === 'tool_started' && event.status === 'failed' && !live.missingMcp.has(startupServer)) {
             this.#flushBuffers(live, turnId);
             this.#enqueue(live, [{
               type: 'system',

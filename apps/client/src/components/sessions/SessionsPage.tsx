@@ -1272,8 +1272,8 @@ export function SessionView({ accountId, managerId, cli, sessionId, host, onNew 
       {canAnswerRequests && live?.logins_missing && (
         <div role="status" data-logins-missing style={{ padding: '8px 16px', fontSize: 12, color: tokens.colors.warningLight, background: `${alpha(tokens.colors.warningBg, 0x66)}`, borderBottom: `1px solid ${tokens.colors.border}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{ flex: 1, minWidth: 0 }}>{hasConversation
-            ? translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Restart it to fetch them again.', { 0: live.logins_missing })
-            : translate('This session runs without the logins AWB adds, such as git hosts and npm, because AWB could not fetch them ({0}). Open it again to fetch them.', { 0: live.logins_missing })}</span>
+            ? translate('This session runs without the logins and MCP servers AWB adds, because AWB could not fetch them ({0}). Restart it to fetch them again.', { 0: live.logins_missing })
+            : translate('This session runs without the logins and MCP servers AWB adds, because AWB could not fetch them ({0}). Open it again to fetch them.', { 0: live.logins_missing })}</span>
           <Button variant="secondary" size="sm" disabled={controlsDisabled || busy} onClick={() => void (hasConversation ? restart() : reopenEmpty())}>
             {hasConversation ? translate('Restart') : translate('Open again')}</Button>
         </div>

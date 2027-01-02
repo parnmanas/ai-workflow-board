@@ -43,10 +43,12 @@ export interface ProcNode {
  *  `<self> mcp-host` (see managed-agent-store.ts#writeMcpConfig) — is the one
  *  always-present benign child. A benign node's ENTIRE subtree is pruned
  *  (collectNonBenignDescendants), so the host server's own transient
- *  shell-outs (screenshots, log scans) are excluded with it. Exported +
- *  overridable so a follow-up can extend the denylist without touching logic. */
+ *  shell-outs (screenshots, log scans) are excluded with it, and so is an MCP
+ *  server the account added, which runs below `mcp-stdio` (mcp-stdio.ts).
+ *  Exported + overridable so a follow-up can extend the denylist without
+ *  touching logic. */
 export const BENIGN_CMD_PATTERNS: readonly RegExp[] = Object.freeze([
-  /\bmcp-host\b/,
+  /\bmcp-(?:host|stdio)\b/,
   // Windows attaches a console host to CLI processes. It is infrastructure,
   // not work left running by the agent; counting it as a background task
   // makes an idle session look alive forever and triggers a process scan every

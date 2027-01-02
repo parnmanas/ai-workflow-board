@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AccountMcpServer } from '../../entities/AccountMcpServer';
 import { Credential } from '../../entities/Credential';
 import { CliLoginSession } from '../../entities/CliLoginSession';
 import { CredentialsController } from './credentials.controller';
@@ -18,7 +19,7 @@ import { AgentManagerModule } from '../agent-manager/agent-manager.module';
   // lookup) + AgentManagerCommandService (issue cli_login_start/cancel over
   // the existing agent_manager_command SSE channel) — CliLoginSessionService
   // needs both to dispatch a device-auth login to a specific manager instance.
-  imports: [TypeOrmModule.forFeature([Credential, CliLoginSession]), AgentManagerModule],
+  imports: [TypeOrmModule.forFeature([Credential, CliLoginSession, AccountMcpServer]), AgentManagerModule],
   controllers: [CredentialsController, CliLoginAgentController, CredentialsAgentEnvController],
   providers: [
     AuthGuard,

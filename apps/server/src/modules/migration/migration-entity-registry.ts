@@ -113,6 +113,7 @@ export const MIGRATION_ENTITY_ORDER: string[] = [
   'AgentSessionCliSetting',
   'AgentSessionExecution',
   'SessionRetention',
+  'AccountMcpServer', // (연성) Account·RuntimeHost 의존, 실FK 없음
   'AgentSessionPromptProposal',
   'ResourceEmbedding', // (연성) Resource 의존, 위에서 이미 삽입됨
 

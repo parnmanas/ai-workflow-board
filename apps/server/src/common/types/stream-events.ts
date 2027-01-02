@@ -1056,6 +1056,8 @@ export interface AgentSessionRequestPayload {
    * repository's remote for its branch tips (`git ls-remote`; nothing is fetched). docs/project-check.md.
    */
   project_check?: { folders: Array<{ path: string; project_id?: string; project?: string }>; remote?: boolean; session_days?: number };
+  /** mcp_check — which of the account's MCP servers to connect to. The manager fetches their definitions itself. docs/session-mcp-servers.md. */
+  mcp_check?: { server_ids: string[] };
   session_cleanup?: import('../../modules/agent-sessions/session-cleanup.service').CleanupCommand;
   /** image · local_video · local_model 조각의 시작 바이트. 요청 길이는 local_video · local_model 만 받는다. */
   offset?: number;

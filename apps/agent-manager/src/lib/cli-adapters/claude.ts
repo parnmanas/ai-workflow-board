@@ -5,6 +5,7 @@ import { promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stdioStart, type AccountMcpLaunch, type AccountMcpServer } from '../account-mcp-servers.js';
 import { resolveCliBin } from '../cli-resolver.js';
 import { log } from '../logging.js';
 import { runCapturedCommand } from '../runtime/probe-command.js';
@@ -399,6 +400,15 @@ export class ClaudeCliAdapter extends CliAdapter {
       ],
       stdio: ['pipe', 'pipe', 'pipe'],
       needsMcpConfig: true,
+    };
+  }
+
+  async accountMcp(servers: readonly AccountMcpServer[]): Promise<AccountMcpLaunch> {
+    return {
+      config: Object.fromEntries(servers.map((server) => [server.name, server.transport === 'stdio'
+        ? { type: 'stdio', ...stdioStart(server) }
+        : { type: server.transport, url: server.url, headers: server.headers }])),
+      args: [], env: {}, skipped: [],
     };
   }
 

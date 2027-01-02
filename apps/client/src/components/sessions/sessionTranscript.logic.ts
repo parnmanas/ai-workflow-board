@@ -23,6 +23,7 @@ import type {
   AgentSessionStatus,
 } from '../../types';
 import { cliLabel } from '../../cli/catalog';
+import { missingMcpText } from '../sessionMcp.logic';
 import { isOperatorReportPrompt, splitSleepMarker, stripWakeNote } from '../../voice/wake.logic';
 import { sessionActivity } from '../../activity';
 import type { ActivityView } from '../../activity';
@@ -844,7 +845,7 @@ export function buildTranscript(events: AgentSessionEventRecord[]): TranscriptBl
         break;
       case 'system': {
         const note = operatorInstructionsNote(p as Record<string, unknown>);
-        blocks.push({ kind: 'system', key: ev.id, seq: ev.seq, text: str(p.text), ...(note ? { operatorInstructions: note } : {}) });
+        blocks.push({ kind: 'system', key: ev.id, seq: ev.seq, text: missingMcpText(p) ?? str(p.text), ...(note ? { operatorInstructions: note } : {}) });
         break;
       }
       default:

@@ -10,6 +10,7 @@ import { packBytes, unpackBytes } from '../memos/memo-file-bytes';
  * 클래스(암호화 키가 이관되지 않으면 영구 복호화 불가)에 속한다.
  */
 const ENCRYPTED_FIELD_BY_ENTITY: Record<string, string> = {
+  AccountMcpServer: 'encrypted_data',
   Credential: 'encrypted_data',
   Memo: 'encrypted_body',
   ContactConnection: 'encrypted_data',

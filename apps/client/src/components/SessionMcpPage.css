@@ -1,0 +1,80 @@
+/* Settings → Session MCP servers. Colours come only from the --awb-* theme variables (design/palette.ts). */
+.session-mcp-page { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--awb-text-primary); }
+.session-mcp-scroll { flex: 1; min-height: 0; overflow: auto; }
+.session-mcp-loading { padding: 20px; }
+.session-mcp {
+  /* Inputs and checkboxes need 3:1 against the card; the shared border is a divider tone. */
+  --control-border: color-mix(in srgb, var(--awb-text-muted) 60%, var(--awb-border-strong));
+  display: grid; gap: 14px; max-width: 880px; padding: clamp(12px, 3vw, 28px); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.session-mcp h2, .session-mcp p { margin: 0; }
+.session-mcp h2 { font-size: 16px; line-height: 1.4; }
+.session-mcp p[role="alert"], .session-mcp-bad { color: var(--awb-danger-light); }
+.session-mcp a { color: var(--awb-info); text-decoration: underline; text-underline-offset: 3px; }
+.session-mcp ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.session-mcp-bar, .session-mcp-form-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.session-mcp-title, .session-mcp-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.session-mcp-help {
+  position: relative; width: 22px; height: 22px; padding: 0; border: 1px solid var(--control-border); border-radius: 50%;
+  background: none; color: var(--awb-text-secondary); font-family: inherit; font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+/* A finger needs more room than the circle shows. */
+.session-mcp-help::after { content: ""; position: absolute; inset: -10px; }
+.session-mcp-help:hover, .session-mcp-help[aria-expanded="true"] { background: var(--awb-surface-hover); color: var(--awb-text-primary); }
+.session-mcp-help-text { display: grid; gap: 4px; max-width: 75ch; color: var(--awb-text-secondary); }
+.session-mcp-saved { color: var(--awb-success-light); }
+.session-mcp-empty { padding: 16px; border: 1px dashed var(--control-border); border-radius: 8px; color: var(--awb-text-secondary); }
+
+.session-mcp-server, .session-mcp-form { min-width: 0; padding: 14px; border: 1px solid var(--awb-border); border-radius: 10px; background: var(--awb-surface-card); }
+.session-mcp-server { display: grid; gap: 8px; }
+.session-mcp-server > :not(.session-mcp-row) { padding-inline-start: 48px; color: var(--awb-text-secondary); font-size: 13px; }
+.session-mcp-server > .session-mcp-bad { color: var(--awb-danger-light); }
+.session-mcp-row { display: flex; align-items: center; gap: 12px; }
+.session-mcp-name { display: grid; flex: 1; min-width: 0; }
+.session-mcp-name span { overflow: hidden; color: var(--awb-text-secondary); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.session-mcp-server[data-off] .session-mcp-name { opacity: 0.65; }
+/* The "⋯" is as tall as the buttons beside it. */
+.session-mcp-row .awb-composer-add { min-width: 38px !important; height: 32px !important; }
+.session-mcp-result { display: grid; gap: 2px; }
+.session-mcp-ok { color: var(--awb-success-light); }
+.session-mcp-ok::before { content: "✓ "; content: "✓ " / ""; }
+.session-mcp-result .session-mcp-bad::before { content: "! "; content: "! " / ""; font-weight: 700; }
+.session-mcp-result summary { width: fit-content; cursor: pointer; }
+
+.session-mcp-switch {
+  flex: none; position: relative; width: 36px; height: 20px; margin: 0; border-radius: 10px; appearance: none;
+  background: var(--control-border); cursor: pointer; transition: background 0.15s;
+}
+.session-mcp-switch::before { content: ""; position: absolute; inset: 2px auto 2px 2px; width: 16px; border-radius: 50%; background: #fff; transition: translate 0.15s; }
+.session-mcp-switch::after { content: ""; position: absolute; inset: -10px -4px; }
+.session-mcp-switch:checked { background: var(--awb-accent); }
+.session-mcp-switch:checked::before { translate: 16px; }
+
+.session-mcp-form fieldset { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.session-mcp-field { display: grid; gap: 5px; max-width: 40rem; min-width: 0; }
+.session-mcp-field > button { justify-self: start; }
+.session-mcp small { color: var(--awb-text-muted); font-size: 12.5px; }
+.session-mcp-field input:not([type="radio"], [type="checkbox"]), .session-mcp-field select, .session-mcp-field textarea {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 5px;
+  background: var(--awb-surface); color: var(--awb-text-primary); font: inherit;
+}
+.session-mcp-field textarea { resize: vertical; font-family: monospace; font-size: 13px; }
+.session-mcp-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; gap: 6px; }
+.session-mcp-pair small { grid-column: 1 / -1; }
+.session-mcp-remove { width: 36px; border: 0; border-radius: 5px; background: none; color: var(--awb-text-secondary); font-size: 18px; cursor: pointer; }
+.session-mcp-remove:hover { background: var(--awb-surface-hover); color: var(--awb-text-primary); }
+.session-mcp-check { display: flex; align-items: center; gap: 8px; }
+.session-mcp-check input { flex: none; margin: 0; accent-color: var(--awb-accent); }
+.session-mcp-hosts { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-inline-start: 24px; }
+.session-mcp :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--awb-focus-ring); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  .session-mcp-row { flex-wrap: wrap; }
+  .session-mcp-row > .session-mcp-name { flex-basis: calc(100% - 60px); }
+  .session-mcp-row > .session-mcp-buttons, .session-mcp-server > :not(.session-mcp-row) { padding-inline-start: 48px; }
+  .session-mcp-field input:not([type="radio"], [type="checkbox"]), .session-mcp-field select, .session-mcp-field textarea { font-size: 16px; }
+  .session-mcp button:not(.session-mcp-help) { min-height: 40px; }
+  /* The value gets a line of its own: tokens are long. */
+  .session-mcp-pair { grid-template-columns: minmax(0, 1fr) auto; }
+  .session-mcp-pair input + input { grid-row: 2; grid-column: 1 / -1; }
+}

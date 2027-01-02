@@ -88,6 +88,14 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         icon: 'M',
       },
       {
+        key: 'session-mcp-servers',
+        path: '/settings/mcp-servers',
+        title: () => t('Session MCP servers'),
+        description: () => t('Add an MCP server once and use it in every session.'),
+        icon: 'T',
+        permission: 'agent_sessions.use',
+      },
+      {
         key: 'claude-profiles',
         path: '/settings/claude-profiles',
         title: () => t('Claude Profiles'),

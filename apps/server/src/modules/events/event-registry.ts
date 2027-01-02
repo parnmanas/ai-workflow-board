@@ -1416,6 +1416,7 @@ export const EVENT_TYPES: EventDefinition[] = [
         require_logins: event.require_logins,
         force: event.force,
         project_check: event.project_check,
+        mcp_check: event.mcp_check,
         session_cleanup: event.session_cleanup,
         driver_user_id: event.driver_user_id,
         issued_at: event.issued_at,

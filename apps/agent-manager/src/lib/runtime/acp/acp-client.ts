@@ -9,6 +9,7 @@ import type {
   AcpInitializeRequest,
   AcpInitializeResponse,
   AcpLoadSessionRequest,
+  AcpMcpServer,
   AcpNewSessionRequest,
   AcpNewSessionResponse,
   AcpPermissionOutcome,
@@ -266,6 +267,14 @@ function normalizeUpdate(
   };
 }
 
+/**
+ * Opening takes longer when the account added an MCP server that is a command (lib/account-mcp-servers.ts): a package
+ * runner may download it first, and Hermes waits up to 60 s for it. `host` is AWB's own command.
+ */
+function openLimit({ mcpServers }: { mcpServers?: AcpMcpServer[] }): JsonRpcRequestOptions | undefined {
+  return mcpServers?.some((server) => 'command' in server && server.name !== 'host') ? { timeoutMs: 90_000 } : undefined;
+}
+
 export class AcpClient {
   readonly #peer: JsonRpcPeer;
   readonly #onEvent?: (event: RuntimeEvent) => void;
@@ -343,11 +352,11 @@ export class AcpClient {
   }
 
   newSession(request: AcpNewSessionRequest): Promise<AcpNewSessionResponse> {
-    return this.request('session/new', request);
+    return this.request('session/new', request, openLimit(request));
   }
 
   loadSession(request: AcpLoadSessionRequest): Promise<Record<string, unknown>> {
-    return this.request('session/load', request);
+    return this.request('session/load', request, openLimit(request));
   }
 
   prompt(

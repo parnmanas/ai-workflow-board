@@ -13,6 +13,7 @@ import { Credential } from '../../entities/Credential';
 import { flushSqljs } from '../../db';
 import { profileEntityToRuntime } from '../../common/claude-backend-registry';
 import { CLI_CATALOG, cliDescriptor } from '../../common/cli-catalog';
+import { MANAGER_CAPABILITY_ACCOUNT_MCP } from '../../common/manager-capability-gate';
 import type { CliRuntimeProfile } from '../../common/cli-runtime-profiles';
 import { decrypt } from '../../services/encryption.service';
 import { normalizeCredentialFields } from '../../common/credential-fields';
@@ -279,7 +280,7 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   path_denied: 403,
 };
 // local_video · local_model 은 조각 하나(최대 8MiB)를 매니저 장비의 업링크로 올리는 시간까지 기다린다.
-const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, local_model: 60_000, report_media: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000, session_cleanup: 150_000 } as const;
+const RPC_TIMEOUT_MS = { list: 20_000, history: 40_000, info: 20_000, usage_limits: 20_000, session_options: 60_000, open: 120_000, new_conversation: 120_000, image: 30_000, local_image: 30_000, local_video: 60_000, local_model: 60_000, report_media: 60_000, web_preview: 30_000, workspace_list: 20_000, workspace_upload: 60_000, project_check: 150_000, mcp_check: 75_000, session_cleanup: 150_000 } as const;
 /** 새 세션 선택지가 아직 하나도 없을 때 CLI 설정 조회가 첫 probe 를 기다리는 상한. */
 const FIRST_CATALOG_WAIT_MS = 20_000;
 
@@ -1452,9 +1453,9 @@ export class AgentSessionsService implements OnModuleDestroy {
     if ((entry.op === 'session_cleanup' || entry.op === 'workspace_list' || entry.op === 'workspace_upload' || entry.op === 'report_media') && (!fullHostKey || entry.account_id !== hostKeyAccount)) {
       return { ok: false, reason: 'Workspace replies require the owning Runtime Host key' };
     }
-    // Repository paths, branch and file names of the account's projects — only its own Host may answer.
-    if (entry.op === 'project_check' && (!hostKeyAccount || entry.account_id !== hostKeyAccount)) {
-      return { ok: false, reason: 'Project check replies require the owning Runtime Host key' };
+    // Repository paths, branch and file names of the account's projects, or what its MCP servers answered — only its own Host may answer.
+    if ((entry.op === 'project_check' || entry.op === 'mcp_check') && (!hostKeyAccount || entry.account_id !== hostKeyAccount)) {
+      return { ok: false, reason: 'Check replies require the owning Runtime Host key' };
     }
     clearTimeout(entry.timer);
     this.pending.delete(requestId);
@@ -2640,6 +2641,19 @@ export class AgentSessionsService implements OnModuleDestroy {
       }
       throw err;
     }
+  }
+
+  /**
+   * One Host connects to the account's MCP servers itself, as a session there would (docs/session-mcp-servers.md).
+   * Only their ids travel: the manager fetches the definitions with the account's other logins.
+   */
+  async checkMcpServers(accountId: string, userId: string, managerId: string, serverIds: string[]): Promise<unknown> {
+    const rec = this.managerRecords().find((r) => r.agent_id === managerId);
+    if (!rec || !this.connectivity.isReachable(managerId)) throw new AgentSessionError(404, 'host_offline', 'This Runtime Host is not connected right now.');
+    if (!accountId || rec.account_id !== accountId) throw new AgentSessionError(403, 'account_access_denied');
+    if (!rec.manager_capabilities?.includes(MANAGER_CAPABILITY_ACCOUNT_MCP)) throw new AgentSessionError(409, 'update_manager');
+    return this.rpc<unknown>(managerId, this.hostClis(rec)[0] || 'claude', 'mcp_check',
+      { account_id: accountId, mcp_check: { server_ids: serverIds } }, userId);
   }
 
   async sessionCleanup(accountId: string, userId: string, managerId: string,

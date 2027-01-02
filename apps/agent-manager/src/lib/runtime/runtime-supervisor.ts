@@ -1,4 +1,5 @@
 import type {
+  AcpMcpServer,
   AcpPermissionOutcome,
   AcpPermissionRequest,
   AcpPromptResponse,
@@ -50,6 +51,8 @@ export interface RuntimeDispatchRequest {
   systemContext?: string;
   task: string;
   model?: string | null;
+  /** The account's MCP servers (account-mcp-servers.ts), next to AWB's own. */
+  mcpServers?: AcpMcpServer[];
   // ticket a837879c 2차 재리뷰 지적 #1: this dispatch's own RuntimeEvent stream
   // (scoped to just this call, unlike the constructor-level `onEvent` which
   // fans out across every session). Lets a caller collect e.g. `message_delta`
@@ -186,7 +189,7 @@ export class RuntimeSupervisor {
           { name: 'X-AWB-Run-Id', value: request.runId },
           { name: 'X-AWB-Execution-Strategy', value: config.strategy },
         ],
-      }],
+      }, ...(request.mcpServers ?? [])],
     });
     const context: RuntimeDispatchContext = {
       agentId: request.agentId,

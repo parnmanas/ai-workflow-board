@@ -78,13 +78,15 @@ test('session/new sends the awb MCP server with an explicit http transport', asy
   });
   // fixture가 transport 없는 항목을 -32602로 거절하므로, dispatch 성공 자체가
   // 판별자 회귀를 막는다.
-  const result = await supervisor.dispatch(base);
+  const shelf = { type: 'http', name: 'shelf', url: 'https://mcp.example.test/mcp', headers: [] };
+  const result = await supervisor.dispatch({ ...base, mcpServers: [shelf] });
   assert.equal(result.stopReason, 'end_turn');
 
   const params = JSON.parse(await readFile(capturePath, 'utf8'));
   assert.equal(isAbsolute(params.cwd), true);
 
-  const [awb] = params.mcpServers;
+  const [awb, added] = params.mcpServers;
+  assert.deepEqual(added, shelf, "the account's servers come after AWB's own");
   assert.equal(awb.type, 'http');
   assert.equal(awb.name, 'awb');
   assert.equal(awb.url, 'https://awb.example.test/mcp');

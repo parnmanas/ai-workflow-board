@@ -292,6 +292,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'settings/connections', cls: settings('connections') },
   { path: 'settings/channels', cls: settings('connections') },
   { path: 'settings/mcp', cls: settings('connections') },
+  { path: 'settings/mcp-servers', cls: settings('connections') },
   { path: 'settings/claude-profiles', cls: settings('connections') },
   { path: 'settings/admin', cls: settings('admin') },
   { path: 'hosts', cls: settings('admin') },

@@ -11,6 +11,7 @@ import { promises as fsp, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
+import { stdioStart, type AccountMcpLaunch, type AccountMcpServer } from '../account-mcp-servers.js';
 import { resolveCliBin } from '../cli-resolver.js';
 import { AGENT_MANAGER_HOME } from '../constants.js';
 import { log } from '../logging.js';
@@ -218,12 +219,50 @@ export class CodexCliAdapter extends CliAdapter {
     return TIER_FLAG_PERMISSION_CAPABILITIES;
   }
 
+  /** Codex takes the servers of one run only as `-c` arguments, so each value goes into the environment and the argument names its variable. */
+  async accountMcp(servers: readonly AccountMcpServer[], cliHomeDir?: string | null): Promise<AccountMcpLaunch> {
+    const text = await this.#readIfPresent(
+      join(cliHomeDir ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'),
+    );
+    const configured = text.trim() ? (parse(text) as { mcp_servers?: object }).mcp_servers ?? {} : {};
+    const launch: AccountMcpLaunch = { config: {}, args: [], env: {}, skipped: [] };
+    for (const [i, server] of servers.entries()) {
+      const { name } = server;
+      // Codex merges the two tables of one name, and does not start at all when that mixes a command with an address.
+      if (Object.hasOwn(configured, name)) {
+        launch.skipped.push({ name, code: 'name_in_use' });
+        continue;
+      }
+      if (server.transport === 'sse') {
+        launch.skipped.push({ name, code: 'sse_unsupported' });
+        continue;
+      }
+      const variable = `AWB_MCP_${i}`;
+      let table: Record<string, unknown>;
+      if (server.transport === 'stdio') {
+        const { command, args, env } = stdioStart(server, variable);
+        Object.assign(launch.env, env);
+        // A package runner may have to download the server first; Codex gives up sooner by itself.
+        table = { command, args, env_vars: [variable], startup_timeout_sec: 30 };
+      } else {
+        const headers = Object.entries(server.headers).map(([header, value], n) => {
+          launch.env[`${variable}_${n}`] = value;
+          return [header, `${variable}_${n}`];
+        });
+        table = { url: server.url, env_http_headers: Object.fromEntries(headers) };
+      }
+      launch.args.push('-c', `mcp_servers.${name}=${inlineTomlValue(table)}`);
+    }
+    return launch;
+  }
+
   buildOneshotSpawn({
     rolePrompt,
     taskText,
     model,
     effort,
     mcpAttribution,
+    accountMcpArgs,
     cwd,
     cliHomeDir,
     harness,
@@ -321,6 +360,7 @@ export class CodexCliAdapter extends CliAdapter {
       args: [
         'exec',
         ...attributionArgs,
+        ...(accountMcpArgs ?? []),
         // Keep Codex's own account root identical to the OS process cwd.
         // Relying on child_process.cwd alone lets Codex re-resolve a different
         // project root, after which an assigned `.awb/wt/...` path appears to

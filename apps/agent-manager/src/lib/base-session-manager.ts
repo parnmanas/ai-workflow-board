@@ -41,7 +41,8 @@ import {
   resolveModelChain,
 } from './cli-adapters/base.js';
 import { recordActualLaunch } from './launch-spec-recorder.js';
-import { agentCredentialEnvFor, stripPersonalLoginEnv } from './agent-env-credentials.js';
+import { accountMcpForRun, writeMcpConfigWith } from './account-mcp-servers.js';
+import { agentCredentials, stripPersonalLoginEnv } from './agent-env-credentials.js';
 import {
   decideApproveDispatch,
   describePermissionPolicy,
@@ -51,6 +52,7 @@ import {
 import { accumulateUsage } from './cli-usage-accumulator.js';
 import type { AwbConfig } from './rest.js';
 import { mcpConfigPathFor, writeMcpConfig } from './managed-agent-store.js';
+import { tryMcpServers } from './mcp-check.js';
 import type { SubagentMonitor, SubagentTapHandle } from './subagent-monitor.js';
 import {
   resolveClaudeExecutionEffort,
@@ -858,6 +860,11 @@ export class BaseSessionManager {
         sessionMode = 'persistent';
       }
       log(`${this.#logTag} ${adapter.cliType} lifecycle: ${this.#keyField}=${sessionKey} mode=${sessionMode}`);
+      // What the account gives its runs: logins (agent-env-credentials.ts) and MCP servers (account-mcp-servers.ts).
+      const accountTag = `${this.#logTag} ${this.#keyField}=${sessionKey}`;
+      const account = await agentCredentials(this._config, agentContext?.account_id, adapter.authEnvKeys(), accountTag);
+      const { servers } = await tryMcpServers(account.mcpServers, accountTag);
+      const accountMcp = await accountMcpForRun(adapter, servers, agentContext?.cli_home_dir, accountTag);
       // spec 을 리터럴로 두 번 쓰지 않고 변수로 뽑는다 (ticket 20fff298 리뷰 3R) —
       // SubagentManager.spawn 사이트와 같은 이유다. 실행 사양 기록이 **최종
       // descriptor 를 만든 그 spec** 을 그대로 받아야 실제 argv 에 인자별 출처를
@@ -967,6 +974,7 @@ export class BaseSessionManager {
           await fsp.writeFile(configPath, JSON.stringify(mcpConfig), { mode: 0o600 });
         }
 
+        if (Object.keys(accountMcp.config).length) await writeMcpConfigWith(configPath, configPath, accountMcp.config);
         sessionSpec = { ...sessionSpec, mcpConfigPath: configPath };
         descriptor = this.#adapterResolver.buildSession(
           adapter.cliType, sessionMode, sessionSpec, sessionSpec.sessionId,
@@ -1036,10 +1044,6 @@ export class BaseSessionManager {
       // (ticket 20fff298) — 실행 사양 기록에 spawn 과 **완전히 같은** 값을 넘겨,
       // 기록용 재조립이 실제와 갈라지지 않게 한다.
       const spawnCwd = claudeRuntimeProfile?.cwd || effectiveCwd;
-      // Credentials the account exposed to agent runs (agent-env-credentials.ts).
-      const agentCredentialEnv = await agentCredentialEnvFor(
-        this._config, agentContext?.account_id, adapter.authEnvKeys(), `${this.#logTag} ${this.#keyField}=${sessionKey}`,
-      );
       // harnessEnv merges LAST — see SubagentManager.spawn for why a
       // per-dispatch harness model must beat the per-agent extra_env.
       // Board env_vars (ticket 354d336b) merge right after baseEnv so they
@@ -1049,7 +1053,8 @@ export class BaseSessionManager {
       const launchEnv = {
         ...baseEnv,
         ...(envVars ?? {}),
-        ...agentCredentialEnv,
+        ...account.env,
+        ...accountMcp.env,
         AWB_API_KEY: effectiveApiKey,
         ...cliHomeEnv,
         ...credentialEnv,

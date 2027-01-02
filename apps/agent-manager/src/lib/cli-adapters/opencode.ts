@@ -78,6 +78,7 @@ import crossSpawn from 'cross-spawn';
 import { promises as fsp } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stdioStart, type AccountMcpLaunch, type AccountMcpServer } from '../account-mcp-servers.js';
 import { resolveCliBin } from '../cli-resolver.js';
 import { resolveSelfCommand, hostMcpArgs } from '../self-path.js';
 import {
@@ -161,6 +162,21 @@ function mergeConfig(base: Record<string, any>, extra: Record<string, any>): Rec
     out[key] = isRecord(value) && isRecord(out[key]) ? { ...out[key], ...value } : value;
   }
   return out;
+}
+
+/** The OpenCode settings at `path` (opencode.json) together with the opencode.jsonc beside it; empty when there are none. */
+async function readConfig(path: string): Promise<Record<string, any>> {
+  let config: Record<string, any> = {};
+  for (const file of [path, `${path}c`]) {
+    try {
+      const text = await fsp.readFile(file, 'utf8');
+      const parsed = text.trim() ? parseJsonc(text) : {};
+      if (isRecord(parsed)) config = mergeConfig(config, parsed);
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+  }
+  return config;
 }
 
 function isRecord(v: unknown): v is Record<string, any> {
@@ -403,6 +419,29 @@ export class OpencodeCliAdapter extends CliAdapter {
    *  {@link BYPASS_ONLY_PERMISSION_CAPABILITIES} (ticket 5851e435). */
   permissionCapabilities(): PermissionCapabilities {
     return BYPASS_ONLY_PERMISSION_CAPABILITIES;
+  }
+
+  /** OpenCode adds the settings in `OPENCODE_CONFIG_CONTENT` to the ones of its files, so the values stay in the run's environment. */
+  async accountMcp(servers: readonly AccountMcpServer[], cliHomeDir?: string | null): Promise<AccountMcpLaunch> {
+    const configured = await readConfig(join(cliHomeDir ?? homedir(), '.config', 'opencode', 'opencode.json'));
+    const launch: AccountMcpLaunch = { config: {}, args: [], env: {}, skipped: [] };
+    const mcp: Record<string, unknown> = {};
+    for (const server of servers) {
+      // OpenCode would mix the two definitions of one name.
+      if (isRecord(configured.mcp) && Object.hasOwn(configured.mcp, server.name)) {
+        launch.skipped.push({ name: server.name, code: 'name_in_use' });
+      } else if (server.transport === 'stdio') {
+        const { command, args, env } = stdioStart(server);
+        // A package runner may have to download the server first; OpenCode gives up after 5 s by itself.
+        mcp[server.name] = { type: 'local', command: [command, ...args], environment: env, enabled: true, timeout: 30_000 };
+      } else {
+        mcp[server.name] = { type: 'remote', url: server.url, headers: server.headers, oauth: false, enabled: true };
+      }
+    }
+    // The variable may already carry settings of the host's owner.
+    const inherited = process.env.OPENCODE_CONFIG_CONTENT?.trim() ? parseJsonc(process.env.OPENCODE_CONFIG_CONTENT) : {};
+    launch.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergeConfig({ mcp }, isRecord(inherited) ? inherited : {}));
+    return launch;
   }
 
   buildOneshotSpawn({
@@ -776,16 +815,7 @@ export class OpencodeCliAdapter extends CliAdapter {
     // have only the `.jsonc` (that is what the CLI writes). Reading just the
     // `.json` silently dropped every operator MCP server (the ComfyUI server
     // an art team member depends on, for one) from the per-agent file.
-    let config: Record<string, any> = {};
-    for (const candidate of [operatorConfigPath, `${operatorConfigPath}c`]) {
-      try {
-        const text = await fsp.readFile(candidate, 'utf8');
-        const parsed = text.trim() ? (parseJsonc(text) as unknown) : {};
-        if (isRecord(parsed)) config = mergeConfig(config, parsed);
-      } catch (err: any) {
-        if (err?.code !== 'ENOENT') throw err;
-      }
-    }
+    const config = await readConfig(operatorConfigPath);
     if (mcp?.url) {
       const mcpUrl = `${mcp.url.replace(/\/$/, '')}/mcp`;
       const servers: Record<string, any> = isRecord(config.mcp) ? { ...config.mcp } : {};

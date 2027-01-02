@@ -130,8 +130,9 @@ export class RequestLoggerInterceptor implements NestInterceptor {
     // providers, so never capture either body for this route, even when an
     // operator temporarily enables HTTP body logging.
     const credentialWrite = ['POST', 'PATCH'].includes(method) && /^\/api\/(?:credentials|admin\/settings)(?:\/|$)/i.test(req.path);
-    // Only record HTTP metadata for preview handoffs and manager replies carrying private host content.
-    const sessionContent = /\/web-preview(?:\/|$)/i.test(req.path) || /^\/api\/agent\/sessions\/rpc\//i.test(req.path);
+    // Only record HTTP metadata for preview handoffs, manager replies carrying private host content, and MCP servers:
+    // their addresses and commands can hold a token in either direction.
+    const sessionContent = /\/web-preview(?:\/|$)/i.test(req.path) || /^\/api\/(?:agent\/sessions\/rpc\/|session-mcp-servers(?:\/|$))/i.test(req.path);
     const captureBodies = !credentialWrite && !sessionContent && CAPTURE_BODIES && !CREDENTIAL_REVEAL_PATH.test(req.path) && !BUSINESS_PRIVATE_PATH.test(req.path) && !PRIVATE_PATH.test(req.path);
 
     const reqHeaders = sanitizeHeaders(req.headers as any);

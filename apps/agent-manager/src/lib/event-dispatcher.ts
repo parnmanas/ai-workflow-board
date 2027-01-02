@@ -59,10 +59,12 @@ import type {
   RuntimeDispatchResult,
   RuntimeSupervisor,
 } from './runtime/runtime-supervisor.js';
+import type { AcpMcpServer } from './runtime/acp/acp-types.js';
 import type { RuntimeEvent } from './runtime/runtime-events.js';
 import { ADAPTER_CAPABILITIES } from './cli-adapters/index.js';
 import { createRuntimeCliAdapter, getRuntimeDescriptor } from './runtime/runtime-registry.js';
-import { agentGitEnvFor } from './agent-env-credentials.js';
+import { acpAccountMcp, logAccountMcp } from './account-mcp-servers.js';
+import { accountMcpServersFor, agentGitEnvFor } from './agent-env-credentials.js';
 import { withGitHostEnv } from './git-host-env.js';
 import {
   parseRunProvision,
@@ -81,6 +83,7 @@ interface ResolvedEnvironmentConfig {
 }
 import { FolderMutex } from './run-execution-lock.js';
 import type { RunLockHandle } from './run-execution-lock.js';
+import { tryMcpServers } from './mcp-check.js';
 import { fireAndForgetTool } from './mcp-client.js';
 import { mentionTriggerId } from './trigger-id.js';
 import { SHARED_WORKTREE_COLD_IMPORT_TTL_MINUTES, DEFAULT_CLI_ID } from './constants.js';
@@ -2075,6 +2078,15 @@ export class EventDispatcher {
     return createOrchestrationApprovalBridge(this.#config, { roomId: p.room_id, agentId, apiKey: ctx?.api_key || null });
   }
 
+  /** The account's MCP servers for a Hermes session. Not the SSE ones: Hermes would speak HTTP to them. */
+  async #hermesMcpServers(context: AgentExecutionContext): Promise<AcpMcpServer[]> {
+    const tag = `[hermes] agent=${context.agent_id.slice(0, 8)}`;
+    const { servers } = await tryMcpServers(await accountMcpServersFor(this.#config, context.account_id, tag), tag);
+    const given = acpAccountMcp(servers, { sse: false });
+    logAccountMcp(tag, servers, given.skipped);
+    return given.servers;
+  }
+
   async #dispatchHermes(args: {
     agentContext: AgentExecutionContext;
     runId: string;
@@ -2118,6 +2130,7 @@ export class EventDispatcher {
       runtimeId: args.agentContext.cli,
       runtimeConfig: args.agentContext.runtime_config,
       model: args.agentContext.model,
+      mcpServers: await this.#hermesMcpServers(args.agentContext),
       systemContext: [
         args.systemContext,
         skillDirectory
@@ -4262,7 +4275,7 @@ export class EventDispatcher {
         if (!this.#runtimeSupervisor) throw new Error('Runtime supervisor is unavailable');
         await this.#runtimeSupervisor.dispatch({ agentId, runId: `chat:${roomId}:${agentId}`, leaseId: `chat:${context.cwd}`,
           cwd: context.cwd, apiKey: context.api_key, runtimeId: runtime.cli, runtimeConfig: context.runtime_config,
-          model: runtime.model, task: '', prepareOnly: true });
+          model: runtime.model, mcpServers: await this.#hermesMcpServers(context), task: '', prepareOnly: true });
         return JSON.stringify({ application: 'session_reopened' });
       }
       const delegation = (this.#config as any).delegation ?? {};

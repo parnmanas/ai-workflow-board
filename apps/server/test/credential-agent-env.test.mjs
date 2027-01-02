@@ -148,7 +148,7 @@ describe('credential agent env — REST', () => {
     const credRepo = dataSource.getRepository(Credential);
     controller = new CredentialsController(credRepo, dataSource, {}, { logActivity: async (p) => p }, {}, {});
     warnings = [];
-    envController = new CredentialsAgentEnvController(credRepo, { warn: (...args) => warnings.push(args) });
+    envController = new CredentialsAgentEnvController(credRepo, { find: async () => [] }, { warn: (...args) => warnings.push(args) });
   });
 
   after(async () => {

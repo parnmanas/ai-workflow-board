@@ -83,6 +83,7 @@ AWB는 하나의 도메인·로그인·서버를 유지하면서 화면을 업�
 | `/settings/connections` | (신규) | 설정 › 연결 개요 | 로그인 | 신규 허브 |
 | `/settings/channels` | 알림 채널 | 설정 › 연결 | 기존 | URL·화면 변경 없음, 연결 묶음 |
 | `/settings/mcp` | MCP 연결(ChatGPT·Claude) | 설정 › 연결 | 기존 | URL 유지. 서버 `resource_documentation` 링크 그대로 |
+| `/settings/mcp-servers` | 세션 MCP 서버 | 설정 › 연결 | `agent_sessions.use` | 신규. 모든 세션과 실행에 붙일 MCP 서버를 등록한다. [session-mcp-servers.md](session-mcp-servers.md) |
 | `/settings/claude-profiles` | Claude 백엔드 프로필 | 설정 › 연결 | 관리자 | URL·화면 변경 없음, 연결 묶음 |
 | `/settings/admin` | (신규) | 설정 › 관리 시스템 | `admin.access` 항목만 보임 | 신규 허브 |
 | `/hosts` (`?tab=cleanup`·`templates`) | Runtime Host 관리 | 설정 › 관리 시스템. 개발 메뉴에서는 `/dev/hosts` | `admin.access` | 변경 없음 |

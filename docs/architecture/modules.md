@@ -50,6 +50,7 @@ AppModule
 ├── ContactsModule              /api/contacts/*   (docs/contacts.md)
 ├── ActionsModule               /api/actions/*
 ├── CredentialsModule           /api/credentials/*, /api/agent-manager/cli-login/*
+├── SessionMcpModule            /api/session-mcp-servers/*   (docs/session-mcp-servers.md)
 ├── AgentLogsModule             /api/agent/error-logs, /api/admin/agent-logs
 ├── MentionsModule              /api/mentions/*, /api/accounts/:accountId/mentions/*
 ├── AgentManagerModule          /api/agent-manager/*, /api/agent-templates, /api/runtime-specs   (+ @Global InstanceRegistryModule)
@@ -249,7 +250,7 @@ with the Agent table, P4c-4.)
 - The MCP tools (`contact-tools.ts`) build their own services over `ctx.dataSource`. `ContactSourcesService` asks Google every half hour, has changes written there every minute where the owner turned that on, and empties old trash every hour; `ContactDaysService` sends the daily notice. Contract: [`docs/contacts.md`](../contacts.md).
 
 ### `CredentialsModule`
-- Imports: `TypeOrmModule.forFeature([Credential, CliLoginSession])`, `AgentManagerModule`
+- Imports: `TypeOrmModule.forFeature([Credential, CliLoginSession, AccountMcpServer])`, `AgentManagerModule`
 - Controllers: `CredentialsController`, `CliLoginAgentController`
 - Providers: `CliLoginSessionService`, `CliLoginSessionReaperService`, guards
 
@@ -364,6 +365,12 @@ with the Agent table, P4c-4.)
 - Imports: SecurityProfile, SecurityRun, SecurityRunBatch, SecuritySchedule, ChatRoom(+Participant/Message), TicketAttachment, RuntimeHost, Ticket, Comment, Resource repositories; `ChatRoomsModule`, `AgentsModule`, `SharedServicesModule`
 - Controllers: `SecurityProfileController` (`/api/security`)
 - Providers / Exports: `SecurityProfileService`, `SecurityRunService`, `SecurityRunReaperService`, `SecurityFailureTicketService`, `SecurityScheduleService`
+
+### `SessionMcpModule`
+- Imports: `TypeOrmModule.forFeature([AccountMcpServer, RuntimeHost])`, `AgentSessionsModule`
+- Controllers: `SessionMcpController` (`/api/session-mcp-servers/*`, user)
+- Providers: `SessionMcpService`, guards
+- Hosts get the servers with the logins of each start (`GET /api/agent-manager/agent-env`, `CredentialsModule`). Contract: [`docs/session-mcp-servers.md`](../session-mcp-servers.md).
 
 ### `SkillsModule`
 - Imports: `Skill`, `SkillVersion`, `RuntimeSkillAssignment`, `RunSkillSnapshot`, `SkillProposal`, `SkillTap` repositories

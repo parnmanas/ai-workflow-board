@@ -23,6 +23,7 @@
  * see git-host-env.ts. Exposed npm registries (`npm_registries`) become npm's
  * per-registry `_authToken` config — see npm-registry-env.ts. The same response feeds the dispatcher's provisioning
  * git (`agentGitEnvFor`), so provisioning can reuse the git-only part for 5s. Each new agent fetches current login grants.
+ * The account's MCP servers (`mcp_servers`) come along, because their tokens need the same care — see account-mcp-servers.ts.
  *
  * A lookup that fails for a passing reason (no answer, no connection, 5xx, 408, 429) is tried again. What still
  * fails is logged with the reason and returned to the caller (`agentCredentials`), so an Agent Session can say it
@@ -31,6 +32,7 @@
  * error quotes the text it could not read.
  */
 import { createHash } from 'node:crypto';
+import { readAccountMcpServers, type AccountMcpServer } from './account-mcp-servers.js';
 import { log } from './logging.js';
 import type { AwbConfig } from './rest.js';
 import { gitCredentialEnv, type GitHostCredential } from './git-host-env.js';
@@ -42,6 +44,8 @@ export interface AgentEnvResponse {
   env: Record<string, string>;
   git_credentials?: GitHostCredential[];
   npm_registries?: NpmRegistryCredential[];
+  /** Read it with `readAccountMcpServers`. */
+  mcp_servers?: unknown[];
   skipped: Array<{ credential_id?: string; name?: string; reason?: string }>;
 }
 
@@ -101,6 +105,7 @@ export async function fetchAgentEnv(config: AwbConfig, accountId: string): Promi
     env: body?.env && typeof body.env === 'object' ? body.env : {},
     git_credentials: Array.isArray(body?.git_credentials) ? body.git_credentials : [],
     npm_registries: Array.isArray(body?.npm_registries) ? body.npm_registries : [],
+    mcp_servers: Array.isArray(body?.mcp_servers) ? body.mcp_servers : [],
     skipped: Array.isArray(body?.skipped) ? body.skipped : [],
   };
 }
@@ -189,19 +194,19 @@ export function filterAgentEnv(
 }
 
 /**
- * Credential env for one spawn, and why it is missing when the lookup failed. Never throws: the caller decides
- * whether the run goes ahead without it.
+ * Credential env and the account's MCP servers for one spawn, and why they are missing when the lookup failed. Never
+ * throws: the caller decides whether the run goes ahead without them.
  */
 export async function agentCredentials(
   config: AwbConfig,
   accountId: string | null | undefined,
   ownedKeys: readonly string[],
   tag: string,
-): Promise<{ env: Record<string, string>; failure: string | null }> {
+): Promise<{ env: Record<string, string>; mcpServers: AccountMcpServer[]; failure: string | null }> {
   const account = String(accountId || '').trim();
-  if (!account || !config?.url || !config?.apiKey) return { env: {}, failure: null };
+  if (!account || !config?.url || !config?.apiKey) return { env: {}, mcpServers: [], failure: null };
   const { response, failure } = await loadAgentEnv(config, account, tag);
-  if (!response) return { env: {}, failure };
+  if (!response) return { env: {}, mcpServers: [], failure };
   for (const s of response.skipped) {
     log(`${tag} credential env skipped ${s.name ?? s.credential_id ?? '?'}: ${s.reason ?? 'unknown reason'}`);
   }
@@ -213,7 +218,7 @@ export async function agentCredentials(
   if (Object.keys(gitEnv).length) log(`${tag} git hosts: ${(response.git_credentials ?? []).map((c) => c.url).join(', ')}`);
   const npmEnv = npmRegistryEnv(response.npm_registries ?? []);
   if (Object.keys(npmEnv).length) log(`${tag} npm registries: ${(response.npm_registries ?? []).map((r) => r.registry).join(', ')}`);
-  return { env: { ...env, ...gitEnv, ...npmEnv }, failure: null };
+  return { env: { ...env, ...gitEnv, ...npmEnv }, mcpServers: await readAccountMcpServers(response.mcp_servers), failure: null };
 }
 
 /**
@@ -227,6 +232,18 @@ export async function agentCredentialEnvFor(
   tag: string,
 ): Promise<Record<string, string>> {
   return (await agentCredentials(config, accountId, ownedKeys, tag)).env;
+}
+
+/** The account's MCP servers only — for Hermes, whose process does not get the credential env. */
+export async function accountMcpServersFor(
+  config: AwbConfig,
+  accountId: string | null | undefined,
+  tag: string,
+): Promise<AccountMcpServer[]> {
+  const account = String(accountId || '').trim();
+  if (!account || !config?.url || !config?.apiKey) return [];
+  const { response } = await loadAgentEnv(config, account, tag);
+  return readAccountMcpServers(response?.mcp_servers);
 }
 
 /** Git host config only — for the manager's own provisioning git (clone,

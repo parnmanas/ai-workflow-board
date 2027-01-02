@@ -4,7 +4,7 @@ import type { RuntimePluginCapabilities } from '../domain/capabilities.js';
 export interface CliSpawnDescriptorPort { args: string[]; stdio: any; writePrompt?: (child: any) => void; needsMcpConfig?: boolean; }
 export interface CliOneshotRequestPort {
   rolePrompt: string; taskText: string; mcpConfigPath: string | null; cwd?: string | null;
-  cliHomeDir?: string | null; mcpAttribution?: any; model?: string | null; harness?: any;
+  cliHomeDir?: string | null; mcpAttribution?: any; accountMcpArgs?: readonly string[]; model?: string | null; harness?: any;
   effort?: string | null; ultracode?: boolean;
   /** effective permission policy (ticket 5851e435) — capability negotiation
    *  이 이 값을 다시 쓰지 않으므로 어댑터의 argv builder 까지 그대로 전달된다. */

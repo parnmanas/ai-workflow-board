@@ -112,6 +112,7 @@ test('Windows enumeration includes the current process UTC creation time', {
 test('isBenignCmd matches managed CLI infrastructure', () => {
   assert.equal(isBenignCmd('node /home/x/self.js mcp-host'), true);
   assert.equal(isBenignCmd('awb-agent-manager mcp-host'), true);
+  assert.equal(isBenignCmd('node /home/x/dist/mcp-stdio.js AWB_MCP_SERVER'), true);
   assert.equal(isBenignCmd('\\??\\C:\\Windows\\System32\\conhost.exe 0x4'), true);
   assert.equal(isBenignCmd('C:\\WINDOWS\\system32\\conhost.exe'), true);
   assert.equal(isBenignCmd('conhost.exe'), true);

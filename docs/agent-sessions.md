@@ -747,8 +747,8 @@ self-update·SIGTERM 으로 재시작하면(systemd 는 cgroup 전체에 신호�
 
 ### 로그인을 받지 못한 세션
 
-매니저는 프로세스를 띄우기 전에 계정의 로그인(git · npm 등, [Credential env](agent-manager.md#credential-env-for-agent-runs))을 서버에
-묻는다. 답이 없거나 연결이 끊기거나 서버 오류면 짧게 세 번까지 묻는다(한 번에 5초, 사이 0.5초와 1.5초 — 길어야 17초).
+매니저는 프로세스를 띄우기 전에 계정의 로그인(git · npm 등, [Credential env](agent-manager.md#credential-env-for-agent-runs))과
+[세션 MCP 서버](session-mcp-servers.md)를 서버에 묻는다. 답이 없거나 연결이 끊기거나 서버 오류면 짧게 세 번까지 묻는다(한 번에 5초, 사이 0.5초와 1.5초 — 길어야 17초).
 
 - 그래도 못 받으면 **세션은 그대로 연다.** 로그인이 필요 없는 일도 많고, 사람이 보고 정할 수 있다. 전사에 `system{code:'logins_missing'}` 이
   남고, 상태의 `logins_missing`(까닭)으로 화면 위쪽에 안내와 **다시 시작** 버튼이 뜬다. 로그인은 프로세스의 env 라 다시 띄워야 들어간다.
@@ -818,12 +818,13 @@ Connect 는 절대 `force` 를 켜지 않는다 — 페이지를 여는 것만�
 ### 어댑터의 MCP 연결 알림 (`mcp_startup.<server>`)
 
 codex-acp 는 주입된 MCP 서버의 연결 결과를 **update 가 따라오지 않는 한 번짜리 `tool_call`** 로 알린다
-(`toolCallId: 'mcp_startup.awb'`, `title: 'mcp__awb__startup'`, status 가 곧 결과). 게다가 이 알림은
+(`toolCallId: 'mcp_startup.awb'`, 새 버전은 뒤에 `.<uuid>` 가 더 붙는다. `title: 'mcp__awb__startup'`, status 가 곧 결과). 게다가 이 알림은
 `session/new` **응답보다 먼저** 온다. 그래서 두 가지가 겹쳐 있었다:
 
 - 상태를 버리고 중계하면 update 가 영원히 오지 않으므로 카드가 계속 "running" 으로 남는다. 이건 에이전트가 한
   일이 아니라 세션이 열리는 과정이므로 **카드로 만들지 않는다** — 성공은 조용히 버리고, 실패만 "이 서버의 툴을
-  못 쓴다" 는 사실이라 `system` 행으로 남긴다.
+  못 쓴다" 는 사실이라 `system` 행으로 남긴다. 계정이 등록한 서버는 매니저가 먼저 접속해 보고 까닭과 함께
+  `mcp_servers_missing` 행으로 알리므로([세션 MCP 서버](session-mcp-servers.md#연결되지-않는-서버)), 그 서버의 실패는 여기서 다시 적지 않는다.
 - 세션 id 를 알기 전의 행은 보낼 곳이 없다. 예전엔 seq 만 올리고 버려서 이후 행의 seq 가 한 칸씩 어긋났고,
   UI 의 유실 감지(`hasSeqGap`)가 계속 재조회를 돌게 했다. 지금은 `preSessionEvents` 에 모아 뒀다가 세션이 열리는
   즉시 순서대로 내보낸다.

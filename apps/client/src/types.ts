@@ -3325,6 +3325,38 @@ export interface AgentSessionSummary {
   live_status?: AgentSessionStatus | string;
 }
 
+/** An MCP server every session and run of the account gets (Settings → Session MCP servers, docs/session-mcp-servers.md). */
+export interface SessionMcpServer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** null = every host. */
+  host_ids: string[] | null;
+  transport: 'http' | 'sse' | 'stdio';
+  url: string;
+  /** Values come hidden (`abcd••••wxyz`); sent back like that, they stay as they are. */
+  headers: SessionMcpPair[];
+  command: string;
+  args: string[];
+  env: SessionMcpPair[];
+  /** The saved definition cannot be read any more and has to be entered again. */
+  unreadable: boolean;
+  updated_at: string;
+}
+export interface SessionMcpPair { name: string; value: string }
+export type SessionMcpServerInput = Partial<Pick<SessionMcpServer, 'name' | 'enabled' | 'host_ids' | 'transport' | 'url' | 'headers' | 'command' | 'args' | 'env'>>;
+/** `supported`: its Agent Manager hands these servers on; null while it is offline. */
+export interface SessionMcpHost { id: string; name: string; online: boolean; supported: boolean | null }
+/** What one host found when it connected to a server itself. */
+export interface SessionMcpHostCheck {
+  host_id: string;
+  host: string;
+  status: 'ok' | 'failed' | 'offline' | 'update_needed';
+  tools: string[];
+  code: string | null;
+  detail: string;
+}
+
 export interface AgentSessionLiveSnapshot {
   manager_id: string;
   manager_name: string;

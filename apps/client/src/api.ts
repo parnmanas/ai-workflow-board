@@ -5,6 +5,7 @@ import type { AgentTemplate } from './types';
 import type { AwbMemoryCopying, AwbMemoryEntry, AwbMemoryFolder, AwbMemoryHostStatus, AwbMemoryIssue, AwbMemoryOverview, AwbMemoryProposal, AwbMemorySyncResult, AwbMemoryVersion } from './types';
 import type { LiveVoiceProvider, VoicePhoneCall, VoicePhoneOptions } from './types';
 import type { AgentSessionProcessSettings, AgentSessionRestartSettings, ChatAgentSettings } from './types';
+import type { SessionMcpHost, SessionMcpHostCheck, SessionMcpServer, SessionMcpServerInput } from './types';
 import type { SelfServiceAssessment, Cashbook, CashEntry, CashEntryInput, CashPeriod } from './business.types';
 import type { BusinessTrademark, TrademarkInput, TrademarkList, TrademarkMail, TrademarkMailKind, TrademarkMailPayload, TrademarkMailReview } from './business.types';
 import type { TrademarkIntegrationsView, TrademarkIntegrationInput, TrademarkIntegration, TrademarkIntegrationAction } from './business.types';
@@ -773,6 +774,21 @@ export const api = {
     request<{ disconnected: boolean }>(`/mcp-oauth/connections/${id}`, {
       method: 'DELETE', headers: { ...getAuthHeaders(), 'X-Account-Id': accountId },
     }),
+
+  // ─── Session MCP servers (docs/session-mcp-servers.md) ─
+  sessionMcp: (accountId: string) => {
+    const call = <T>(path = '', method = 'GET', body?: SessionMcpServerInput) => request<T>(`/session-mcp-servers${path}`, {
+      method, headers: { ...getAuthHeaders(), 'X-Account-Id': accountId }, ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return {
+      list: () => call<{ servers: SessionMcpServer[]; hosts: SessionMcpHost[] }>(),
+      create: (input: SessionMcpServerInput) => call<SessionMcpServer>('', 'POST', input),
+      update: (id: string, input: SessionMcpServerInput) => call<SessionMcpServer>(`/${id}`, 'PATCH', input),
+      remove: (id: string) => call<{ ok: true }>(`/${id}`, 'DELETE'),
+      /** Every host that gets the server connects to it itself. */
+      check: (id: string) => call<{ hosts: SessionMcpHostCheck[] }>(`/${id}/check`, 'POST'),
+    };
+  },
 
   // ─── API Keys ──────────────────────────────────────────
   // accountId overrides the ambient X-Account-Id header for this one call —

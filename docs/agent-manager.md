@@ -418,7 +418,9 @@ prefix, producing `CLOUDFLARE_API_TOKEN` for
   (`agent-env-credentials.ts`). Auth matches the project git-credential route:
   both Host and runtime keys only get their owning account's values plus
   explicit Global values. Response: `{ env, sources, skipped }`,
-  `Cache-Control: no-store`.
+  `Cache-Control: no-store`. The same answer carries the account's
+  [session MCP servers](session-mcp-servers.md) for the calling host in
+  `mcp_servers`.
 - **Merge order**: right after the base env (next to the account
   `environment_config.env_vars`), below `AWB_API_KEY`, cli-home, the per-agent
   CLI credential and harness env — so it cannot shadow them. The manager also

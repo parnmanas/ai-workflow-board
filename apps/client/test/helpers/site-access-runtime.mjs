@@ -84,6 +84,8 @@ export async function startSiteRuntime(directory) {
   // Agents request logins when their login program runs (with-logins → /api/agent-manager/vault).
   Module({ controllers: [PersonalVaultController, PersonalVaultAgentController, CredentialsAgentEnvController], providers: [
     AgentAuthGuard, { provide: getRepositoryToken(Credential), useValue: db.getRepository(Credential) },
+    // A host gets the account's MCP servers in the same answer as its logins; this account has none.
+    { provide: getRepositoryToken(load('entities/index.js').AccountMcpServer), useValue: { find: async () => [] } },
     { provide: LogService, useValue: { warn() {} } }, { provide: ApiKeyService, useValue: keys },
     AuthGuard, AccountAccessService, PersonalVaultService, VaultPaymentService, { provide: DataSource, useValue: db },
     // No Runtime Host manager is connected here, so a saved sudo password is stored but never tried.

@@ -427,6 +427,10 @@ export const MANAGER_CAPABILITY_MISSION_APPROVALS = 'mission_approvals';
  *  모델 목록을 그 답으로만 만들고, 세션이 보고한 목록으로 덮지 않는다. 값은 서버
  *  `SESSION_OPTIONS_CAPABILITY`(modules/agent-manager/host-models.service.ts)와 같아야 한다. */
 export const MANAGER_CAPABILITY_SESSION_OPTIONS = 'session_options';
+/** This build gives runs and sessions the account's MCP servers and knows the `mcp_check` RPC (docs/session-mcp-servers.md).
+ *  The settings page shows other hosts as needing an update. Same value as the server's
+ *  `MANAGER_CAPABILITY_ACCOUNT_MCP` (common/manager-capability-gate.ts). */
+export const MANAGER_CAPABILITY_ACCOUNT_MCP = 'account_mcp';
 export const MANAGER_CAPABILITIES: readonly string[] = [
   'session_cleanup',
   'chat_session_restart',
@@ -436,6 +440,7 @@ export const MANAGER_CAPABILITIES: readonly string[] = [
   MANAGER_CAPABILITY_CLI_MEMORY_INVENTORY,
   MANAGER_CAPABILITY_MISSION_APPROVALS,
   MANAGER_CAPABILITY_SESSION_OPTIONS,
+  MANAGER_CAPABILITY_ACCOUNT_MCP,
 ];
 
 /** 티켓 ee26302d(faa32380 감사 후속) — 이 문턱 미만 context_window 를 가진

@@ -154,6 +154,8 @@ export { MigrationRun } from './MigrationRun';
 export { AgentSessionCliSetting } from './AgentSessionCliSetting';
 export { AgentSessionExecution } from './AgentSessionExecution';
 export { SessionRetention } from './SessionRetention';
+// 계정의 모든 세션 · 실행에 붙는 MCP 서버(docs/session-mcp-servers.md). Auto-DDL'd by TypeORM `synchronize`.
+export { AccountMcpServer } from './AccountMcpServer';
 // operator 가 다른 세션에 시키자고 제안한 프롬프트 — 사용자가 승인해야 보낸다(docs/voice-operator.md "작업 제안").
 export { AgentSessionPromptProposal } from './AgentSessionPromptProposal';
 

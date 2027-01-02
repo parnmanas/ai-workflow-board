@@ -1,5 +1,7 @@
 # ChatGPT와 Claude에서 AWB 연결하기
 
+호스트에서 실행하는 세션에 다른 MCP 서버를 붙이려면 [세션 MCP 서버](session-mcp-servers.md)를 보세요.
+
 AWB의 **설정 → MCP 연결**에서 이 인스턴스의 서버 주소를 복사하세요. 주소는 `https://<AWB 도메인>/mcp` 형태입니다. 두 앱 모두 AWB에서 쓰는 Google 계정으로 연결할 수 있습니다.
 
 ## ChatGPT 웹

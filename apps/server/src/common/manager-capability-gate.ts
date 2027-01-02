@@ -24,6 +24,10 @@ import type { CliRuntimeProfile } from './cli-runtime-profiles';
  *  sync if either side is ever renamed. */
 export const MANAGER_CAPABILITY_CONTEXT_WINDOW_CLAMP = 'context_window_clamp';
 
+/** The manager hands the account's MCP servers to sessions and runs, and answers `mcp_check`
+ *  (docs/session-mcp-servers.md). Mirrors MANAGER_CAPABILITY_ACCOUNT_MCP in the same manager file. */
+export const MANAGER_CAPABILITY_ACCOUNT_MCP = 'account_mcp';
+
 /** The subset of InstanceRecord (apps/server/src/modules/agent-manager/
  *  instance-registry.service.ts) this module needs — kept as a narrow
  *  structural type so this file never has to import that module (which lives

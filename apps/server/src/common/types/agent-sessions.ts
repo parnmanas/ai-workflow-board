@@ -132,6 +132,9 @@ export const AGENT_SESSION_REQUEST_OPS = [
   // RPC: what is left unfinished in the host's project repositories — uncommitted and unpushed work, stashes,
   // worktrees (docs/project-check.md). Read-only on the host; `{ project_check: { folders, remote } }`.
   'project_check',
+  // RPC: the host connects to the account's MCP servers itself, as a session there would, and reports their tools
+  // or why it could not (docs/session-mcp-servers.md). `{ mcp_check: { server_ids } }` — no address or token travels here.
+  'mcp_check',
   'session_cleanup',
 ] as const;
 export type AgentSessionRequestOp = (typeof AGENT_SESSION_REQUEST_OPS)[number];

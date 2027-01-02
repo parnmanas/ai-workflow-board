@@ -95,7 +95,7 @@ test('two Host keys on the same server and account cannot reuse a cached login e
 test('an older server (404) has no logins to give: no env, no failure, one request; no account → no request', async () => {
   let hits = 0;
   await withServer((_req, res) => { hits += 1; res.statusCode = 404; res.end('{}'); }, async (url) => {
-    assert.deepEqual(await agentCredentials({ url, apiKey: 'k' }, 'acc-1', [], '[t]'), { env: {}, failure: null });
+    assert.deepEqual(await agentCredentials({ url, apiKey: 'k' }, 'acc-1', [], '[t]'), { env: {}, mcpServers: [], failure: null });
     assert.deepEqual(await agentCredentialEnvFor({ url, apiKey: 'k' }, '', [], '[t]'), {});
   });
   assert.equal(hits, 1);
