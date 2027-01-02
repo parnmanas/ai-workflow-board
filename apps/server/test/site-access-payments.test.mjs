@@ -26,7 +26,9 @@ const card = () => ({ id: randomUUID(), kind: 'card', name: 'Travel card', holde
   street: '1 Example Street', city: 'Springfield', region: 'IL', postal: '62704', country: 'US' });
 const bank = () => ({ id: randomUUID(), kind: 'bank', name: 'Household account', bank: 'Example Bank', holder: 'Jane Doe', number: IBAN, routing: 'COBADEFFXXX', pin: BANK_PIN });
 const SECRETS = [CARD_NUMBER, CVC + '"', IBAN, BANK_PIN, 'wallet-password'];
-const leaked = value => { const text = JSON.stringify(value); return SECRETS.some(part => text.includes(part)); };
+// Ids are left out (also as a part of a variable's name): in a log of 80 of them, every 20th run has such digits by chance.
+const ID = /[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}/gi;
+const leaked = value => { const text = JSON.stringify(value).replace(ID, 'id'); return SECRETS.some(part => text.includes(part)); };
 const prefix = id => 'PERSONAL_VAULT_' + id.replaceAll('-', '').toUpperCase();
 
 async function setup(t, name) {
